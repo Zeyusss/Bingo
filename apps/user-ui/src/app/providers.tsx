@@ -24,7 +24,7 @@ const AppProviders = ({ children }: { children: React.ReactNode }) => {
         <ComparisonTray />
         <ComparisonNotifications />
 
-        <ReactQueryDevtools initialIsOpen={false} />
+        {process.env.NODE_ENV === "development" && <ReactQueryDevtools initialIsOpen={false} />}
       </Providers>
     </QueryClientProvider>
   );
