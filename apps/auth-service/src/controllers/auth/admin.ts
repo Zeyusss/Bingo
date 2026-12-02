@@ -1,3 +1,4 @@
+import { omitPassword } from "../../utils/omit-password";
 import { issueRefreshToken } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
@@ -69,7 +70,7 @@ export const getLoggedInAdmin = async (
     }
     res.status(200).json({
       success: true,
-      user,
+      user: omitPassword(user),
     });
   } catch (error) {
     return next(error);
