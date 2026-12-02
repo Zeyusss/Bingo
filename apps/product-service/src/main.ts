@@ -30,6 +30,8 @@ app.use(cors({
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ limit: '5mb', extended: true }));
 app.use(cookieParser());
+// the gateway passes the real client address in x-forwarded-for
+app.set('trust proxy', 1);
 app.use(globalRateLimiter);
 
 app.use(createLoggingMiddleware('product-service'));

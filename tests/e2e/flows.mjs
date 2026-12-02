@@ -276,6 +276,13 @@ await check("seed: shop, product, blog", async () => {
   state.blog = await prisma.blog.create({ data: { title: `Draft ${run}`, content: "body", authorId: s.id, status: "Pending" } });
 });
 
+// ---------- search ----------
+await check("product search finds the seeded product", async () => {
+  const r = await call("GET", "/product/api/search-advanced?query=mug&page=1&limit=20");
+  expectStatus(r, [200], "search-advanced");
+  expect(JSON.stringify(r.json).includes(state.productA.id), "the seeded product is not in the results");
+});
+
 // ---------- blog ----------
 await check("seller can open their own Pending blog by id, the public route cannot", async () => {
   const mine = await call("GET", `/blogs/my-blogs/${state.blog.id}`, { jar: sellerJar });
