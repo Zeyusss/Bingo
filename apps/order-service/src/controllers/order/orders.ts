@@ -5,7 +5,6 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock } from "./shared";
-import { processRefund } from "../../utils/processRefund";
 
 // create order
 export const createOrder = async (
@@ -625,6 +624,7 @@ export const cancelOrder = async (
     }
 
     // Process refund via payment abstraction. If the provider fails, the order stays as it is.
+    const { processRefund } = await import("../../utils/processRefund");
     let refundResult;
     try {
       refundResult = await processRefund({
