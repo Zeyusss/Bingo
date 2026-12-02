@@ -199,6 +199,12 @@ async function main() {
     const cod = p.getByText(/cash on delivery/i).first();
     await cod.waitFor({ timeout: 10000 });
   });
+  await step(browser, "place the cash on delivery order", { ctx: desktop, page }, async (p) => {
+    await p.getByText(/pay cash on delivery/i).first().click({ timeout: 10000 });
+    await p.waitForTimeout(6000);
+    const orders = await prisma.orders.count({ where: { userId: createdUser.id } });
+    if (orders < 1) throw new Error(`no order was created after choosing cash on delivery, page is ${p.url()}`);
+  });
   await step(browser, "user inbox and orders", { ctx: desktop, page }, go(`${USER_UI}/inbox`));
   await page.close();
 
