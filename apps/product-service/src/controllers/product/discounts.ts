@@ -1,0 +1,114 @@
+import { NotFoundError, ValidationError } from "@packages/error-handler";
+import prisma from "@packages/libs/prisma";
+import { sendZodValidationError } from "@packages/libs/zodValidation";
+import { NextFunction, Response } from "express";
+import { createDiscountCodesSchema } from "../../schemas/product.schemas";
+
+// create discount code
+export const createDiscountCodes = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const parsed = createDiscountCodesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return sendZodValidationError(res, parsed.error);
+    }
+    const { public_name, discountType, discountValue, discountCode } =
+      parsed.data;
+
+    const isDiscountCodeExist = await prisma.discount_codes.findUnique({
+      where: {
+        discountCode,
+      },
+    });
+    if (isDiscountCodeExist) {
+      return next(
+        new ValidationError(
+          "Discount code already available please use a different code!",
+        ),
+      );
+    }
+
+    const discount_code = await prisma.discount_codes.create({
+      data: {
+        public_name,
+        discountType,
+        discountValue,
+        discountCode,
+        sellerId: req.seller.id,
+      },
+    });
+    res.status(201).json({
+      success: true,
+      discount_code,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get discount code
+export const getDiscountCodes = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const discount_codes = await prisma.discount_codes.findMany({
+      where: {
+        sellerId: req.seller.id,
+      },
+    });
+    res.status(200).json({
+      success: true,
+      discount_codes,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// delete discount code
+export const deleteDiscountCode = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.seller) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const { id } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid discount code id format" });
+    }
+
+    const sellerId = req.seller?.id;
+
+    const discountCode = await prisma.discount_codes.findUnique({
+      where: { id },
+      select: { id: true, sellerId: true },
+    });
+    if (!discountCode) {
+      return next(new NotFoundError("Discount code not found!"));
+    }
+
+    if (discountCode.sellerId !== sellerId) {
+      return next(new ValidationError("Unauthorized access!"));
+    }
+
+    await prisma.discount_codes.delete({ where: { id } });
+
+    return res
+      .status(200)
+      .json({ message: "Discount code successfully deleted" });
+  } catch (error) {
+    return next(error);
+  }
+};
