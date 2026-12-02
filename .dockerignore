@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+dist
+**/dist
+tmp
+out-tsc
+.git
+.github
+.nx
+.env
+.env.*
+!.env.example
+tests
+*.log

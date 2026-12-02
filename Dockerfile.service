@@ -1,0 +1,27 @@
+# One image recipe for every backend service (api-gateway, auth-service, product-service, ...).
+# It follows the same steps the CI workflows use: npm ci, prisma generate, nx build, node main.js.
+#
+#   docker build -f Dockerfile.service --build-arg SERVICE=product-service -t bingo-product-service .
+#   docker run -e PORT=6002 -e DATABASE_URL=... -p 6002:6002 bingo-product-service
+#
+# Settings come from environment variables (see .env.example), nothing is baked into the image.
+
+FROM node:20-alpine AS build
+ARG SERVICE
+WORKDIR /repo
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps
+COPY . .
+RUN npx prisma generate
+RUN npx nx build ${SERVICE} --skip-nx-cache
+
+FROM node:20-alpine
+ARG SERVICE
+ENV NODE_ENV=production
+WORKDIR /app
+# node_modules is copied from the build stage so the generated Prisma client matches the code
+COPY --from=build /repo/node_modules ./node_modules
+COPY --from=build /repo/prisma ./prisma
+COPY --from=build /repo/apps/${SERVICE}/dist ./
+USER node
+CMD ["node", "main.js"]
