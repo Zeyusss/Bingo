@@ -107,7 +107,7 @@ Back to Cart
     setPlacingOrder(true);
     try {
       await axiosInstance.post("/order/api/confirm-cod-order", { sessionId });
-      router.push(`/payment-success?sessionId=${sessionId}`);
+      router.push(`/payment-success?sessionId=${sessionId}&method=cod`);
     } catch (err: any) {
       setError(err?.response?.data?.message || "Could not place the order.");
     } finally {
