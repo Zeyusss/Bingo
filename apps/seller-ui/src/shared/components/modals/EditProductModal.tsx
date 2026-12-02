@@ -1,7 +1,7 @@
 import { X, Save, Package, DollarSign, FileText, AlertCircle, ChevronDown } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
-import { Input } from '../ui/input';
-import { Button } from '../ui/button';
+import { Button, Input } from "packages/ui";
+
 
 interface EditProductModalProps {
   product: any;

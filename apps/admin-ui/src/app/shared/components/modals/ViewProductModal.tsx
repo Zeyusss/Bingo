@@ -1,6 +1,6 @@
 import { X, ExternalLink, Calendar, DollarSign, Package, Star, User, Tag, Image as ImageIcon } from 'lucide-react';
 import React from 'react';
-import { Button } from '../ui/button';
+import { Button } from "packages/ui";
 
 interface ViewProductModalProps {
   product: any;
