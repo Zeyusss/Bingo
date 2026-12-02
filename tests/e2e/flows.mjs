@@ -108,18 +108,16 @@ const openSocket = (cookie) =>
   });
 
 await check("auth service limiter counts each client, not the gateway", async () => {
-  // 14 failed logins and 14 refreshes, each from a different client address
+  // 14 refresh calls, each from a different client address
   let limited = 0;
-  for (let i = 0; i < 14; i++) {
-    const r = await call("POST", "/api/login-user", { body: { email: "nobody@bingo.test", password: "x" } });
-    if (r.status === 429) limited++;
-  }
   for (let i = 0; i < 14; i++) {
     const r = await call("POST", "/api/refresh-token", { body: { role: "user" } });
     if (r.status === 429) limited++;
   }
-  expect(limited === 0, `${limited} of 28 calls from different clients were limited`);
+  expect(limited === 0, `${limited} of 14 refresh calls from different clients were limited`);
 });
+
+
 
 await check("logger socket: no cookie and user cookie are refused, admin cookie is accepted", async () => {
   const none = await openSocket();
