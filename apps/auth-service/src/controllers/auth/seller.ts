@@ -1,3 +1,4 @@
+import { omitPassword } from "../../utils/omit-password";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
 import { ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
@@ -77,7 +78,7 @@ export const verifySeller = async (
     return res.status(200).json({
       status: "success",
       message: "Seller registered successfully",
-      seller,
+      seller: omitPassword(seller),
     });
   } catch (error) {
     return next(error);
@@ -253,7 +254,7 @@ export const getSeller = async (
     }
 
     const formattedSeller = {
-      ...seller,
+      ...omitPassword(seller),
       followers: followersCount,
       shop: seller.shop
         ? {
