@@ -8,6 +8,7 @@ import {
   ForbiddenError,
 } from "@packages/error-handler"; 
 import prisma from "@packages/libs/prisma";
+import { sanitizeRichHtml, withCleanContent } from "@packages/libs/validation/sanitizeHtml";
 import { imagekit } from "@packages/libs/imagekit";
 
 
@@ -43,7 +44,7 @@ export const createBlog = async (
     const blog = await prisma.blog.create({
       data: {
         title,
-        content,
+        content: sanitizeRichHtml(content),
         coverImage,
         status: BlogStatus.Pending,
         author: { connect: { id: sellerId } },
@@ -103,7 +104,7 @@ export const updateBlog = async (
 
     const updatedBlog = await prisma.blog.update({
       where: { id: blogId },
-      data: { title, content, coverImage, status: BlogStatus.Pending },
+      data: { title, content: content === undefined ? undefined : sanitizeRichHtml(content), coverImage, status: BlogStatus.Pending },
     });
 
     await req.logger?.logUserAction("Updated blog", sellerId, {
@@ -173,7 +174,7 @@ export const getMyBlogs = async (
       orderBy: { createdAt: "desc" },
     });
 
-    return res.json({ state: true, data: blogs });
+    return res.json({ state: true, data: blogs.map(withCleanContent) });
   } catch (error) {
      return next(error);
   }
@@ -203,7 +204,7 @@ export const getAllBlogsForAdmin = async (
       orderBy: { createdAt: "desc" },
     });
 
-    return res.json({ state: true, data: blogs });
+    return res.json({ state: true, data: blogs.map(withCleanContent) });
   } catch (error) {
      return next(error);
   }
@@ -418,7 +419,7 @@ export const deleteComment = async (
   }
 };
 const formatBlogResponse = (blog: any) => ({
-  ...blog,
+  ...withCleanContent(blog),
   likesCount: blog.likes?.length || 0,
   commentsCount: blog.comments?.length || 0,
 });

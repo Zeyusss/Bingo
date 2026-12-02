@@ -1,5 +1,6 @@
 import { AuthError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { sanitizeRichHtml } from "@packages/libs/validation/sanitizeHtml";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Request, Response } from "express";
 import { createProductSchema } from "../../schemas/product.schemas";
@@ -70,7 +71,7 @@ export const createProduct = async (
       data: {
         title,
         short_description,
-        detailed_description,
+        detailed_description: sanitizeRichHtml(detailed_description),
         warranty,
         cashOnDelivery:
           cash_on_delivery === undefined ? undefined : String(cash_on_delivery),
@@ -273,8 +274,9 @@ export const updateProduct = async (
       },
       data: {
         title: title || existingProduct.title,
-        detailed_description:
-          detailed_description || existingProduct.detailed_description,
+        detailed_description: detailed_description
+          ? sanitizeRichHtml(detailed_description)
+          : existingProduct.detailed_description,
         regular_price: regular_price
           ? parseFloat(regular_price)
           : existingProduct.regular_price,
@@ -386,7 +388,12 @@ export const getProductDetails = async (
     if (!product) {
       return res.status(404).json({ message: "Product not found" });
     }
-    return res.status(200).json({ product });
+    return res.status(200).json({
+      product: {
+        ...product,
+        detailed_description: sanitizeRichHtml(product.detailed_description),
+      },
+    });
   } catch (error) {
     return next(error);
   }
