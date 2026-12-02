@@ -2,6 +2,8 @@ import { recommendProducts } from "./../services/recommendationService";
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Response } from "express";
 
+const MAX_PRODUCTS_TO_SCORE = 2000;
+
 export const getRecommendedProducts = async (
   req: any,
   res: Response,
@@ -70,6 +72,9 @@ export const getRecommendedProducts = async (
         ratings: true,
         isDeleted: true,
       },
+      // only the newest products are scored, so a big catalog does not load whole on every request
+      orderBy: { createdAt: "desc" },
+      take: MAX_PRODUCTS_TO_SCORE,
     });
 
     const recommendedIds = await recommendProducts(userId, allProducts);
