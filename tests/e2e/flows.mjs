@@ -283,6 +283,25 @@ await check("product search finds the seeded product", async () => {
   expect(JSON.stringify(r.json).includes(state.productA.id), "the seeded product is not in the results");
 });
 
+// ---------- no password hashes in responses ----------
+await check("public and admin responses never include a password hash", async () => {
+  const leaks = [];
+  for (const [jar, path] of [
+    [null, "/product/api/get-filtered-shops?page=1&limit=10"],
+    [null, `/seller/api/get-seller/${state.shopId}`],
+    [adminJar, "/admin/api/get-all-admins"],
+    [adminJar, "/admin/api/get-all-users"],
+    [adminJar, "/admin/api/get-all-sellers"],
+    [adminJar, `/admin/api/users/${state.userId}/details`],
+    [adminJar, "/order/api/get-admin-orders"],
+    [adminJar, "/blogs/admin/all"],
+  ]) {
+    const r = await call("GET", path, jar ? { jar } : {});
+    if (JSON.stringify(r.json).includes("$2b$")) leaks.push(path);
+  }
+  expect(leaks.length === 0, `password hash found in: ${leaks.join(", ")}`);
+});
+
 // ---------- blog ----------
 await check("seller can open their own Pending blog by id, the public route cannot", async () => {
   const mine = await call("GET", `/blogs/my-blogs/${state.blog.id}`, { jar: sellerJar });
