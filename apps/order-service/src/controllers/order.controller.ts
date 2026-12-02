@@ -324,6 +324,9 @@ export const verifyingPaymentSession = async (
     }
 
     const session = JSON.parse(sessionData);
+    if (session.userId !== (req as any).user?.id) {
+      return sendApiError(res, 403, "Forbidden");
+    }
 
     return res.status(200).json({
       success: true,
