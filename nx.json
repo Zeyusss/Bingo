@@ -88,16 +88,6 @@
         "^build"
       ]
     },
-    "@angular/build:application": {
-      "cache": true,
-      "dependsOn": [
-        "^build"
-      ],
-      "inputs": [
-        "production",
-        "^production"
-      ]
-    },
     "@nx/eslint:lint": {
       "cache": true,
       "inputs": [
@@ -108,13 +98,6 @@
         "{workspaceRoot}/eslint.config.mjs",
         "{workspaceRoot}/tools/eslint-rules/**/*"
       ]
-    },
-    "@angular/build:unit-test": {
-      "cache": true,
-      "inputs": [
-        "default",
-        "^production"
-      ]
     }
   },
   "generators": {
@@ -123,12 +106,6 @@
         "style": "tailwind",
         "linter": "none"
       }
-    },
-    "@nx/angular:application": {
-      "e2eTestRunner": "none",
-      "linter": "eslint",
-      "style": "css",
-      "unitTestRunner": "vitest-angular"
     }
   },
   "analytics": false

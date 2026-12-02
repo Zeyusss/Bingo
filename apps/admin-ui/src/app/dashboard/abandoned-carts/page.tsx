@@ -5,7 +5,7 @@ import { ShoppingCart, Users, TrendingUp, Mail, X, Eye, Search, Filter, ChevronL
 import { toast } from "react-hot-toast";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
-import AbandonmentFunnel from "../../shared/components/dashboard/AbandonmentFunnel";
+import AbandonmentFunnel from "./AbandonmentFunnel";
 
 interface AbandonedCartItem {
   id: string;

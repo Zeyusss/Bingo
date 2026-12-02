@@ -29,6 +29,9 @@
       "apps/*": [
         "../../apps/*"
       ],
+      "@packages/*": [
+        "../../packages/*"
+      ],
       "packages/*": [
         "../../packages/*"
       ]
