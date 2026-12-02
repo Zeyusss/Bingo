@@ -375,3 +375,4 @@ if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_S
 await prisma.$disconnect();
 redis.disconnect();
 process.exit(failed.length ? 1 : 0);
+
