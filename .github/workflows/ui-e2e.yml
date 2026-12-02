@@ -84,7 +84,7 @@ jobs:
             name=$1; port=$2; shift 2
             (cd apps/$name && env "$@" PORT=$port nohup npx next dev -p $port > /tmp/e2e/$name.log 2>&1 &)
           }
-          start_ui user-ui 3000 NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000 NEXT_PUBLIC_STRIPE_PUBLIC_KEY=pk_test_dummy
+          start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000 NEXT_PUBLIC_STRIPE_PUBLIC_KEY=pk_test_dummy
           start_ui seller-ui 3001 NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           start_ui admin-ui 3002 NEXT_PUBLIC_SERVER_URI=http://localhost:8080 NEXT_PUBLIC_SOCKET_URI=ws://localhost:6008 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           for p in 3000 3001 3002; do
