@@ -2,7 +2,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { X, Upload, Loader2, Camera, AlertTriangle, CheckCircle } from "lucide-react";
 import axiosInstance from "../../../utils/axiosInstance";
-import { convertToWebP } from "apps/user-ui/src/utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 import Image from "next/image";
 
 interface ProfilePictureUploadProps {

@@ -4,20 +4,14 @@ import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { Search, Filter, Edit, Trash2, Eye } from "lucide-react";
-import { Button } from "../../shared/components/ui/button";
-import { Input } from "../../shared/components/ui/input";
-import { Modal } from "../../shared/components/ui/modal";
+import { Button, Input, Modal, Modal as ConfirmModal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
+
+
+
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
-import { Modal as ConfirmModal } from "../../shared/components/ui/modal";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../../shared/components/ui/table";
+
+
 import { toast } from "react-hot-toast";
 import { useQuery as useReactQuery } from "@tanstack/react-query";
 

@@ -3,7 +3,7 @@ import dynamic from 'next/dynamic';
 import React, { useState } from 'react'
 import {Send,ImageIcon,Smile, Loader2} from "lucide-react";
 import axiosInstance from 'apps/seller-ui/src/utils/axiosInstance';
-import { convertToWebP } from "apps/seller-ui/src/utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 
 const EmojiPicker = dynamic(
     ()=>import("emoji-picker-react").then((mod)=>mod.default as React.FC<PickerProps>),

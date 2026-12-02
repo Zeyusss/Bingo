@@ -2,7 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import crypto from "crypto";
 import { ValidationError } from "@packages/error-handler";
 import redis from "@packages/libs/redis";
-import { sendEmail } from "./sendMail";
+import { sendEmail } from "@packages/mail";
 import prisma from "@packages/libs/prisma";
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
