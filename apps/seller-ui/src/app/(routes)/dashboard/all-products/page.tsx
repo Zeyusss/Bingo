@@ -6,17 +6,10 @@ import {
   flexRender,
 } from "@tanstack/react-table";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "apps/seller-ui/src/shared/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Button } from "packages/ui";
 
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
-import { Button } from "apps/seller-ui/src/shared/components/ui/button";
+
 import Pagination from "apps/seller-ui/src/shared/components/pagination/Pagination";
 import FilterControls from "apps/seller-ui/src/shared/components/filters/FilterControls";
 import { usePaginationAndFilters } from "apps/seller-ui/src/hooks/usePaginationAndFilters";

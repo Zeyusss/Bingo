@@ -1,6 +1,6 @@
 import { X, AlertTriangle, Trash2, Package, RotateCcw } from 'lucide-react';
 import React, { useState } from 'react';
-import { Button } from '../ui/button';
+import { Button } from "packages/ui";
 
 interface DeleteConfirmationModalProps {
   product: any;

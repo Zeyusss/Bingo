@@ -1,7 +1,8 @@
 'use client';
 import React, { useEffect, useState, useRef, useMemo } from "react";
 import { Download, Filter, Search, Play, Pause, Trash2, AlertCircle, CheckCircle, AlertTriangle, Info, Bug } from "lucide-react";
-import { Button } from "../../shared/components/ui/button";
+import { Button } from "packages/ui";
+
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 

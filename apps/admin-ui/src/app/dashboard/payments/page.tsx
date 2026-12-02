@@ -2,18 +2,11 @@
 import React, {  useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
-import { Button } from "../../shared/components/ui/button";
-import { Input } from "../../shared/components/ui/input";
+import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
+
+
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../../shared/components/ui/table";
 
 type OrdersApiResponse = {
   orders: any[];
