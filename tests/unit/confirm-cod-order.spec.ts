@@ -38,7 +38,7 @@ jest.mock("@packages/mail", () => ({
   sendEmail: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock("@packages/utils/logs/structured-logger", () => ({
+jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({
     info: jest.fn(),
     warn: jest.fn(),

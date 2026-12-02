@@ -1,7 +1,7 @@
 "use client";
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import Input from "packages/components/inputs";
+import Input from "packages/ui/components/inputs";
 import React, { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import axios, { AxiosError } from "axios";

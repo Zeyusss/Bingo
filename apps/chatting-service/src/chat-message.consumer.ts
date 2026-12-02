@@ -1,4 +1,4 @@
-import {kafka} from "@packages/utils/kafka";
+import {kafka} from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import {Consumer,EachMessagePayload} from "kafkajs";
 import { incrementUnseenCount } from "@packages/libs/redis/message.redis";

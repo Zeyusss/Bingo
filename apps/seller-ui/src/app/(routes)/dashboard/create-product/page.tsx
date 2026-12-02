@@ -4,16 +4,16 @@ import React, { useMemo, useState } from "react";
 import {  Wand, X } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import ImagePlaceHolder from "apps/seller-ui/src/shared/components/image-placeholder";
-import Input from "packages/components/inputs";
-import ColorSelector from "packages/components/color-selector";
-import CustomSpecifications from "packages/components/custom-specifications";
-import CustomProperties from "packages/components/custom-properties";
-import SizeSelector from "packages/components/size-selector";
+import Input from "packages/ui/components/inputs";
+import ColorSelector from "packages/ui/components/color-selector";
+import CustomSpecifications from "packages/ui/components/custom-specifications";
+import CustomProperties from "packages/ui/components/custom-properties";
+import SizeSelector from "packages/ui/components/size-selector";
 import { useQuery } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import dynamic from "next/dynamic";
 const RichTextEditor = dynamic(
-  () => import("packages/components/rich-text-editor"),
+  () => import("packages/ui/components/rich-text-editor"),
   { ssr: false }
 );
 

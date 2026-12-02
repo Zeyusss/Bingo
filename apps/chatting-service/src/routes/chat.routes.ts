@@ -5,7 +5,7 @@ import { fetchMessages,
     getSellerConversations,
     getUserConversations,
     newConversation
- } from "../controllers/chatting.controllers";
+ } from "../controllers/chatting";
  import { isSeller } from "@packages/middleware/authorizeRoles";
 
  const router = express.Router();

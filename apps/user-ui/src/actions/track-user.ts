@@ -1,5 +1,5 @@
 "use server";
-import { kafka } from 'packages/utils/kafka';
+import { kafka } from 'packages/libs/kafka';
 
 
 

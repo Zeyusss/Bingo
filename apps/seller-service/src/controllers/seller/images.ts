@@ -2,7 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import { NotFoundError, AuthError, ValidationError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
 import prisma from "@packages/libs/prisma";
-import { isValidImageBase64 } from "@packages/libs/validateImageBase64";
+import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 
 // upload image
