@@ -9,7 +9,7 @@ import express from 'express';
 import cors from "cors"
 import bodyParser from "body-parser";
 import router from './routes/order.route';
-import { createOrder } from './controllers/order.controller';
+import { createOrder } from './controllers/order';
 import './jobs/order-lifecycle.job';
 
 const app = express();
