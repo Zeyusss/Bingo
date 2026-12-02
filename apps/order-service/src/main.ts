@@ -29,6 +29,8 @@ app.post("/api/create-order", bodyParser.raw({type:"application/json"}), (req,re
 },
 createOrder
 )
+// the gateway passes the real client address in x-forwarded-for
+app.set('trust proxy', 1);
 app.use(express.json());
 app.use(cookieParser())
 

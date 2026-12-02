@@ -1,8 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 
 
-const requestCounts = new Map<string, { count: number; resetTime: number; windowStart: number }>();
-
 interface RateLimitOptions {
   windowMs: number; 
   maxRequests: number; 
@@ -17,6 +15,9 @@ export const createRateLimiter = (options: RateLimitOptions) => {
     message = 'Too many requests, please try again later.',
     skipSuccessfulRequests = false
   } = options;
+
+  // each limiter keeps its own counts, so one route cannot use up another route's allowance
+  const requestCounts = new Map<string, { count: number; resetTime: number; windowStart: number }>();
 
   setInterval(() => {
     const now = Date.now();
@@ -106,6 +107,13 @@ export const filtersRateLimiter = createRateLimiter({
   windowMs: 5 * 60 * 1000, 
   maxRequests: 50, 
   message: 'Too many filter requests. Please wait before requesting filters again.'
+});
+
+// popular searches load on every page, so they get their own, larger allowance
+export const popularSearchesRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 120,
+  message: 'Too many requests. Please wait a moment and try again.',
 });
 
 /** Applies to all product-service HTTP traffic (direct :6002 access). */
