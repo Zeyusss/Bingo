@@ -1,12 +1,10 @@
 {
   "compilerOptions": {
-    "ignoreDeprecations": "5.0",
     "composite": true,
     "declarationMap": true,
     "emitDeclarationOnly": true,
     "importHelpers": true,
     "isolatedModules": true,
-    "baseUrl": ".",
     "lib": ["es2022"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
@@ -20,7 +18,9 @@
     "target": "es2022",
     "customConditions": ["@auth-service/source"],
     "paths": {
-      "@packages/*": ["packages/*"]
+      "@packages/*": ["./packages/*"],
+      "apps/*": ["./apps/*"],
+      "packages/*": ["./packages/*"]
     }
   }
 }
