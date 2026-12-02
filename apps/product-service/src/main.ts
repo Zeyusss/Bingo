@@ -7,6 +7,7 @@ import cors from 'cors';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
+import { mountHealthRoutes } from "@packages/middleware/health";
 import cookieParser from 'cookie-parser';
 import { globalRateLimiter } from './middleware/rateLimiter';
 import router from './routes/product.routes';
@@ -34,6 +35,7 @@ app.use(cookieParser());
 app.set('trust proxy', 1);
 app.use(globalRateLimiter);
 
+mountHealthRoutes(app, "product-service", { database: true, redis: true });
 app.use(createLoggingMiddleware('product-service'));
 
 app.use(checkInternalToken);

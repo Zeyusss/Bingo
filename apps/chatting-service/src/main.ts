@@ -6,6 +6,8 @@ import express from "express";
 import { createWebSocketServer } from './websocket';
 import { startConsumer } from './chat-message.consumer';
 import checkInternalToken from '@packages/middleware/check-internal-token';
+import { mountHealthRoutes } from "@packages/middleware/health";
+import { createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import router from './routes/chat.routes';
 
@@ -14,6 +16,7 @@ const app = express();
 app.use(express.json());
 app.use(cookieParser());
 
+mountHealthRoutes(app, "chatting-service", { database: true, redis: true });
 app.use(checkInternalToken);
 
 app.get("/", (req, res) => {
@@ -23,6 +26,7 @@ app.get("/", (req, res) => {
 // routes
 app.use("/api",router)
 
+app.use(createErrorLoggingMiddleware('chatting-service'));
 app.use(errorMiddleware)
 
 const port = process.env.PORT || 6006;
