@@ -47,6 +47,10 @@ const nextConfig = {
         destination: "http://localhost:8080/admin/api/:path*",
       },
       {
+        source: "/blogs/:path*",
+        destination: "http://localhost:8080/blogs/:path*",
+      },
+      {
         source: "/chatting/api/:path*",
         destination: "http://localhost:8080/chatting/api/:path*",
       },
