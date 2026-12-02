@@ -14,21 +14,21 @@ import {
 
 const router = Router();
 
-// Public endpoint for tracking abandoned carts (used by frontend)
-router.post('/track', trackAbandonedCartController);
+// Tracks the logged in user's cart (used by the storefront)
+router.post('/track', isAuthenticated, trackAbandonedCartController);
 
 // Admin endpoints (protected)
-router.get('/all', isAuthenticated, getAllAbandonedCarts);
-router.get('/stats', isAuthenticated, getAbandonedCartStatsController);
-router.post('/process', isAuthenticated, processAbandonedCartsController);
-router.post('/test-email', isAuthenticated, sendTestAbandonedCartEmail);
+router.get('/all', isAuthenticated, isAdmin, getAllAbandonedCarts);
+router.get('/stats', isAuthenticated, isAdmin, getAbandonedCartStatsController);
+router.post('/process', isAuthenticated, isAdmin, processAbandonedCartsController);
+router.post('/test-email', isAuthenticated, isAdmin, sendTestAbandonedCartEmail);
 
 // automated trigger (restrictive - used by cron jobs)
-router.post('/trigger/:userId', isAuthenticated, triggerAbandonedCartEmailForUser);
+router.post('/trigger/:userId', isAuthenticated, isAdmin, triggerAbandonedCartEmailForUser);
 
 // admin manual override 
 router.post('/admin/force-trigger/:userId', isAuthenticated, isAdmin, adminForceAbandonedCartEmail);
 
-router.post('/test-processing', isAuthenticated, testAbandonedCartProcessing);
+router.post('/test-processing', isAuthenticated, isAdmin, testAbandonedCartProcessing);
 
 export default router;
