@@ -16,11 +16,13 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    $transaction: jest.fn(),
+    orders: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     products: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: {
@@ -109,7 +111,9 @@ beforeEach(() => {
   mockedRedis.get.mockResolvedValue(JSON.stringify(session));
   mockedRedis.del.mockResolvedValue(1);
   mockedPrisma.orders.findMany.mockResolvedValue([pendingOrder]);
-  mockedPrisma.orders.update.mockResolvedValue({ ...pendingOrder, status: "Pending" });
+  mockedPrisma.$transaction.mockImplementation((work: any) => work(mockedPrisma));
+  mockedPrisma.orders.updateMany.mockResolvedValue({ count: 1 });
+  mockedPrisma.products.updateMany.mockResolvedValue({ count: 1 });
   mockedPrisma.products.findUnique.mockResolvedValue({ stock: 5, title: "Mug" });
   mockedPrisma.products.findMany.mockResolvedValue([{ id: "product-1", title: "Mug" }]);
   mockedPrisma.products.update.mockResolvedValue({});
@@ -182,7 +186,7 @@ describe("confirmCashOnDelivery", () => {
     const { res } = await call(makeReq());
 
     expect(res.status).toHaveBeenCalledWith(404);
-    expect(mockedPrisma.orders.update).not.toHaveBeenCalled();
+    expect(mockedPrisma.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses to take stock that is not there", async () => {
@@ -191,8 +195,28 @@ describe("confirmCashOnDelivery", () => {
     const { res } = await call(makeReq());
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(mockedPrisma.orders.update).not.toHaveBeenCalled();
-    expect(mockedPrisma.products.update).not.toHaveBeenCalled();
+    expect(mockedPrisma.orders.updateMany).not.toHaveBeenCalled();
+    expect(mockedPrisma.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when the stock runs out during the transaction", async () => {
+    mockedPrisma.products.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res, next } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+    expect(mockedPrisma.productAnalytics.upsert).not.toHaveBeenCalled();
+    expect(mockedRedis.del).not.toHaveBeenCalled();
+  });
+
+  it("does not place an order that was already claimed", async () => {
+    mockedPrisma.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(mockedPrisma.products.updateMany).not.toHaveBeenCalled();
   });
 
   it("places the order as Pending and takes the stock", async () => {
@@ -204,12 +228,12 @@ describe("confirmCashOnDelivery", () => {
       orderId: "order-1",
       orderIds: ["order-1"],
     });
-    expect(mockedPrisma.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(mockedPrisma.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
       data: { status: "Pending", paymentMethod: "Cash on Delivery" },
     });
-    expect(mockedPrisma.products.update).toHaveBeenCalledWith({
-      where: { id: "product-1" },
+    expect(mockedPrisma.products.updateMany).toHaveBeenCalledWith({
+      where: { id: "product-1", stock: { gte: 2 } },
       data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:session-1");

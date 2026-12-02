@@ -15,11 +15,20 @@ export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
 
 export const logger = createLogger('order-service');
 
+export class OutOfStockError extends Error {
+  constructor(public readonly productId: string) {
+    super(`Not enough stock for product ${productId}`);
+    this.name = "OutOfStockError";
+  }
+}
+
 // Everything that happens once an order is accepted (paid by card, or placed as
 // cash on delivery): update the orders, take stock, record analytics, send the
 // confirmation email and the notifications.
+// Returns the orders that were completed. An order that was already handled
+// is left out, and an empty list means there was nothing to do.
 export const completeOrders = async (
-  orders: Array<any>,
+  candidateOrders: Array<any>,
   user: { id: string; name: string; email: string },
   orderUpdate: Prisma.ordersUpdateInput,
   paymentMethodLabel: string,
@@ -28,67 +37,95 @@ export const completeOrders = async (
   const name = user.name;
   const email = user.email;
 
+    // One transaction: claim each order and take its stock, or change nothing.
+    const orders = await prisma.$transaction(async (tx) => {
+      const done: Array<any> = [];
+
+      for (const order of candidateOrders) {
+        // Only an order that is still waiting for payment can be claimed, so a
+        // repeated webhook or a double click does not take stock twice.
+        const claim = await tx.orders.updateMany({
+          where: { id: order.id, status: "pending_payment" },
+          data: orderUpdate as Prisma.ordersUpdateManyMutationInput,
+        });
+        if (claim.count === 0) {
+          logger.warn(`Order ${order.id} was already handled, skipping`);
+          continue;
+        }
+
+        for (const item of order.items) {
+          // Take stock only while enough is left.
+          const taken = await tx.products.updateMany({
+            where: { id: item.productId, stock: { gte: item.quantity } },
+            data: {
+              stock: { decrement: item.quantity },
+              totalSales: { increment: item.quantity },
+            },
+          });
+          if (taken.count === 0) {
+            throw new OutOfStockError(item.productId);
+          }
+        }
+
+        logger.info(`Order marked as paid: ${order.id} for shop: ${order.shopId}`);
+        done.push(order);
+      }
+
+      return done;
+    });
+
+    if (orders.length === 0) return [];
+
+    // Analytics are best effort. A failure here must not undo a placed order.
     for (const order of orders) {
-      await prisma.orders.update({
-        where: { id: order.id },
-        data: orderUpdate,
-      });
-
-      logger.info(`Order marked as paid: ${order.id} for shop: ${order.shopId}`);
-
       for (const item of order.items) {
         const { productId, quantity } = item;
+        try {
+          await prisma.productAnalytics.upsert({
+            where: { productId },
+            create: {
+              productId,
+              shopId: order.shopId,
+              purchases: quantity,
+              lastViewedAt: new Date(),
+            },
+            update: {
+              purchases: { increment: quantity },
+            },
+          });
 
-        await prisma.products.update({
-          where: { id: productId },
-          data: {
-            stock: { decrement: quantity },
-            totalSales: { increment: quantity },
-          },
-        });
-
-        await prisma.productAnalytics.upsert({
-          where: { productId },
-          create: {
+          const existingAnalytics = await prisma.userAnalytics.findUnique({
+            where: { userId },
+          });
+          const newAction = {
             productId,
             shopId: order.shopId,
-            purchases: quantity,
-            lastViewedAt: new Date(),
-          },
-          update: {
-            purchases: { increment: quantity },
-          },
-        });
+            action: "purchase",
+            timeStamp: Date.now(),
+          };
+          const currentActions = Array.isArray(existingAnalytics?.actions)
+            ? (existingAnalytics.actions as Prisma.JsonArray)
+            : [];
 
-        const existingAnalytics = await prisma.userAnalytics.findUnique({
-          where: { userId },
-        });
-        const newAction = {
-          productId,
-          shopId: order.shopId,
-          action: "purchase",
-          timeStamp: Date.now(),
-        };
-        const currentActions = Array.isArray(existingAnalytics?.actions)
-          ? (existingAnalytics.actions as Prisma.JsonArray)
-          : [];
-
-        if (existingAnalytics) {
-          await prisma.userAnalytics.update({
-            where: { userId },
-            data: {
-              lastVisited: new Date(),
-              actions: [...currentActions, newAction],
-            },
-          });
-        } else {
-          await prisma.userAnalytics.create({
-            data: {
-              userId,
-              lastVisited: new Date(),
-              actions: [newAction],
-            },
-          });
+          if (existingAnalytics) {
+            await prisma.userAnalytics.update({
+              where: { userId },
+              data: {
+                lastVisited: new Date(),
+                actions: [...currentActions, newAction],
+              },
+            });
+          } else {
+            await prisma.userAnalytics.create({
+              data: {
+                userId,
+                lastVisited: new Date(),
+                actions: [newAction],
+              },
+            });
+          }
+        } catch (analyticsError) {
+          logger.error(`Analytics failed for order ${order.id}: ${analyticsError}`);
         }
       }
     }
@@ -206,4 +243,6 @@ export const completeOrders = async (
       console.error("Error creating notifications:", notificationError);
     }
 
+
+    return orders;
 };
