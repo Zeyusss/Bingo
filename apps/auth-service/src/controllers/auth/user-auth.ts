@@ -1,3 +1,4 @@
+import { omitPassword } from "../../utils/omit-password";
 import { issueRefreshToken, retireRefreshToken, revokeRefreshTokensFromCookies, verifyRefreshToken, REFRESH_COOKIE_BY_ROLE } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
@@ -431,7 +432,7 @@ export const getUser = async (req: any, res: Response, next: NextFunction) => {
 
     return res.status(201).json({
       success: true,
-      user,
+      user: omitPassword(user),
     });
   } catch (error) {
     return next(error);
