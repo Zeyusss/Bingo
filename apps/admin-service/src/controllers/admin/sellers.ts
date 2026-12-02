@@ -73,6 +73,7 @@ export const blockSeller = async (
       return next(new ValidationError("Seller not found"));
     }
     const updatedSeller = await prisma.sellers.update({
+      omit: { password: true },
       where: { id: sellerId },
       data: {
         isBlocked: !seller.isBlocked,
@@ -146,6 +147,7 @@ export const updateSeller = async (
     const { sellerId } = req.params;
     const { name, email } = req.body;
     const seller = await prisma.sellers.update({
+      omit: { password: true },
       where: { id: sellerId },
       data: { name, email },
     });
@@ -188,6 +190,7 @@ export const demoteSellerToUser = async (
       });
     }
     const user = await prisma.users.create({
+      omit: { password: true },
       data: {
         name: seller.name,
         email: seller.email,
@@ -216,6 +219,7 @@ export const restoreSeller = async (
   try {
     const { sellerId } = req.params;
     const seller = await prisma.sellers.update({
+      omit: { password: true },
       where: { id: sellerId },
       data: { isDeleted: false, deletedAt: null },
       include: { shop: true },
@@ -256,6 +260,7 @@ export const getSellerDetails = async (
     }
 
     const seller = await prisma.sellers.findUnique({
+      omit: { password: true },
       where: { id: sellerId },
       include: {
         shop: {

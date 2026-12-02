@@ -199,7 +199,7 @@ export const getAllBlogsForAdmin = async (
 
     const blogs = await prisma.blog.findMany({
       where,
-      include: { author: true },
+      include: { author: { omit: { password: true } } },
       orderBy: { createdAt: "desc" },
     });
 

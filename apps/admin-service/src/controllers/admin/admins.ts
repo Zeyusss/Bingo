@@ -10,6 +10,7 @@ export const getAllAdmins = async (
 ) => {
   try {
     const admins = await prisma.users.findMany({
+      omit: { password: true },
       where: {
         role: "admin",
       },
@@ -45,6 +46,7 @@ export const addNewAdmin = async (
     }
 
     const updateRole = await prisma.users.update({
+      omit: { password: true },
       where: { email },
       data: {
         role,
@@ -84,6 +86,7 @@ export const promoteSellerToAdmin = async (
       });
     }
     const user = await prisma.users.create({
+      omit: { password: true },
       data: {
         name: seller.name,
         email: seller.email,

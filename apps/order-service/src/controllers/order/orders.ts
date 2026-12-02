@@ -554,7 +554,7 @@ export const getAdminOrders = async (
         skip,
         take: limit,
         include: {
-          user: true,
+          user: { omit: { password: true } },
           shop: true,
         },
         orderBy: {
