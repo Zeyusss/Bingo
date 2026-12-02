@@ -166,21 +166,24 @@ export const createPaymentSession = async (
 
     const normailizedCart = serializeCartForSessionCompare(resolvedCart);
 
-    const keys = await redis.keys("payment-session:*");
-    for (const key of keys) {
-      const data = await redis.get(key);
+    // One active session per user. We keep a pointer key per user so we don't
+    // have to scan every payment-session key in Redis.
+    const userSessionKey = `payment-session-user:${userId}`;
+    const existingSessionId = await redis.get(userSessionKey);
+    if (existingSessionId) {
+      const existingKey = `payment-session:${existingSessionId}`;
+      const data = await redis.get(existingKey);
       if (data) {
         const session = JSON.parse(data);
-        if (session.userId === userId) {
-          const existingCart = serializeCartForSessionCompare(session.cart);
-
-          if (existingCart === normailizedCart) {
-            return res.status(200).json({ sessionId: key.split(":")[1] });
-          } else {
-            await redis.del(key);
-          }
+        if (
+          session.userId === userId &&
+          serializeCartForSessionCompare(session.cart) === normailizedCart
+        ) {
+          return res.status(200).json({ sessionId: existingSessionId });
         }
+        await redis.del(existingKey);
       }
+      await redis.del(userSessionKey);
     }
     const uniqueShopIds = [...new Set(resolvedCart.map((item) => item.shopId))];
     const shops = await prisma.shops.findMany({
@@ -224,6 +227,7 @@ export const createPaymentSession = async (
       600,
       JSON.stringify(sessionData)
     );
+    await redis.setex(userSessionKey, 600, sessionId);
 
     // Create pending_payment orders now (one per shop), so the webhook
     // only needs to update status — never silently drops a paid order
@@ -565,6 +569,9 @@ export const createOrder = async (
       }
 
       await redis.del(`payment-session:${sessionId}`);
+      if (userId) {
+        await redis.del(`payment-session-user:${userId}`);
+      }
       await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
       return res.status(200).json({ received: true });
     }
