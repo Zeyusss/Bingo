@@ -64,27 +64,31 @@ jobs:
       - name: Start services
         run: |
           mkdir -p /tmp/e2e
-          start() {
-            name=$1; port=$2
-            main=$(find "apps/$name" "dist/apps/$name" -name main.js -path "*dist*" -not -path "*/node_modules/*" 2>/dev/null | head -1)
-            echo "$name -> $main"
-            (cd "$(dirname "$main")" && PORT=$port node main.js > /tmp/e2e/$name.log 2>&1 &)
-          }
-          start auth-service 6001
-          start product-service 6002
-          start seller-service 6003
-          start order-service 6004
-          start admin-service 6005
-          start chatting-service 6006
-          start recommendation-service 6007
-          start logger-service 6008
-          start blog-service 6009
-          start api-gateway 8080
+          cat > /tmp/e2e/start.sh <<'SH'
+          name=$1; port=$2
+          main=$(find "apps/$name" -name main.js -path "*dist*" -not -path "*/node_modules/*" | head -1)
+          echo "$name -> $main"
+          cd "$(dirname "$main")" && PORT=$port nohup node main.js > /tmp/e2e/$name.log 2>&1 &
+          SH
+          chmod +x /tmp/e2e/start.sh
+          root=$(pwd)
+          for pair in auth-service:6001 product-service:6002 seller-service:6003 order-service:6004 admin-service:6005 chatting-service:6006 recommendation-service:6007 logger-service:6008 blog-service:6009 api-gateway:8080; do
+            (cd "$root" && /tmp/e2e/start.sh "${pair%%:*}" "${pair##*:}")
+          done
           for i in $(seq 1 60); do curl -sf localhost:8080/gateway-health && break; sleep 2; done
           for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do (echo > /dev/tcp/localhost/$p) 2>/dev/null && echo "port $p up" || echo "port $p DOWN"; done
 
       - name: Run flows
-        run: node tests/e2e/flows.mjs
+        run: |
+          rm -f e2e-results.md
+          early=0; node tests/e2e/flows.mjs early || early=$?
+          # the early checks may use up the login limiter, so start auth-service fresh
+          kill $(lsof -ti tcp:6001) || true
+          sleep 1
+          /tmp/e2e/start.sh auth-service 6001
+          for i in $(seq 1 30); do curl -sf -o /dev/null localhost:6001/ -H "x-internal-service-token: $INTERNAL_SERVICE_TOKEN" && break; sleep 1; done
+          main=0; node tests/e2e/flows.mjs main || main=$?
+          [ $early -eq 0 ] && [ $main -eq 0 ]
 
       - name: Service logs
         if: always()
