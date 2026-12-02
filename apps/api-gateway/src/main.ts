@@ -142,20 +142,40 @@ const services = {
 };
 
 // routes
-app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy('http://localhost:6005', makeProxyOptions((req) => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
-app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy('http://localhost:6005', makeProxyOptions((req) => '/api/dashboard/system-stats'))); // ultra-high for stats
-app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy('http://localhost:6005', makeProxyOptions((req) => '/api/dashboard/revenue'))); // specific route for revenue
-app.use('/admin/api/dashboard', dashboardLimiter, proxy('http://localhost:6005', makeProxyOptions())); // high capacity for dashboards
-app.use('/order/api/get-recent-orders', dashboardLimiter, proxy('http://localhost:6004', makeProxyOptions((req) => '/api/get-recent-orders'))); // high capacity for order dashboard
-app.use("/blogs", apiLimiter, proxy('http://localhost:6009', makeProxyOptions()));
-app.use("/recommendation", apiLimiter, proxy('http://localhost:6007', makeProxyOptions()));
-app.use("/chatting", apiLimiter, proxy('http://localhost:6006', makeProxyOptions())); // standard limits 
-app.use("/admin", apiLimiter, proxy('http://localhost:6005', makeProxyOptions())); // standard limits
-app.use("/order", apiLimiter, proxy('http://localhost:6004', makeProxyOptions())); // standard limits 
-app.use("/seller", apiLimiter, proxy('http://localhost:6003', makeProxyOptions())); // standard limits 
-app.use("/product", apiLimiter, proxy('http://localhost:6002', makeProxyOptions())); // standard limits
-app.use('/api', authLimiter, proxy('http://localhost:6001', makeProxyOptions((req) => `/api${req.url}`))); // auth routes (login, OTP, password-reset)
-app.use("/", generalLimiter, proxy('http://localhost:6001', makeProxyOptions())); // general limits
+app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy(services.admin, makeProxyOptions((req) => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
+app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy(services.admin, makeProxyOptions((req) => '/api/dashboard/system-stats'))); // ultra-high for stats
+app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy(services.admin, makeProxyOptions((req) => '/api/dashboard/revenue'))); // specific route for revenue
+app.use('/admin/api/dashboard', dashboardLimiter, proxy(services.admin, makeProxyOptions())); // high capacity for dashboards
+app.use('/order/api/get-recent-orders', dashboardLimiter, proxy(services.order, makeProxyOptions((req) => '/api/get-recent-orders'))); // high capacity for order dashboard
+app.use("/blogs", apiLimiter, proxy(services.blog, makeProxyOptions()));
+app.use("/recommendation", apiLimiter, proxy(services.recommendation, makeProxyOptions()));
+app.use("/chatting", apiLimiter, proxy(services.chatting, makeProxyOptions())); // standard limits 
+app.use("/admin", apiLimiter, proxy(services.admin, makeProxyOptions())); // standard limits
+app.use("/order", apiLimiter, proxy(services.order, makeProxyOptions())); // standard limits 
+app.use("/seller", apiLimiter, proxy(services.seller, makeProxyOptions())); // standard limits 
+app.use("/product", apiLimiter, proxy(services.product, makeProxyOptions())); // standard limits
+// Only the sensitive auth paths get the strict limit. Everything else under /api
+// (logged-in-user, addresses, follows, refresh-token...) uses the normal API limit.
+const strictAuthPaths = new Set([
+  "/login-user",
+  "/login-seller",
+  "/login-admin",
+  "/user-registration",
+  "/seller-registration",
+  "/verify-user",
+  "/verify-seller",
+  "/forget-password-user",
+  "/forget-password-seller",
+  "/verify-password-user",
+  "/verify-password-seller",
+  "/reset-password-user",
+  "/reset-password-seller",
+]);
+const authRouteLimiter = (req: Request, res: Response, next: NextFunction) =>
+  strictAuthPaths.has(req.path) ? authLimiter(req, res, next) : apiLimiter(req, res, next);
+
+app.use('/api', authRouteLimiter, proxy(services.auth, makeProxyOptions((req) => `/api${req.url}`))); // auth routes
+app.use("/", generalLimiter, proxy(services.auth, makeProxyOptions())); // general limits
 
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
