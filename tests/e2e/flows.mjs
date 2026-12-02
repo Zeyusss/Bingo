@@ -15,7 +15,8 @@ const redis = new Redis(process.env.REDIS_DATABASE_URL);
 
 const run = Date.now().toString(36);
 const PASSWORD = "Passw0rdTest1";
-let ipCounter = 10;
+// each phase uses its own address range, so a phase never reuses an address the other one has limited
+let ipCounter = process.argv[2] === "early" ? 10 : 20000;
 const freshIp = () => `10.20.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 
 // minimal cookie jar
@@ -184,8 +185,11 @@ await check("wrong OTP is counted, right OTP creates the user", async () => {
 // ---------- login, refresh, logout ----------
 const userJar = new Jar();
 await check("user login sets access and refresh cookies", async () => {
+  // Kafka is not reachable in this job (dummy keys), logging must not make requests wait
+  const started = Date.now();
   const r = await call("POST", "/api/login-user", { jar: userJar, body: { email: user.email, password: user.password } });
   expectStatus(r, [200], "login");
+  expect(Date.now() - started < 10000, `login took ${Date.now() - started} ms with Kafka down`);
   expect(userJar.c.access_token && userJar.c.refresh_token, "cookies missing");
   const me = await call("GET", "/api/logged-in-user", { jar: userJar });
   expectStatus(me, [200, 201], "logged-in-user");

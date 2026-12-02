@@ -59,7 +59,7 @@ jobs:
       - run: npx prisma db push --skip-generate
 
       - name: Build services
-        run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2
+        run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
 
       - name: Start services
         run: |
