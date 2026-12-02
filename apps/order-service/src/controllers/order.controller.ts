@@ -337,6 +337,272 @@ export const verifyingPaymentSession = async (
   }
 };
 
+// Everything that happens once an order is accepted (paid by card, or placed as
+// cash on delivery): update the orders, take stock, record analytics, send the
+// confirmation email and the notifications.
+const completeOrders = async (
+  orders: Array<any>,
+  user: { id: string; name: string; email: string },
+  orderUpdate: Prisma.ordersUpdateInput,
+  paymentMethodLabel: string,
+) => {
+  const userId = user.id;
+  const name = user.name;
+  const email = user.email;
+
+    for (const order of orders) {
+      await prisma.orders.update({
+        where: { id: order.id },
+        data: orderUpdate,
+      });
+
+      logger.info(`Order marked as paid: ${order.id} for shop: ${order.shopId}`);
+
+      for (const item of order.items) {
+        const { productId, quantity } = item;
+
+        await prisma.products.update({
+          where: { id: productId },
+          data: {
+            stock: { decrement: quantity },
+            totalSales: { increment: quantity },
+          },
+        });
+
+        await prisma.productAnalytics.upsert({
+          where: { productId },
+          create: {
+            productId,
+            shopId: order.shopId,
+            purchases: quantity,
+            lastViewedAt: new Date(),
+          },
+          update: {
+            purchases: { increment: quantity },
+          },
+        });
+
+        const existingAnalytics = await prisma.userAnalytics.findUnique({
+          where: { userId },
+        });
+        const newAction = {
+          productId,
+          shopId: order.shopId,
+          action: "purchase",
+          timeStamp: Date.now(),
+        };
+        const currentActions = Array.isArray(existingAnalytics?.actions)
+          ? (existingAnalytics.actions as Prisma.JsonArray)
+          : [];
+
+        if (existingAnalytics) {
+          await prisma.userAnalytics.update({
+            where: { userId },
+            data: {
+              lastVisited: new Date(),
+              actions: [...currentActions, newAction],
+            },
+          });
+        } else {
+          await prisma.userAnalytics.create({
+            data: {
+              userId,
+              lastVisited: new Date(),
+              actions: [newAction],
+            },
+          });
+        }
+      }
+    }
+
+    const orderId = orders[0].id;
+    const orderDate = new Date().toLocaleDateString();
+    const paymentMethod = paymentMethodLabel;
+
+    let shippingAddress = "N/A";
+    const firstSnapshot = orders[0].shippingAddressSnapshot as any;
+    if (firstSnapshot) {
+      shippingAddress = `${firstSnapshot.name}, ${firstSnapshot.street}, ${firstSnapshot.city}, ${firstSnapshot.country}, ${firstSnapshot.zip}`;
+    }
+
+    const couponCode = orders[0].couponCode || null;
+    const discountAmount = orders.reduce((sum, o) => sum + (o.discountAmount || 0), 0);
+    const shippingFee = 0;
+    const subtotal = orders.reduce((sum, o) => sum + o.total, 0) + discountAmount;
+    const total = subtotal - discountAmount + shippingFee;
+
+    const productIds = orders.flatMap((o) => o.items.map((i) => i.productId));
+    const products = await prisma.products.findMany({
+      where: { id: { in: productIds } },
+      select: { id: true, title: true },
+    });
+    const productTitleById = new Map(products.map((p) => [p.id, p.title]));
+
+    const orderItemsForEmail = orders.flatMap((o) =>
+      o.items.map((item) => ({
+        title: productTitleById.get(item.productId) || "Product",
+        quantity: item.quantity,
+        price: item.price,
+        selectedOptions: item.selectedOptions || {},
+      }))
+    );
+
+    const orderTrackingUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/order/${orderId}`;
+
+    await sendEmail(
+      email,
+      "Your Bingo Order Confirmation",
+      "order-confirmation",
+      {
+        name,
+        orderId,
+        orderDate,
+        paymentMethod,
+        shippingAddress,
+        couponCode,
+        subtotal,
+        discountAmount,
+        shippingFee,
+        total,
+        orderItems: orderItemsForEmail,
+        orderTrackingUrl,
+      }
+    );
+
+    const shopIds = [...new Set(orders.map((o) => o.shopId))];
+
+    const sellerShops = await prisma.shops.findMany({
+      where: { id: { in: shopIds } },
+      select: {
+        id: true,
+        sellerId: true,
+        name: true,
+      },
+    });
+
+    try {
+      for (const shop of sellerShops) {
+        const shopOrder = orders.find((o) => o.shopId === shop.id);
+        const firstItem = shopOrder?.items[0];
+        const productTitle = (firstItem && productTitleById.get(firstItem.productId)) || "new item";
+        const shopOrderId = shopOrder?.id || orderId;
+
+        await prisma.notifications.create({
+          data: {
+            title: "New Order Received",
+            message: `A customer just ordered ${productTitle} from your shop.`,
+            creatorId: userId,
+            receiverId: shop.sellerId,
+            redirect_link: `/order/${shopOrderId}`,
+          },
+        });
+      }
+
+      const adminUser = await prisma.users.findFirst({
+        where: { role: "admin" },
+        select: { id: true }
+      });
+
+      if (adminUser) {
+        await prisma.notifications.create({
+          data: {
+            title: "Platform Order Alert",
+            message: `A new order was placed by ${name}`,
+            creatorId: userId,
+            receiverId: adminUser.id,
+            redirect_link: `/dashboard/orders`,
+          },
+        });
+      }
+
+      await prisma.notifications.create({
+        data: {
+          title: "Order Placed Successfully",
+          message: `Your order has been placed successfully and is being processed. Order ID: ${orderId}`,
+          creatorId: adminUser?.id || userId,
+          receiverId: userId,
+          redirect_link: `/order/${orderId}`,
+        },
+      });
+    } catch (notificationError) {
+      console.error("Error creating notifications:", notificationError);
+    }
+
+};
+
+// place an order as cash on delivery (no card payment)
+export const confirmCashOnDelivery = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    if (process.env.ENABLE_COD === "false") {
+      return sendApiError(res, 403, "Cash on delivery is not available.");
+    }
+
+    const { sessionId } = req.body;
+    if (!sessionId || typeof sessionId !== "string") {
+      return sendApiError(res, 400, "Session ID is required.");
+    }
+
+    const sessionData = await redis.get(`payment-session:${sessionId}`);
+    if (!sessionData) {
+      return sendApiError(res, 404, "Session not found or expired.");
+    }
+    const session = JSON.parse(sessionData);
+    if (session.userId !== req.user.id) {
+      return sendApiError(res, 403, "Forbidden");
+    }
+    if (!session.shippingAddressId) {
+      return sendApiError(res, 400, "A delivery address is required.");
+    }
+
+    const orders = await prisma.orders.findMany({
+      where: { sessionId, userId: req.user.id, status: "pending_payment" },
+      include: { items: true },
+    });
+    if (orders.length === 0) {
+      return sendApiError(res, 404, "No pending order found for this session.");
+    }
+
+    // make sure there is enough stock before we take it
+    for (const order of orders) {
+      for (const item of order.items) {
+        const product = await prisma.products.findUnique({
+          where: { id: item.productId },
+          select: { stock: true, title: true },
+        });
+        if (!product || product.stock < item.quantity) {
+          return sendApiError(
+            res,
+            409,
+            `Not enough stock for ${product?.title || "one of the items"}.`
+          );
+        }
+      }
+    }
+
+    await completeOrders(
+      orders,
+      req.user,
+      { status: "Pending", paymentMethod: "Cash on Delivery" },
+      "Cash on Delivery",
+    );
+
+    await redis.del(`payment-session:${sessionId}`);
+    await redis.del(`payment-session-user:${req.user.id}`);
+
+    return res.status(201).json({
+      success: true,
+      orderId: orders[0].id,
+      orderIds: orders.map((o) => o.id),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 // create order
 export const createOrder = async (
   req: Request,
@@ -390,186 +656,13 @@ export const createOrder = async (
         await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
         return res.status(200).json({ received: true });
       }
-      const name = user.name;
-      const email = user.email;
 
-      for (const order of orders) {
-        await prisma.orders.update({
-          where: { id: order.id },
-          data: { status: "Paid", paymentIntentId: paymentIntent.id },
-        });
-
-        logger.info(`Order marked as paid: ${order.id} for shop: ${order.shopId}`);
-
-        for (const item of order.items) {
-          const { productId, quantity } = item;
-
-          await prisma.products.update({
-            where: { id: productId },
-            data: {
-              stock: { decrement: quantity },
-              totalSales: { increment: quantity },
-            },
-          });
-
-          await prisma.productAnalytics.upsert({
-            where: { productId },
-            create: {
-              productId,
-              shopId: order.shopId,
-              purchases: quantity,
-              lastViewedAt: new Date(),
-            },
-            update: {
-              purchases: { increment: quantity },
-            },
-          });
-
-          const existingAnalytics = await prisma.userAnalytics.findUnique({
-            where: { userId },
-          });
-          const newAction = {
-            productId,
-            shopId: order.shopId,
-            action: "purchase",
-            timeStamp: Date.now(),
-          };
-          const currentActions = Array.isArray(existingAnalytics?.actions)
-            ? (existingAnalytics.actions as Prisma.JsonArray)
-            : [];
-
-          if (existingAnalytics) {
-            await prisma.userAnalytics.update({
-              where: { userId },
-              data: {
-                lastVisited: new Date(),
-                actions: [...currentActions, newAction],
-              },
-            });
-          } else {
-            await prisma.userAnalytics.create({
-              data: {
-                userId,
-                lastVisited: new Date(),
-                actions: [newAction],
-              },
-            });
-          }
-        }
-      }
-
-      const orderId = orders[0].id;
-      const orderDate = new Date().toLocaleDateString();
-      const paymentMethod = "Credit Card";
-
-      let shippingAddress = "N/A";
-      const firstSnapshot = orders[0].shippingAddressSnapshot as any;
-      if (firstSnapshot) {
-        shippingAddress = `${firstSnapshot.name}, ${firstSnapshot.street}, ${firstSnapshot.city}, ${firstSnapshot.country}, ${firstSnapshot.zip}`;
-      }
-
-      const couponCode = orders[0].couponCode || null;
-      const discountAmount = orders.reduce((sum, o) => sum + (o.discountAmount || 0), 0);
-      const shippingFee = 0;
-      const subtotal = orders.reduce((sum, o) => sum + o.total, 0) + discountAmount;
-      const total = subtotal - discountAmount + shippingFee;
-
-      const productIds = orders.flatMap((o) => o.items.map((i) => i.productId));
-      const products = await prisma.products.findMany({
-        where: { id: { in: productIds } },
-        select: { id: true, title: true },
-      });
-      const productTitleById = new Map(products.map((p) => [p.id, p.title]));
-
-      const orderItemsForEmail = orders.flatMap((o) =>
-        o.items.map((item) => ({
-          title: productTitleById.get(item.productId) || "Product",
-          quantity: item.quantity,
-          price: item.price,
-          selectedOptions: item.selectedOptions || {},
-        }))
+      await completeOrders(
+        orders,
+        user,
+        { status: "Paid", paymentIntentId: paymentIntent.id },
+        "Credit Card",
       );
-
-      const orderTrackingUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/order/${orderId}`;
-
-      await sendEmail(
-        email,
-        "Your Bingo Order Confirmation",
-        "order-confirmation",
-        {
-          name,
-          orderId,
-          orderDate,
-          paymentMethod,
-          shippingAddress,
-          couponCode,
-          subtotal,
-          discountAmount,
-          shippingFee,
-          total,
-          orderItems: orderItemsForEmail,
-          orderTrackingUrl,
-        }
-      );
-
-      const shopIds = [...new Set(orders.map((o) => o.shopId))];
-
-      const sellerShops = await prisma.shops.findMany({
-        where: { id: { in: shopIds } },
-        select: {
-          id: true,
-          sellerId: true,
-          name: true,
-        },
-      });
-
-      try {
-        for (const shop of sellerShops) {
-          const shopOrder = orders.find((o) => o.shopId === shop.id);
-          const firstItem = shopOrder?.items[0];
-          const productTitle = (firstItem && productTitleById.get(firstItem.productId)) || "new item";
-          const shopOrderId = shopOrder?.id || orderId;
-
-          await prisma.notifications.create({
-            data: {
-              title: "New Order Received",
-              message: `A customer just ordered ${productTitle} from your shop.`,
-              creatorId: userId,
-              receiverId: shop.sellerId,
-              redirect_link: `/order/${shopOrderId}`,
-            },
-          });
-        }
-
-        const adminUser = await prisma.users.findFirst({
-          where: { role: "admin" },
-          select: { id: true }
-        });
-
-        if (adminUser) {
-          await prisma.notifications.create({
-            data: {
-              title: "Platform Order Alert",
-              message: `A new order was placed by ${name}`,
-              creatorId: userId,
-              receiverId: adminUser.id,
-              redirect_link: `/dashboard/orders`,
-            },
-          });
-        }
-
-        await prisma.notifications.create({
-          data: {
-            title: "Order Placed Successfully",
-            message: `Your order has been placed successfully and is being processed. Order ID: ${orderId}`,
-            creatorId: adminUser?.id || userId,
-            receiverId: userId,
-            redirect_link: `/order/${orderId}`,
-          },
-        });
-      } catch (notificationError) {
-        console.error("Error creating notifications:", notificationError);
-      }
 
       await redis.del(`payment-session:${sessionId}`);
       if (userId) {
@@ -920,10 +1013,17 @@ export const updateDeliveryStatus = async (
       return next(new NotFoundError("Order not found!"));
     }
 
+    // A cash on delivery order counts as paid once it has been delivered.
+    const isCodDelivered =
+      deliveryStatus === "Delivered" &&
+      existingOrder.paymentMethod === "Cash on Delivery" &&
+      existingOrder.status === "Pending";
+
     const updatedOrder = await prisma.orders.update({
       where: { id: orderId },
       data: {
         deliveryStatus,
+        ...(isCodDelivered ? { status: "Paid" } : {}),
         updatedAt: new Date(),
       },
     });
