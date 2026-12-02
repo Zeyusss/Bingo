@@ -22,7 +22,7 @@ import jwt, { JsonWebTokenError } from "jsonwebtoken";
 import { clearAuthCookies, setCookie } from "../utils/cookies/setCookie";
 import Stripe from "stripe";
 import { createLogger } from "@packages/utils/logs/structured-logger";
-import { sendEmail } from "../utils/sendMail";
+import { sendEmail } from "@packages/mail";
 import { generateUniqueSlug } from "@packages/utils/slug";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {

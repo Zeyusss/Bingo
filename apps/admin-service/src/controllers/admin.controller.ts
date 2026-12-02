@@ -11,7 +11,7 @@ import {
   fetchSystemStats,
   fetchResourceMonitor,
 } from "../utils/dashboardData";
-import { sendEmail } from '../utils/sendMail';
+import { sendEmail } from '@packages/mail';
 
 export async function getRevenue(
   req: Request,

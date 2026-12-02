@@ -1,0 +1,76 @@
+import nodemailer from "nodemailer";
+import dotenv from "dotenv";
+import ejs from "ejs";
+import fs from "fs";
+import path from "path";
+
+dotenv.config();
+
+const transporter = nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT) || 587,
+  service: process.env.SMTP_SERVICE || "gmail",
+  auth: {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+  },
+});
+
+let cachedTemplateDir: string | null = null;
+
+/**
+ * Templates ship with this package, so look next to this file first and
+ * fall back to the repo root. MAIL_TEMPLATES_DIR wins if it is set.
+ */
+const templateDir = (): string => {
+  if (cachedTemplateDir) return cachedTemplateDir;
+
+  const candidates: string[] = [];
+  if (process.env.MAIL_TEMPLATES_DIR) candidates.push(process.env.MAIL_TEMPLATES_DIR);
+  candidates.push(path.join(process.cwd(), "packages", "mail", "templates"));
+
+  let dir = __dirname;
+  for (let i = 0; i < 6; i++) {
+    candidates.push(path.join(dir, "templates"));
+    candidates.push(path.join(dir, "packages", "mail", "templates"));
+    dir = path.dirname(dir);
+  }
+
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!found) {
+    throw new Error(
+      "mail templates not found. Set MAIL_TEMPLATES_DIR or run from the repo root."
+    );
+  }
+
+  cachedTemplateDir = found;
+  return found;
+};
+
+const renderTemplate = (
+  templateName: string,
+  data: Record<string, any>
+): Promise<string> =>
+  ejs.renderFile(path.join(templateDir(), `${templateName}.ejs`), data);
+
+export const sendEmail = async (
+  to: string,
+  subject: string,
+  templateName: string,
+  data: Record<string, any>
+): Promise<boolean> => {
+  try {
+    const html = await renderTemplate(templateName, data);
+
+    await transporter.sendMail({
+      from: `<${process.env.SMTP_USER}>`,
+      to,
+      subject,
+      html,
+    });
+    return true;
+  } catch (error) {
+    console.error("Error sending email:", error);
+    return false;
+  }
+};
