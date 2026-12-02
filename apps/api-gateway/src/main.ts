@@ -120,8 +120,10 @@ app.get("/gateway-health", (req, res) => {
 });
 
 const makeProxyOptions = (pathResolver?: (req: Request) => string) => ({
-  proxyReqOptDecorator: (proxyReqOpts: any) => {
+  proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
     proxyReqOpts.headers = proxyReqOpts.headers || {};
+    // Services see only the gateway as the caller, so pass the real client address on.
+    proxyReqOpts.headers['x-forwarded-for'] = srcReq.ip || srcReq.socket.remoteAddress || '';
     proxyReqOpts.headers['x-internal-service-token'] = INTERNAL_SERVICE_TOKEN;
     proxyReqOpts.headers['x-request-id'] = proxyReqOpts.headers['x-request-id'] || '';
     return proxyReqOpts;
