@@ -624,7 +624,8 @@ export const cancelOrder = async (
     }
 
     // Process refund via payment abstraction. If the provider fails, the order stays as it is.
-    const { processRefund } = await import("../../utils/processRefund");
+    // loaded here so the Stripe client is only created when a refund is needed
+    const { processRefund } = require("../../utils/processRefund");
     let refundResult;
     try {
       refundResult = await processRefund({
