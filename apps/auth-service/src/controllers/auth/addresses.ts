@@ -1,0 +1,195 @@
+import { NotFoundError, ValidationError } from "@packages/error-handler/index";
+import { NextFunction, Response } from "express";
+import prisma from "@packages/libs/prisma";
+
+// add new address
+export const addUserAddress = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const userId = req.user?.id;
+    const { label, name, phone, street, city, state, zip, country, isDefault } =
+      req.body;
+    if (!label || !name || !street || !city || !state || !zip || !country) {
+      return next(new ValidationError("All fields are required"));
+    }
+    const count = await prisma.address.count({ where: { userId } });
+    if (count >= 3) {
+      return next(new ValidationError("You can only have up to 3 addresses."));
+    }
+    if (isDefault) {
+      await prisma.address.updateMany({
+        where: {
+          userId,
+          isDefault: true,
+        },
+        data: {
+          isDefault: false,
+        },
+      });
+    }
+    const newAddress = await prisma.address.create({
+      data: {
+        userId,
+        label,
+        name,
+        phone,
+        street,
+        city,
+        zip,
+        country,
+        isDefault: !!isDefault,
+      },
+    });
+    res.status(200).json({
+      success: true,
+      address: newAddress,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// edit user address
+export const editUserAddress = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const userId = req.user?.id;
+    const { addressId } = req.params;
+    const { label, name, phone, street, city, zip, country, isDefault } =
+      req.body;
+
+    if (!userId) return next(new ValidationError("User not authenticated"));
+    if (!addressId) return next(new ValidationError("Address ID is required"));
+    const address = await prisma.address.findFirst({
+      where: { id: addressId, userId },
+    });
+    if (!address)
+      return next(new NotFoundError("Address not found or unauthorized"));
+
+    if (isDefault) {
+      await prisma.address.updateMany({
+        where: { userId, isDefault: true },
+        data: { isDefault: false },
+      });
+    }
+
+    const updated = await prisma.address.update({
+      where: { id: addressId },
+      data: {
+        label,
+        name,
+        phone,
+        street,
+        city,
+        zip,
+        country,
+        isDefault: !!isDefault,
+      },
+    });
+
+    res.status(200).json({ success: true, address: updated });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// delete user address
+export const deleteUserAddress = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const userId = req.user?.id;
+    const { addressId } = req.params;
+    if (!addressId) {
+      return next(new ValidationError("Address ID is required"));
+    }
+    const existingAddress = await prisma.address.findFirst({
+      where: {
+        id: addressId,
+        userId,
+      },
+    });
+    if (!existingAddress) {
+      return next(new NotFoundError("Address not found or unauthorized"));
+    }
+    await prisma.address.delete({
+      where: { id: addressId },
+    });
+    res.status(200).json({
+      success: true,
+      message: "Address deleted successfully",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get user addresses
+export const getUserAddresses = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return next(new ValidationError("User not authenticated"));
+    }
+    const addresses = await prisma.address.findMany({
+      where: { userId },
+      orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
+    });
+    res.status(200).json({
+      success: true,
+      addresses,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// set default user address
+export const setDefaultUserAddress = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const userId = req.user?.id;
+    const { addressId } = req.params;
+    if (!userId) {
+      return next(new ValidationError("User not authenticated"));
+    }
+    if (!addressId) {
+      return next(new ValidationError("Address ID is required"));
+    }
+    const address = await prisma.address.findFirst({
+      where: { id: addressId, userId },
+    });
+    if (!address) {
+      return next(new NotFoundError("Address not found or unauthorized"));
+    }
+    await prisma.address.updateMany({
+      where: { userId, isDefault: true },
+      data: { isDefault: false },
+    });
+    await prisma.address.update({
+      where: { id: addressId },
+      data: { isDefault: true },
+    });
+    res.status(200).json({
+      success: true,
+      message: "Default address set successfully",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

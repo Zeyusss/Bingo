@@ -1,0 +1,82 @@
+import { AuthError, ValidationError } from "@packages/error-handler/index";
+import { NextFunction, Request, Response } from "express";
+import prisma from "@packages/libs/prisma";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
+
+// login admin
+export const loginAdmin = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { email, password } = req.body;
+    if (!email || !password) {
+      return next(new ValidationError("Email and password are required"));
+    }
+
+    const user = await prisma.users.findUnique({ where: { email } });
+
+    if (!user) return next(new AuthError("User doesn't exists!"));
+
+    if (user.role !== "admin") {
+      return next(new AuthError("Access denied. Admin privileges required."));
+    }
+    if (user.isBlocked || user.isDeleted) {
+      return res.status(403).json({
+        message:
+          "Your account is currently restricted. Please contact support or the site administration for assistance.",
+        restricted: true,
+      });
+    }
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) {
+      return next(new AuthError("Invalid email or password"));
+    }
+
+    clearAuthCookies(res);
+
+    const accessToken = jwt.sign(
+      { id: user.id, role: "admin" },
+      process.env.ACCESS_TOKEN_SECRET as string,
+      { expiresIn: "15m" },
+    );
+    const refreshToken = jwt.sign(
+      { id: user.id, role: "admin" },
+      process.env.REFRESH_TOKEN_SECRET as string,
+      {
+        expiresIn: "7d",
+      },
+    );
+    setCookie(res, "admin_refresh_token", refreshToken);
+    setCookie(res, "admin_access_token", accessToken);
+
+    res.status(200).json({
+      message: "Login successful!",
+      user: { id: user.id, email: user.email, name: user.name },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getLoggedInAdmin = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const user = req.user;
+    if (!user || user.role !== "admin") {
+      return res.status(401).json({ message: "Not authenticated as admin" });
+    }
+    res.status(200).json({
+      success: true,
+      user,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

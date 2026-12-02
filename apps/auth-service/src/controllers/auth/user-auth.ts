@@ -1,0 +1,458 @@
+import { AuthError, ValidationError } from "@packages/error-handler/index";
+import { NextFunction, Request, Response } from "express";
+import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
+import prisma from "@packages/libs/prisma";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
+import { sendEmail } from "@packages/mail";
+import { logger } from "./shared";
+
+// Register a new user
+export const userRegistration = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const requestId =
+    (req.headers["x-request-id"] as string) ||
+    `reg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  const requestLogger = logger.forRequest(requestId, undefined, {
+    ip: req.ip || req.connection?.remoteAddress,
+    userAgent: req.headers["user-agent"],
+  });
+
+  try {
+    const { email, name, phone } = req.body;
+
+    await requestLogger.info("User registration attempt started", {
+      metadata: { email, name, phone, registrationType: "user" },
+    });
+
+    validateRegistrationData(req.body, "user");
+
+    const startTime = Date.now();
+    const existingUser = await prisma.users.findUnique({
+      where: { email },
+    });
+    const dbQueryTime = Date.now() - startTime;
+
+    await requestLogger.dbQuery(
+      "SELECT * FROM users WHERE email = ?",
+      dbQueryTime,
+      {
+        metadata: { operation: "check_existing_user" },
+      },
+    );
+
+    if (existingUser) {
+      await requestLogger.warning(
+        "User registration failed: Email already exists",
+        {
+          metadata: { email, reason: "duplicate_email" },
+        },
+      );
+      return next(new ValidationError("User already exists with this email"));
+    }
+
+    await checkOtpRestrictions(email);
+    await trackOtpRequests(email);
+
+    const otpStartTime = Date.now();
+    await sendOtp(email, name, "user-activation-mail");
+    const otpDuration = Date.now() - otpStartTime;
+
+    await requestLogger.externalApiCall(
+      "email-service",
+      "/send-otp",
+      otpDuration,
+      200,
+      {
+        metadata: { email, otpType: "user-activation-mail" },
+      },
+    );
+
+    await requestLogger.success("User registration OTP sent successfully", {
+      metadata: { email, name },
+    });
+
+    return res.status(200).json({
+      status: "success",
+      message: "OTP sent to your email. Please check your inbox.",
+    });
+  } catch (error: any) {
+    await requestLogger.error(`User registration failed: ${error.message}`, {
+      metadata: {
+        error: error.name,
+        email: req.body?.email,
+      },
+    });
+    return next(error);
+  }
+};
+
+// Verify OTP for user registration
+export const verifyUserRegistrationOtp = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { email, otp, password, name, phone } = req.body;
+    if (!email || !otp || !password || !name || !phone) {
+      return next(
+        new ValidationError(
+          "Email, OTP, password, name, and phone are required",
+        ),
+      );
+    }
+    const user = await prisma.users.findUnique({
+      where: { email },
+    });
+    if (user) {
+      return next(new ValidationError("User already exists with this email"));
+    }
+
+    await verifyOtp(email, otp);
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const newUser = await prisma.users.create({
+      data: {
+        name,
+        email,
+        phone,
+        password: hashedPassword,
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        role: true,
+        createdAt: true,
+      },
+    });
+
+    await sendEmail(email, "Welcome to Bingo!", "user-welcome-mail", { name });
+
+    return res.status(200).json({
+      status: "success",
+      message: "User registration successful",
+      data: newUser,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// login user
+export const userLogin = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const requestId =
+    (req.headers["x-request-id"] as string) ||
+    `login_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  const requestLogger = logger.forRequest(requestId, undefined, {
+    ip: req.ip || req.connection?.remoteAddress,
+    userAgent: req.headers["user-agent"],
+  });
+
+  try {
+    const { email, password } = req.body;
+
+    await requestLogger.info("User login attempt started", {
+      metadata: { email, loginType: "user" },
+    });
+
+    if (!email || !password) {
+      await requestLogger.warning("Login failed: Missing credentials", {
+        metadata: {
+          reason: "missing_credentials",
+          hasEmail: !!email,
+          hasPassword: !!password,
+        },
+      });
+      return next(new ValidationError("Email and password are required"));
+    }
+
+    const dbStartTime = Date.now();
+    const user = await prisma.users.findUnique({
+      where: { email },
+    });
+    const dbQueryTime = Date.now() - dbStartTime;
+
+    await requestLogger.dbQuery(
+      "SELECT * FROM users WHERE email = ?",
+      dbQueryTime,
+      {
+        metadata: { operation: "user_lookup" },
+      },
+    );
+
+    if (!user) {
+      await requestLogger.authFailure("User not found", {
+        metadata: { email, reason: "user_not_found" },
+      });
+      return next(new AuthError("User not found"));
+    }
+
+    if (user.isBlocked || user.isDeleted) {
+      await requestLogger.securityEvent(
+        `Login attempt on restricted account: ${user.isBlocked ? "blocked" : "deleted"}`,
+        "medium",
+        {
+          userId: user.id,
+          metadata: {
+            email,
+            isBlocked: user.isBlocked,
+            isDeleted: user.isDeleted,
+          },
+        },
+      );
+      return res.status(403).json({
+        message:
+          "Your account is currently restricted. Please contact support or the site administration for assistance.",
+        restricted: true,
+      });
+    }
+
+    const passwordCheckStart = Date.now();
+    const isMatch = await bcrypt.compare(password, user.password!);
+    const passwordCheckTime = Date.now() - passwordCheckStart;
+
+    await requestLogger.performanceMetric(
+      "password_check_duration",
+      passwordCheckTime,
+      "ms",
+    );
+
+    if (!isMatch) {
+      await requestLogger.authFailure("Invalid password", {
+        userId: user.id,
+        metadata: { email, reason: "invalid_password" },
+      });
+      return next(new AuthError("Invalid email or password"));
+    }
+
+    await requestLogger.debug("Clearing existing authentication cookies");
+    clearAuthCookies(res);
+
+    const tokenStartTime = Date.now();
+    const accessToken = jwt.sign(
+      { id: user.id, role: "user" },
+      process.env.ACCESS_TOKEN_SECRET as string,
+      { expiresIn: "15m" },
+    );
+    const refreshToken = jwt.sign(
+      { id: user.id, role: "user" },
+      process.env.REFRESH_TOKEN_SECRET as string,
+      { expiresIn: "7d" },
+    );
+    const tokenGenerationTime = Date.now() - tokenStartTime;
+
+    await requestLogger.performanceMetric(
+      "token_generation_duration",
+      tokenGenerationTime,
+      "ms",
+      {
+        userId: user.id,
+      },
+    );
+
+    setCookie(res, "access_token", accessToken);
+    setCookie(res, "refresh_token", refreshToken);
+
+    await requestLogger.authSuccess(user.id, {
+      metadata: {
+        email,
+        loginMethod: "email_password",
+        tokenExpiry: "15m",
+        refreshTokenExpiry: "7d",
+      },
+    });
+
+    return res.status(200).json({
+      status: "success",
+      message: "Login successful",
+      user: { id: user.id, name: user.name, email: user.email },
+    });
+  } catch (error: any) {
+    await requestLogger.error(`User login failed: ${error.message}`, {
+      metadata: {
+        error: error.name,
+        email: req.body?.email,
+      },
+    });
+    return next(error);
+  }
+};
+
+// refresh token
+export const refreshToken = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const refreshSecret = process.env.REFRESH_TOKEN_SECRET as string;
+    const bearerToken = req.headers.authorization?.split(" ")[1];
+    const refreshCandidates = [
+      req.cookies["admin_refresh_token"],
+      req.cookies["refresh_token"],
+      req.cookies["seller_refresh_token"],
+      bearerToken,
+    ].filter((value): value is string => Boolean(value));
+
+    let decoded: { id: string; role: string } | null = null;
+
+    for (const refreshToken of refreshCandidates) {
+      try {
+        const payload = jwt.verify(refreshToken, refreshSecret) as {
+          id: string;
+          role: string;
+        };
+        if (payload?.id && payload?.role) {
+          decoded = payload;
+          break;
+        }
+      } catch {
+        // Try next refresh cookie
+      }
+    }
+
+    if (!decoded) {
+      return next(
+        new ValidationError("Unauthorized! No refresh token provided"),
+      );
+    }
+
+    let account;
+
+    if (decoded.role === "user" || decoded.role === "admin") {
+      account = await prisma.users.findUnique({
+        where: { id: decoded.id },
+        include: {
+          avatar: {
+            select: {
+              id: true,
+              url: true,
+            },
+          },
+        },
+      });
+    } else if (decoded.role === "seller") {
+      account = await prisma.sellers.findUnique({
+        where: { id: decoded.id },
+        include: {
+          shop: {
+            include: {
+              avatar: {
+                select: {
+                  id: true,
+                  url: true,
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+
+    if (!account) {
+      return next(new AuthError("Forbidden ! User/Seller not found"));
+    }
+
+    if (account.isBlocked || account.isDeleted) {
+      return res.status(401).json({
+        message:
+          "Your account is currently restricted. Please contact support or the site administration for assistance.",
+        restricted: true,
+      });
+    }
+
+    const newAccessToken = jwt.sign(
+      { id: decoded.id, role: decoded.role },
+      process.env.ACCESS_TOKEN_SECRET as string,
+      { expiresIn: "15m" },
+    );
+
+    // Generate new refresh token for security (token rotation)
+    const newRefreshToken = jwt.sign(
+      { id: decoded.id, role: decoded.role },
+      process.env.REFRESH_TOKEN_SECRET as string,
+      { expiresIn: "7d" },
+    );
+
+    if (decoded.role === "user") {
+      setCookie(res, "access_token", newAccessToken);
+      setCookie(res, "refresh_token", newRefreshToken);
+    } else if (decoded.role === "seller") {
+      setCookie(res, "seller_access_token", newAccessToken);
+      setCookie(res, "seller_refresh_token", newRefreshToken);
+    } else if (decoded.role === "admin") {
+      setCookie(res, "admin_access_token", newAccessToken);
+      setCookie(res, "admin_refresh_token", newRefreshToken);
+    }
+
+    req.role = decoded.role;
+    return res.status(201).json({ success: true });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+//get logged in user info
+export const getUser = async (req: any, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        message: "User not authenticated or invalid user type",
+      });
+    }
+
+    const user = await prisma.users.findUnique({
+      where: { id: req.user.id },
+      include: {
+        avatar: {
+          select: {
+            id: true,
+            url: true,
+          },
+        },
+      },
+    });
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      user,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Logout user (clear cookies)
+export const logoutUser = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    clearAuthCookies(res);
+    return res
+      .status(200)
+      .json({ success: true, message: "Logged out successfully" });
+  } catch (error) {
+    return next(error);
+  }
+};
