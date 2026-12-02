@@ -38,6 +38,7 @@ import {
   getUserProductReview,
 } from "../controllers/product";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
+import { cacheProductList, clearProductListCache } from "../middleware/response-cache";
 import { isVerifiedSeller } from "@packages/middleware/authorizeRoles";
 import {
   searchRateLimiter,
@@ -82,6 +83,7 @@ router.post(
   "/create-product",
   isAuthenticated,
   isVerifiedSeller,
+  clearProductListCache,
   createProduct
 );
 router.get("/get-shop-products", isAuthenticated, isVerifiedSeller, getShopProducts);
@@ -90,18 +92,21 @@ router.delete(
   "/delete-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
+  clearProductListCache,
   deleteProduct
 );
 router.put(
   "/update-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
+  clearProductListCache,
   updateProduct
 );
 router.put(
   "/restore-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
+  clearProductListCache,
   restoreProduct
 );
 
@@ -112,19 +117,19 @@ router.get("/get-reviews/:id", getProductReviews);
 router.get("/get-user-review/:id", isAuthenticated, getUserProductReview);
 router.get("/get-filtered-products", getFilteredProducts);
 router.get("/get-filtered-offers", getFilteredEvents);
-router.get("/get-todays-deals", getTodaysDeals);
-router.get("/get-trending-products", getTrendingProducts);
+router.get("/get-todays-deals", cacheProductList(30), getTodaysDeals);
+router.get("/get-trending-products", cacheProductList(30), getTrendingProducts);
 router.get("/get-filtered-shops", getFilteredShops);
 router.get("/search-products", searchRateLimiter, searchProducts);
 router.get("/search-advanced", searchRateLimiter, searchAdvanced);
 router.get("/search-suggestions", suggestionsRateLimiter, getSearchSuggestions);
 router.get("/search-popular", popularSearchesRateLimiter, getPopularSearches);
 router.get("/search-filters", filtersRateLimiter, getSearchFilters);
-router.get("/top-shops", topShops);
-router.get("/categories-with-count", getCategoriesWithCount);
-router.get("/colors-with-count", getColorsWithCount);
-router.get("/best-sellers", getBestSellersByCategory);
-router.get("/brands/showcase", getBrandsShowcase);
-router.get("/get-three-products", getThreeProducts);
-router.get("/get-new-products", getNewProducts);
+router.get("/top-shops", cacheProductList(30), topShops);
+router.get("/categories-with-count", cacheProductList(30), getCategoriesWithCount);
+router.get("/colors-with-count", cacheProductList(30), getColorsWithCount);
+router.get("/best-sellers", cacheProductList(30), getBestSellersByCategory);
+router.get("/brands/showcase", cacheProductList(30), getBrandsShowcase);
+router.get("/get-three-products", cacheProductList(30), getThreeProducts);
+router.get("/get-new-products", cacheProductList(30), getNewProducts);
 export default router;
