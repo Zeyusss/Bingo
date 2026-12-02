@@ -548,6 +548,13 @@ export const useStore = create<Store>()(
         }
       },
     }),
-    { name: "store-storage" }
+    {
+      name: "store-storage",
+      // the open or closed state of the side cart is not worth saving, it made the drawer reopen on the next page
+      partialize: (state) => {
+        const { showSideCart, ...saved } = state;
+        return saved;
+      },
+    }
   )
 );
