@@ -1,7 +1,7 @@
 import { NextFunction, Response } from "express";
 import { AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
-import { sendZodValidationError } from "@packages/libs/zodValidation";
+import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { createEventSchema, updateEventSchema } from "../../schemas/event.schemas";
 
 // get seller events (public preview)

@@ -5,7 +5,7 @@ import {
   updateCartItemQuantity,
   removeFromCart,
   clearCart
-} from '../controllers/cart.controller';
+} from '../controllers/cart';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 
 const router = Router();

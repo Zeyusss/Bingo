@@ -1,5 +1,5 @@
 import cron from 'node-cron';
-import { processAbandonedCarts } from '../services/abandonedCart.service';
+import { processAbandonedCarts } from '../services/abandoned-cart.service';
 import prisma from '@packages/libs/prisma';
 
 // Audit logging helper for cron jobs

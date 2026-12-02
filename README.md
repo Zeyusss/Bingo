@@ -1,6 +1,6 @@
 # Bingo
 
-A **production-minded, full-stack handmade marketplace**: three **Next.js 15** apps (customers, sellers, admins), a fleet of **Express** microservices, a central **API gateway** with sliding-window **rate limiting**, **MongoDB + Prisma**, **Redis**, **Kafka** event processing, **Stripe** payments, **ImageKit** media, and a **TensorFlow.js**–backed recommendation API—wired together in an **Nx** monorepo with **TypeScript** end-to-end.
+A **production-minded, full-stack handmade marketplace**: three **Next.js 15** apps (customers, sellers, admins), a fleet of **Express** microservices, a central **API gateway** with sliding-window **rate limiting**, **MongoDB + Prisma**, **Redis**, **Kafka** event processing, **Stripe** payments, **ImageKit** media, and a recommendation API, wired together in an **Nx** monorepo with **TypeScript** end-to-end.
 
 [![CI](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -46,7 +46,6 @@ The codebase is organized as a **single Nx workspace** with:
 
 Domain data is modeled in **Prisma** against **MongoDB** (see `prisma/schema.prisma`): users, sellers, shops, products, orders, cart and wishlist items, conversations, analytics, abandoned carts, blogs, sliders, and more.
 
-A longer product narrative lives in [`PLATFORM_DOCUMENTATION.md`](PLATFORM_DOCUMENTATION.md).
 
 ---
 
@@ -63,9 +62,9 @@ Capabilities reflected in **routes, services, and schema** (not marketing copy):
 | **Catalog & engagement** (`product-service`) | Product and wishlist routes, abandoned-cart logic with email hooks, Swagger UI at `/api-docs`. |
 | **Commerce** (`order-service`) | Stripe SDK usage, webhook secret verification, transactional email utilities. |
 | **Real-time** | WebSocket URIs consumed from env in customer/seller UIs; chatting service behind `/chatting` on the gateway. |
-| **Recommendations** (`recommendation-service`) | HTTP API mounted at `/recommendation` on the gateway; service depends on `@tensorflow/tfjs` (pure JS). |
-| **Events & analytics** | `kafka-service` consumes topic `users-events` and updates user/shop analytics services; shared Kafka client in `packages/utils/kafka`. |
-| **Cross-cutting packages** | Shared Prisma client, Redis client, ImageKit wrapper, auth middleware (`ACCESS_TOKEN_SECRET`), structured logging utilities, reusable UI components under `packages/components`. |
+| **Recommendations** (`recommendation-service`) | HTTP API mounted at `/recommendation` on the gateway based on recorded user activity. |
+| **Events & analytics** | `kafka-service` consumes topic `users-events` and updates user/shop analytics services; shared Kafka client in `packages/libs/kafka`. |
+| **Cross-cutting packages** | Shared Prisma client, Redis client, ImageKit wrapper, auth middleware (`ACCESS_TOKEN_SECRET`), structured logging utilities, reusable UI components under `packages/ui/components`. |
 
 ---
 
@@ -133,38 +132,31 @@ Browsers (Next.js ×3)
 Bingo/
 ├── .github/workflows/ci.yml
 ├── apps/
-│   ├── admin-service/          # Admin REST API
-│   ├── admin-ui/               # Next.js admin app
+│   ├── admin-ui/               # Next.js admin dashboard
+│   ├── seller-ui/              # Next.js seller dashboard
+│   ├── user-ui/                # Next.js storefront
 │   ├── api-gateway/            # Express proxy + rate limits
-│   ├── api-gateway-e2e/
-│   ├── auth-service/           # Auth + Swagger UI
-│   ├── auth-service-e2e/
+│   ├── auth-service/           # Accounts, tokens, Swagger UI
+│   ├── product-service/        # Products, cart, wishlist
+│   ├── seller-service/         # Shops, events, seller tools
+│   ├── order-service/          # Checkout, payments, orders
+│   ├── admin-service/          # Admin API
 │   ├── blog-service/
-│   ├── chatting-service/
-│   ├── kafka-service/
-│   ├── kafka-service-e2e/
-│   ├── logger-service/
-│   ├── order-service/
-│   ├── order-service-e2e/
-│   ├── product-service/
-│   ├── product-service-e2e/
+│   ├── chatting-service/       # Chat over WebSocket
 │   ├── recommendation-service/
-│   ├── seller-service/
-│   ├── seller-ui/
-│   └── user-ui/
-├── packages/
-│   ├── components/             # Shared React UI
-│   ├── error-handler/
-│   ├── libs/                   # prisma, redis, imagekit
-│   ├── middleware/
-│   └── utils/                  # kafka client, logging helpers
+│   ├── kafka-service/          # Analytics consumer
+│   └── logger-service/         # Log streaming
+├── packages/                   # Shared code, see packages/README.md
+│   ├── ui/  libs/  middleware/  error-handler/  mail/  utils/
 ├── prisma/schema.prisma
+├── tests/unit/                 # Jest unit tests
+├── tools/                      # One off scripts
 ├── nx.json
 ├── package.json                # Root deps + scripts
-├── jest.config.ts
-├── tsconfig.base.json          # @packages/* paths
-└── PLATFORM_DOCUMENTATION.md
+└── tsconfig.base.json          # @packages/* paths
 ```
+
+Each app and package has its own README.
 
 ---
 
@@ -179,7 +171,7 @@ Bingo/
 
 **Event path (analytics)**
 
-1. Producers publish to Kafka (client configured in `packages/utils/kafka/index.ts` with SASL env credentials).  
+1. Producers publish to Kafka (client configured in `packages/libs/kafka/index.ts` with SASL env credentials).  
 2. **`kafka-service`** subscribes to `users-events`, batches work, and invokes analytics updaters for shops and users.
 
 ---
@@ -268,10 +260,6 @@ An [`apps/auth-service/Dockerfile`](apps/auth-service/Dockerfile) exists; there 
 
 Examples: `NEXT_PUBLIC_SERVER_URL`, `NEXT_PUBLIC_SERVER_URI`, `NEXT_PUBLIC_STRIPE_PUBLIC_KEY`, `NEXT_PUBLIC_CHATTING_wEBSOCKET_URI` (spelling as in code), `NEXT_PUBLIC_SOCKET_URI`, `NEXT_PUBLIC_USER_UI_LINK`, `NEXT_PUBLIC_USE_UI_LINK`, `NEXT_PUBLIC_SELLER_SERVER_URI`.
 
-### E2E
-
-Jest e2e helpers use `HOST` / `PORT` under `apps/*-e2e/src/support/`.
-
 ---
 
 ## 10. Testing & CI
@@ -286,7 +274,7 @@ Jest e2e helpers use `HOST` / `PORT` under `apps/*-e2e/src/support/`.
 Grounded suggestions from repository shape—not a roadmap promise:
 
 - **Align admin-service default upstream URLs** (`ORDER_SERVICE_URL` / `USER_SERVICE_URL` defaults in `apps/admin-service/src/utils/dashboardData.ts`) with **actual** local gateway/service ports to reduce “works on my machine” friction.  
-- **Externalize Kafka broker configuration** (currently hardcoded broker host in `packages/utils/kafka/index.ts`) so environments don’t require code changes.  
+- **Externalize Kafka broker configuration** (currently hardcoded broker host in `packages/libs/kafka/index.ts`) so environments don’t require code changes.  
 - **Normalize public env names** (`NEXT_PUBLIC_USE_UI_LINK` vs `NEXT_PUBLIC_USER_UI_LINK`, `NEXT_PUBLIC_SERVER_URL` vs `NEXT_PUBLIC_SERVER_URI`) behind a single config module per app.  
 - **Expand automated tests** beyond current Jest layout (e2e coverage, contract tests for gateway routing).  
 - **Optional**: root `docker-compose` for one-command local infra (MongoDB, Redis, etc.)—not present today.
@@ -308,8 +296,8 @@ Grounded suggestions from repository shape—not a roadmap promise:
 - **Gateway-first operations**: tiered **rate limiting**, structured **429** responses, and clear **path-based routing** to microservices.  
 - **Rich domain model** in **Prisma** (orders, shops, messaging, blogs, analytics, abandoned carts, sliders—see `prisma/schema.prisma`).  
 - **Modern client stack**: **React 19**, **Next.js 15**, **TanStack Query**, and **Zustand** working together for scalable UI state.  
-- **Real integrations**: **Stripe**, **ImageKit**, **Kafka**, **Redis**, **TensorFlow.js** recommendations—dependencies are not decorative; they appear in service code.  
-- **Documentation**: Swagger on **auth** and **product** services plus this README and **`PLATFORM_DOCUMENTATION.md`**.
+- **Real integrations**: **Stripe**, **ImageKit**, **Kafka**, **Redis** and the recommendation service. Dependencies are not decorative; they appear in service code.  
+- **Documentation**: Swagger on **auth** and **product** services plus this README and a README in each app and package.
 
 ---
 
@@ -329,10 +317,9 @@ Suggested reading order (all paths real):
 |----------|------|-----|
 | 1 | [`apps/api-gateway/src/main.ts`](apps/api-gateway/src/main.ts) | Routing map + rate-limit design + CORS policy |
 | 2 | [`prisma/schema.prisma`](prisma/schema.prisma) | Domain breadth and data modeling |
-| 3 | [`apps/auth-service/src/controller/auth.controller.ts`](apps/auth-service/src/controller/auth.controller.ts) | Auth, Stripe, and ImageKit touchpoints |
-| 4 | [`apps/order-service/src/controllers/order.controller.ts`](apps/order-service/src/controllers/order.controller.ts) | Payments and webhooks |
+| 3 | [`apps/auth-service/src/controllers/auth/index.ts`](apps/auth-service/src/controllers/auth/index.ts) | Auth, Stripe, and ImageKit touchpoints |
+| 4 | [`apps/order-service/src/controllers/order/index.ts`](apps/order-service/src/controllers/order/index.ts) | Payments and webhooks |
 | 5 | [`apps/user-ui/src/app/providers.tsx`](apps/user-ui/src/app/providers.tsx) + [`apps/user-ui/src/store/authStore.ts`](apps/user-ui/src/store/authStore.ts) | React Query + Zustand client composition |
-| 6 | [`apps/kafka-service/src/main.ts`](apps/kafka-service/src/main.ts) + [`packages/utils/kafka/index.ts`](packages/utils/kafka/index.ts) | Event-driven analytics path |
-| 7 | [`PLATFORM_DOCUMENTATION.md`](PLATFORM_DOCUMENTATION.md) | Product story and feature deep-dive |
+| 6 | [`apps/kafka-service/src/main.ts`](apps/kafka-service/src/main.ts) + [`packages/libs/kafka/index.ts`](packages/libs/kafka/index.ts) | Event-driven analytics path |
 
 **Repository:** [github.com/Zeyusss/Bingo](https://github.com/Zeyusss/Bingo)

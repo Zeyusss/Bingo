@@ -8,8 +8,8 @@ import cookieParser  from 'cookie-parser';
 import cors from 'cors';
 
 import express from 'express';
-import router from './routes/admin.route';
-import sliderRouter from './routes/slider.route';
+import router from './routes/admin.routes';
+import sliderRouter from './routes/slider.routes';
 
 const corsOrigins = (
   process.env.CORS_ORIGINS || 'http://localhost:3000'

@@ -1,6 +1,6 @@
 import { AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
-import { sendZodValidationError } from "@packages/libs/zodValidation";
+import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Response } from "express";
 import { createProductSchema } from "../../schemas/product.schemas";
 import { Prisma } from "@prisma/client";

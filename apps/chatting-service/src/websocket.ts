@@ -1,6 +1,6 @@
 import redis from "@packages/libs/redis";
 import { Server as HttpServer } from "http";
-import { kafka } from "@packages/utils/kafka";
+import { kafka } from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { WebSocketServer, WebSocket } from "ws";

@@ -4,13 +4,7 @@
   "files": [],
   "references": [
     {
-      "path": "./apps/auth-service-e2e"
-    },
-    {
       "path": "./apps/auth-service"
-    },
-    {
-      "path": "./apps/api-gateway-e2e"
     },
     {
       "path": "./apps/api-gateway"
@@ -22,19 +16,10 @@
       "path": "./apps/seller-ui"
     },
     {
-      "path": "./apps/product-service-e2e"
-    },
-    {
       "path": "./apps/product-service"
     },
     {
-      "path": "./apps/kafka-service-e2e"
-    },
-    {
       "path": "./apps/kafka-service"
-    },
-    {
-      "path": "./apps/order-service-e2e"
     },
     {
       "path": "./apps/order-service"

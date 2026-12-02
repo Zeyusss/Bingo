@@ -11,6 +11,6 @@ const doc = {
   schemes: ["http"],
 };
 const outputFile = "./swagger-output.json";
-const endpointsFiles = ["./routes/auth.router.ts"];
+const endpointsFiles = ["./routes/auth.routes.ts"];
 
 swaggerAutogen()(outputFile, endpointsFiles, doc);
