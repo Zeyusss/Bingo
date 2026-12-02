@@ -58,6 +58,7 @@ router.post(
   isVerifiedSeller,
   createDiscountCodes
 );
+router.get("/get-seller-categories", isAuthenticated, isVerifiedSeller, getSellerProductCategories);
 router.get("/get-discount-codes", isAuthenticated, isVerifiedSeller, getDiscountCodes);
 router.delete(
   "/delete-discount-code/:id",
