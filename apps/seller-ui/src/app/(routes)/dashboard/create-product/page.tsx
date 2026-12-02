@@ -21,7 +21,7 @@ import Image from "next/image";
 import { enhancements } from "apps/seller-ui/src/utils/AI.Enhancements";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
-import { convertToWebP } from "apps/seller-ui/src/utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 
 interface UploadedImage {
   fileId: string;

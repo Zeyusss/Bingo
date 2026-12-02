@@ -7,7 +7,7 @@ import { Input } from "../shared/components/ui/input";
 import { Modal, ModalContent, ModalHeader, ModalTitle, ModalDescription, ModalFooter } from "../shared/components/ui/modal";
 import axiosInstance from "../utils/axiosInstance";
 import { toast } from "react-hot-toast";
-import { convertToWebP } from "../utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 
 interface Slider {
   id: string;

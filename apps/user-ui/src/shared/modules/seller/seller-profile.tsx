@@ -7,7 +7,7 @@ type ShopData = Omit<PrismaShop, "avatar"> & {
   avatar?: string | { url: string } | null;
 };
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
-import { convertToWebP } from "apps/user-ui/src/utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 import {
   Calendar,
   Clock,
