@@ -540,7 +540,7 @@ export const getFilteredShops = async (
       prisma.shops.findMany({
         where: filters,
         include: {
-          sellers: true,
+          sellers: { select: { id: true } },
           followers: true,
           reviews: {
             select: {
