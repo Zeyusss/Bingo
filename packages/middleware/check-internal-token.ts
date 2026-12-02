@@ -1,4 +1,11 @@
+import { timingSafeEqual } from "crypto";
 import { Request, Response, NextFunction } from "express";
+
+const safeEqual = (a: string, b: string) => {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+};
 
 const checkInternalToken = (req: Request, res: Response, next: NextFunction) => {
   // Only GET / is exempt. Any future health check paths (e.g. /healthz, /status)
@@ -7,8 +14,11 @@ const checkInternalToken = (req: Request, res: Response, next: NextFunction) => 
     return next();
   }
 
-  const token = req.headers["x-internal-service-token"] as string | undefined;
-  if (!token || token !== process.env.INTERNAL_SERVICE_TOKEN) {
+  const expected = process.env.INTERNAL_SERVICE_TOKEN;
+  const token = req.headers["x-internal-service-token"];
+
+  // No configured token means nothing can be trusted, so reject everything.
+  if (!expected || typeof token !== "string" || !safeEqual(token, expected)) {
     return res.status(403).json({ status: "error", message: "Forbidden" });
   }
 

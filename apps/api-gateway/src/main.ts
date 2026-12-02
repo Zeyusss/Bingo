@@ -12,6 +12,12 @@ const app = express();
 const corsOrigins = (process.env.CORS_ORIGINS || "http://localhost:3000").split(",");
 const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
 
+// Services reject any request without this token, so without it nothing works.
+if (!INTERNAL_SERVICE_TOKEN) {
+  console.error("[api-gateway] INTERNAL_SERVICE_TOKEN is not set. Refusing to start.");
+  process.exit(1);
+}
+
 app.use(
   cors({
     origin: corsOrigins,
@@ -116,12 +122,24 @@ app.get("/gateway-health", (req, res) => {
 const makeProxyOptions = (pathResolver?: (req: Request) => string) => ({
   proxyReqOptDecorator: (proxyReqOpts: any) => {
     proxyReqOpts.headers = proxyReqOpts.headers || {};
-    proxyReqOpts.headers['x-internal-service-token'] = process.env.INTERNAL_SERVICE_TOKEN || '';
+    proxyReqOpts.headers['x-internal-service-token'] = INTERNAL_SERVICE_TOKEN;
     proxyReqOpts.headers['x-request-id'] = proxyReqOpts.headers['x-request-id'] || '';
     return proxyReqOpts;
   },
   ...(pathResolver ? { proxyReqPathResolver: pathResolver } : {}),
 });
+
+// Where each service lives. Defaults match the local ports; override with env in deployment.
+const services = {
+  auth: process.env.AUTH_SERVICE_URL || "http://localhost:6001",
+  product: process.env.PRODUCT_SERVICE_URL || "http://localhost:6002",
+  seller: process.env.SELLER_SERVICE_URL || "http://localhost:6003",
+  order: process.env.ORDER_SERVICE_URL || "http://localhost:6004",
+  admin: process.env.ADMIN_SERVICE_URL || "http://localhost:6005",
+  chatting: process.env.CHATTING_SERVICE_URL || "http://localhost:6006",
+  recommendation: process.env.RECOMMENDATION_SERVICE_URL || "http://localhost:6007",
+  blog: process.env.BLOG_SERVICE_URL || "http://localhost:6009",
+};
 
 // routes
 app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy('http://localhost:6005', makeProxyOptions((req) => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
@@ -138,6 +156,7 @@ app.use("/seller", apiLimiter, proxy('http://localhost:6003', makeProxyOptions()
 app.use("/product", apiLimiter, proxy('http://localhost:6002', makeProxyOptions())); // standard limits
 app.use('/api', authLimiter, proxy('http://localhost:6001', makeProxyOptions((req) => `/api${req.url}`))); // auth routes (login, OTP, password-reset)
 app.use("/", generalLimiter, proxy('http://localhost:6001', makeProxyOptions())); // general limits
+
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   console.error('[api-gateway] Unhandled error:', err);

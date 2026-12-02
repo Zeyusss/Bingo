@@ -1,8 +1,8 @@
-# Bingo-The-Awaken
+# Bingo
 
 A **production-minded, full-stack handmade marketplace**: three **Next.js 15** apps (customers, sellers, admins), a fleet of **Express** microservices, a central **API gateway** with sliding-window **rate limiting**, **MongoDB + Prisma**, **Redis**, **Kafka** event processing, **Stripe** payments, **ImageKit** media, and a **TensorFlow.js**–backed recommendation API—wired together in an **Nx** monorepo with **TypeScript** end-to-end.
 
-[![CI](https://github.com/Zeyusss/Bingo-The-Awaken/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeyusss/Bingo-The-Awaken/actions/workflows/ci.yml)
+[![CI](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Nx](https://img.shields.io/badge/monorepo-Nx-143055?logo=nx&logoColor=white)](https://nx.dev)
 [![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js&logoColor=white)](https://nextjs.org)
@@ -36,7 +36,7 @@ A **production-minded, full-stack handmade marketplace**: three **Next.js 15** a
 
 ## 1. Project overview
 
-**Bingo-The-Awaken** is a **handmade e-commerce ecosystem**: buyers discover products and complete checkout, sellers run shops and inventory from a dashboard, and operators use an admin console for users, catalog, revenue, and operational views.
+**Bingo** is a **handmade e-commerce ecosystem**: buyers discover products and complete checkout, sellers run shops and inventory from a dashboard, and operators use an admin console for users, catalog, revenue, and operational views.
 
 The codebase is organized as a **single Nx workspace** with:
 
@@ -130,7 +130,7 @@ Browsers (Next.js ×3)
 ## 5. Project structure
 
 ```
-Bingo-The-Awaken/
+Bingo/
 ├── .github/workflows/ci.yml
 ├── apps/
 │   ├── admin-service/          # Admin REST API
@@ -151,7 +151,8 @@ Bingo-The-Awaken/
 │   ├── recommendation-service/
 │   ├── seller-service/
 │   ├── seller-ui/
-│   └── user-ui/
+│   ├── user-ui/
+│   └── user-uix/               # Angular storefront (work in progress)
 ├── packages/
 │   ├── components/             # Shared React UI
 │   ├── error-handler/
@@ -205,7 +206,8 @@ Bingo-The-Awaken/
 ### Setup
 
 ```bash
-cd "h:\Ang Project\Bingo-The-Awaken"   # or your clone path
+git clone https://github.com/Zeyusss/Bingo.git
+cd Bingo
 npm ci --legacy-peer-deps
 npx prisma generate
 ```
@@ -213,6 +215,8 @@ npx prisma generate
 ### Run services
 
 Default **service ports** are documented in each `main.ts` and wired in [`apps/api-gateway/src/main.ts`](apps/api-gateway/src/main.ts) (e.g. gateway **8080**, auth **6001**, product **6002**, seller **6003**, order **6004**, admin **6005**, chatting **6006**, recommendation **6007**, logger **6008**, blog **6009**).
+
+The gateway reads each service address from env and falls back to localhost, so locally you can leave these unset: `AUTH_SERVICE_URL`, `PRODUCT_SERVICE_URL`, `SELLER_SERVICE_URL`, `ORDER_SERVICE_URL`, `ADMIN_SERVICE_URL`, `CHATTING_SERVICE_URL`, `RECOMMENDATION_SERVICE_URL`, `BLOG_SERVICE_URL`. `INTERNAL_SERVICE_TOKEN` is required: every service rejects requests that do not carry it, and the gateway will not start without it. Set `CORS_ORIGINS` (comma separated) to your frontend URLs when deploying.
 
 Root [`package.json`](package.json) scripts include:
 
@@ -332,4 +336,4 @@ Suggested reading order (all paths real):
 | 6 | [`apps/kafka-service/src/main.ts`](apps/kafka-service/src/main.ts) + [`packages/utils/kafka/index.ts`](packages/utils/kafka/index.ts) | Event-driven analytics path |
 | 7 | [`PLATFORM_DOCUMENTATION.md`](PLATFORM_DOCUMENTATION.md) | Product story and feature deep-dive |
 
-**Repository:** [github.com/Zeyusss/Bingo-The-Awaken](https://github.com/Zeyusss/Bingo-The-Awaken)
+**Repository:** [github.com/Zeyusss/Bingo](https://github.com/Zeyusss/Bingo)
