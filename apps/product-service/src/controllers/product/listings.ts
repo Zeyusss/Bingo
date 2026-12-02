@@ -1,0 +1,607 @@
+import prisma from "@packages/libs/prisma";
+import { NextFunction, Request, Response } from "express";
+import { Prisma } from "@prisma/client";
+
+// get All Products
+export const getAllProducts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const skip = (page - 1) * limit;
+    const type = req.query.type;
+
+    const baseFilter = {
+      isDeleted: false,
+      starting_date: null,
+      ending_date: null,
+    };
+
+    const orderBy: Prisma.productsOrderByWithRelationInput =
+      type === "latest"
+        ? { createdAt: "desc" as Prisma.SortOrder }
+        : { totalSales: "desc" as Prisma.SortOrder };
+
+    const [products, total, top10Products] = await Promise.all([
+      prisma.products.findMany({
+        skip,
+        take: limit,
+        include: {
+          images: true,
+          Shop: {
+            include: {
+              avatar: true,
+              sellers: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
+            },
+          },
+        },
+        where: baseFilter,
+        orderBy: {
+          totalSales: "desc",
+        },
+      }),
+      prisma.products.count({ where: baseFilter }),
+      prisma.products.findMany({
+        take: 10,
+        where: baseFilter,
+        orderBy,
+        include: {
+          images: true,
+          Shop: {
+            include: {
+              avatar: true,
+              sellers: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+    res.status(200).json({
+      products,
+      top10By: type === "latest" ? "latest" : "topSales",
+      top10Products,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get All Events
+export const getAllEvents = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const skip = (page - 1) * limit;
+
+    const baseFilter = {
+      AND: [
+        { starting_date: { not: null } },
+        { ending_date: { not: null } },
+        { isDeleted: { not: true } },
+      ],
+    };
+
+    const [events, total, top10BySales] = await Promise.all([
+      prisma.products.findMany({
+        skip,
+        take: limit,
+        include: {
+          images: true,
+          Shop: {
+            include: {
+              avatar: true,
+            },
+          },
+        },
+        where: baseFilter,
+        orderBy: {
+          totalSales: "desc",
+        },
+      }),
+      prisma.products.count({ where: baseFilter }),
+      prisma.products.findMany({
+        take: 10,
+        where: baseFilter,
+        orderBy: {
+          totalSales: "desc",
+        },
+      }),
+    ]);
+    res.status(200).json({
+      events,
+      top10BySales,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+//get filtered products
+export const getFilteredProducts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const {
+      priceRange = [0, 10000],
+      categories = [],
+      colors = [],
+      sizes = [],
+      page = 1,
+      limit = 12,
+    } = req.query;
+
+    const parsedPriceRange =
+      typeof priceRange === "string"
+        ? priceRange.split(",").map(Number)
+        : [0, 10000];
+    const parsedPage = Number(page);
+    const parsedLimit = Math.min(Number(limit) || 12, 100);
+
+    const skip = (parsedPage - 1) * parsedLimit;
+
+    const filters: Record<string, any> = {
+      sale_price: {
+        gte: parsedPriceRange[0],
+        lte: parsedPriceRange[1],
+      },
+      isDeleted: false,
+    };
+    if (categories && (categories as string[]).length > 0) {
+      const categoryArray = Array.isArray(categories)
+        ? categories
+        : String(categories).split(",");
+
+      filters.category = {
+        in: categoryArray,
+      };
+    }
+
+    if (colors && (colors as string[]).length > 0) {
+      const colorArray = Array.isArray(colors)
+        ? colors
+        : String(colors).split(",");
+      filters.colors = {
+        hasSome: colorArray,
+      };
+    }
+    if (sizes && (sizes as string[]).length > 0) {
+      filters.sizes = {
+        hasSome: Array.isArray(sizes) ? sizes : [sizes],
+      };
+    }
+
+    const [products, total] = await Promise.all([
+      prisma.products.findMany({
+        where: filters,
+        skip,
+        take: parsedLimit,
+        include: {
+          images: true,
+          Shop: {
+            include: {
+              avatar: true,
+            },
+          },
+        },
+      }),
+      prisma.products.count({ where: filters }),
+    ]);
+
+    const totalPages = Math.ceil(total / parsedLimit);
+
+    res.json({
+      products,
+      pagination: {
+        total,
+        page: parsedPage,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+//get filtered offers
+export const getFilteredEvents = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const {
+      priceRange = [0, 10000],
+      categories = [],
+      colors = [],
+      sizes = [],
+      page = 1,
+      limit = 12,
+    } = req.query;
+
+    const parsedPriceRange =
+      typeof priceRange === "string"
+        ? priceRange.split(",").map(Number)
+        : [0, 10000];
+    const parsedPage = Number(page);
+    const parsedLimit = Math.min(Number(limit) || 12, 100);
+
+    const skip = (parsedPage - 1) * parsedLimit;
+
+    const filters: Record<string, any> = {
+      isDeleted: { not: true },
+      sale_price: {
+        gte: parsedPriceRange[0],
+        lte: parsedPriceRange[1],
+      },
+      starting_date: {
+        not: null,
+        lte: new Date(),
+      },
+      ending_date: {
+        gte: new Date(),
+      },
+    };
+    if (categories && (categories as string[]).length > 0) {
+      filters.category = {
+        in: Array.isArray(categories)
+          ? categories
+          : String(categories).split(","),
+      };
+    }
+
+    if (colors && (colors as string[]).length > 0) {
+      filters.colors = {
+        hasSome: Array.isArray(colors) ? colors : [colors],
+      };
+    }
+    if (sizes && (sizes as string[]).length > 0) {
+      filters.sizes = {
+        hasSome: Array.isArray(sizes) ? sizes : [sizes],
+      };
+    }
+
+    const [products, total] = await Promise.all([
+      prisma.products.findMany({
+        where: filters,
+        skip,
+        take: parsedLimit,
+        include: {
+          images: true,
+          Shop: {
+            include: {
+              avatar: true,
+            },
+          },
+        },
+      }),
+      prisma.products.count({ where: filters }),
+    ]);
+
+    const totalPages = Math.ceil(total / parsedLimit);
+
+    res.json({
+      products,
+      pagination: {
+        total,
+        page: parsedPage,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+//get today's deals
+export const getTodaysDeals = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const {
+      priceRange = [0, 10000],
+      categories = [],
+      colors = [],
+      sizes = [],
+      page = 1,
+      limit = 12,
+      sort = "newest",
+      search = "",
+      status = [],
+    } = req.query;
+
+    const parsedPriceRange =
+      typeof priceRange === "string"
+        ? priceRange.split(",").map(Number)
+        : [0, 10000];
+    const parsedPage = Number(page);
+    const parsedLimit = Number(limit);
+
+    const skip = (parsedPage - 1) * parsedLimit;
+
+    const baseQuery: any = {
+      isDeleted: false,
+    };
+
+    if (categories && (categories as string[]).length > 0) {
+      const categoryArray = Array.isArray(categories)
+        ? categories
+        : String(categories).split(",");
+
+      baseQuery.category = {
+        in: categoryArray,
+      };
+    }
+
+    if (colors && (colors as string[]).length > 0) {
+      const colorArray = Array.isArray(colors)
+        ? colors
+        : String(colors).split(",");
+      baseQuery.colors = {
+        hasSome: colorArray,
+      };
+    }
+
+    if (sizes && (sizes as string[]).length > 0) {
+      baseQuery.sizes = {
+        hasSome: Array.isArray(sizes) ? sizes : [sizes],
+      };
+    }
+
+    if (status && (status as string[]).length > 0) {
+      const statusArray = Array.isArray(status) ? status : [status];
+      if (statusArray.includes("in_stock")) {
+        baseQuery.stock = { gt: 0 };
+      }
+      if (statusArray.includes("out_of_stock")) {
+        baseQuery.stock = { lte: 0 };
+      }
+    }
+
+    if (search && typeof search === "string" && search.trim()) {
+      baseQuery.OR = [
+        {
+          title: {
+            contains: search.trim(),
+            mode: "insensitive",
+          },
+        },
+        {
+          description: {
+            contains: search.trim(),
+            mode: "insensitive",
+          },
+        },
+      ];
+    }
+
+    const allProducts = await prisma.products.findMany({
+      where: baseQuery,
+      include: {
+        images: true,
+        Shop: {
+          include: {
+            avatar: true,
+          },
+        },
+      },
+    });
+
+    const discountedProducts = allProducts
+      .filter((product) => {
+        if (product.discount_codes && product.discount_codes.length > 0)
+          return true;
+
+        if (product.regular_price && product.sale_price) {
+          return product.sale_price < product.regular_price;
+        }
+
+        return false;
+      })
+      .filter((product) => {
+        const price = product.sale_price || product.regular_price;
+        return price >= parsedPriceRange[0] && price <= parsedPriceRange[1];
+      });
+
+    discountedProducts.sort((a, b) => {
+      switch (sort) {
+        case "price-low":
+          return (
+            (a.sale_price || a.regular_price) -
+            (b.sale_price || b.regular_price)
+          );
+        case "price-high":
+          return (
+            (b.sale_price || b.regular_price) -
+            (a.sale_price || a.regular_price)
+          );
+        case "newest":
+          return (
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        case "average":
+        default:
+          return (b.ratings || 0) - (a.ratings || 0);
+      }
+    });
+
+    const total = discountedProducts.length;
+    const products = discountedProducts.slice(skip, skip + parsedLimit);
+
+    const totalPages = Math.ceil(total / parsedLimit);
+
+    res.json({
+      products,
+      pagination: {
+        total,
+        page: parsedPage,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+//get filtered Shops
+export const getFilteredShops = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    let {
+      category = [],
+      country = [],
+      page = 1,
+      limit = 12,
+      minRating,
+      sortBy = "newest",
+      notFollowed,
+      userId,
+    } = req.query;
+    if (typeof category === "string") category = category.split(",");
+    if (typeof country === "string") country = country.split(",");
+
+    const parsedPage = Number(page);
+    const parsedLimit = Number(limit);
+    const parsedMinRating = minRating ? Number(minRating) : 0;
+    const skip = (parsedPage - 1) * parsedLimit;
+
+    const filters: Record<string, any> = {};
+
+    if (Array.isArray(category) && category.length > 0 && category[0] !== "") {
+      filters.category = { hasSome: category };
+    }
+    if (Array.isArray(country) && country.length > 0 && country[0] !== "") {
+      filters.country = { in: country };
+    }
+
+    if (notFollowed === "true" && userId) {
+      if (!/^[0-9a-fA-F]{24}$/.test(userId as string)) {
+        return res
+          .status(400)
+          .json({ status: "error", message: "Invalid userId format" });
+      }
+      filters.followers = {
+        none: {
+          userId: userId as string,
+        },
+      };
+    }
+
+    let orderBy: any = {};
+    switch (sortBy) {
+      case "oldest":
+        orderBy = { createdAt: "asc" };
+        break;
+      case "name":
+        orderBy = { name: "asc" };
+        break;
+      case "rating":
+        orderBy = { ratings: "desc" };
+        break;
+      case "followers":
+        orderBy = { followers: { _count: "desc" } };
+        break;
+      case "newest":
+      default:
+        orderBy = { createdAt: "desc" };
+        break;
+    }
+
+    const [allShops, total] = await Promise.all([
+      prisma.shops.findMany({
+        where: filters,
+        include: {
+          sellers: true,
+          followers: true,
+          reviews: {
+            select: {
+              rating: true,
+            },
+          },
+          avatar: {
+            select: {
+              id: true,
+              url: true,
+            },
+          },
+          _count: {
+            select: {
+              products: true,
+            },
+          },
+        },
+        skip,
+        take: parsedLimit,
+        orderBy,
+      }),
+      prisma.shops.count({ where: filters }),
+    ]);
+
+    const shopsWithRatings = allShops
+      .map((shop) => {
+        const shopReviews = (shop as any).reviews || [];
+        const rating =
+          shopReviews.length > 0
+            ? shopReviews.reduce(
+                (sum: number, review: any) => sum + review.rating,
+                0,
+              ) / shopReviews.length
+            : 0;
+
+        return {
+          ...shop,
+          rating: rating ? Math.round(rating * 10) / 10 : 0,
+          avatar: (shop as any).avatar || null,
+          reviews: shopReviews,
+        };
+      })
+      .filter((shop) => {
+        return (
+          parsedMinRating === 0 ||
+          (shop.rating && shop.rating >= parsedMinRating)
+        );
+      });
+
+    const totalPages = Math.ceil(total / parsedLimit);
+
+    res.json({
+      shops: shopsWithRatings,
+      pagination: {
+        total,
+        page: parsedPage,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

@@ -54,7 +54,7 @@ import {
   deleteSlider,
   reorderSliders,
   uploadSliderImage,
-} from "../controllers/admin.controller";
+} from "../controllers/admin";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { isAdmin } from "@packages/middleware/authorizeRoles";
 import cronJobsRouter from "./cronJobs.routes";

@@ -1,0 +1,80 @@
+import { NextFunction, Response } from "express";
+import prisma from "@packages/libs/prisma";
+import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
+
+// get seller products (public preview)
+export const getSellerProducts = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = Math.min(parseInt(req.query.limit as string) || 10, 100);
+const skip = (page - 1) * limit;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
+      return res.status(400).json({ status: "error", message: "Invalid shop id format" });
+    }
+
+    const [products, total] = await Promise.all([
+       prisma.products.findMany({
+         where: {
+           isDeleted: { not: true },
+           starting_date: null,
+           shopId: req.params.id!,
+        },
+        skip,
+        take: limit,
+        orderBy: {
+          createdAt: "desc",
+        },
+        include: {
+          images: true,
+          Shop: {
+            include: {
+              avatar: true,
+              sellers: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.products.count({
+        where: {
+          isDeleted: { not: true },
+          starting_date: null,
+          shopId: req.params.id!,
+        },
+      }),
+    ]);
+
+    const productsWithDefaults = products.map((product: any) => ({
+      ...product,
+      Shop: {
+        ...product.Shop,
+        avatar: {
+          url: product.Shop?.avatar?.url || DEFAULT_PROFILE_IMAGE,
+        },
+        coverBanner: product.Shop?.coverBanner || DEFAULT_COVER_IMAGE,
+      },
+    }));
+
+    res.status(200).json({
+      success: true,
+      products: productsWithDefaults,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

@@ -1,0 +1,194 @@
+import { AuthError, ValidationError } from "@packages/error-handler/index";
+import { NextFunction, Request, Response } from "express";
+import { handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant } from "../../utils/auth.helper";
+import prisma from "@packages/libs/prisma";
+import bcrypt from "bcryptjs";
+
+// user forget password
+export const userForgetPassword = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  await handleForgetPassword(req, res, next, "user");
+};
+
+// verify user forget password OTP
+export const verifyUserForgetPasswordOtp = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  await verifyForgetPasswordOtp(req, res, next, "user");
+};
+
+// reset user password
+export const userResetPassword = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { email, newPassword } = req.body;
+    if (!email || !newPassword) {
+      return next(new ValidationError("Email and new password are required"));
+    }
+
+    if (!(await isPasswordResetAllowed("user", email))) {
+      return res.status(403).json({
+        success: false,
+        message: "Password reset not authorized. Please verify your OTP first.",
+      });
+    }
+
+    const user = await prisma.users.findUnique({
+      where: { email },
+    });
+    if (!user) {
+      return next(new ValidationError("User not found"));
+    }
+    const isSamePassword = await bcrypt.compare(newPassword, user.password!);
+    if (isSamePassword) {
+      return next(
+        new ValidationError(
+          "New password cannot be the same as the old password",
+        ),
+      );
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await consumePasswordResetGrant("user", email);
+    await prisma.users.update({
+      where: { email },
+      data: { password: hashedPassword },
+    });
+
+    return res.status(200).json({
+      status: "success",
+      message: "Password reset successfully",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// seller forget password
+export const sellerForgetPassword = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  await handleForgetPassword(req, res, next, "seller");
+};
+
+// verify seller forget password OTP
+export const verifySellerForgetPasswordOtp = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  await verifyForgetPasswordOtp(req, res, next, "seller");
+};
+
+// reset seller password
+export const sellerResetPassword = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { email, newPassword } = req.body;
+    if (!email || !newPassword) {
+      return next(new ValidationError("Email and new password are required"));
+    }
+
+    if (!(await isPasswordResetAllowed("seller", email))) {
+      return res.status(403).json({
+        success: false,
+        message: "Password reset not authorized. Please verify your OTP first.",
+      });
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { email },
+    });
+    if (!seller) {
+      return next(new ValidationError("Seller not found"));
+    }
+    const isSamePassword = await bcrypt.compare(newPassword, seller.password!);
+    if (isSamePassword) {
+      return next(
+        new ValidationError(
+          "New password cannot be the same as the old password",
+        ),
+      );
+    }
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await consumePasswordResetGrant("seller", email);
+    await prisma.sellers.update({
+      where: { email },
+      data: { password: hashedPassword },
+    });
+
+    return res.status(200).json({
+      status: "success",
+      message: "Password reset successfully",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// update user password
+export const updateUserPassword = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const userId = req.user?.id;
+    const { currentPassword, newPassword, confirmPassword } = req.body;
+
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      return next(new ValidationError("All fields are required"));
+    }
+
+    if (newPassword !== confirmPassword) {
+      return next(new ValidationError("New passwords do not match"));
+    }
+
+    if (currentPassword === newPassword) {
+      return next(
+        new ValidationError(
+          "New password cannot be the same as the current password",
+        ),
+      );
+    }
+
+    const user = await prisma.users.findUnique({
+      where: { id: userId },
+    });
+
+    if (!user || !user.password) {
+      return next(new AuthError("user not found or password not set"));
+    }
+
+    const isPasswordCorrect = await bcrypt.compare(
+      currentPassword,
+      user.password,
+    );
+    if (!isPasswordCorrect) {
+      return next(new AuthError("Current password is incorrect"));
+    }
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
+
+    await prisma.users.update({
+      where: { id: userId },
+      data: { password: hashedPassword },
+    });
+
+    res.status(200).json({ message: "password updated successfully" });
+  } catch (error) {
+    return next(error);
+  }
+};

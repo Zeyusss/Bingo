@@ -1,0 +1,375 @@
+import { Request, Response, NextFunction } from "express";
+import prisma from "@packages/libs/prisma";
+import { ValidationError } from "@packages/error-handler";
+import { sendEmail } from "@packages/mail";
+
+// Get pending verifications
+export const getPendingVerifications = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { page = 1, limit = 10 } = req.query;
+    const skip = (Number(page) - 1) * Number(limit);
+
+    const pendingVerifications = await prisma.sellers.findMany({
+      where: {
+        OR: [
+          { verificationStatus: "Pending" },
+          { verificationStatus: "RequiresResubmission" },
+        ],
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        country: true,
+        termsAccepted: true,
+        termsAcceptedAt: true,
+        verificationSubmittedAt: true,
+        verificationStatus: true,
+        shop: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+      orderBy: {
+        verificationSubmittedAt: "asc",
+      },
+      skip,
+      take: Number(limit),
+    });
+
+    const totalCount = await prisma.sellers.count({
+      where: {
+        OR: [
+          { verificationStatus: "Pending" },
+          { verificationStatus: "RequiresResubmission" },
+        ],
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      verifications: pendingVerifications,
+      pagination: {
+        currentPage: Number(page),
+        totalPages: Math.ceil(totalCount / Number(limit)),
+        totalCount,
+        hasMore: skip + pendingVerifications.length < totalCount,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Get verification details for a specific seller
+export const getVerificationDetails = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone_number: true,
+        country: true,
+        verificationStatus: true,
+        idFrontImage: true,
+        idBackImage: true,
+        personalImage: true,
+        termsAccepted: true,
+        termsAcceptedAt: true,
+        verificationSubmittedAt: true,
+        verificationReviewedAt: true,
+        verificationNotes: true,
+        createdAt: true,
+        shop: {
+          select: {
+            id: true,
+            name: true,
+            address: true,
+          },
+        },
+      },
+    });
+
+    if (!seller) {
+      return res.status(404).json({
+        success: false,
+        message: "Seller not found",
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      verification: seller,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Review verification (approve/reject)
+export const reviewVerification = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+    const { action, notes } = req.body;
+    const adminId = req.user?.id;
+
+    if (
+      !action ||
+      !["approve", "reject", "require_resubmission"].includes(action)
+    ) {
+      return next(
+        new ValidationError(
+          "Invalid action. Must be 'approve', 'reject', or 'require_resubmission'",
+        ),
+      );
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      select: {
+        id: true,
+        verificationStatus: true,
+        termsAccepted: true,
+        name: true,
+        email: true,
+      },
+    });
+
+    if (!seller) {
+      return res.status(404).json({
+        success: false,
+        message: "Seller not found",
+      });
+    }
+
+    if (seller.verificationStatus !== "Pending") {
+      return next(new ValidationError("Verification is not pending review"));
+    }
+
+    if (action === "approve" && !seller.termsAccepted) {
+      return next(
+        new ValidationError(
+          "Cannot approve verification: Seller has not accepted terms and conditions",
+        ),
+      );
+    }
+
+    let newStatus: "Approved" | "Rejected" | "RequiresResubmission";
+    let isVerified = false;
+
+    switch (action) {
+      case "approve":
+        newStatus = "Approved";
+        isVerified = true;
+        break;
+      case "reject":
+        newStatus = "Rejected";
+        break;
+      case "require_resubmission":
+        newStatus = "RequiresResubmission";
+        break;
+      default:
+        return next(
+          new ValidationError(
+            "Invalid action. Must be 'approve', 'reject', or 'require_resubmission'",
+          ),
+        );
+    }
+
+    await prisma.sellers.update({
+      where: { id: sellerId },
+      data: {
+        verificationStatus: newStatus,
+        isVerified,
+        verificationReviewedAt: new Date(),
+        verificationNotes: notes || null,
+        adminReviewerId: adminId,
+      },
+    });
+
+    await sendEmail(seller.email, 'Seller Verification Update', 'seller-verification-result-mail', { name: seller.name, status: newStatus, notes: notes || '' });
+
+    res.status(200).json({
+      success: true,
+      message: `Verification ${action}d successfully`,
+      status: newStatus,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Get verification statistics for admin dashboard
+export const getVerificationStats = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const [
+      totalSellers,
+      pendingVerifications,
+      approvedVerifications,
+      rejectedVerifications,
+      requiresResubmission,
+      sellersWithTermsAccepted,
+      sellersWithoutTerms,
+    ] = await Promise.all([
+      prisma.sellers.count(),
+
+      prisma.sellers.count({
+        where: { verificationStatus: "Pending" },
+      }),
+
+      prisma.sellers.count({
+        where: { verificationStatus: "Approved" },
+      }),
+
+      prisma.sellers.count({
+        where: { verificationStatus: "Rejected" },
+      }),
+
+      prisma.sellers.count({
+        where: { verificationStatus: "RequiresResubmission" },
+      }),
+
+      prisma.sellers.count({
+        where: { termsAccepted: true },
+      }),
+
+      prisma.sellers.count({
+        where: { termsAccepted: false },
+      }),
+    ]);
+
+    const verificationRate =
+      totalSellers > 0 ? (approvedVerifications / totalSellers) * 100 : 0;
+    const termsAcceptanceRate =
+      totalSellers > 0 ? (sellersWithTermsAccepted / totalSellers) * 100 : 0;
+
+    res.status(200).json({
+      success: true,
+      stats: {
+        total: {
+          sellers: totalSellers,
+          pending: pendingVerifications,
+          approved: approvedVerifications,
+          rejected: rejectedVerifications,
+          requiresResubmission: requiresResubmission,
+        },
+        terms: {
+          accepted: sellersWithTermsAccepted,
+          notAccepted: sellersWithoutTerms,
+          acceptanceRate: Math.round(termsAcceptanceRate * 100) / 100,
+        },
+        rates: {
+          verificationRate: Math.round(verificationRate * 100) / 100,
+          termsAcceptanceRate: Math.round(termsAcceptanceRate * 100) / 100,
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Get all verifications history (for admin dashboard with filtering)
+export const getVerificationHistory = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { page = 1, limit = 10, status, termsAccepted, search } = req.query;
+
+    const skip = (Number(page) - 1) * Number(limit);
+
+    const whereClause: any = {};
+
+    if (status && status !== "all") {
+      whereClause.verificationStatus = status;
+    }
+
+    if (termsAccepted !== undefined) {
+      whereClause.termsAccepted = termsAccepted === "true";
+    }
+
+    if (search) {
+      whereClause.OR = [
+        { name: { contains: search as string, mode: "insensitive" } },
+        { email: { contains: search as string, mode: "insensitive" } },
+      ];
+    }
+
+    const [verifications, totalCount] = await Promise.all([
+      prisma.sellers.findMany({
+        where: whereClause,
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          country: true,
+          verificationStatus: true,
+          termsAccepted: true,
+          termsAcceptedAt: true,
+          verificationSubmittedAt: true,
+          verificationReviewedAt: true,
+          verificationNotes: true,
+          isVerified: true,
+          createdAt: true,
+          shop: {
+            select: {
+              id: true,
+              name: true,
+            },
+          },
+        },
+        orderBy: {
+          verificationReviewedAt: "desc",
+        },
+        skip,
+        take: Number(limit),
+      }),
+
+      prisma.sellers.count({
+        where: whereClause,
+      }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      verifications,
+      pagination: {
+        currentPage: Number(page),
+        totalPages: Math.ceil(totalCount / Number(limit)),
+        totalCount,
+        hasMore: skip + verifications.length < totalCount,
+      },
+      filters: {
+        status: status || "all",
+        termsAccepted: termsAccepted || "all",
+        search: search || "",
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
