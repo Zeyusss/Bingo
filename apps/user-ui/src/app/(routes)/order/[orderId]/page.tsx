@@ -13,8 +13,10 @@ const page = () => {
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
 
+  const isPendingCod =
+    order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
   const canCancel =
-    order?.status === "Paid" &&
+    (order?.status === "Paid" || isPendingCod) &&
     (!order?.deliveryStatus || order?.deliveryStatus === "Ordered");
 
   const handleCancel = async () => {
