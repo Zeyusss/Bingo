@@ -1,0 +1,218 @@
+// Cash on delivery: placing the order and the guards around it.
+jest.mock("stripe", () => {
+  return class StripeMock {
+    webhooks = { constructEvent: jest.fn() };
+    paymentIntents = {
+      create: jest.fn().mockResolvedValue({ client_secret: "secret_123" }),
+    };
+  };
+}, { virtual: true });
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    products: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      update: jest.fn(),
+    },
+    productAnalytics: { upsert: jest.fn() },
+    userAnalytics: {
+      findUnique: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+    },
+    shops: { findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    users: { findFirst: jest.fn() },
+  },
+}));
+
+jest.mock("../../apps/order-service/src/utils/send-email", () => ({
+  sendEmail: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("@packages/utils/logs/structured-logger", () => ({
+  createLogger: () => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  }),
+}));
+
+import redis from "@packages/libs/redis";
+import prisma from "@packages/libs/prisma";
+import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order.controller";
+
+const mockedRedis = redis as any;
+const mockedPrisma = prisma as any;
+
+const session = {
+  userId: "user-1",
+  shippingAddressId: "addr-1",
+  sellers: [{ stripeAccountId: "acct_1" }],
+  totalAmount: 200,
+};
+
+const pendingOrder = {
+  id: "order-1",
+  shopId: "shop-1",
+  sessionId: "session-1",
+  userId: "user-1",
+  total: 200,
+  discountAmount: 0,
+  couponCode: null,
+  shippingAddressSnapshot: {
+    name: "Zeyad",
+    street: "1 Nile St",
+    city: "Cairo",
+    country: "Egypt",
+    zip: "11311",
+  },
+  items: [
+    { productId: "product-1", quantity: 2, price: 100, selectedOptions: {} },
+  ],
+};
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const makeReq = (body: any = { sessionId: "session-1" }, user: any = { id: "user-1", name: "Zeyad", email: "z@example.com" }) => ({
+  body,
+  user,
+});
+
+const call = async (req: any) => {
+  const res = makeRes();
+  const next = jest.fn();
+  await confirmCashOnDelivery(req, res, next);
+  return { res, next };
+};
+
+const originalEnableCod = process.env.ENABLE_COD;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  delete process.env.ENABLE_COD;
+  mockedRedis.get.mockResolvedValue(JSON.stringify(session));
+  mockedRedis.del.mockResolvedValue(1);
+  mockedPrisma.orders.findMany.mockResolvedValue([pendingOrder]);
+  mockedPrisma.orders.update.mockResolvedValue({ ...pendingOrder, status: "Pending" });
+  mockedPrisma.products.findUnique.mockResolvedValue({ stock: 5, title: "Mug" });
+  mockedPrisma.products.findMany.mockResolvedValue([{ id: "product-1", title: "Mug" }]);
+  mockedPrisma.products.update.mockResolvedValue({});
+  mockedPrisma.productAnalytics.upsert.mockResolvedValue({});
+  mockedPrisma.userAnalytics.findUnique.mockResolvedValue(null);
+  mockedPrisma.userAnalytics.create.mockResolvedValue({});
+  mockedPrisma.shops.findMany.mockResolvedValue([
+    { id: "shop-1", sellerId: "seller-1", name: "Nile Crafts" },
+  ]);
+  mockedPrisma.users.findFirst.mockResolvedValue({ id: "admin-1" });
+  mockedPrisma.notifications.create.mockResolvedValue({});
+});
+
+afterAll(() => {
+  if (originalEnableCod === undefined) {
+    delete process.env.ENABLE_COD;
+  } else {
+    process.env.ENABLE_COD = originalEnableCod;
+  }
+});
+
+describe("confirmCashOnDelivery", () => {
+  it("turns cash on delivery off when ENABLE_COD is false", async () => {
+    process.env.ENABLE_COD = "false";
+
+    const { res, next } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("asks for a session id", async () => {
+    const { res } = await call(makeReq({}));
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockedRedis.get).not.toHaveBeenCalled();
+  });
+
+  it("rejects a session that does not exist", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects a session that belongs to someone else", async () => {
+    const { res } = await call(makeReq({ sessionId: "session-1" }, { id: "user-2" }));
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+  });
+
+  it("asks for a delivery address", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, shippingAddressId: null }),
+    );
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects a session with no pending order", async () => {
+    mockedPrisma.orders.findMany.mockResolvedValue([]);
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(mockedPrisma.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses to take stock that is not there", async () => {
+    mockedPrisma.products.findUnique.mockResolvedValue({ stock: 1, title: "Mug" });
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(mockedPrisma.orders.update).not.toHaveBeenCalled();
+    expect(mockedPrisma.products.update).not.toHaveBeenCalled();
+  });
+
+  it("places the order as Pending and takes the stock", async () => {
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(res.json).toHaveBeenCalledWith({
+      success: true,
+      orderId: "order-1",
+      orderIds: ["order-1"],
+    });
+    expect(mockedPrisma.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { status: "Pending", paymentMethod: "Cash on Delivery" },
+    });
+    expect(mockedPrisma.products.update).toHaveBeenCalledWith({
+      where: { id: "product-1" },
+      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
+    });
+    expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:session-1");
+    expect(mockedRedis.del).toHaveBeenCalledWith("payment-session-user:user-1");
+  });
+});
