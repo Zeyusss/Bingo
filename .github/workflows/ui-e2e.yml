@@ -98,7 +98,7 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Run browser checks
-        run: node tests/ui/ui.mjs
+        run: node tests/ui/ui.mjs && node tests/ui/actions.mjs
 
       - name: Service logs
         if: always()
