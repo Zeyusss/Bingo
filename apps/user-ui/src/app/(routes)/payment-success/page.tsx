@@ -9,6 +9,7 @@ import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 function PaymentSuccessContent() {
     const searchParams = useSearchParams();
     const sessionId = searchParams.get("sessionId");
+    const isCod = searchParams.get("method") === "cod";
     const router = useRouter();
     const [orderId, setOrderId] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
@@ -53,10 +54,12 @@ function PaymentSuccessContent() {
         <CheckCircle className='w-16 h-16 mx-auto'/>
         </div>
         <h2 className='text-2xl font-semibold text-gray-800 mb-2'>
-        Payment Successful
+        {isCod ? 'Order Placed' : 'Payment Successful'}
         </h2>
         <p className='text-sm text-gray-600 mb-6'>
-        Thank you for your purchase. Your order has been placed successfully!
+        {isCod
+          ? 'Thank you for your order. You will pay in cash when it is delivered.'
+          : 'Thank you for your purchase. Your order has been placed successfully!'}
         </p>
         <button
         onClick={() => orderId ? router.push(`/order/${orderId}`) : router.push('/profile?tab=Orders')}
@@ -76,7 +79,7 @@ function PaymentSuccessContent() {
           </p>
         )}
         <div className='mt-8 text-xs text-gray-400'>
-        Payment Session ID: <span className='font-mono'>{sessionId}</span>
+        {isCod ? 'Order Session ID' : 'Payment Session ID'}: <span className='font-mono'>{sessionId}</span>
         </div>
         </div>
     </div>
