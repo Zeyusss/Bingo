@@ -16,7 +16,7 @@ type FormData = {
 
 const ForgotPassword = () => {
   const [step, setStep] = useState<"email" | "otp" | "reset">("email");
-  const [otp, setOtp] = useState(["", "", "", ""]);
+  const [otp, setOtp] = useState(["", "", "", "", "", ""]);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [canResend, setCanResend] = useState(true);
   const [timer, setTimer] = useState(60);
@@ -161,7 +161,7 @@ const ForgotPassword = () => {
             </h1>
             <p className="text-gray-600">
               {step === "email" && "Enter your email to receive a reset code"}
-              {step === "otp" && "Enter the 4-digit code sent to your email"}
+              {step === "otp" && "Enter the 6-digit code sent to your email"}
               {step === "reset" && "Create a new secure password"}
             </p>
           </div>
