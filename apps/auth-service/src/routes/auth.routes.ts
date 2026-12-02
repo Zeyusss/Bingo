@@ -46,7 +46,8 @@ const router: Router = express.Router();
 router.post("/user-registration", userRegistration);
 router.post("/verify-user", verifyUserRegistrationOtp);
 router.post("/login-user", loginRateLimiter, userLogin);
-router.post("/refresh-token", loginRateLimiter, refreshToken);
+// Needs a valid signed token, the gateway already limits it per address.
+router.post("/refresh-token", refreshToken);
 router.get("/logged-in-user",isAuthenticated,getUser);
 router.post("/forget-password-user", loginRateLimiter, userForgetPassword);
 router.post("/reset-password-user", userResetPassword);
