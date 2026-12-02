@@ -1,3 +1,4 @@
+import { issueRefreshToken, retireRefreshToken, revokeRefreshTokensFromCookies, verifyRefreshToken, REFRESH_COOKIE_BY_ROLE } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
@@ -245,11 +246,7 @@ export const userLogin = async (
       process.env.ACCESS_TOKEN_SECRET as string,
       { expiresIn: "15m" },
     );
-    const refreshToken = jwt.sign(
-      { id: user.id, role: "user" },
-      process.env.REFRESH_TOKEN_SECRET as string,
-      { expiresIn: "7d" },
-    );
+    const refreshToken = await issueRefreshToken(user.id, "user");
     const tokenGenerationTime = Date.now() - tokenStartTime;
 
     await requestLogger.performanceMetric(
@@ -296,29 +293,29 @@ export const refreshToken = async (
   next: NextFunction,
 ) => {
   try {
-    const refreshSecret = process.env.REFRESH_TOKEN_SECRET as string;
     const bearerToken = req.headers.authorization?.split(" ")[1];
-    const refreshCandidates = [
-      req.cookies["admin_refresh_token"],
-      req.cookies["refresh_token"],
-      req.cookies["seller_refresh_token"],
-      bearerToken,
-    ].filter((value): value is string => Boolean(value));
+    const wantedRole = ["user", "seller", "admin"].includes(req.body?.role)
+      ? (req.body.role as "user" | "seller" | "admin")
+      : null;
+    // When the app says which role it is refreshing, only that cookie counts.
+    const refreshCandidates = (
+      wantedRole
+        ? [req.cookies[REFRESH_COOKIE_BY_ROLE[wantedRole]], bearerToken]
+        : [
+            req.cookies["admin_refresh_token"],
+            req.cookies["refresh_token"],
+            req.cookies["seller_refresh_token"],
+            bearerToken,
+          ]
+    ).filter((value): value is string => Boolean(value));
 
-    let decoded: { id: string; role: string } | null = null;
+    let decoded: Awaited<ReturnType<typeof verifyRefreshToken>> = null;
 
-    for (const refreshToken of refreshCandidates) {
-      try {
-        const payload = jwt.verify(refreshToken, refreshSecret) as {
-          id: string;
-          role: string;
-        };
-        if (payload?.id && payload?.role) {
-          decoded = payload;
-          break;
-        }
-      } catch {
-        // Try next refresh cookie
+    for (const candidate of refreshCandidates) {
+      const payload = await verifyRefreshToken(candidate);
+      if (payload && (!wantedRole || payload.role === wantedRole)) {
+        decoded = payload;
+        break;
       }
     }
 
@@ -378,12 +375,12 @@ export const refreshToken = async (
       { expiresIn: "15m" },
     );
 
-    // Generate new refresh token for security (token rotation)
-    const newRefreshToken = jwt.sign(
-      { id: decoded.id, role: decoded.role },
-      process.env.REFRESH_TOKEN_SECRET as string,
-      { expiresIn: "7d" },
+    // Rotate: a new token with a new id, the old one is retired.
+    const newRefreshToken = await issueRefreshToken(
+      decoded.id,
+      decoded.role as "user" | "seller" | "admin",
     );
+    await retireRefreshToken(decoded);
 
     if (decoded.role === "user") {
       setCookie(res, "access_token", newAccessToken);
@@ -448,6 +445,7 @@ export const logoutUser = async (
   next: NextFunction,
 ) => {
   try {
+    await revokeRefreshTokensFromCookies(req.cookies);
     clearAuthCookies(res);
     return res
       .status(200)
