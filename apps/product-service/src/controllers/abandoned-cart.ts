@@ -65,15 +65,16 @@ const validateUserId = (userId: string): { valid: boolean; error?: string } => {
 export const trackAbandonedCartController = async (req: Request, res: Response) => {
   try {
     const cartData = req.body;
-    
-    if (!cartData.userId || !cartData.items || !Array.isArray(cartData.items)) {
+    const userId = (req as any).user?.id;
+
+    if (!userId || !cartData.items || !Array.isArray(cartData.items)) {
       return res.status(400).json({
         success: false,
         message: 'Invalid cart data provided'
       });
     }
 
-    const result = await trackAbandonedCart(cartData.userId, cartData.items);
+    const result = await trackAbandonedCart(userId, cartData.items);
 
     return res.status(200).json({
       success: true,
