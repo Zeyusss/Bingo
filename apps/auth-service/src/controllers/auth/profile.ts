@@ -1,3 +1,4 @@
+import { omitPassword } from "../../utils/omit-password";
 import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
@@ -296,7 +297,7 @@ export const updateUserProfilePicture = async (
     return res.status(200).json({
       success: true,
       message: "Profile picture updated successfully",
-      user: updatedUser,
+      user: omitPassword(updatedUser),
     });
   } catch (error) {
     await requestLogger.error("User profile picture update failed", {
@@ -346,7 +347,7 @@ export const updateUserProfilePhone = async (
     res.status(200).json({
       success: true,
       message: "Phone number updated successfully",
-      user: updatedUser,
+      user: omitPassword(updatedUser),
     });
   } catch (error) {
     return next(error);
@@ -399,7 +400,7 @@ export const updateUserProfile = async (
 
     res.status(200).json({
       message: "Profile updated successfully",
-      user: updatedUser,
+      user: omitPassword(updatedUser),
     });
   } catch (error) {
     console.error("Error updating user profile:", error);
