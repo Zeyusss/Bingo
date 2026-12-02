@@ -97,6 +97,14 @@ async function step(browser, name, opts, fn) {
   let error = null;
   try { await fn(page); } catch (e) { error = String(e.message || e).split("\n")[0].slice(0, 300); }
   await page.waitForTimeout(500);
+  // a blank page: record what the page and the Next overlay say
+  const blank = await page.evaluate(() => {
+    const text = (document.body?.innerText || "").trim();
+    if (text.length > 20) return null;
+    const overlay = document.querySelector("nextjs-portal")?.shadowRoot?.textContent || "";
+    return `blank page, body text "${text.slice(0, 80)}", overlay "${overlay.replace(/\s+/g, " ").slice(0, 700)}"`;
+  }).catch(() => null);
+  if (blank) issues.push(blank);
   const file = `${String(++shot).padStart(2, "0")}-${slug(name)}.png`;
   await page.screenshot({ path: `${OUT}/${file}`, fullPage: true }).catch(() => {});
   page.off("console", onConsole); page.off("pageerror", onPageError);
