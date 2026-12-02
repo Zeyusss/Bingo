@@ -61,6 +61,7 @@ export const blockUser = async (
     const { isBlocked } = req.body;
 
     const user = await prisma.users.update({
+      omit: { password: true },
       where: { id: userId },
       data: { isBlocked, blockedAt: isBlocked ? new Date() : null },
     });
@@ -117,6 +118,7 @@ export const updateUser = async (
     const { name, email, role } = req.body;
 
     const user = await prisma.users.update({
+      omit: { password: true },
       where: { id: userId },
       data: { name, email, role },
     });
@@ -164,6 +166,7 @@ export const getUserDetails = async (
   try {
     const { userId } = req.params;
     const user = await prisma.users.findUnique({
+      omit: { password: true },
       where: { id: userId },
       include: {
         orders: true,
@@ -217,6 +220,7 @@ export const promoteUserToSeller = async (
       });
     }
     const seller = await prisma.sellers.create({
+      omit: { password: true },
       data: {
         name: user.name,
         email: user.email,
