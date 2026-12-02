@@ -4,7 +4,11 @@ import { Request, Response, NextFunction } from "express";
 const safeEqual = (a: string, b: string) => {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);
-  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+  return (
+    bufA.length === bufB.length &&
+    // the node types want a plain Uint8Array here, a Buffer is one at runtime
+    timingSafeEqual(bufA as unknown as Uint8Array, bufB as unknown as Uint8Array)
+  );
 };
 
 const checkInternalToken = (req: Request, res: Response, next: NextFunction) => {
