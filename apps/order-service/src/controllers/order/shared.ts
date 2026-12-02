@@ -25,6 +25,20 @@ export class OutOfStockError extends Error {
 // Everything that happens once an order is accepted (paid by card, or placed as
 // cash on delivery): update the orders, take stock, record analytics, send the
 // confirmation email and the notifications.
+// Payment captured but the stock is gone, so the customer needs a refund.
+// This is the one place to plug in a payment provider's refund call later
+// (Stripe today, Paymob next). For now it only records the case for a person.
+export const handlePaidOrderOutOfStock = (details: {
+  productId: string;
+  sessionId: string;
+  paymentReference: string;
+  userId: string;
+}) => {
+  logger.error(
+    `Payment captured but out of stock: product ${details.productId}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. Needs a refund.`,
+  );
+};
+
 // Returns the orders that were completed. An order that was already handled
 // is left out, and an empty list means there was nothing to do.
 export const completeOrders = async (
