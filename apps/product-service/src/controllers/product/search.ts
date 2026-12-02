@@ -1,5 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
+import { calculateSimilarity, expandQueryWithSynonyms } from "./search-helpers";
 
 // search Products
 export const searchProducts = async (
