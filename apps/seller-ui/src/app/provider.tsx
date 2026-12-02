@@ -16,7 +16,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
         <ProvidersWithWebSocket>
         {children}
         </ProvidersWithWebSocket>
-        <ReactQueryDevtools initialIsOpen={false} />
+        {process.env.NODE_ENV === "development" && <ReactQueryDevtools initialIsOpen={false} />}
       </ToastProvider>
     </QueryClientProvider>
   );
