@@ -91,6 +91,31 @@ const adminEmail = `admin-${run}@bingo.test`;
 
 const MODE = process.argv[2] || "main";
 
+// ---------- health and readiness ----------
+await check("health: every service answers /health and /ready", async () => {
+  const gw = await fetch(GATEWAY + "/health");
+  expect(gw.status === 200, `gateway /health returned ${gw.status}`);
+  const services = [
+    ["auth", 6001, true],
+    ["product", 6002, true],
+    ["seller", 6003, false],
+    ["order", 6004, true],
+    ["admin", 6005, false],
+    ["chatting", 6006, true],
+    ["recommendation", 6007, false],
+    ["blog", 6009, false],
+  ];
+  for (const [name, port, usesRedis] of services) {
+    const h = await fetch(`http://localhost:${port}/health`);
+    expect(h.status === 200, `${name} /health returned ${h.status}`);
+    const r = await fetch(`http://localhost:${port}/ready`);
+    const body = await r.json().catch(() => ({}));
+    expect(r.status === 200, `${name} /ready returned ${r.status} ${JSON.stringify(body).slice(0, 120)}`);
+    expect(body.checks?.database === "ok", `${name} database check: ${JSON.stringify(body.checks)}`);
+    if (usesRedis) expect(body.checks?.redis === "ok", `${name} redis check: ${JSON.stringify(body.checks)}`);
+  }
+});
+
 if (MODE === "early") {
   // Runs right after the stack starts, before anything else uses the login limiter.
   const jwt = require("jsonwebtoken");
