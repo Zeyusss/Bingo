@@ -1,0 +1,93 @@
+// Cancelling an order: paid and pending cash on delivery orders, stock given back, refund failures.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
+
+const tx = {
+  orders: { updateMany: jest.fn() },
+  products: { update: jest.fn() },
+};
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    $transaction: jest.fn((fn: any) => fn(tx)),
+    orders: { findUnique: jest.fn() },
+    order_items: { findMany: jest.fn() },
+  },
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+const processRefund = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({ processRefund: (...a: any[]) => processRefund(...a) }));
+
+import prisma from "@packages/libs/prisma";
+import { cancelOrder } from "../../apps/order-service/src/controllers/order";
+
+const db = prisma as any;
+const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+const baseOrder = { id: oid, userId: "user-1", isDeleted: false, total: 100, paymentIntentId: null, deliveryStatus: null };
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+  tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  processRefund.mockResolvedValue({ refunded: false, message: "ok" });
+});
+
+const run = async (order: any) => {
+  db.orders.findUnique.mockResolvedValue(order);
+  const res = makeRes();
+  const next = jest.fn();
+  await cancelOrder({ params: { orderId: oid }, user: { id: "user-1" } } as any, res, next);
+  return { res, next };
+};
+
+describe("cancelOrder", () => {
+  it("cancels a pending cash on delivery order and gives the stock back", async () => {
+    const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.products.update).toHaveBeenCalledWith({
+      where: { id: "p1" },
+      data: { stock: { increment: 2 }, totalSales: { decrement: 2 } },
+    });
+  });
+
+  it("cancels a paid order", async () => {
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(processRefund).toHaveBeenCalled();
+  });
+
+  it("refuses a pending order that is not cash on delivery", async () => {
+    const { next } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Credit Card" });
+    expect(next).toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order that is already packed", async () => {
+    const { next } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery", deliveryStatus: "Packed" });
+    expect(next).toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 502 and keeps the order when the refund fails", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when someone else already changed the order", async () => {
+    tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.products.update).not.toHaveBeenCalled();
+  });
+});
