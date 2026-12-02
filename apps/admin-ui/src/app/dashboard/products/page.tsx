@@ -2,21 +2,14 @@
 import React, { useMemo, useState } from "react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Input } from "../../shared/components/ui/input";
-import { Button } from "../../shared/components/ui/button";
+import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
+
+
 import EditProductModal from "../../shared/components/modals/EditProductModal";
 import ViewProductModal from "../../shared/components/modals/ViewProductModal";
 import DeleteConfirmationModal from "../../shared/components/modals/delete.confirmation.modal";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../../shared/components/ui/table";
 
 type ProductApiResponse = {
   data: any[];

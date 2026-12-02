@@ -1,6 +1,6 @@
 import cron from 'node-cron';
 import prisma from '@packages/libs/prisma';
-import { sendEmail } from '../utils/send-email';
+import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/utils/logs/structured-logger';
 
 const logger = createLogger('order-service');

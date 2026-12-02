@@ -5,7 +5,8 @@ import Input from "packages/components/inputs";
 import React, { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import axios, { AxiosError } from "axios";
-import { Modal } from "./shared/components/ui/modal";
+import { Modal } from "packages/ui";
+
 import useAdmin from "../hooks/useAdmin";
 
 type FormData = {

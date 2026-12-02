@@ -7,7 +7,8 @@ import axiosInstance, { setLoggingOut } from "../../../../utils/axiosInstance";
 import { setAdminLoggingOut } from "../../../../hooks/useAdmin";
 import { toast } from "sonner"; // react-hot-toast";
 import Link from "next/link";
-import Logo from "../../../assets/svgs/logo";
+import { Logo } from "packages/ui";
+
 import HomeIcon from "../../../assets/icons/home";
 import {
   BellPlus,

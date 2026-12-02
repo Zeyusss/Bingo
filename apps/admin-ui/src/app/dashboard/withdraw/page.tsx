@@ -3,19 +3,12 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
-import { Button } from "../../shared/components/ui/button";
-import { Input } from "../../shared/components/ui/input";
-import { Modal } from "../../shared/components/ui/modal";
+import { Button, Input, Modal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
+
+
+
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../../shared/components/ui/table";
 
 interface Seller {
   id: string;

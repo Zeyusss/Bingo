@@ -1,7 +1,7 @@
 'use client';
 import React from 'react';
 import { X, HelpCircle } from 'lucide-react';
-import { Button } from './ui/button';
+import { Button } from "packages/ui";
 
 export interface HelpSection {
   title: string;

@@ -1,7 +1,7 @@
 import React from 'react'
 import { Search, Filter, Calendar } from 'lucide-react'
-import { Input } from '../ui/input'
-import { Button } from '../ui/button'
+import { Button, Input } from "packages/ui";
+
 
 interface FilterControlsProps {
   searchValue: string

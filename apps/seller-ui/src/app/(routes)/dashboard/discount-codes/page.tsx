@@ -7,8 +7,9 @@ import { Plus, Trash, Copy, Tag, Percent, DollarSign } from 'lucide-react';
 import React, { useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import toast from "react-hot-toast";
-import { Input } from "apps/seller-ui/src/shared/components/ui/input";
-import { Button } from "apps/seller-ui/src/shared/components/ui/button";
+import { Input, Button } from "packages/ui";
+
+
 import { Skeleton } from "apps/seller-ui/src/shared/components/ui/skeleton";
 
 const Page = () => {
