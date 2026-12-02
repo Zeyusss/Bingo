@@ -34,7 +34,7 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
-jest.mock("../../apps/order-service/src/utils/send-email", () => ({
+jest.mock("@packages/mail", () => ({
   sendEmail: jest.fn().mockResolvedValue(undefined),
 }));
 
@@ -49,7 +49,7 @@ jest.mock("@packages/utils/logs/structured-logger", () => ({
 
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
-import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order.controller";
+import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order";
 
 const mockedRedis = redis as any;
 const mockedPrisma = prisma as any;
