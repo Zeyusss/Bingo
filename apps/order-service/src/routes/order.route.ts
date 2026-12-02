@@ -16,7 +16,7 @@ import {
   cancelOrder,
   confirmCashOnDelivery,
   getOrderWhatsAppLink,
-} from "../controllers/order.controller";
+} from "../controllers/order";
 import { isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { couponRateLimiter } from '../middleware/rateLimiter';
 
