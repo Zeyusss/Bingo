@@ -2,6 +2,7 @@ import express, { Router } from "express";
 import {
   deleteShop,
   editSellerProfile,
+  updateShopSlug,
   followShop,
   getSellerEvents,
   getSellerInfo,
@@ -51,6 +52,7 @@ router.put("/restore", isAuthenticated, restoreShop);
 router.post("/upload-image", isAuthenticated, uploadImage);
 router.put("/update-image", isAuthenticated, updateProfilePictures);
 router.put("/edit-profile", isAuthenticated, editSellerProfile);
+router.put("/update-shop-slug", isAuthenticated, isSeller, updateShopSlug);
 router.get("/get-seller/:id", getSellerInfo);
 router.get("/get-seller-products/:id", getSellerProducts);
 router.get("/get-seller-events/:id", getSellerEvents);
