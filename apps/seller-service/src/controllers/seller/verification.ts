@@ -2,7 +2,7 @@ import { NextFunction, Response } from "express";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
 import prisma from "@packages/libs/prisma";
-import { isValidImageBase64 } from "@packages/libs/validateImageBase64";
+import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 
 // Get verification status
 export const getVerificationStatus = async (

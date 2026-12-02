@@ -1,6 +1,6 @@
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
-import { sendZodValidationError } from "@packages/libs/zodValidation";
+import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Response } from "express";
 import { createDiscountCodesSchema } from "../../schemas/product.schemas";
 

@@ -1,5 +1,5 @@
 import { Response } from "express";
-import { getAuthCookieOptions } from "@packages/libs/cookie-options";
+import { getAuthCookieOptions } from "@packages/libs/auth/cookie-options";
 
 const DEFAULT_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 

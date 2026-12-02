@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
-import { sendLog } from "../utils/logs/send-logs";
-import { deepRedactSensitive } from "../utils/logs/redact-sensitive";
+import { sendLog } from "../libs/logs/send-logs";
+import { deepRedactSensitive } from "../libs/logs/redact-sensitive";
 
 interface AuthenticatedRequest extends Request {
   user?: {

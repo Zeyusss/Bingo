@@ -1,5 +1,5 @@
 import express, { Router } from "express";
-import { getActiveSliders } from "../controllers/slider.controller";
+import { getActiveSliders } from "../controllers/active-sliders";
 
 const router: Router = express.Router();
 

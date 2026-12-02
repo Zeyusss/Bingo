@@ -1,7 +1,7 @@
 import * as dotenv from "dotenv";
 dotenv.config();
 
-import { kafka } from "@packages/utils/kafka";
+import { kafka } from "@packages/libs/kafka";
 import {
   updateUserAnalytics,
   updateShopAnalytics,

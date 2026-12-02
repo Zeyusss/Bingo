@@ -21,7 +21,7 @@ import {
   getCommentReports,
   reviewCommentReport,
   uploadBlogImage,
-} from "../controllers/blog.controller"; 
+} from "../controllers/blog"; 
 
 import { isSeller, isAdmin, isUser } from "@packages/middleware/authorizeRoles";
 import isAuthenticated from "@packages/middleware/isAuthenticated";

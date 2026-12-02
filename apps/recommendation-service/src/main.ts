@@ -2,7 +2,7 @@ import  cookieParser  from 'cookie-parser';
 import express from 'express';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
-import router from './routes/recommendation.route';
+import router from './routes/recommendation.routes';
 
 
 const app = express();

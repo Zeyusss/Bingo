@@ -1,4 +1,4 @@
-import { kafka } from "@packages/utils/kafka";
+import { kafka } from "@packages/libs/kafka";
 import { clients } from "./main";
 import { WebSocket } from "ws";
 

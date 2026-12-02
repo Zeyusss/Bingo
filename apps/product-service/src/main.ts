@@ -1,7 +1,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import express from 'express';
-import "./jobs/product-crone.job"
+import "./jobs/product-cron.job"
 import "./jobs/cart-abandonment.job"
 import cors from 'cors';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
@@ -12,7 +12,7 @@ import { globalRateLimiter } from './middleware/rateLimiter';
 import router from './routes/product.routes';
 import cartRouter from './routes/cart.routes';
 import wishlistRouter from './routes/wishlist.routes';
-import abandonedCartRouter from './routes/abandonedCart.routes';
+import abandonedCartRouter from './routes/abandoned-cart.routes';
 import swaggerUi from 'swagger-ui-express';
 const swaggerDocument = require('./swagger-output.json');
 

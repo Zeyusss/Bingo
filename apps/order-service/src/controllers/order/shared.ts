@@ -3,7 +3,7 @@ import Stripe from "stripe";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
-import { createLogger } from "@packages/utils/logs/structured-logger";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;

@@ -1,7 +1,7 @@
 import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
-import { isValidImageBase64 } from "@packages/libs/validateImageBase64";
+import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { logger } from "./shared";
 
 // Upload image to ImageKit
