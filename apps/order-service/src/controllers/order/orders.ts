@@ -607,9 +607,14 @@ export const cancelOrder = async (
       return res.status(403).json({ success: false, message: "Forbidden." });
     }
 
-    // Can only cancel paid orders
-    if (order.status !== "Paid") {
-      return next(new ValidationError("Only paid orders can be cancelled."));
+    // Paid orders can be cancelled, and so can cash on delivery orders that are still pending.
+    const isCashOnDelivery = /cash on delivery|cod/i.test(order.paymentMethod ?? "");
+    const canCancelStatus =
+      order.status === "Paid" || (order.status === "Pending" && isCashOnDelivery);
+    if (!canCancelStatus) {
+      return next(
+        new ValidationError("Only paid or pending cash on delivery orders can be cancelled."),
+      );
     }
 
     // Can only cancel if not yet packed
@@ -618,24 +623,44 @@ export const cancelOrder = async (
       return next(new ValidationError("Order cannot be cancelled after it has been packed."));
     }
 
-    // Process refund via payment abstraction
+    // Process refund via payment abstraction. If the provider fails, the order stays as it is.
     const { processRefund } = await import('../utils/processRefund');
-    const refundResult = await processRefund({
-      id: order.id,
-      paymentMethod: order.paymentMethod,
-      paymentIntentId: order.paymentIntentId,
-      total: order.total,
-    });
+    let refundResult;
+    try {
+      refundResult = await processRefund({
+        id: order.id,
+        paymentMethod: order.paymentMethod,
+        paymentIntentId: order.paymentIntentId,
+        total: order.total,
+      });
+    } catch (refundError) {
+      logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
+      return sendApiError(
+        res,
+        502,
+        "The refund could not be processed, so the order was not cancelled. Please try again or contact support.",
+      );
+    }
 
-    // Update order status
-    await prisma.orders.update({
-      where: { id: orderId },
-      data: {
-        status: "Cancelled",
-        deliveryStatus: "Cancelled",
-        updatedAt: new Date(),
-      },
+    // One transaction: claim the cancellation once and give the stock back.
+    const items = await prisma.order_items.findMany({ where: { orderId: order.id } });
+    const claimed = await prisma.$transaction(async (tx) => {
+      const result = await tx.orders.updateMany({
+        where: { id: orderId, status: order.status },
+        data: { status: "Cancelled", deliveryStatus: "Cancelled", updatedAt: new Date() },
+      });
+      if (result.count !== 1) return false;
+      for (const item of items) {
+        await tx.products.update({
+          where: { id: item.productId },
+          data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
+        });
+      }
+      return true;
     });
+    if (!claimed) {
+      return sendApiError(res, 409, "This order was already cancelled or changed.");
+    }
 
     return res.status(200).json({
       success: true,

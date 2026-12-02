@@ -17,7 +17,7 @@ export const processRefund = async (order: {
 }): Promise<{ refunded: boolean; message: string }> => {
   const method = order.paymentMethod?.toLowerCase() ?? "";
 
-  if (method === "cod" || method === "cash_on_delivery") {
+  if (method === "cod" || method === "cash_on_delivery" || method === "cash on delivery") {
     return { refunded: false, message: "COD order — no payment to refund." };
   }
 
