@@ -1,0 +1,78 @@
+const store = new Map<string, string>();
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn(async (k: string) => store.get(k) ?? null),
+    set: jest.fn(async (k: string, v: any) => {
+      store.set(k, String(v));
+      return "OK";
+    }),
+    incr: jest.fn(async (k: string) => {
+      const next = Number(store.get(k) ?? 0) + 1;
+      store.set(k, String(next));
+      return next;
+    }),
+    expire: jest.fn(async () => 1),
+    del: jest.fn(async (...keys: string[]) => {
+      let n = 0;
+      for (const k of keys) if (store.delete(k)) n++;
+      return n;
+    }),
+  },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/mail", () => ({
+  sendEmail: jest.fn().mockResolvedValue(true),
+}));
+
+import { sendEmail } from "@packages/mail";
+import {
+  sendOtp,
+  trackOtpRequests,
+  verifyUserRegistrationOtp,
+} from "../../apps/auth-service/src/utils/auth.helper";
+
+const email = "a@b.c";
+
+beforeEach(() => {
+  store.clear();
+  jest.clearAllMocks();
+});
+
+describe("OTP", () => {
+  it("sends a 6 digit code and stores it", async () => {
+    await sendOtp(email, "A", "tpl");
+    const sentOtp = (sendEmail as jest.Mock).mock.calls[0][3].otp;
+    expect(sentOtp).toMatch(/^\d{6}$/);
+    expect(store.get(`otp:${email}`)).toBe(sentOtp);
+  });
+
+  it("accepts the right code once", async () => {
+    store.set(`otp:${email}`, "123456");
+    await expect(verifyUserRegistrationOtp(email, "123456")).resolves.toBeUndefined();
+    await expect(verifyUserRegistrationOtp(email, "123456")).rejects.toThrow("Invalid or expired OTP");
+  });
+
+  it("counts wrong tries and locks on the third", async () => {
+    store.set(`otp:${email}`, "123456");
+    await expect(verifyUserRegistrationOtp(email, "000000")).rejects.toThrow("2 attempts remaining");
+    await expect(verifyUserRegistrationOtp(email, "000001")).rejects.toThrow("1 attempts remaining");
+    await expect(verifyUserRegistrationOtp(email, "000002")).rejects.toThrow("maximum number of OTP attempts");
+    expect(store.get(`otp_lock:${email}`)).toBe("locked");
+    expect(store.has(`otp:${email}`)).toBe(false);
+  });
+
+  it("a wrong length code is just wrong", async () => {
+    store.set(`otp:${email}`, "123456");
+    await expect(verifyUserRegistrationOtp(email, "1234")).rejects.toThrow("Incorrect OTP");
+  });
+
+  it("allows two sends per hour and blocks the third", async () => {
+    await trackOtpRequests(email);
+    await trackOtpRequests(email);
+    await expect(trackOtpRequests(email)).rejects.toThrow("maximum number of OTP requests");
+    expect(store.get(`otp_spam_lock:${email}`)).toBe("locked");
+  });
+});

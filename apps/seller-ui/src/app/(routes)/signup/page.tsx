@@ -28,7 +28,7 @@ const [passwordVisible, setPasswordVisible] = useState(false);
     const [showOtp,setShowOtp] = useState(false);
 const [canResend,setCanResend] = useState(true);
 const [timer,setTimer] = useState(60);
-const [otp,setOtp] = useState(["","","",""]);
+const [otp,setOtp] = useState(["","","","","",""]);
 const [sellerData,setSellerData] = useState<FormData | null>(null);
 const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 useRedirectIfAuthenticated();
@@ -398,7 +398,7 @@ const connectStripe = async ()=>{
                 Verify Your Phone
               </h3>
               <p className="text-gray-600 mb-8">
-                Enter the 4-digit code sent to your phone
+                Enter the 6-digit code sent to your phone
               </p>
               
               <div className='flex justify-center gap-4 mb-8'>

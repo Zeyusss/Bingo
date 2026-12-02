@@ -76,14 +76,25 @@ export const checkOtpRestrictions = async (email: string) => {
 
 export const trackOtpRequests = async (email: string) => {
   const otpRequestKey = `otp_request_count:${email}`;
-  const otpRequests = parseInt((await redis.get(otpRequestKey)) || "0");
-  if (otpRequests >= 2) {
+  // INCR is atomic, so parallel requests cannot all slip under the limit.
+  const otpRequests = await redis.incr(otpRequestKey);
+  if (otpRequests === 1) {
+    await redis.expire(otpRequestKey, 3600);
+  }
+  if (otpRequests > 2) {
     await redis.set(`otp_spam_lock:${email}`, "locked", "EX", 3600);
     throw new ValidationError(
       "You have reached the maximum number of OTP requests. Please try again after 1 hour.",
     );
   }
-  await redis.set(otpRequestKey, otpRequests + 1, "EX", 3600);
+};
+
+const MAX_OTP_ATTEMPTS = 3;
+
+const sameCode = (a: string, b: string) => {
+  const hash = (value: string) =>
+    crypto.createHash("sha256").update(String(value)).digest();
+  return crypto.timingSafeEqual(hash(a), hash(b));
 };
 
 export const verifyUserRegistrationOtp = async (email: string, otp: string) => {
@@ -91,22 +102,33 @@ export const verifyUserRegistrationOtp = async (email: string, otp: string) => {
   if (!cachedOtp) {
     throw new ValidationError("Invalid or expired OTP");
   }
+
+  // Count the try first, so a burst of parallel guesses is still limited.
   const failedAttemptsKey = `otp_failed_attempts:${email}`;
-  const failedAttempts = parseInt((await redis.get(failedAttemptsKey)) || "0");
-  if (cachedOtp !== otp) {
-    if (failedAttempts >= 2) {
+  const attempts = await redis.incr(failedAttemptsKey);
+  if (attempts === 1) {
+    await redis.expire(failedAttemptsKey, 300);
+  }
+
+  if (!sameCode(cachedOtp, String(otp ?? ""))) {
+    if (attempts >= MAX_OTP_ATTEMPTS) {
       await redis.set(`otp_lock:${email}`, "locked", "EX", 1800);
       await redis.del(`otp:${email}`);
       throw new ValidationError(
         "You have exceeded the maximum number of OTP attempts. Please try again after 30 minutes.",
       );
     }
-    await redis.set(failedAttemptsKey, failedAttempts + 1, "EX", 300);
     throw new ValidationError(
-      `Incorrect OTP. ${2 - failedAttempts} attempts remaining.`,
+      `Incorrect OTP. ${MAX_OTP_ATTEMPTS - attempts} attempts remaining.`,
     );
   }
-  await redis.del(`otp:${email}`, failedAttemptsKey);
+
+  // DEL tells us whether this request is the one that used the code.
+  const used = await redis.del(`otp:${email}`);
+  await redis.del(failedAttemptsKey);
+  if (used === 0) {
+    throw new ValidationError("Invalid or expired OTP");
+  }
 };
 
 export const sendOtp = async (
@@ -114,7 +136,7 @@ export const sendOtp = async (
   name: string,
   template: string,
 ) => {
-  const otp = crypto.randomInt(1000, 9999).toString();
+  const otp = crypto.randomInt(100000, 1000000).toString();
   const sent = await sendEmail(email, "Your OTP Code", template, { otp, name });
   if (!sent) {
     throw new ValidationError(
