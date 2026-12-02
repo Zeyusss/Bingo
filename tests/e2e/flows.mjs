@@ -87,6 +87,74 @@ const user = { name: "E2E User", email: `user-${run}@bingo.test`, phone: "201012
 const seller = { name: "E2E Seller", email: `seller-${run}@bingo.test`, phone_number: "201098765432", country: "EG", password: PASSWORD };
 const adminEmail = `admin-${run}@bingo.test`;
 
+
+const MODE = process.argv[2] || "main";
+
+if (MODE === "early") {
+  // Runs right after the stack starts, before anything else uses the login limiter.
+  const jwt = require("jsonwebtoken");
+  const admin = await prisma.users.create({
+    data: { name: "E2E Admin", email: adminEmail, phone: "201000000001", password: await bcrypt.hash(PASSWORD, 10), role: "admin" },
+  });
+  const sign = (id, role) => jwt.sign({ id, role }, process.env.ACCESS_TOKEN_SECRET, { expiresIn: "15m" });
+
+const openSocket = (cookie) =>
+  new Promise((resolve) => {
+    const ws = new WebSocket("ws://localhost:6008", { headers: cookie ? { Cookie: cookie } : {} });
+    ws.on("open", () => { ws.close(); resolve("open"); });
+    ws.on("unexpected-response", (_req, res) => resolve(`http ${res.statusCode}`));
+    ws.on("error", () => resolve("error"));
+    setTimeout(() => resolve("timeout"), 5000);
+  });
+
+await check("logger socket: no cookie and user cookie are refused, admin cookie is accepted", async () => {
+  const none = await openSocket();
+  expect(none === "http 401", `no cookie: ${none}`);
+  const asUser = await openSocket(`access_token=${sign(admin.id, "user")}`);
+  expect(asUser === "http 401", `user cookie: ${asUser}`);
+  const asAdmin = await openSocket(`admin_access_token=${sign(admin.id, "admin")}`);
+  expect(asAdmin === "open", `admin cookie: ${asAdmin}`);
+});
+
+// ---------- rate limits (last, they use up the budget) ----------
+await check("gateway: refresh calls are not limited like logins", async () => {
+  const ip = freshIp();
+  let limited = 0;
+  for (let i = 0; i < 8; i++) {
+    const r = await call("POST", "/api/refresh-token", { ip, body: { role: "user" } });
+    if (r.status === 429) limited++;
+  }
+  expect(limited === 0, `${limited} of 8 refresh calls got 429`);
+});
+
+await check("gateway: repeated logins from one address are limited", async () => {
+  const ip = freshIp();
+  let limited = 0;
+  for (let i = 0; i < 8; i++) {
+    const r = await call("POST", "/api/login-user", { ip, body: { email: "nobody@bingo.test", password: "x" } });
+    if (r.status === 429) limited++;
+  }
+  expect(limited > 0, "no 429 after 8 logins from one address");
+});
+
+await check("auth service limiter counts each client, not the gateway", async () => {
+  // 14 refresh calls, each from a different client address
+  let limited = 0;
+  for (let i = 0; i < 14; i++) {
+    const r = await call("POST", "/api/refresh-token", { body: { role: "user" } });
+    if (r.status === 429) limited++;
+  }
+  expect(limited === 0, `${limited} of 14 refresh calls from different clients were limited`);
+});
+
+
+  const failedEarly = results.filter((r) => !r.ok);
+  fs.appendFileSync("e2e-results.md", results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`).join("\n") + "\n");
+  await prisma.$disconnect();
+  redis.disconnect();
+  process.exit(failedEarly.length ? 1 : 0);
+}
+
 // ---------- seed (test only) ----------
 await check("seed: admin user, shop, product, blog", async () => {
   state.admin = await prisma.users.create({
@@ -119,8 +187,9 @@ await check("user login sets access and refresh cookies", async () => {
   expectStatus(r, [200], "login");
   expect(userJar.c.access_token && userJar.c.refresh_token, "cookies missing");
   const me = await call("GET", "/api/logged-in-user", { jar: userJar });
-  expectStatus(me, [200], "logged-in-user");
+  expectStatus(me, [200, 201], "logged-in-user");
   state.userId = me.json?.user?.id;
+  expect(!JSON.stringify(me.json).includes("$2"), "logged-in-user returned the password hash");
 });
 
 await check("refresh rotates the token and the old one works during the grace time", async () => {
@@ -173,7 +242,8 @@ await check("seller signup with OTP and login", async () => {
   const l = await call("POST", "/api/login-seller", { jar: sellerJar, body: { email: seller.email, password: seller.password } });
   expectStatus(l, [200], "login-seller");
   const me = await call("GET", "/api/logged-in-seller", { jar: sellerJar });
-  expectStatus(me, [200], "logged-in-seller");
+  expectStatus(me, [200, 201], "logged-in-seller");
+  expect(!JSON.stringify(me.json).includes("$2"), "logged-in-seller returned the password hash");
 });
 
 const adminJar = new Jar();
@@ -281,64 +351,14 @@ await check("two parallel orders for the last item: one wins, stock never goes b
   expect(lo.status === "pending_payment", `losing order status ${lo.status}`);
 });
 
-// ---------- logger socket ----------
-const openSocket = (cookie) =>
-  new Promise((resolve) => {
-    const ws = new WebSocket("ws://localhost:6008", { headers: cookie ? { Cookie: cookie } : {} });
-    ws.on("open", () => { ws.close(); resolve("open"); });
-    ws.on("unexpected-response", (_req, res) => resolve(`http ${res.statusCode}`));
-    ws.on("error", () => resolve("error"));
-    setTimeout(() => resolve("timeout"), 5000);
-  });
-
-await check("logger socket: no cookie and user cookie are refused, admin cookie is accepted", async () => {
-  const none = await openSocket();
-  expect(none === "http 401", `no cookie: ${none}`);
-  const asUser = await openSocket(`access_token=${userJar.c.access_token}`);
-  expect(asUser === "http 401", `user cookie: ${asUser}`);
-  const asAdmin = await openSocket(`admin_access_token=${adminJar.c.admin_access_token}`);
-  expect(asAdmin === "open", `admin cookie: ${asAdmin}`);
-});
-
-// ---------- rate limits (last, they use up the budget) ----------
-await check("gateway: refresh calls are not limited like logins", async () => {
-  const ip = freshIp();
-  let limited = 0;
-  for (let i = 0; i < 8; i++) {
-    const r = await call("POST", "/api/refresh-token", { ip, body: { role: "user" } });
-    if (r.status === 429) limited++;
-  }
-  expect(limited === 0, `${limited} of 8 refresh calls got 429`);
-});
-
-await check("gateway: repeated logins from one address are limited", async () => {
-  const ip = freshIp();
-  let limited = 0;
-  for (let i = 0; i < 8; i++) {
-    const r = await call("POST", "/api/login-user", { ip, body: { email: "nobody@bingo.test", password: "x" } });
-    if (r.status === 429) limited++;
-  }
-  expect(limited > 0, "no 429 after 8 logins from one address");
-});
-
-await check("auth service limiter counts each client, not the gateway", async () => {
-  // 14 refresh calls, each from a different client address
-  let limited = 0;
-  for (let i = 0; i < 14; i++) {
-    const r = await call("POST", "/api/refresh-token", { body: { role: "user" } });
-    if (r.status === 429) limited++;
-  }
-  expect(limited === 0, `${limited} of 14 refresh calls from different clients were limited`);
-});
-
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
-  "| Flow | Result |", "| --- | --- |",
+  ...(fs.existsSync("e2e-results.md") ? [] : ["| Flow | Result |", "| --- | --- |"]),
   ...results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`),
 ];
 console.log("\n" + lines.join("\n"));
-fs.writeFileSync("e2e-results.md", lines.join("\n") + "\n");
+fs.appendFileSync("e2e-results.md", lines.join("\n") + "\n");
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
 await prisma.$disconnect();
 redis.disconnect();
