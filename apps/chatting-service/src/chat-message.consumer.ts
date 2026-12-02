@@ -1,4 +1,4 @@
-import {kafka} from "@packages/libs/kafka";
+import {kafka, kafkaEnabled} from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import {Consumer,EachMessagePayload} from "kafkajs";
 import { incrementUnseenCount } from "@packages/libs/redis/message.redis";
@@ -19,6 +19,10 @@ let buffer:BufferedMessage[] = [];
 let flushTimer:NodeJS.Timeout | null = null;
 
 export async function startConsumer(){
+    if(!kafkaEnabled){
+        console.log("Kafka is off, chat consumer not started");
+        return;
+    }
     const consumer:Consumer = kafka.consumer({groupId:GROUP_ID});
     await consumer.connect();
     await consumer.subscribe({topic:TOPIC,fromBeginning : false});

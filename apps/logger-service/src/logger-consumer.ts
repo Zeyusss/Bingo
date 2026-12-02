@@ -1,4 +1,4 @@
-import { kafka } from "@packages/libs/kafka";
+import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { clients } from "./main";
 import { WebSocket } from "ws";
 
@@ -33,7 +33,16 @@ class LogConsumerService {
     private reconnectDelay = 2000;
 
     async start(): Promise<void> {
-        await this.connectWithRetry();
+        if (!kafkaEnabled) {
+            console.log('[LogConsumer] Kafka is off, not consuming logs');
+            return;
+        }
+        try {
+            await this.connectWithRetry();
+        } catch (error) {
+            console.error('[LogConsumer] Kafka is not reachable, live logs are off until the service restarts');
+            return;
+        }
         this.startBatchProcessing();
     }
 

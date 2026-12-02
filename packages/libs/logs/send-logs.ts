@@ -1,4 +1,4 @@
-import { kafka } from "../kafka";
+import { kafka, kafkaEnabled } from "../kafka";
 
 type LogLevel = "info" | "error" | "warning" | "success" | "debug";
 
@@ -20,9 +20,9 @@ class LoggerService {
     });
     private isConnected = false;
     private connectionPromise: Promise<void> | null = null;
-    private reconnectAttempts = 0;
-    private maxReconnectAttempts = 5;
-    private reconnectDelay = 1000;
+    // After a failed connect, skip Kafka for a while so requests never wait on it.
+    private retryAfter = 0;
+    private readonly cooldownMs = 30000;
 
     private async ensureConnection(): Promise<void> {
         if (this.isConnected) return;
@@ -39,21 +39,11 @@ class LoggerService {
         try {
             await this.producer.connect();
             this.isConnected = true;
-            this.reconnectAttempts = 0;
             this.connectionPromise = null;
             console.log('[Logger] Kafka producer connected successfully');
         } catch (error) {
             this.connectionPromise = null;
-            this.reconnectAttempts++;
-            
-            if (this.reconnectAttempts <= this.maxReconnectAttempts) {
-                console.warn(`[Logger] Connection failed, retrying in ${this.reconnectDelay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
-                await new Promise(resolve => setTimeout(resolve, this.reconnectDelay));
-                this.reconnectDelay *= 2;
-                return this.connect();
-            }
-            
-            console.error('[Logger] Max reconnection attempts reached:', error);
+            this.retryAfter = Date.now() + this.cooldownMs;
             throw error;
         }
     }
@@ -88,25 +78,30 @@ class LoggerService {
             ...(sanitizedMetadata && { metadata: sanitizedMetadata })
         };
 
+        const toConsole = () =>
+            console.log(`[${logPayload.timestamp}] ${source} [${type.toUpperCase()}] ${sanitizedMessage}`);
+
+        if (!kafkaEnabled || Date.now() < this.retryAfter) {
+            toConsole();
+            return;
+        }
+
         try {
             await this.ensureConnection();
-            
+
             await this.producer.send({
                 topic: "logs",
                 messages: [{
-                    key: source, 
+                    key: source,
                     value: JSON.stringify(logPayload),
                     timestamp: Date.now().toString()
                 }],
             });
         } catch (error) {
             this.isConnected = false;
-            
-            
-            console.error('[Logger] Failed to send log to Kafka:', error);
-            console.log(`[${logPayload.timestamp}] ${source} [${type.toUpperCase()}] ${sanitizedMessage}`);
-            
-            throw error;
+            this.retryAfter = Date.now() + this.cooldownMs;
+            console.warn('[Logger] Kafka is not reachable, logging to the console for now');
+            toConsole();
         }
     }
 
