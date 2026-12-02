@@ -62,6 +62,28 @@ const flow = async (name, browser, fn) => {
   }
   await ctx.close();
 };
+// next dev compiles a page on first visit; clicking before it is ready submits nothing, so open every page once first
+const open = async (p, url) => {
+  await p.goto(url, { waitUntil: "domcontentloaded", timeout: 90000 });
+  await p.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
+  await p.waitForTimeout(1000);
+};
+const warmUp = async (browser, urls) => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  for (const u of urls) await open(p, u).catch(() => {});
+  await ctx.close();
+};
+const login = async (p, url, emailPh, passPh, email, password) => {
+  for (let i = 0; i < 3; i++) {
+    await open(p, url);
+    await p.getByPlaceholder(emailPh).fill(email);
+    await p.getByPlaceholder(passPh).fill(password);
+    await p.locator('button[type="submit"]').first().click();
+    try { await p.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 20000 }); return; } catch {}
+  }
+  throw new Error("login did not leave the login page after 3 tries");
+};
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
 
 // ---------- test data ----------
@@ -101,24 +123,22 @@ const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
 async function main() {
   await seed();
   const browser = await chromium.launch();
+  await warmUp(browser, [`${USER_UI}/login`, `${USER_UI}/product/${data.product.slug}`, `${USER_UI}/cart`, `${USER_UI}/checkout`, `${SELLER_UI}/login`, `${SELLER_UI}/dashboard`, `${SELLER_UI}/dashboard/create-product`]);
 
   await flow("customer: login, add to cart, order with cash on delivery", browser, async (p) => {
-    await p.goto(`${USER_UI}/login`, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await p.getByPlaceholder("zeyus@example.com").fill(customer.email);
-    await p.getByPlaceholder("Your Password").fill(customer.password);
-    await p.locator('button[type="submit"]').first().click();
-    await p.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30000 });
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
 
-    await p.goto(`${USER_UI}/product/${data.product.slug}`, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await p.getByText(/add to cart/i).first().click();
-    await p.waitForTimeout(1500);
-
-    await p.goto(`${USER_UI}/cart`, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await p.getByText(`Click Mug ${run}`).first().waitFor({ timeout: 15000 });
-    const later = p.getByText(/continue shopping/i).first();
-    if (await later.isVisible().catch(() => false)) await later.click();
+    let inCart = false;
+    for (let i = 0; i < 3 && !inCart; i++) {
+      await open(p, `${USER_UI}/product/${data.product.slug}`);
+      await p.getByText(/add to cart/i).first().click();
+      await p.waitForTimeout(2000);
+      await open(p, `${USER_UI}/cart`);
+      inCart = await p.getByText(/\b1 items? in your cart/i).first().isVisible().catch(() => false);
+    }
+    expect(inCart, "the cart is still empty after clicking add to cart");
     await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 15000 });
-    await p.waitForURL(/checkout/, { timeout: 20000 });
+    await p.waitForURL(/checkout/, { timeout: 30000 });
 
     await p.getByText(/cash on delivery/i).first().waitFor({ timeout: 15000 });
     await p.getByText(/pay cash on delivery/i).first().click({ timeout: 15000 });
@@ -141,13 +161,9 @@ async function main() {
     await p.route("**/product/api/upload-product-image", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ fileId: `fake-${run}`, file_url: `https://ik.imagekit.io/dummy/click-${run}.webp` }) }),
     );
-    await p.goto(`${SELLER_UI}/login`, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await p.getByPlaceholder("Enter your email").fill(seller.email);
-    await p.getByPlaceholder("Enter your password").fill(seller.password);
-    await p.locator('button[type="submit"]').first().click();
-    await p.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30000 });
+    await login(p, `${SELLER_UI}/login`, "Enter your email", "Enter your password", seller.email, seller.password);
 
-    await p.goto(`${SELLER_UI}/dashboard/create-product`, { waitUntil: "domcontentloaded", timeout: 60000 });
+    await open(p, `${SELLER_UI}/dashboard/create-product`);
     const slugValue = `form-mug-${run}`;
     await p.getByPlaceholder("Enter product title").fill(`Form Mug ${run}`);
     await p.getByPlaceholder("Enter a short product description").fill("A mug made from the form");
