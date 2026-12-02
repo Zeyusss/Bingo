@@ -13,7 +13,7 @@ const brokers = (
   .filter(Boolean);
 
 export const kafka = new Kafka({
-  clientId: "kafka-service",
+  clientId: process.env.KAFKA_CLIENT_ID || "kafka-service",
   brokers,
   ssl: true,
   sasl: {
