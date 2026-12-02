@@ -17,6 +17,8 @@ function CheckoutContent() {
     const [coupon,setCoupon] = useState();
     const [loading,setLoading] = useState(true);
     const [error,setError] = useState<string | null>(null);
+    const [cardUnavailable,setCardUnavailable] = useState(false);
+    const [placingOrder,setPlacingOrder] = useState(false);
     const searchParams = useSearchParams();
     const router = useRouter();
 
@@ -40,16 +42,22 @@ function CheckoutContent() {
                 }
                 setCartItems(cart);
                 setCoupon(coupon);
-                const sellerStripeAccountId = sellers[0].stripeAccountId;
-
-                const intentRes = await axiosInstance.post("/order/api/create-payment-intent",
-                    {
-                        amount : totalAmount,
-                        sellerStripeAccountId,
-                        sessionId
-                    }
-                )
-                setClientSecret(intentRes.data.clientSecret);
+                // Card payment can fail (e.g. the seller has no payment account yet).
+                // That should not block cash on delivery.
+                try {
+                    const sellerStripeAccountId = sellers[0].stripeAccountId;
+                    const intentRes = await axiosInstance.post("/order/api/create-payment-intent",
+                        {
+                            amount : totalAmount,
+                            sellerStripeAccountId,
+                            sessionId
+                        }
+                    )
+                    setClientSecret(intentRes.data.clientSecret);
+                } catch (intentError) {
+                    console.error(intentError)
+                    setCardUnavailable(true);
+                }
             } catch (error) {
                 console.error(error)
                 setError("Something went wrong while preparing your payment.")
@@ -95,20 +103,42 @@ Back to Cart
             </div>
         )
     }
+  const placeCashOnDeliveryOrder = async () => {
+    setPlacingOrder(true);
+    try {
+      await axiosInstance.post("/order/api/confirm-cod-order", { sessionId });
+      router.push(`/payment-success?sessionId=${sessionId}`);
+    } catch (err: any) {
+      setError(err?.response?.data?.message || "Could not place the order.");
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
+
   return (
-clientSecret &&(
-    <Elements
-    stripe={stripePromise}
-    options={{clientSecret,appearance}}
-    >
-    <CheckoutForm
-    clientSecret = {clientSecret}
-    cartItems = {cartItems}
-    coupon = {coupon}
-    sessionId= {sessionId}
-    />
-    </Elements>
-)
+    <div>
+      {clientSecret && (
+        <Elements
+          stripe={stripePromise}
+          options={{clientSecret,appearance}}
+        >
+          <CheckoutForm
+            clientSecret = {clientSecret}
+            cartItems = {cartItems}
+            coupon = {coupon}
+            sessionId= {sessionId}
+          />
+        </Elements>
+      )}
+      {cardUnavailable && (
+        <p>Card payment is not available for this order right now.</p>
+      )}
+      <div>
+        <button type="button" onClick={placeCashOnDeliveryOrder} disabled={placingOrder}>
+          {placingOrder ? "Placing order..." : "Pay cash on delivery"}
+        </button>
+      </div>
+    </div>
   )
 }
 
