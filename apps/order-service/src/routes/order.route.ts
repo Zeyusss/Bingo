@@ -15,6 +15,7 @@ import {
   getAdminAbandonmentAnalytics,
   cancelOrder,
   confirmCashOnDelivery,
+  getOrderWhatsAppLink,
 } from "../controllers/order.controller";
 import { isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { couponRateLimiter } from '../middleware/rateLimiter';
@@ -28,6 +29,7 @@ router.post("/confirm-cod-order", isAuthenticated, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
 router.get("/get-order-details/:id", isAuthenticated, getOrderDetails);
+router.get("/whatsapp-link/:orderId", isAuthenticated, getOrderWhatsAppLink);
 router.put(
   "/update-status/:orderId",
   isAuthenticated,
