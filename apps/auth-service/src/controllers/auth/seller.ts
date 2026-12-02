@@ -1,0 +1,301 @@
+import { ValidationError } from "@packages/error-handler/index";
+import { NextFunction, Request, Response } from "express";
+import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
+import prisma from "@packages/libs/prisma";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
+
+import { sendEmail } from "@packages/mail";
+import { generateUniqueSlug } from "@packages/utils/slug";
+import { stripe } from "./shared";
+
+// register a new seller
+export const registerSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    validateRegistrationData(req.body, "seller");
+    const { email, name } = req.body;
+    const existingSeller = await prisma.sellers.findUnique({
+      where: { email },
+    });
+    if (existingSeller) {
+      return next(new ValidationError("Seller already exists with this email"));
+    }
+    await checkOtpRestrictions(email);
+    await trackOtpRequests(email);
+    await sendOtp(email, name, "seller-activation-mail");
+    return res.status(200).json({
+      status: "success",
+      message: "OTP sent to your email. Please check your inbox.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// verify seller registration OTP
+export const verifySeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { email, otp, password, name, phone_number, country } = req.body;
+    if (!email || !otp || !password || !name || !phone_number || !country) {
+      return next(
+        new ValidationError(
+          "Email, OTP, password, name, phone number and country are required",
+        ),
+      );
+    }
+    const existingSeller = await prisma.sellers.findUnique({
+      where: { email },
+    });
+    if (existingSeller) {
+      return next(new ValidationError("Seller already exists with this email"));
+    }
+    await verifyOtp(email, otp);
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const seller = await prisma.sellers.create({
+      data: { name, email, phone_number, country, password: hashedPassword },
+    });
+
+    const accessToken = jwt.sign(
+      { id: seller.id, role: "seller" },
+      process.env.ACCESS_TOKEN_SECRET as string,
+      { expiresIn: "15m" },
+    );
+    const refreshToken = jwt.sign(
+      { id: seller.id, role: "seller" },
+      process.env.REFRESH_TOKEN_SECRET as string,
+      { expiresIn: "7d" },
+    );
+    setCookie(res, "seller_access_token", accessToken);
+    setCookie(res, "seller_refresh_token", refreshToken);
+
+    return res.status(200).json({
+      status: "success",
+      message: "Seller registered successfully",
+      seller,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// create a new shop for seller
+export const createShop = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { name, bio, address, opening_hours, website, category } = req.body;
+    const sellerId = req.seller.id;
+    if (!name || !bio || !address || !opening_hours || !category || !sellerId) {
+      return next(new ValidationError("All fields are required"));
+    }
+    const categoryArray = Array.isArray(category) ? category : [category];
+    const shopData: any = {
+      name,
+      slug: await generateUniqueSlug(prisma, name),
+      bio,
+      address,
+      opening_hours,
+      category: categoryArray,
+      sellerId,
+    };
+
+    if (website && website.trim() !== "") {
+      shopData.website = website;
+    }
+
+    const shop = await prisma.shops.create({
+      data: shopData,
+    });
+    await sendEmail(
+      req.seller.email,
+      "Shop Created - Next Steps",
+      "shop-created-mail",
+      { name: req.seller.name, shopName: shop.name },
+    );
+    return res.status(201).json({
+      status: "success",
+      message: "Shop created successfully",
+      shop,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// create stripe connect account link for seller
+export const createStripeConnectLink = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const sellerId = req.seller.id;
+    if (!sellerId) {
+      return next(new ValidationError("Seller ID is required"));
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+    });
+
+    if (!seller) {
+      return next(new ValidationError("Seller not found"));
+    }
+
+    const account = await stripe.accounts.create({
+      type: "standard",
+      email: seller?.email,
+      country: "AE",
+      capabilities: {
+        card_payments: { requested: true },
+        transfers: {
+          requested: true,
+        },
+      },
+    });
+
+    await prisma.sellers.update({
+      where: { id: sellerId },
+      data: { stripeId: account.id },
+    });
+
+    const accountLink = await stripe.accountLinks.create({
+      account: account.id,
+      refresh_url: `${process.env.SELLER_ONBOARDING_URL || "http://localhost:3000"}/success`,
+      return_url: `${process.env.SELLER_ONBOARDING_URL || "http://localhost:3000"}/success`,
+      type: "account_onboarding",
+    });
+
+    return res.status(200).json({
+      status: "success",
+      message: "Stripe connect link created successfully",
+      url: accountLink.url,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// login seller
+export const loginSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { email, password } = req.body;
+    if (!email || !password) {
+      return next(new ValidationError("Email and password are required"));
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { email },
+    });
+
+    if (!seller) {
+      return next(new ValidationError("Seller not found"));
+    }
+    if (seller.isBlocked || seller.isDeleted) {
+      return res.status(403).json({
+        message:
+          "Your account is currently restricted. Please contact support or the site administration for assistance.",
+        restricted: true,
+      });
+    }
+    const isMatch = await bcrypt.compare(password, seller.password!);
+    if (!isMatch) {
+      return next(new ValidationError("Invalid email or password"));
+    }
+    clearAuthCookies(res);
+
+    const accessToken = jwt.sign(
+      { id: seller.id, role: "seller" },
+      process.env.ACCESS_TOKEN_SECRET as string,
+      { expiresIn: "15m" },
+    );
+
+    const refreshToken = jwt.sign(
+      { id: seller.id, role: "seller" },
+      process.env.REFRESH_TOKEN_SECRET as string,
+      { expiresIn: "7d" },
+    );
+    setCookie(res, "seller_access_token", accessToken);
+    setCookie(res, "seller_refresh_token", refreshToken);
+    res.status(200).json({
+      message: "Login Successful!",
+      seller: { id: seller.id, email: seller.email, name: seller.name },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get logged in seller
+export const getSeller = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const seller = req.seller;
+
+    let followersCount = 0;
+    if (seller.shop?.id) {
+      followersCount = await prisma.followers.count({
+        where: {
+          shopId: seller.shop.id,
+        },
+      });
+    }
+
+    const formattedSeller = {
+      ...seller,
+      followers: followersCount,
+      shop: seller.shop
+        ? {
+            ...seller.shop,
+            avatar:
+              seller.shop.avatar?.url ||
+              "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
+            coverBanner:
+              seller.shop.coverBanner ||
+              "https://ik.imagekit.io/w7lwh7wre/cover-handmade.webp?updatedAt=175424311149",
+          }
+        : null,
+    };
+
+    return res.status(201).json({
+      success: true,
+      seller: formattedSeller,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// seller logout
+export const logoutSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    clearAuthCookies(res);
+    return res
+      .status(200)
+      .json({ success: true, message: "Seller logged out successfully" });
+  } catch (error) {
+    return next(error);
+  }
+};
