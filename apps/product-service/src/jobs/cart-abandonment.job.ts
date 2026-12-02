@@ -104,6 +104,7 @@ const weeklyCleanupJob = cron.schedule('0 3 * * 0', async () => {
     // Efficient MongoDB query to delete old abandoned carts
     const deleteResult = await prisma.abandoned_carts.deleteMany({
       where: {
+        emailOptOut: false,
         createdAt: {
           lt: sevenDaysAgo
         }
@@ -168,6 +169,7 @@ const monthlyDeepCleanupJob = cron.schedule('0 4 1 * *', async () => {
     // Deep cleanup: Remove any carts older than 30 days (safety net)
     const deleteResult = await prisma.abandoned_carts.deleteMany({
       where: {
+        emailOptOut: false,
         createdAt: {
           lt: thirtyDaysAgo
         }
@@ -186,6 +188,7 @@ const monthlyDeepCleanupJob = cron.schedule('0 4 1 * *', async () => {
     // Clean up orphaned abandoned_carts records (users with no cart items)
     const orphanedAbandonedCartsResult = await prisma.abandoned_carts.deleteMany({
       where: {
+        emailOptOut: false,
         createdAt: {
           lt: thirtyDaysAgo
         },

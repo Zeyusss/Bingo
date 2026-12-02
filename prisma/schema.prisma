@@ -425,6 +425,7 @@ model abandoned_carts {
   userId      String    @unique @db.ObjectId
   emailSentAt DateTime?
   emailCount  Int       @default(0)
+  emailOptOut Boolean   @default(false)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   

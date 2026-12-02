@@ -46,7 +46,7 @@ export default function useAbandonedCart() {
     if (!user?.id) return;
 
     try {
-      await axiosInstance.delete(`/order/api/abandoned-cart/remove/${user.id}`);
+      await axiosInstance.delete('/product/api/abandoned-cart/remove');
     } catch (error) {
       console.error('Error removing abandoned cart:', error);
     }
@@ -56,7 +56,7 @@ export default function useAbandonedCart() {
     if (!user?.id) return;
 
     try {
-      await axiosInstance.put(`/order/api/abandoned-cart/opt-out/${user.id}`);
+      await axiosInstance.put('/product/api/abandoned-cart/opt-out');
     } catch (error) {
       console.error('Error opting out:', error);
     }
