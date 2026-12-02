@@ -64,7 +64,7 @@ Capabilities reflected in **routes, services, and schema** (not marketing copy):
 | **Real-time** | WebSocket URIs consumed from env in customer/seller UIs; chatting service behind `/chatting` on the gateway. |
 | **Recommendations** (`recommendation-service`) | HTTP API mounted at `/recommendation` on the gateway based on recorded user activity. |
 | **Events & analytics** | `kafka-service` consumes topic `users-events` and updates user/shop analytics services; shared Kafka client in `packages/libs/kafka`. |
-| **Cross-cutting packages** | Shared Prisma client, Redis client, ImageKit wrapper, auth middleware (`ACCESS_TOKEN_SECRET`), structured logging utilities, reusable UI components under `packages/components`. |
+| **Cross-cutting packages** | Shared Prisma client, Redis client, ImageKit wrapper, auth middleware (`ACCESS_TOKEN_SECRET`), structured logging utilities, reusable UI components under `packages/ui/components`. |
 
 ---
 
@@ -259,10 +259,6 @@ An [`apps/auth-service/Dockerfile`](apps/auth-service/Dockerfile) exists; there 
 ### Next.js apps (`apps/user-ui`, `seller-ui`, `admin-ui`)
 
 Examples: `NEXT_PUBLIC_SERVER_URL`, `NEXT_PUBLIC_SERVER_URI`, `NEXT_PUBLIC_STRIPE_PUBLIC_KEY`, `NEXT_PUBLIC_CHATTING_wEBSOCKET_URI` (spelling as in code), `NEXT_PUBLIC_SOCKET_URI`, `NEXT_PUBLIC_USER_UI_LINK`, `NEXT_PUBLIC_USE_UI_LINK`, `NEXT_PUBLIC_SELLER_SERVER_URI`.
-
-### E2E
-
-Jest e2e helpers use `HOST` / `PORT` under `apps/*-e2e/src/support/`.
 
 ---
 

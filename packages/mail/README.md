@@ -26,4 +26,4 @@ The folder is found in this order: `MAIL_TEMPLATES_DIR`, then `packages/mail/tem
 
 ## Not moved here
 
-`product-service/src/services/abandonedCart.service.ts` has its own sender. It sends from `Bingo Store <SMTP_USER>` and throws on failure instead of returning `false`, so folding it in here would change how the abandoned cart job handles a failed send. Left alone on purpose.
+`product-service/src/services/abandoned-cart.service.ts` has its own sender. It sends from `Bingo Store <SMTP_USER>` and throws on failure instead of returning `false`, so folding it in here would change how the abandoned cart job handles a failed send. Left alone on purpose.
