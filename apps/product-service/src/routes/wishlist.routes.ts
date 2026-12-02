@@ -5,7 +5,7 @@ import {
   removeFromWishlist,
   clearWishlist,
   isInWishlist
-} from '../controllers/wishlist.controller';
+} from '../controllers/wishlist';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 
 const router = Router();

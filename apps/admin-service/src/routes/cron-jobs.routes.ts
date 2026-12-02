@@ -4,7 +4,7 @@ import {
   getCronJobDetails, 
   getCronJobCategories,
   getCronJobsStats 
-} from '../controllers/cronJobs.controller';
+} from '../controllers/cron-jobs';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 
 const router = Router();

@@ -18,7 +18,7 @@ Everything here is presentation only: no data fetching, no app state, no routing
 
 ## Importing
 
-Apps import through the tsconfig path alias, the same way `packages/components` is imported:
+Apps import through the tsconfig path alias, the same way `packages/ui/components` is imported:
 
 ```tsx
 import { Button, Input, Table } from "packages/ui";

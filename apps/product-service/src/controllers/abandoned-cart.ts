@@ -6,7 +6,7 @@ import {
   getAbandonedCartStats,
   sendAbandonedCartEmail,
   trackAbandonedCart 
-} from '../services/abandonedCart.service';
+} from '../services/abandoned-cart.service';
 
 // Rate limiting store (in production, use Redis)
 const rateLimitStore = new Map<string, { count: number; resetTime: number }>();

@@ -10,7 +10,7 @@ import {
   triggerAbandonedCartEmailForUser,
   adminForceAbandonedCartEmail,
   testAbandonedCartProcessing
-} from '../controllers/abandonedCart.controller';
+} from '../controllers/abandoned-cart';
 
 const router = Router();
 
