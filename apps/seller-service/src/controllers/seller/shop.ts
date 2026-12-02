@@ -1,0 +1,311 @@
+import { NextFunction, Request, Response } from "express";
+import { NotFoundError, AuthError, ForbiddenError, ValidationError } from "@packages/error-handler";
+import prisma from "@packages/libs/prisma";
+import { isValidSlug } from "@packages/utils/slug";
+import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
+
+export const deleteShop = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const sellerId = req.seller?.id;
+    const { deletionDate } = req.body;
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      include: { shop: true },
+    });
+    if (!seller || !seller.shop) {
+      return next(new NotFoundError("Seller or Shop not found"));
+    }
+
+
+    let deletedAt: Date;
+    if (deletionDate) {
+      deletedAt = new Date(deletionDate);
+      const now = new Date();
+      if (deletedAt <= now) {
+        return next(new ValidationError("Deletion date must be in the future"));
+      }
+    } else {
+      deletedAt = new Date();
+      deletedAt.setDate(deletedAt.getDate() + 28);
+    }
+
+    await prisma.$transaction([
+      prisma.sellers.update({
+        where: { id: sellerId },
+        data: {
+          deletedAt,
+        },
+      }),
+      prisma.shops.update({
+        where: { id: seller.shop.id },
+        data: {
+          deletedAt,
+        },
+      }),
+      prisma.products.updateMany({
+        where: { shopId: seller.shop.id, isDeleted: false },
+        data: { isDeleted: true },
+      }),
+    ]);
+
+    const deletionDateString = deletedAt.toLocaleDateString();
+    return res.status(200).json({
+      message: `Shop and seller marked for deletion. They will be permanently removed from the system on ${deletionDateString}.`,
+      deletionDate: deletedAt.toISOString(),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+//restore shop
+export const restoreShop = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const sellerId = req.seller?.id;
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      include: { shop: true },
+    });
+    if (!seller || !seller.shop) {
+      return next(new NotFoundError("Seller or Shop not found"));
+    }
+    if (!seller.deletedAt) {
+      return next(
+        new ForbiddenError(
+          "Shop is not scheduled for deletion. Nothing to restore."
+        )
+      );
+    }
+
+    const now = new Date();
+    const deletedAt = new Date(seller.deletedAt);
+    if (now > deletedAt) {
+      return next(
+        new ForbiddenError(
+          "Cannot restore. The 28-day recovery period has expired."
+        )
+      );
+    }
+
+    await prisma.$transaction([
+      prisma.sellers.update({
+        where: { id: sellerId },
+        data: {
+          isDeleted: false, 
+          deletedAt: null,  
+        },
+      }),
+      prisma.shops.update({
+        where: { id: seller.shop.id },
+        data: {
+          isDeleted: false, 
+          deletedAt: null, 
+        },
+      }),
+      prisma.products.updateMany({
+        where: { shopId: seller.shop.id, isDeleted: true },
+        data: { isDeleted: false },
+      }),
+    ]);
+    return res.status(200).json({
+      message: "Shop and seller have been successfully restored.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// change the storefront slug
+export const updateShopSlug = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
+    if (!req.seller?.id) {
+      return next(new AuthError("Only sellers can change their store link."));
+    }
+    if (!isValidSlug(slug)) {
+      return next(
+        new ValidationError(
+          "Store link must be 3-40 characters: lowercase letters, numbers and single dashes."
+        )
+      );
+    }
+
+    const shop = await prisma.shops.findUnique({
+      where: { sellerId: req.seller.id },
+      select: { id: true, slug: true },
+    });
+    if (!shop) {
+      return next(new NotFoundError("Shop not found for this seller."));
+    }
+
+    const taken = await prisma.shops.findFirst({
+      where: { slug, NOT: { id: shop.id } },
+      select: { id: true },
+    });
+    if (taken) {
+      return next(new ValidationError("That store link is already taken."));
+    }
+
+    await prisma.shops.update({ where: { id: shop.id }, data: { slug } });
+    return res.status(200).json({ success: true, slug });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get seller (publick preview)
+export const getSellerInfo = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    // The param is either a shop id or a storefront slug.
+    const idOrSlug = req.params.id;
+    const isObjectId = /^[0-9a-fA-F]{24}$/.test(idOrSlug);
+    if (!isObjectId && !isValidSlug(idOrSlug)) {
+      return res.status(400).json({ status: "error", message: "Invalid shop id or slug" });
+    }
+
+    const shop = await prisma.shops.findFirst({
+      where: isObjectId ? { id: idOrSlug } : { slug: idOrSlug },
+      include: {
+        avatar: true,
+        reviews: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                avatar: {
+                  select: {
+                    id: true,
+                    url: true,
+                  },
+                },
+              },
+            },
+          },
+          orderBy: {
+            createdAt: "desc",
+          },
+          take: 5,
+        },
+      },
+    });
+
+    const followersCount = await prisma.followers.count({
+      where: { shopId: shop?.id },
+    });
+
+    const productsCount = await prisma.products.count({
+      where: {
+        shopId: shop?.id,
+        starting_date: null,
+      },
+    });
+
+    const eventsCount = await prisma.products.count({
+      where: {
+        shopId: shop?.id,
+        starting_date: {
+          not: null,
+        },
+      },
+    });
+
+    const shopWithDefaults = {
+      ...shop,
+      avatar: shop?.avatar?.url || DEFAULT_PROFILE_IMAGE,
+      coverBanner: shop?.coverBanner || DEFAULT_COVER_IMAGE,
+      reviews:
+        shop?.reviews?.map((review: any) => ({
+          ...review,
+          user: {
+            ...review.user,
+            avatar: review.user?.avatar?.url || DEFAULT_PROFILE_IMAGE,
+          },
+        })) || [],
+    };
+
+    res.status(201).json({
+      success: true,
+      shop: shopWithDefaults,
+      followersCount,
+      productsCount,
+      eventsCount,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// edit seller profile
+export const editSellerProfile = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { name, bio, address, opening_hours } = req.body;
+
+    if (!name || !bio || !address || !opening_hours) {
+      return next(new ValidationError("Please fill all the fields"));
+    }
+    if (!req.seller?.id) {
+      return next(new AuthError("Only sellers can edit thier profile."));
+    }
+
+    const existingShop = await prisma.shops.findUnique({
+      where: { sellerId: req.seller.id },
+    });
+
+    if (!existingShop) {
+      return next(new ValidationError("Shop not found for this seller."));
+    }
+
+    const updatedShop = await prisma.shops.update({
+      where: { sellerId: req.seller.id },
+      data: {
+        name,
+        bio,
+        address,
+        opening_hours,
+      },
+      include: {
+        avatar: {
+          select: {
+            id: true,
+            url: true,
+          },
+        },
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Shop profile updated successfully!",
+      shop: {
+        ...updatedShop,
+        avatar: updatedShop.avatar?.url || DEFAULT_PROFILE_IMAGE,
+        coverBanner: updatedShop.coverBanner || DEFAULT_COVER_IMAGE,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

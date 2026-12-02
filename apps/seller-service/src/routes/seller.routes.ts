@@ -39,7 +39,7 @@ import {
   markAllSellerNotificationsAsRead,
   deleteSellerNotification,
   bulkDeleteReadNotifications,
-} from "../controllers/seller.controller";
+} from "../controllers/seller";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { isSeller } from "@packages/middleware/authorizeRoles";
 
