@@ -9,7 +9,9 @@ import {
   sendTestAbandonedCartEmail,
   triggerAbandonedCartEmailForUser,
   adminForceAbandonedCartEmail,
-  testAbandonedCartProcessing
+  testAbandonedCartProcessing,
+  optOutOfCartEmailsController,
+  removeAbandonedCartController
 } from '../controllers/abandoned-cart';
 
 const router = Router();
@@ -30,5 +32,9 @@ router.post('/trigger/:userId', isAuthenticated, isAdmin, triggerAbandonedCartEm
 router.post('/admin/force-trigger/:userId', isAuthenticated, isAdmin, adminForceAbandonedCartEmail);
 
 router.post('/test-processing', isAuthenticated, isAdmin, testAbandonedCartProcessing);
+
+// Logged in user, own account only
+router.put('/opt-out', isAuthenticated, optOutOfCartEmailsController);
+router.delete('/remove', isAuthenticated, removeAbandonedCartController);
 
 export default router;
