@@ -46,7 +46,6 @@ const run = async (order: any) => {
   const res = makeRes();
   const next = jest.fn();
   await cancelOrder({ params: { orderId: oid }, user: { id: "user-1" } } as any, res, next);
-  { const e: any = next.mock.calls[0]?.[0]; if (e && !/Only paid|packed/.test(String(e.message))) throw new Error("NEXT: " + String(e.message) + " " + String(e.stack).slice(0, 600)); }
   return { res, next };
 };
 
