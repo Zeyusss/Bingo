@@ -119,9 +119,8 @@ async function signupInUi(browser, ctx, u, label) {
   await step(browser, `${label} signup submit and OTP boxes`, { ctx, page }, async (p) => {
     await p.getByPlaceholder("Full Name").fill(u.name);
     await p.getByPlaceholder("zeyus@example.com").fill(u.email);
-    const phone = p.getByPlaceholder("Enter your phone number");
+    const phone = p.getByPlaceholder("(000) 000-0000");
     await phone.click();
-    await phone.fill("");
     await phone.pressSequentially("1012345678", { delay: 20 });
     await p.getByPlaceholder("Your Password").fill(u.password);
     await p.locator('button[type="submit"]').first().click();
