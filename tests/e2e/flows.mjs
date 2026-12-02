@@ -107,6 +107,18 @@ const openSocket = (cookie) =>
     setTimeout(() => resolve("timeout"), 5000);
   });
 
+await check("auth service limiter counts each client, not the gateway", async () => {
+  // 14 refresh calls, each from a different client address
+  let limited = 0;
+  for (let i = 0; i < 14; i++) {
+    const r = await call("POST", "/api/refresh-token", { body: { role: "user" } });
+    if (r.status === 429) limited++;
+  }
+  expect(limited === 0, `${limited} of 14 refresh calls from different clients were limited`);
+});
+
+
+
 await check("logger socket: no cookie and user cookie are refused, admin cookie is accepted", async () => {
   const none = await openSocket();
   expect(none === "http 401", `no cookie: ${none}`);
@@ -136,17 +148,6 @@ await check("gateway: repeated logins from one address are limited", async () =>
   }
   expect(limited > 0, "no 429 after 8 logins from one address");
 });
-
-await check("auth service limiter counts each client, not the gateway", async () => {
-  // 14 refresh calls, each from a different client address
-  let limited = 0;
-  for (let i = 0; i < 14; i++) {
-    const r = await call("POST", "/api/refresh-token", { body: { role: "user" } });
-    if (r.status === 429) limited++;
-  }
-  expect(limited === 0, `${limited} of 14 refresh calls from different clients were limited`);
-});
-
 
   const failedEarly = results.filter((r) => !r.ok);
   fs.appendFileSync("e2e-results.md", results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`).join("\n") + "\n");
