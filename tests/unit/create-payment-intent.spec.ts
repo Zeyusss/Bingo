@@ -1,0 +1,156 @@
+// Card payments: the checks that run before a payment intent is created.
+jest.mock("stripe", () => {
+  return class StripeMock {
+    webhooks = { constructEvent: jest.fn() };
+    paymentIntents = {
+      create: jest.fn().mockResolvedValue({ client_secret: "secret_123" }),
+    };
+    constructor() {
+      // the controller builds one client at import time; keep it for assertions
+      (globalThis as any).__stripe = this;
+    }
+  };
+}, { virtual: true });
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    products: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      update: jest.fn(),
+    },
+    productAnalytics: { upsert: jest.fn() },
+    userAnalytics: {
+      findUnique: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+    },
+    shops: { findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    users: { findFirst: jest.fn() },
+  },
+}));
+
+jest.mock("../../apps/order-service/src/utils/send-email", () => ({
+  sendEmail: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("@packages/utils/logs/structured-logger", () => ({
+  createLogger: () => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  }),
+}));
+
+import redis from "@packages/libs/redis";
+import { createPaymentIntent } from "../../apps/order-service/src/controllers/order.controller";
+
+const mockedRedis = redis as any;
+
+const session = {
+  userId: "user-1",
+  sellers: [{ stripeAccountId: "acct_1" }],
+  totalAmount: 200,
+};
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const call = async (body: any, user: any = { id: "user-1" }) => {
+  const res = makeRes();
+  const next = jest.fn();
+  await createPaymentIntent({ body, user } as any, res, next);
+  return { res, next };
+};
+
+const validBody = {
+  amount: 200,
+  sellerStripeAccountId: "acct_1",
+  sessionId: "session-1",
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockedRedis.get.mockResolvedValue(JSON.stringify(session));
+});
+
+describe("createPaymentIntent", () => {
+  it("asks for a session id", async () => {
+    const { res } = await call({ amount: 200, sellerStripeAccountId: "acct_1" });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockedRedis.get).not.toHaveBeenCalled();
+  });
+
+  it("asks the seller to finish Stripe onboarding first", async () => {
+    const { res } = await call({ amount: 200, sessionId: "session-1" });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockedRedis.get).not.toHaveBeenCalled();
+  });
+
+  it("rejects a session that does not exist", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  it("rejects a session that belongs to someone else", async () => {
+    const { res } = await call(validBody, { id: "user-2" });
+
+    expect(res.status).toHaveBeenCalledWith(403);
+  });
+
+  it("rejects a seller that is not part of this checkout", async () => {
+    const { res } = await call({ ...validBody, sellerStripeAccountId: "acct_other" });
+
+    expect(res.status).toHaveBeenCalledWith(403);
+  });
+
+  it("rejects an amount the client made up", async () => {
+    const { res } = await call({ ...validBody, amount: 1 });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      error: "Payment amount does not match checkout session.",
+    });
+  });
+
+  it("rejects a total below the minimum", async () => {
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, totalAmount: 20 }));
+
+    const { res } = await call({ ...validBody, amount: 20 });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  it("creates the intent for the session total with the platform fee", async () => {
+    const { res } = await call(validBody);
+
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalledWith({
+      amount: 20000,
+      currency: "EGP",
+      payment_method_types: ["card"],
+      application_fee_amount: 2000,
+      transfer_data: { destination: "acct_1" },
+      metadata: { sessionId: "session-1", userId: "user-1" },
+    });
+  });
+});
