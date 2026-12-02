@@ -1,0 +1,322 @@
+import { Request, Response, NextFunction } from "express";
+import prisma from "@packages/libs/prisma";
+import { ValidationError } from "@packages/error-handler";
+
+// get all sellers
+export const getAllSellers = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = parseInt(req.query.limit as string) || 20;
+    const skip = (page - 1) * limit;
+    const showDeleted = req.query.showDeleted === "true";
+    const where = showDeleted ? { isDeleted: true } : { isDeleted: false };
+
+    const [sellers, totalSellers] = await Promise.all([
+      prisma.sellers.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          createdAt: true,
+          isDeleted: true,
+          isBlocked: true,
+          blockedAt: true,
+          deletedAt: true,
+          shop: {
+            select: {
+              name: true,
+              avatar: true,
+              address: true,
+            },
+          },
+        },
+      }),
+      prisma.sellers.count({ where }),
+    ]);
+
+    const totalPages = Math.ceil(totalSellers / limit);
+    res.status(200).json({
+      success: true,
+      data: sellers,
+      meta: {
+        totalSellers,
+        currentPage: page,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Block/Unblock seller
+export const blockSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return next(new ValidationError("Invalid seller ID format"));
+    }
+    const seller = await prisma.sellers.findUnique({ where: { id: sellerId } });
+    if (!seller) {
+      return next(new ValidationError("Seller not found"));
+    }
+    const updatedSeller = await prisma.sellers.update({
+      where: { id: sellerId },
+      data: {
+        isBlocked: !seller.isBlocked,
+        blockedAt: !seller.isBlocked ? new Date() : null,
+      },
+    });
+    res.status(200).json({
+      success: true,
+      message: `Seller ${updatedSeller.isBlocked ? "blocked" : "unblocked"} successfully`,
+      seller: updatedSeller,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Delete seller
+export const deleteSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid sellerId format" });
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      include: { shop: true },
+    });
+    if (!seller) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Seller not found" });
+    }
+    await prisma.sellers.update({
+      where: { id: sellerId },
+      data: { isDeleted: true, deletedAt: new Date() },
+    });
+    if (seller.shop) {
+      await prisma.shops.update({
+        where: { id: seller.shop.id },
+        data: { isDeleted: true, deletedAt: new Date() },
+      });
+      await prisma.products.updateMany({
+        where: { shopId: seller.shop.id },
+        data: { isDeleted: true, deletedAt: new Date() },
+      });
+    }
+    res.status(200).json({
+      success: true,
+      message: "Seller, shop, and products soft deleted",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Update seller
+export const updateSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+    const { name, email } = req.body;
+    const seller = await prisma.sellers.update({
+      where: { id: sellerId },
+      data: { name, email },
+    });
+    res
+      .status(200)
+      .json({ success: true, message: "Seller updated successfully", seller });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Demote seller to user
+export const demoteSellerToUser = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid sellerId format" });
+    }
+
+    const seller = await prisma.sellers.findUnique({ where: { id: sellerId } });
+    if (!seller) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Seller not found" });
+    }
+    const existingUser = await prisma.users.findUnique({
+      where: { email: seller.email },
+    });
+    if (existingUser) {
+      return res.status(400).json({
+        success: false,
+        message: "User with this email already exists",
+      });
+    }
+    const user = await prisma.users.create({
+      data: {
+        name: seller.name,
+        email: seller.email,
+        password: seller.password,
+        role: "user",
+      },
+    });
+    await prisma.sellers.update({
+      where: { id: sellerId },
+      data: { isDeleted: true, deletedAt: new Date() },
+    });
+    res
+      .status(200)
+      .json({ success: true, message: "Seller demoted to user", user });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Restore soft-deleted seller
+export const restoreSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+    const seller = await prisma.sellers.update({
+      where: { id: sellerId },
+      data: { isDeleted: false, deletedAt: null },
+      include: { shop: true },
+    });
+    if (seller.shop) {
+      await prisma.shops.update({
+        where: { id: seller.shop.id },
+        data: { isDeleted: false, deletedAt: null },
+      });
+      await prisma.products.updateMany({
+        where: { shopId: seller.shop.id },
+        data: { isDeleted: false, deletedAt: null },
+      });
+    }
+    res.status(200).json({
+      success: true,
+      message: "Seller, shop, and products restored",
+      seller,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Get full seller details (with shop and products)
+export const getSellerDetails = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { sellerId } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid sellerId format" });
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      include: {
+        shop: {
+          include: {
+            products: true,
+            orders: true,
+          },
+        },
+      },
+    });
+    if (!seller)
+      return res
+        .status(404)
+        .json({ success: false, message: "Seller not found" });
+
+    let totalShopSales = 0;
+    let totalBuyerPurchases = 0;
+    if (seller.shop && seller.shop.orders) {
+      for (const order of seller.shop.orders) {
+        if (!order.isDeleted && order.status === "Paid") {
+          totalShopSales += order.total || 0;
+          totalBuyerPurchases += 1;
+        }
+      }
+    }
+
+    let totalProductValue = 0;
+    if (seller.shop && seller.shop.products) {
+      for (const prod of seller.shop.products) {
+        if (!prod.isDeleted) {
+          totalProductValue += prod.sale_price || 0;
+        }
+      }
+    }
+
+    let totalPurchasesAnalytics = 0;
+    if (
+      seller.shop &&
+      seller.shop.products &&
+      seller.shop.products.length > 0
+    ) {
+      const productIds = seller.shop.products.map((p) => p.id);
+      const analytics = await prisma.productAnalytics.findMany({
+        where: { productId: { in: productIds } },
+        select: { purchases: true },
+      });
+      totalPurchasesAnalytics = analytics.reduce(
+        (sum, a) => sum + (a.purchases || 0),
+        0,
+      );
+    }
+
+    res.status(200).json({
+      success: true,
+      seller,
+      totalShopSales,
+      uniqueBuyersCount: totalBuyerPurchases,
+      totalProductValue,
+      totalPurchasesAnalytics,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

@@ -1,0 +1,238 @@
+import { Request, Response, NextFunction } from "express";
+import prisma from "@packages/libs/prisma";
+
+// get all users
+export const getAllUsers = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = parseInt(req.query.limit as string) || 20;
+    const skip = (page - 1) * limit;
+    const showDeleted = req.query.showDeleted === "true";
+    const where = showDeleted ? { isDeleted: true } : { isDeleted: false };
+
+    const [users, totalUsers] = await Promise.all([
+      prisma.users.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          createdAt: true,
+          isDeleted: true,
+          isBlocked: true,
+          blockedAt: true,
+          deletedAt: true,
+        },
+      }),
+      prisma.users.count({ where }),
+    ]);
+
+    const totalPages = Math.ceil(totalUsers / limit);
+    res.status(200).json({
+      success: true,
+      data: users,
+      meta: {
+        totalUsers,
+        currentPage: page,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Block/Unblock user
+export const blockUser = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { userId } = req.params;
+    const { isBlocked } = req.body;
+
+    const user = await prisma.users.update({
+      where: { id: userId },
+      data: { isBlocked, blockedAt: isBlocked ? new Date() : null },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `User ${isBlocked ? "blocked" : "unblocked"} successfully`,
+      user,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Delete user
+export const deleteUser = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { userId } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid userId format" });
+    }
+
+    await prisma.users.update({
+      where: { id: userId },
+      data: { isDeleted: true, deletedAt: new Date() },
+    });
+    await prisma.orders.updateMany({
+      where: { userId },
+      data: { isDeleted: true, deletedAt: new Date() },
+    });
+    res
+      .status(200)
+      .json({ success: true, message: "User and orders soft deleted" });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Update user
+export const updateUser = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { userId } = req.params;
+    const { name, email, role } = req.body;
+
+    const user = await prisma.users.update({
+      where: { id: userId },
+      data: { name, email, role },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "User updated successfully",
+      user,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Restore soft-deleted user
+export const restoreUser = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { userId } = req.params;
+    await prisma.users.update({
+      where: { id: userId },
+      data: { isDeleted: false, deletedAt: null },
+    });
+    await prisma.orders.updateMany({
+      where: { userId },
+      data: { isDeleted: false, deletedAt: null },
+    });
+    res
+      .status(200)
+      .json({ success: true, message: "User and orders restored" });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Get full user details (with orders)
+export const getUserDetails = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { userId } = req.params;
+    const user = await prisma.users.findUnique({
+      where: { id: userId },
+      include: {
+        orders: true,
+      },
+    });
+    if (!user)
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    res.status(200).json({ success: true, user });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Promote user to seller
+export const promoteUserToSeller = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { userId } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid userId format" });
+    }
+
+    const user = await prisma.users.findUnique({ where: { id: userId } });
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    }
+    const existingSeller = await prisma.sellers.findUnique({
+      where: { email: user.email },
+    });
+    if (existingSeller) {
+      return res
+        .status(400)
+        .json({ success: false, message: "User is already a seller." });
+    }
+
+    const { phone_number, country } = req.body;
+    if (!phone_number || !country) {
+      return res.status(400).json({
+        success: false,
+        message: "phone_number and country are required to promote to seller",
+      });
+    }
+    const seller = await prisma.sellers.create({
+      data: {
+        name: user.name,
+        email: user.email,
+        phone_number,
+        country,
+        password: user.password,
+      },
+    });
+    await prisma.users.update({
+      where: { id: userId },
+      data: { isDeleted: true },
+    });
+    res
+      .status(200)
+      .json({ success: true, message: "User promoted to seller", seller });
+  } catch (error) {
+    return next(error);
+  }
+};
