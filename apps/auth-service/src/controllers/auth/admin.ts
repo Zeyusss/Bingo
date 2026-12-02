@@ -1,3 +1,4 @@
+import { issueRefreshToken } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
@@ -43,13 +44,7 @@ export const loginAdmin = async (
       process.env.ACCESS_TOKEN_SECRET as string,
       { expiresIn: "15m" },
     );
-    const refreshToken = jwt.sign(
-      { id: user.id, role: "admin" },
-      process.env.REFRESH_TOKEN_SECRET as string,
-      {
-        expiresIn: "7d",
-      },
-    );
+    const refreshToken = await issueRefreshToken(user.id, "admin");
     setCookie(res, "admin_refresh_token", refreshToken);
     setCookie(res, "admin_access_token", accessToken);
 
