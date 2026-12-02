@@ -18,6 +18,16 @@ if (!INTERNAL_SERVICE_TOKEN) {
   process.exit(1);
 }
 
+// Basic security headers on every response. The API only returns JSON, so nothing here affects the UIs.
+app.disable("x-powered-by");
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Strict-Transport-Security", "max-age=15552000");
+  next();
+});
+
 app.use(
   cors({
     origin: corsOrigins,
