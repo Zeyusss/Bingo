@@ -49,7 +49,7 @@ const router: Router = express.Router();
 
 router.delete("/delete", isAuthenticated, isSeller, deleteShop);
 router.put("/restore", isAuthenticated, isSeller, restoreShop);
-router.post("/upload-image", isAuthenticated, uploadImage);
+router.post("/upload-image", isAuthenticated, isSeller, uploadImage);
 router.put("/update-image", isAuthenticated, isSeller, updateProfilePictures);
 router.put("/edit-profile", isAuthenticated, isSeller, editSellerProfile);
 router.put("/update-shop-slug", isAuthenticated, isSeller, updateShopSlug);
