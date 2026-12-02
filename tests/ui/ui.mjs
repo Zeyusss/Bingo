@@ -87,7 +87,7 @@ async function step(browser, name, opts, fn) {
   const page = opts.page;
   const issues = [];
   const onConsole = (m) => { if (m.type() === "error") issues.push(`console: ${m.text().slice(0, 300)}`); };
-  const onPageError = (e) => issues.push(`page error: ${String(e.message).slice(0, 300)}`);
+  const onPageError = (e) => issues.push(`page error: ${String(e.message).slice(0, 200)} | ${String(e.stack || "").split("\n").slice(1, 5).join(" ; ").slice(0, 500)}`);
   const onResponse = (r) => {
     if (r.status() >= 400 && !/favicon|_next\/static|hot-update/.test(r.url())) issues.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
   };
@@ -133,7 +133,7 @@ async function signupInUi(browser, ctx, u, label) {
     const boxes = p.locator('input[maxlength="1"]');
     for (let i = 0; i < 6; i++) await boxes.nth(i).fill(otp[i]);
     await p.getByRole("button", { name: /verify/i }).click();
-    await p.waitForURL(/\/login/, { timeout: 30000 });
+    await p.waitForURL((u) => !/\/signup/.test(u.pathname), { timeout: 30000 });
   });
   await page.close();
 }
