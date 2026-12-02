@@ -188,6 +188,9 @@ async function main() {
     if (!/Mug a/i.test(text)) throw new Error("the product added to the cart is not shown on the cart page");
   });
   await step(browser, "cart to checkout", { ctx: desktop, page }, async (p) => {
+    const later = p.getByText(/continue shopping/i).first();
+    if (await later.isVisible().catch(() => false)) await later.click();
+    await p.waitForTimeout(800);
     await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 10000 });
     await p.waitForTimeout(4000);
   });
