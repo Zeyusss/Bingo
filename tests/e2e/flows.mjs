@@ -1,0 +1,366 @@
+// End to end checks against a locally started stack (see .github/workflows/e2e.yml).
+// Test data only: throwaway users, a fake shop and product. No payment provider is called.
+import { createRequire } from "module";
+import fs from "fs";
+const require = createRequire(import.meta.url);
+const { PrismaClient } = require("@prisma/client");
+const bcrypt = require("bcryptjs");
+const Redis = require("ioredis");
+const WebSocket = require("ws");
+
+const GATEWAY = "http://localhost:8080";
+const MAIL = "http://localhost:8025";
+const prisma = new PrismaClient();
+const redis = new Redis(process.env.REDIS_DATABASE_URL);
+
+const run = Date.now().toString(36);
+const PASSWORD = "Passw0rdTest1";
+let ipCounter = 10;
+const freshIp = () => `10.20.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
+
+// minimal cookie jar
+class Jar {
+  constructor() { this.c = {}; }
+  absorb(res) {
+    for (const line of res.headers.getSetCookie?.() ?? []) {
+      const [pair] = line.split(";");
+      const i = pair.indexOf("=");
+      const name = pair.slice(0, i).trim();
+      const value = pair.slice(i + 1).trim();
+      if (!value || /expires=thu, 01 jan 1970/i.test(line)) delete this.c[name];
+      else this.c[name] = value;
+    }
+  }
+  header() { return Object.entries(this.c).map(([k, v]) => `${k}=${v}`).join("; "); }
+}
+
+const call = async (method, path, { jar, body, ip, headers = {} } = {}) => {
+  const res = await fetch(GATEWAY + path, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": ip ?? freshIp(),
+      ...(jar ? { cookie: jar.header() } : {}),
+      ...headers,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  jar?.absorb(res);
+  let json = null;
+  const text = await res.text();
+  try { json = JSON.parse(text); } catch { json = { raw: text.slice(0, 200) }; }
+  return { status: res.status, json };
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const otpFromMail = async (to) => {
+  for (let i = 0; i < 30; i++) {
+    const list = await (await fetch(`${MAIL}/api/v1/messages`)).json();
+    const hit = (list.messages || []).find((m) => (m.To || []).some((t) => t.Address === to));
+    if (hit) {
+      const msg = await (await fetch(`${MAIL}/api/v1/message/${hit.ID}`)).json();
+      const m = /<h2>\s*(\d+)\s*<\/h2>/.exec(msg.HTML || "");
+      if (m) return m[1];
+    }
+    await sleep(500);
+  }
+  throw new Error(`no OTP mail for ${to}`);
+};
+
+const results = [];
+const check = async (name, fn) => {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log(`PASS ${name}`);
+  } catch (e) {
+    results.push({ name, ok: false, why: String(e.message || e) });
+    console.log(`FAIL ${name}: ${e.message || e}`);
+  }
+};
+const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
+const expectStatus = (r, ok, label) =>
+  expect(ok.includes(r.status), `${label}: got ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`);
+
+const state = {};
+const user = { name: "E2E User", email: `user-${run}@bingo.test`, phone: "201012345678", password: PASSWORD };
+const seller = { name: "E2E Seller", email: `seller-${run}@bingo.test`, phone_number: "201098765432", country: "EG", password: PASSWORD };
+const adminEmail = `admin-${run}@bingo.test`;
+
+
+const MODE = process.argv[2] || "main";
+
+if (MODE === "early") {
+  // Runs right after the stack starts, before anything else uses the login limiter.
+  const jwt = require("jsonwebtoken");
+  const admin = await prisma.users.create({
+    data: { name: "E2E Admin", email: adminEmail, phone: "201000000001", password: await bcrypt.hash(PASSWORD, 10), role: "admin" },
+  });
+  const sign = (id, role) => jwt.sign({ id, role }, process.env.ACCESS_TOKEN_SECRET, { expiresIn: "15m" });
+
+const openSocket = (cookie) =>
+  new Promise((resolve) => {
+    const ws = new WebSocket("ws://localhost:6008", { headers: cookie ? { Cookie: cookie } : {} });
+    ws.on("open", () => { ws.close(); resolve("open"); });
+    ws.on("unexpected-response", (_req, res) => resolve(`http ${res.statusCode}`));
+    ws.on("error", () => resolve("error"));
+    setTimeout(() => resolve("timeout"), 5000);
+  });
+
+await check("auth service limiter counts each client, not the gateway", async () => {
+  // 14 refresh calls, each from a different client address
+  let limited = 0;
+  for (let i = 0; i < 14; i++) {
+    const r = await call("POST", "/api/refresh-token", { body: { role: "user" } });
+    if (r.status === 429) limited++;
+  }
+  expect(limited === 0, `${limited} of 14 refresh calls from different clients were limited`);
+});
+
+
+
+await check("logger socket: no cookie and user cookie are refused, admin cookie is accepted", async () => {
+  const none = await openSocket();
+  expect(none === "http 401", `no cookie: ${none}`);
+  const asUser = await openSocket(`access_token=${sign(admin.id, "user")}`);
+  expect(asUser === "http 401", `user cookie: ${asUser}`);
+  const asAdmin = await openSocket(`admin_access_token=${sign(admin.id, "admin")}`);
+  expect(asAdmin === "open", `admin cookie: ${asAdmin}`);
+});
+
+// ---------- rate limits (last, they use up the budget) ----------
+await check("gateway: refresh calls are not limited like logins", async () => {
+  const ip = freshIp();
+  let limited = 0;
+  for (let i = 0; i < 8; i++) {
+    const r = await call("POST", "/api/refresh-token", { ip, body: { role: "user" } });
+    if (r.status === 429) limited++;
+  }
+  expect(limited === 0, `${limited} of 8 refresh calls got 429`);
+});
+
+await check("gateway: repeated logins from one address are limited", async () => {
+  const ip = freshIp();
+  let limited = 0;
+  for (let i = 0; i < 8; i++) {
+    const r = await call("POST", "/api/login-user", { ip, body: { email: "nobody@bingo.test", password: "x" } });
+    if (r.status === 429) limited++;
+  }
+  expect(limited > 0, "no 429 after 8 logins from one address");
+});
+
+  const failedEarly = results.filter((r) => !r.ok);
+  fs.appendFileSync("e2e-results.md", results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`).join("\n") + "\n");
+  await prisma.$disconnect();
+  redis.disconnect();
+  process.exit(failedEarly.length ? 1 : 0);
+}
+
+// ---------- seed (test only) ----------
+await check("seed: admin user, shop, product, blog", async () => {
+  state.admin = await prisma.users.create({
+    data: { name: "E2E Admin", email: adminEmail, phone: "201000000001", password: await bcrypt.hash(PASSWORD, 10), role: "admin" },
+  });
+});
+
+// ---------- user signup with OTP ----------
+await check("user signup sends a 6 digit OTP", async () => {
+  const r = await call("POST", "/api/user-registration", { body: user });
+  expectStatus(r, [200], "registration");
+  state.otp = await otpFromMail(user.email);
+  expect(/^\d{6}$/.test(state.otp), `OTP is "${state.otp}", expected 6 digits`);
+});
+
+await check("wrong OTP is counted, right OTP creates the user", async () => {
+  const bad = await call("POST", "/api/verify-user", { body: { ...user, otp: state.otp === "000000" ? "111111" : "000000" } });
+  expectStatus(bad, [400], "wrong otp");
+  expect(/2 attempts remaining/.test(JSON.stringify(bad.json)), `message was ${JSON.stringify(bad.json)}`);
+  const ok = await call("POST", "/api/verify-user", { body: { ...user, otp: state.otp } });
+  expectStatus(ok, [200, 201], "verify");
+  const again = await call("POST", "/api/verify-user", { body: { ...user, otp: state.otp } });
+  expect(again.status >= 400, "the same OTP worked twice");
+});
+
+// ---------- login, refresh, logout ----------
+const userJar = new Jar();
+await check("user login sets access and refresh cookies", async () => {
+  const r = await call("POST", "/api/login-user", { jar: userJar, body: { email: user.email, password: user.password } });
+  expectStatus(r, [200], "login");
+  expect(userJar.c.access_token && userJar.c.refresh_token, "cookies missing");
+  const me = await call("GET", "/api/logged-in-user", { jar: userJar });
+  expectStatus(me, [200, 201], "logged-in-user");
+  state.userId = me.json?.user?.id;
+  expect(!JSON.stringify(me.json).includes("$2"), "logged-in-user returned the password hash");
+});
+
+await check("refresh rotates the token and the old one works during the grace time", async () => {
+  const oldRefresh = userJar.c.refresh_token;
+  const r = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
+  expectStatus(r, [200, 201], "refresh");
+  expect(userJar.c.refresh_token && userJar.c.refresh_token !== oldRefresh, "refresh token was not rotated");
+  const second = new Jar();
+  second.c.refresh_token = oldRefresh;
+  const r2 = await call("POST", "/api/refresh-token", { jar: second, body: { role: "user" } });
+  expectStatus(r2, [200, 201], "refresh with the old token inside the grace time");
+});
+
+await check("refresh asked for another role does not use the user cookie", async () => {
+  const j = new Jar();
+  j.c.refresh_token = userJar.c.refresh_token;
+  const r = await call("POST", "/api/refresh-token", { jar: j, body: { role: "admin" } });
+  expect(r.status >= 400, `got ${r.status}, an admin refresh succeeded with a user cookie`);
+});
+
+await check("a token without an id (old format) is refused", async () => {
+  const jwt = require("jsonwebtoken");
+  const j = new Jar();
+  j.c.refresh_token = jwt.sign({ id: state.userId, role: "user" }, process.env.REFRESH_TOKEN_SECRET, { expiresIn: "7d" });
+  const r = await call("POST", "/api/refresh-token", { jar: j, body: { role: "user" } });
+  expect(r.status >= 400, `got ${r.status}`);
+});
+
+await check("logout makes the refresh token stop working", async () => {
+  const saved = userJar.c.refresh_token;
+  const out = await call("GET", "/api/logout-user", { jar: userJar });
+  expectStatus(out, [200], "logout");
+  const j = new Jar();
+  j.c.refresh_token = saved;
+  const r = await call("POST", "/api/refresh-token", { jar: j, body: { role: "user" } });
+  expect(r.status >= 400, `refresh after logout returned ${r.status}`);
+  await call("POST", "/api/login-user", { jar: userJar, body: { email: user.email, password: user.password } });
+});
+
+// ---------- seller ----------
+const sellerJar = new Jar();
+await check("seller signup with OTP and login", async () => {
+  const r = await call("POST", "/api/seller-registration", { body: seller });
+  expectStatus(r, [200], "seller registration");
+  const otp = await otpFromMail(seller.email);
+  expect(/^\d{6}$/.test(otp), `seller OTP is "${otp}"`);
+  const v = await call("POST", "/api/verify-seller", { body: { ...seller, otp } });
+  expectStatus(v, [200, 201], "verify-seller");
+  state.seller = v.json?.seller;
+  const l = await call("POST", "/api/login-seller", { jar: sellerJar, body: { email: seller.email, password: seller.password } });
+  expectStatus(l, [200], "login-seller");
+  const me = await call("GET", "/api/logged-in-seller", { jar: sellerJar });
+  expectStatus(me, [200, 201], "logged-in-seller");
+  expect(!JSON.stringify(me.json).includes("$2"), "logged-in-seller returned the password hash");
+});
+
+const adminJar = new Jar();
+await check("admin login", async () => {
+  const r = await call("POST", "/api/login-admin", { jar: adminJar, body: { email: adminEmail, password: PASSWORD } });
+  expectStatus(r, [200], "login-admin");
+  expect(adminJar.c.admin_access_token && adminJar.c.admin_refresh_token, "admin cookies missing");
+});
+
+await check("seed: shop, product, blog", async () => {
+  const s = await prisma.sellers.findUnique({ where: { email: seller.email } });
+  state.sellerId = s.id;
+  const shop = await prisma.shops.create({ data: { name: `Shop ${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: s.id } });
+  state.shopId = shop.id;
+  const mk = (suffix, stock) =>
+    prisma.products.create({
+      data: {
+        title: `Mug ${suffix}`, slug: `mug-${run}-${suffix}`, category: "home", subCategory: "kitchen",
+        short_description: "short", detailed_description: "long", stock, regular_price: 100, sale_price: 100,
+        custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: shop.id,
+      },
+    });
+  state.productA = await mk("a", 5);
+  state.productB = await mk("b", 1);
+  state.blog = await prisma.blog.create({ data: { title: `Draft ${run}`, content: "body", authorId: s.id, status: "Pending" } });
+});
+
+// ---------- blog ----------
+await check("seller can open their own Pending blog by id, the public route cannot", async () => {
+  const mine = await call("GET", `/blogs/my-blogs/${state.blog.id}`, { jar: sellerJar });
+  expectStatus(mine, [200], "seller route");
+  const pub = await call("GET", `/blogs/${state.blog.id}`);
+  expect(pub.status === 404 || pub.status === 403, `public route returned ${pub.status} for a Pending blog`);
+});
+
+await check("a user cannot comment on a Pending blog", async () => {
+  const r = await call("POST", `/blogs/${state.blog.id}/comments`, { jar: userJar, body: { content: "hello" } });
+  expect(r.status >= 400, `comment on a Pending blog returned ${r.status}`);
+});
+
+// ---------- abandoned cart ----------
+await check("abandoned-cart admin routes are admin only", async () => {
+  const asUser = await call("GET", "/product/api/abandoned-cart/all", { jar: userJar });
+  expect([401, 403].includes(asUser.status), `user got ${asUser.status}`);
+  const asAdmin = await call("GET", "/product/api/abandoned-cart/all", { jar: adminJar });
+  expectStatus(asAdmin, [200], "admin");
+  const anon = await call("POST", "/product/api/abandoned-cart/track", { body: { userId: state.userId, items: [{}] } });
+  expect([401, 403].includes(anon.status), `anonymous track got ${anon.status}`);
+});
+
+await check("opt-out is saved, respected by remove, and needs login", async () => {
+  const anon = await call("PUT", "/product/api/abandoned-cart/opt-out");
+  expect([401, 403].includes(anon.status), `anonymous opt-out got ${anon.status}`);
+  const r = await call("PUT", "/product/api/abandoned-cart/opt-out", { jar: userJar });
+  expectStatus(r, [200], "opt-out");
+  await call("DELETE", "/product/api/abandoned-cart/remove", { jar: userJar });
+  const row = await prisma.abandoned_carts.findUnique({ where: { userId: state.userId } });
+  expect(row && row.emailOptOut === true, `row after remove: ${JSON.stringify(row)}`);
+});
+
+// ---------- cash on delivery and stock ----------
+const makeOrder = async (product, quantity) => {
+  const sessionId = `sess-${run}-${Math.random().toString(36).slice(2, 8)}`;
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId, userId: state.userId, products: [product.id], total: product.regular_price * quantity,
+      status: "pending_payment", sessionId, shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  await redis.set(`payment-session:${sessionId}`, JSON.stringify({
+    userId: state.userId, shippingAddressId: "addr", sellers: [], totalAmount: order.total, cart: [],
+  }), "EX", 600);
+  return { sessionId, order };
+};
+
+await check("cash on delivery places the order and takes stock once", async () => {
+  const { sessionId, order } = await makeOrder(state.productA, 2);
+  const r = await call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId } });
+  expectStatus(r, [201], "confirm");
+  const p = await prisma.products.findUnique({ where: { id: state.productA.id } });
+  expect(p.stock === 3, `stock is ${p.stock}, expected 3`);
+  const o = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(o.status === "Pending", `order status ${o.status}`);
+  const again = await call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId } });
+  expect(again.status >= 400, "second confirm succeeded");
+  const p2 = await prisma.products.findUnique({ where: { id: state.productA.id } });
+  expect(p2.stock === 3, `stock after second confirm is ${p2.stock}`);
+});
+
+await check("two parallel orders for the last item: one wins, stock never goes below 0", async () => {
+  const a = await makeOrder(state.productB, 1);
+  const b = await makeOrder(state.productB, 1);
+  const [ra, rb] = await Promise.all([
+    call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId: a.sessionId } }),
+    call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId: b.sessionId } }),
+  ]);
+  const wins = [ra, rb].filter((r) => r.status === 201).length;
+  const p = await prisma.products.findUnique({ where: { id: state.productB.id } });
+  expect(wins === 1, `${wins} orders succeeded (${ra.status}, ${rb.status})`);
+  expect(p.stock === 0, `stock is ${p.stock}`);
+  const loser = [a, b][[ra, rb].findIndex((r) => r.status !== 201)];
+  const lo = await prisma.orders.findUnique({ where: { id: loser.order.id } });
+  expect(lo.status === "pending_payment", `losing order status ${lo.status}`);
+});
+
+// ---------- summary ----------
+const failed = results.filter((r) => !r.ok);
+const lines = [
+  ...(fs.existsSync("e2e-results.md") ? [] : ["| Flow | Result |", "| --- | --- |"]),
+  ...results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`),
+];
+console.log("\n" + lines.join("\n"));
+fs.appendFileSync("e2e-results.md", lines.join("\n") + "\n");
+if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+await prisma.$disconnect();
+redis.disconnect();
+process.exit(failed.length ? 1 : 0);
