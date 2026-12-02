@@ -93,7 +93,7 @@ export function useBlogById(blogId: string) {
   return useQuery<Blog>({
     queryKey: QUERY_KEYS.BLOG_BY_ID(blogId),
     queryFn: async () => {
-      const response = await axiosInstance.get(`/blogs/${blogId}`);
+      const response = await axiosInstance.get(`/blogs/my-blogs/${blogId}`, { requireAuth: true });
       return response.data.data;
     },
     enabled: !!blogId,
