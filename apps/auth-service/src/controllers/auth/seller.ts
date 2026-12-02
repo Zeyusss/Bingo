@@ -1,3 +1,4 @@
+import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
 import { ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
@@ -69,11 +70,7 @@ export const verifySeller = async (
       process.env.ACCESS_TOKEN_SECRET as string,
       { expiresIn: "15m" },
     );
-    const refreshToken = jwt.sign(
-      { id: seller.id, role: "seller" },
-      process.env.REFRESH_TOKEN_SECRET as string,
-      { expiresIn: "7d" },
-    );
+    const refreshToken = await issueRefreshToken(seller.id, "seller");
     setCookie(res, "seller_access_token", accessToken);
     setCookie(res, "seller_refresh_token", refreshToken);
 
@@ -225,11 +222,7 @@ export const loginSeller = async (
       { expiresIn: "15m" },
     );
 
-    const refreshToken = jwt.sign(
-      { id: seller.id, role: "seller" },
-      process.env.REFRESH_TOKEN_SECRET as string,
-      { expiresIn: "7d" },
-    );
+    const refreshToken = await issueRefreshToken(seller.id, "seller");
     setCookie(res, "seller_access_token", accessToken);
     setCookie(res, "seller_refresh_token", refreshToken);
     res.status(200).json({
@@ -291,6 +284,7 @@ export const logoutSeller = async (
   next: NextFunction,
 ) => {
   try {
+    await revokeRefreshTokensFromCookies(req.cookies);
     clearAuthCookies(res);
     return res
       .status(200)
