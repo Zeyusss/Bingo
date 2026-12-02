@@ -14,15 +14,28 @@ interface UserAction {
   actionType: ActionType;
 }
 
+// Products have a single "category" string. "categories" is kept as a fallback.
+const categoriesOf = (product: any): string[] => {
+  const value = product.category ?? product.categories;
+  if (!value) return [];
+  return Array.isArray(value) ? value : [value];
+};
+
 export const recommendProducts = async (
   userId: string,
   allProducts: any[]
 ): Promise<string[]> => {
   const rawActions = await getUserActivity(userId);
+  // The analytics consumer stores the type under "action"; older rows may use "actionType".
   const userActions: UserAction[] = Array.isArray(rawActions)
-    ? (rawActions as any[]).filter(
-        (a) => a?.productId && a?.actionType && ACTION_WEIGHTS[a.actionType as ActionType] !== undefined
-      )
+    ? (rawActions as any[])
+        .map((a) => ({
+          productId: a?.productId,
+          actionType: (a?.action ?? a?.actionType) as ActionType,
+        }))
+        .filter(
+          (a) => a.productId && a.actionType && ACTION_WEIGHTS[a.actionType] !== undefined
+        )
     : [];
 
   if (userActions.length === 0) return [];
@@ -36,10 +49,8 @@ export const recommendProducts = async (
     const product = allProducts.find((p) => p.id === action.productId);
     if (!product) continue;
     const weight = ACTION_WEIGHTS[action.actionType] ?? 0;
-    if (product.categories) {
-      for (const cat of Array.isArray(product.categories) ? product.categories : [product.categories]) {
-        categoryScores[cat] = (categoryScores[cat] || 0) + weight;
-      }
+    for (const cat of categoriesOf(product)) {
+      categoryScores[cat] = (categoryScores[cat] || 0) + weight;
     }
     if (product.shopId) {
       shopScores[product.shopId] = (shopScores[product.shopId] || 0) + weight;
@@ -52,10 +63,8 @@ export const recommendProducts = async (
 
   const scored = candidates.map((product) => {
     let score = 0;
-    if (product.categories) {
-      for (const cat of Array.isArray(product.categories) ? product.categories : [product.categories]) {
-        score += categoryScores[cat] || 0;
-      }
+    for (const cat of categoriesOf(product)) {
+      score += categoryScores[cat] || 0;
     }
     if (product.shopId) {
       score += shopScores[product.shopId] || 0;
