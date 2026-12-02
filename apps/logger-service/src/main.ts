@@ -3,7 +3,9 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 import express from 'express';
 import WebSocket from "ws";
 import http from "http"
+import prisma from "@packages/libs/prisma";
 import { consumeKafkaMessages } from './logger-consumer';
+import { isAdminSocketRequest } from './admin-socket-auth';
 const app = express();
 
 
@@ -25,10 +27,27 @@ wsServer.on("connection", (ws)=>{
 
 const server = http.createServer(app);
 
-server.on("upgrade", (request, socket, head) => {
-  const url = new URL(request.url || "", `http://${request.headers.host}`);
-  const token = url.searchParams.get("token") || request.headers["x-internal-service-token"];
-  if (token !== process.env.INTERNAL_SERVICE_TOKEN) {
+const allowedOrigins = (process.env.CORS_ORIGINS || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+server.on("upgrade", async (request, socket, head) => {
+  let allowed = false;
+  try {
+    allowed = await isAdminSocketRequest(
+      { cookie: request.headers.cookie, origin: request.headers.origin },
+      (id) =>
+        prisma.users.findUnique({
+          where: { id },
+          select: { role: true, isBlocked: true, isDeleted: true },
+        }),
+      allowedOrigins,
+    );
+  } catch (error) {
+    console.error("Logger socket auth failed", error);
+  }
+  if (!allowed) {
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
     socket.destroy();
     return;
