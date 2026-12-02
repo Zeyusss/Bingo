@@ -153,7 +153,6 @@
   "workspaces": [
     "apps/*",
     "order-service",
-    "order-service-e2e",
     "chatting-service"
   ]
 }
