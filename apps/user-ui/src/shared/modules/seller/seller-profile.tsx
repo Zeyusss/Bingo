@@ -78,7 +78,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
 
     const imageUrl = uploadRes.data.url;
 
-    await axiosInstance.post("/seller/api/update-image", {
+    await axiosInstance.put("/seller/api/update-image", {
       imageUrl,
       editType: type,
     });
