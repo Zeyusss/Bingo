@@ -6,7 +6,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
-import { sendEmail } from "../utils/send-email";
+import { sendEmail } from "@packages/mail";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { createLogger } from "@packages/utils/logs/structured-logger";
 import {
