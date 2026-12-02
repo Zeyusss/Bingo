@@ -7,6 +7,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "../utils/send-email";
+import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { createLogger } from "@packages/utils/logs/structured-logger";
 import {
   resolveCartFromDb,
@@ -528,6 +529,72 @@ const completeOrders = async (
       console.error("Error creating notifications:", notificationError);
     }
 
+};
+
+// A wa.me link for an order. A seller gets a link to message the customer, a
+// customer gets a link to message the shop. Nothing is sent by the server.
+export const getOrderWhatsAppLink = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orderId = req.params.orderId;
+    if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
+      return next(new NotFoundError("Invalid order ID format"));
+    }
+
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      include: {
+        items: true,
+        shop: {
+          select: { id: true, name: true, sellerId: true, sellers: { select: { phone_number: true } } },
+        },
+      },
+    });
+    if (!order) {
+      return next(new NotFoundError("Order not found!"));
+    }
+
+    const isSellerOfOrder = req.role === "seller" && order.shop.sellerId === req.seller?.id;
+    const isCustomer = req.role === "user" && order.userId === req.user?.id;
+    if (!isSellerOfOrder && !isCustomer) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const products = await prisma.products.findMany({
+      where: { id: { in: order.items.map((i) => i.productId) } },
+      select: { id: true, title: true },
+    });
+    const titleById = new Map(products.map((p) => [p.id, p.title]));
+    const itemLines = order.items
+      .map((i) => `- ${titleById.get(i.productId) || "Item"} x${i.quantity}`)
+      .join("\n");
+    const snapshot = order.shippingAddressSnapshot as any;
+    const addressLine = snapshot
+      ? [snapshot.name, snapshot.street, snapshot.city].filter(Boolean).join(", ")
+      : "";
+    const payment = order.paymentMethod === "Cash on Delivery" ? "Cash on delivery" : "Paid by card";
+
+    let phone: string | null | undefined;
+    let text: string;
+    if (isSellerOfOrder) {
+      phone = snapshot?.phone;
+      text = `Hi ${snapshot?.name || ""}, this is ${order.shop.name} about your order ${order.id}.\n${itemLines}\nTotal: ${order.total} EGP (${payment}).\nWe are preparing it now.`;
+    } else {
+      phone = order.shop.sellers?.phone_number;
+      text = `Hi ${order.shop.name}, I just placed order ${order.id}.\n${itemLines}\nTotal: ${order.total} EGP (${payment}).${addressLine ? `\nDelivery to: ${addressLine}` : ""}`;
+    }
+
+    const url = phone ? buildWhatsAppUrl(phone, text) : null;
+    if (!url) {
+      return res.status(200).json({ success: true, url: null, message: "No valid phone number on file." });
+    }
+    return res.status(200).json({ success: true, url });
+  } catch (error) {
+    return next(error);
+  }
 };
 
 // place an order as cash on delivery (no card payment)
