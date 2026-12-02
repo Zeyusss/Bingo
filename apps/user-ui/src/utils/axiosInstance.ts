@@ -3,11 +3,11 @@ import { runRedirectToLogin } from "./redirect";
 import { toast } from "react-hot-toast";
 import { useStore } from "../store";
 
-let rateLimitState = {
+const rateLimitState = {
   isRateLimited: false,
   backoffUntil: 0,
   consecutiveErrors: 0,
-  lastErrorTime: 0
+  lastErrorTime: 0,
 };
 
 const requestQueue: Array<{
@@ -24,13 +24,17 @@ const calculateBackoffDelay = (consecutiveErrors: number): number => {
   const baseDelay = 1000;
   const maxDelay = 30000;
   const jitter = Math.random() * 0.3;
-  return Math.min(baseDelay * Math.pow(2, consecutiveErrors) * (1 + jitter), maxDelay);
-}
+  return Math.min(
+    baseDelay * Math.pow(2, consecutiveErrors) * (1 + jitter),
+    maxDelay,
+  );
+};
 
 const processQueue = async (): Promise<void> => {
   if (processingQueue || requestQueue.length === 0) return;
   if (activeRequests >= MAX_CONCURRENT_REQUESTS) return;
-  if (rateLimitState.isRateLimited && Date.now() < rateLimitState.backoffUntil) return;
+  if (rateLimitState.isRateLimited && Date.now() < rateLimitState.backoffUntil)
+    return;
 
   processingQueue = true;
   const { config, resolve, reject } = requestQueue.shift()!;
@@ -54,10 +58,15 @@ const processQueue = async (): Promise<void> => {
     processingQueue = false;
     setTimeout(processQueue, 50);
   }
-}
+};
 
-const handle429Error = (error: any, config: any, resolve: any, reject: any): void => {
-  const retryAfter = error.response?.headers['retry-after'];
+const handle429Error = (
+  error: any,
+  config: any,
+  resolve: any,
+  reject: any,
+): void => {
+  const retryAfter = error.response?.headers["retry-after"];
   const backoffDelay = retryAfter
     ? parseInt(retryAfter) * 1000
     : calculateBackoffDelay(rateLimitState.consecutiveErrors);
@@ -67,9 +76,9 @@ const handle429Error = (error: any, config: any, resolve: any, reject: any): voi
   rateLimitState.consecutiveErrors++;
 
   if (rateLimitState.consecutiveErrors === 1) {
-    toast.loading('High traffic detected. Optimizing your experience...', {
-      id: 'rate-limit-toast',
-      duration: Math.min(backoffDelay, 5000)
+    toast.loading("High traffic detected. Optimizing your experience...", {
+      id: "rate-limit-toast",
+      duration: Math.min(backoffDelay, 5000),
     });
   }
 
@@ -81,18 +90,19 @@ const handle429Error = (error: any, config: any, resolve: any, reject: any): voi
 
 const makeSmartRequest = (config: any): Promise<any> => {
   return new Promise((resolve, reject) => {
-    const isCritical = config.url?.includes('/auth/') ||
-      config.url?.includes('/user/') ||
-      config.priority === 'critical';
+    const isCritical =
+      config.url?.includes("/auth/") ||
+      config.url?.includes("/user/") ||
+      config.priority === "critical";
 
     if (isCritical || activeRequests < MAX_CONCURRENT_REQUESTS) {
       activeRequests++;
       axios(config)
-        .then(response => {
+        .then((response) => {
           rateLimitState.consecutiveErrors = 0;
           resolve(response);
         })
-        .catch(error => {
+        .catch((error) => {
           if (error.response?.status === 429) {
             handle429Error(error, config, resolve, reject);
           } else {
@@ -119,10 +129,9 @@ let isRefreshing = false;
 let refreshSubscribers: (() => void)[] = [];
 
 const handleLogout = () => {
-
   const { clearSessionData } = useStore.getState();
   clearSessionData();
-  
+
   const publicPaths = ["/login", "/signup", "/forgot-password"];
   const currentPath = window.location.pathname;
   if (!publicPaths.includes(currentPath)) {
@@ -156,13 +165,13 @@ axiosInstance.interceptors.request.use(
   (config: any) => {
     config.metadata = {
       startTime: Date.now(),
-      retryCount: config.metadata?.retryCount || 0
+      retryCount: config.metadata?.retryCount || 0,
     };
     return config;
   },
   (error) => {
     return Promise.reject(error);
-  }
+  },
 );
 
 axiosInstance.interceptors.response.use(
@@ -170,7 +179,10 @@ axiosInstance.interceptors.response.use(
     const config = response.config as any;
     if (config.metadata) {
       if (rateLimitState.consecutiveErrors > 0) {
-        rateLimitState.consecutiveErrors = Math.max(0, rateLimitState.consecutiveErrors - 1);
+        rateLimitState.consecutiveErrors = Math.max(
+          0,
+          rateLimitState.consecutiveErrors - 1,
+        );
       }
     }
     return response;
@@ -180,7 +192,7 @@ axiosInstance.interceptors.response.use(
     const status = error?.response?.status;
 
     if (status === 429) {
-      const retryAfter = error.response?.headers['retry-after'];
+      const retryAfter = error.response?.headers["retry-after"];
       const backoffDelay = retryAfter
         ? parseInt(retryAfter) * 1000
         : calculateBackoffDelay(rateLimitState.consecutiveErrors);
@@ -190,34 +202,35 @@ axiosInstance.interceptors.response.use(
       rateLimitState.consecutiveErrors++;
 
       if (rateLimitState.consecutiveErrors === 1) {
-        toast.loading('Optimizing your experience...', {
-          id: 'rate-limit-toast',
-          duration: 3000
+        toast.loading("Optimizing your experience...", {
+          id: "rate-limit-toast",
+          duration: 3000,
         });
       } else if (rateLimitState.consecutiveErrors === 3) {
-        toast.loading('High traffic detected. Please wait a moment...', {
-          id: 'rate-limit-toast',
-          duration: 5000
+        toast.loading("High traffic detected. Please wait a moment...", {
+          id: "rate-limit-toast",
+          duration: 5000,
         });
       } else if (rateLimitState.consecutiveErrors >= 5) {
-        toast.error('Server is busy. Retrying automatically...', {
-          id: 'rate-limit-toast',
-          duration: 8000
+        toast.error("Server is busy. Retrying automatically...", {
+          id: "rate-limit-toast",
+          duration: 8000,
         });
       }
 
-      if (!originalRequest._rateLimitRetry && (originalRequest.metadata?.retryCount || 0) < 3) {
+      if (
+        !originalRequest._rateLimitRetry &&
+        (originalRequest.metadata?.retryCount || 0) < 3
+      ) {
         originalRequest._rateLimitRetry = true;
         originalRequest.metadata = {
           ...originalRequest.metadata,
-          retryCount: (originalRequest.metadata?.retryCount || 0) + 1
+          retryCount: (originalRequest.metadata?.retryCount || 0) + 1,
         };
 
         return new Promise((resolve, reject) => {
           setTimeout(() => {
-            axiosInstance(originalRequest)
-              .then(resolve)
-              .catch(reject);
+            axiosInstance(originalRequest).then(resolve).catch(reject);
           }, backoffDelay);
         });
       }
@@ -225,7 +238,7 @@ axiosInstance.interceptors.response.use(
 
     const is401 = status === 401;
     const isRetry = originalRequest?._retry;
-    
+
     if (is401 && !isRetry) {
       if (isRefreshing) {
         return new Promise((resolve) => {
@@ -234,14 +247,14 @@ axiosInstance.interceptors.response.use(
       }
       originalRequest._retry = true;
       isRefreshing = true;
-      
+
       try {
         await axios.post(
           `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`,
           {},
           {
             withCredentials: true,
-          }
+          },
         );
         isRefreshing = false;
         onRefreshSuccess();
@@ -257,16 +270,21 @@ axiosInstance.interceptors.response.use(
     }
 
     if (status >= 500) {
-      toast.error('Server maintenance in progress. Retrying...', {
-        id: 'server-maintenance-toast',
-        duration: 4000
+      toast.error("Server maintenance in progress. Retrying...", {
+        id: "server-maintenance-toast",
+        duration: 4000,
       });
-    } else if (status >= 400 && status < 500 && status !== 401 && status !== 429) {
-      console.warn('Client error:', status, error.response?.data);
+    } else if (
+      status >= 400 &&
+      status < 500 &&
+      status !== 401 &&
+      status !== 429
+    ) {
+      console.warn("Client error:", status, error.response?.data);
     }
 
     return Promise.reject(error);
-  }
+  },
 );
 
 const enhancedAxiosInstance = Object.assign(axiosInstance, {
@@ -276,11 +294,11 @@ const enhancedAxiosInstance = Object.assign(axiosInstance, {
     queuedRequests: requestQueue.length,
     isRateLimited: rateLimitState.isRateLimited,
     consecutiveErrors: rateLimitState.consecutiveErrors,
-    backoffUntil: rateLimitState.backoffUntil
+    backoffUntil: rateLimitState.backoffUntil,
   }),
-  priority: (config: any, priority = 'medium') => {
+  priority: (config: any, priority = "medium") => {
     return makeSmartRequest({ ...config, priority });
-  }
+  },
 });
 
 export default enhancedAxiosInstance;

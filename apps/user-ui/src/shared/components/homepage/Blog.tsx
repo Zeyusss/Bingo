@@ -62,7 +62,7 @@ const App = () => {
       try {
         setLoading(true);
         const response = await enhancedAxiosInstance.get("/blogs");
-        const fetchedBlogs: Blog[] = response.data.data;
+        const fetchedBlogs: Blog[] = response.data?.data ?? [];
         setBlogs(fetchedBlogs);
       } catch (err) {
         setError("Failed to fetch blogs. Please try again later.");
