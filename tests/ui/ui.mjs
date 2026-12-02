@@ -1,0 +1,242 @@
+// Browser checks over the three UIs against a local stack (see .github/workflows/ui-e2e.yml).
+// Test data only. Report only: it writes screenshots and a list of console and network errors,
+// it does not fail the job when a page is broken.
+import { createRequire } from "module";
+import fs from "fs";
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const { PrismaClient } = require("@prisma/client");
+const bcrypt = require("bcryptjs");
+
+const GATEWAY = "http://localhost:8080";
+const MAIL = "http://localhost:8025";
+const USER_UI = "http://localhost:3000";
+const SELLER_UI = "http://localhost:3001";
+const ADMIN_UI = "http://localhost:3002";
+const OUT = "tests/ui/out";
+fs.mkdirSync(OUT, { recursive: true });
+
+const prisma = new PrismaClient();
+const run = Date.now().toString(36);
+const PASSWORD = "Passw0rdTest1";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let ipCounter = 100;
+const freshIp = () => `10.30.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
+
+const api = async (path, body) => {
+  const res = await fetch(GATEWAY + path, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": freshIp() },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, text: await res.text() };
+};
+const otpFromMail = async (to) => {
+  for (let i = 0; i < 40; i++) {
+    const list = await (await fetch(`${MAIL}/api/v1/messages`)).json();
+    const hit = (list.messages || []).find((m) => (m.To || []).some((t) => t.Address === to));
+    if (hit) {
+      const msg = await (await fetch(`${MAIL}/api/v1/message/${hit.ID}`)).json();
+      const m = /<h2>\s*(\d+)\s*<\/h2>/.exec(msg.HTML || "");
+      if (m) return m[1];
+    }
+    await sleep(500);
+  }
+  throw new Error(`no OTP mail for ${to}`);
+};
+
+// ---------- test data ----------
+const adminEmail = `admin-${run}@bingo.test`;
+const seller = { name: "UI Seller", email: `seller-${run}@bingo.test`, phone_number: "201098765432", country: "EG", password: PASSWORD };
+const uiUser = { name: "UI User", email: `ui-user-${run}@bingo.test`, password: PASSWORD };
+const mobileUser = { name: "Mobile User", email: `mobile-user-${run}@bingo.test`, password: PASSWORD };
+const data = {};
+
+async function seed() {
+  await prisma.users.create({
+    data: { name: "UI Admin", email: adminEmail, phone: "201000000001", password: await bcrypt.hash(PASSWORD, 10), role: "admin" },
+  });
+  const r = await api("/api/seller-registration", seller);
+  if (r.status !== 200) throw new Error(`seller registration ${r.status} ${r.text.slice(0, 150)}`);
+  const otp = await otpFromMail(seller.email);
+  const v = await api("/api/verify-seller", { ...seller, otp });
+  if (![200, 201].includes(v.status)) throw new Error(`verify-seller ${v.status} ${v.text.slice(0, 150)}`);
+  const s = await prisma.sellers.findUnique({ where: { email: seller.email } });
+  const shop = await prisma.shops.create({ data: { name: `Shop ${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: s.id } });
+  await prisma.sellers.update({ where: { id: s.id }, data: { shopId: shop.id } }).catch(() => {});
+  const mk = (suffix, stock) =>
+    prisma.products.create({
+      data: {
+        title: `Mug ${suffix}`, slug: `mug-${run}-${suffix}`, category: "home", subCategory: "kitchen",
+        short_description: "A plain mug", detailed_description: "A plain mug for tests", stock, regular_price: 100, sale_price: 80,
+        custom_properties: {}, tags: ["mug"], colors: [], sizes: [], discount_codes: [], shopId: shop.id,
+      },
+    });
+  data.productA = await mk("a", 5);
+  data.shopId = shop.id;
+  data.blog = await prisma.blog.create({ data: { title: `Draft ${run}`, content: "body text", authorId: s.id, status: "Pending" } });
+}
+
+// ---------- recording ----------
+const findings = [];
+let shot = 0;
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50);
+
+async function step(browser, name, opts, fn) {
+  const ctx = opts.ctx;
+  const page = opts.page;
+  const issues = [];
+  const onConsole = (m) => { if (m.type() === "error") issues.push(`console: ${m.text().slice(0, 300)}`); };
+  const onPageError = (e) => issues.push(`page error: ${String(e.message).slice(0, 300)}`);
+  const onResponse = (r) => {
+    if (r.status() >= 400 && !/favicon|_next\/static|hot-update/.test(r.url())) issues.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
+  };
+  const onFail = (r) => { if (!/favicon|hot-update/.test(r.url())) issues.push(`request failed ${r.method()} ${r.url().slice(0, 160)} ${r.failure()?.errorText}`); };
+  page.on("console", onConsole); page.on("pageerror", onPageError);
+  page.on("response", onResponse); page.on("requestfailed", onFail);
+  let error = null;
+  try { await fn(page); } catch (e) { error = String(e.message || e).split("\n")[0].slice(0, 300); }
+  await page.waitForTimeout(500);
+  const file = `${String(++shot).padStart(2, "0")}-${slug(name)}.png`;
+  await page.screenshot({ path: `${OUT}/${file}`, fullPage: true }).catch(() => {});
+  page.off("console", onConsole); page.off("pageerror", onPageError);
+  page.off("response", onResponse); page.off("requestfailed", onFail);
+  const uniq = [...new Set(issues)];
+  findings.push({ name, file, url: page.url(), error, issues: uniq });
+  console.log(`${error ? "FAIL" : "ok  "} ${name}${uniq.length ? ` (${uniq.length} issues)` : ""}${error ? ": " + error : ""}`);
+}
+
+const go = (url) => async (page) => { await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 }); await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {}); };
+const visitAll = async (browser, ctx, base, paths, label) => {
+  const page = await ctx.newPage();
+  for (const p of paths) await step(browser, `${label} ${p}`, { ctx, page }, go(base + p));
+  await page.close();
+};
+
+async function signupInUi(browser, ctx, u, label) {
+  const page = await ctx.newPage();
+  await step(browser, `${label} signup form`, { ctx, page }, go(`${USER_UI}/signup`));
+  await step(browser, `${label} signup submit and OTP boxes`, { ctx, page }, async (p) => {
+    await p.getByPlaceholder("Full Name").fill(u.name);
+    await p.getByPlaceholder("zeyus@example.com").fill(u.email);
+    const phone = p.getByPlaceholder("Enter your phone number");
+    await phone.click();
+    await phone.fill("");
+    await phone.pressSequentially("1012345678", { delay: 20 });
+    await p.getByPlaceholder("Your Password").fill(u.password);
+    await p.locator('button[type="submit"]').first().click();
+    await p.locator('input[maxlength="1"]').first().waitFor({ timeout: 30000 });
+    const boxes = await p.locator('input[maxlength="1"]').count();
+    if (boxes !== 6) throw new Error(`expected 6 OTP boxes, found ${boxes}`);
+  });
+  await step(browser, `${label} signup OTP verify`, { ctx, page }, async (p) => {
+    const otp = await otpFromMail(u.email);
+    const boxes = p.locator('input[maxlength="1"]');
+    for (let i = 0; i < 6; i++) await boxes.nth(i).fill(otp[i]);
+    await p.getByRole("button", { name: /verify/i }).click();
+    await p.waitForURL(/\/login/, { timeout: 30000 });
+  });
+  await page.close();
+}
+
+async function main() {
+  await seed();
+  const browser = await chromium.launch();
+  const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  // user-ui pages
+  await visitAll(browser, desktop, USER_UI, [
+    "/", "/products", "/shops", "/offers", "/trending", "/todays-deals", "/blogs", "/about-us", "/contact",
+    "/our-team", "/policies", "/login", "/signup", "/forgot-password", "/cart", "/wishlist", "/compare",
+    "/search?q=mug", `/product/${data.productA.slug}`, `/shop/${data.shopId}`,
+  ], "user-ui desktop");
+  await visitAll(browser, mobile, USER_UI, ["/", "/products", `/product/${data.productA.slug}`, "/login", "/signup", "/cart"], "user-ui mobile");
+
+  // signup with OTP boxes, desktop and mobile width
+  await signupInUi(browser, desktop, uiUser, "desktop");
+  await signupInUi(browser, mobile, mobileUser, "mobile");
+  await sleep(65000); // the gateway allows 5 auth calls a minute per address
+
+  // login, cart, checkout
+  const page = await desktop.newPage();
+  await step(browser, "user login", { ctx: desktop, page }, async (p) => {
+    await go(`${USER_UI}/login`)(p);
+    await p.getByPlaceholder("zeyus@example.com").fill(uiUser.email);
+    await p.getByPlaceholder("Your Password").fill(uiUser.password);
+    await p.locator('button[type="submit"]').first().click();
+    await p.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30000 });
+  });
+  await step(browser, "user profile", { ctx: desktop, page }, go(`${USER_UI}/profile`));
+  await step(browser, "add to cart from product page", { ctx: desktop, page }, async (p) => {
+    await go(`${USER_UI}/product/${data.productA.slug}`)(p);
+    await p.getByText(/add to cart/i).first().click();
+    await p.waitForTimeout(1500);
+  });
+  await step(browser, "cart page", { ctx: desktop, page }, async (p) => {
+    await go(`${USER_UI}/cart`)(p);
+    const text = await p.locator("body").innerText();
+    if (!/Mug a/i.test(text)) throw new Error("the product added to the cart is not shown on the cart page");
+  });
+  await step(browser, "cart to checkout", { ctx: desktop, page }, async (p) => {
+    await p.getByRole("button", { name: /checkout/i }).first().click({ timeout: 10000 });
+    await p.waitForTimeout(4000);
+  });
+  await step(browser, "checkout page", { ctx: desktop, page }, async (p) => {
+    if (!/checkout/.test(p.url())) throw new Error(`not on the checkout page, url is ${p.url()}`);
+    const cod = p.getByText(/cash on delivery/i).first();
+    await cod.waitFor({ timeout: 10000 });
+  });
+  await step(browser, "user inbox and orders", { ctx: desktop, page }, go(`${USER_UI}/inbox`));
+  await page.close();
+
+  // seller-ui
+  const sp = await desktop.newPage();
+  await step(browser, "seller login", { ctx: desktop, page: sp }, async (p) => {
+    await go(`${SELLER_UI}/login`)(p);
+    await p.getByPlaceholder("Enter your email").fill(seller.email);
+    await p.getByPlaceholder("Enter your password").fill(seller.password);
+    await p.locator('button[type="submit"]').first().click();
+    await p.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30000 });
+  });
+  for (const path of [
+    "/dashboard", "/dashboard/all-products", "/dashboard/create-product", "/dashboard/orders", "/dashboard/blog",
+    "/dashboard/blog/create", `/dashboard/blog/edit/${data.blog.id}`, "/dashboard/discount-codes", "/dashboard/all-events",
+    "/dashboard/create-event", "/dashboard/notifications", "/dashboard/payments", "/dashboard/analytics",
+    "/dashboard/inbox", "/dashboard/settings", "/signup", "/forgot-password",
+  ]) await step(browser, `seller-ui ${path}`, { ctx: desktop, page: sp }, go(SELLER_UI + path));
+  await sp.close();
+
+  // admin-ui
+  const ap = await desktop.newPage();
+  await step(browser, "admin login", { ctx: desktop, page: ap }, async (p) => {
+    await go(`${ADMIN_UI}/`)(p);
+    await p.getByPlaceholder("Support@bingo.com").fill(adminEmail);
+    await p.getByPlaceholder("***********").fill(PASSWORD);
+    await p.locator('button[type="submit"]').first().click();
+    await p.waitForURL(/dashboard/, { timeout: 30000 });
+  });
+  for (const path of [
+    "/dashboard", "/dashboard/products", "/dashboard/orders", "/dashboard/users", "/dashboard/abandoned-carts",
+    "/dashboard/loggers", "/dashboard/blog", "/dashboard/events", "/dashboard/payments", "/dashboard/withdraw",
+    "/dashboard/verifications", "/dashboard/notifications", "/dashboard/customization", "/dashboard/cron-jobs",
+  ]) await step(browser, `admin-ui ${path}`, { ctx: desktop, page: ap }, go(ADMIN_UI + path));
+  await ap.close();
+
+  await browser.close();
+  await prisma.$disconnect();
+
+  const bad = findings.filter((f) => f.error || f.issues.length);
+  let md = `# UI run\n\n${findings.length} steps, ${bad.length} with errors or issues.\n\n`;
+  for (const f of findings) {
+    md += `## ${f.error ? "FAIL" : f.issues.length ? "ISSUES" : "ok"}: ${f.name}\n- screenshot: ${f.file}\n- url: ${f.url}\n`;
+    if (f.error) md += `- error: ${f.error}\n`;
+    for (const i of f.issues.slice(0, 12)) md += `- ${i}\n`;
+    md += "\n";
+  }
+  fs.writeFileSync(`${OUT}/ui-results.md`, md);
+  fs.writeFileSync(`${OUT}/ui-results.json`, JSON.stringify(findings, null, 2));
+  console.log(md.split("\n")[2]);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

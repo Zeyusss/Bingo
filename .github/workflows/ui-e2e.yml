@@ -1,0 +1,114 @@
+name: UI browser checks
+
+# Starts the real services against throwaway MongoDB, Redis and a mail catcher,
+# then runs tests/e2e/flows.mjs. Test data only, no payment provider is called.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/ui-e2e.yml"
+      - "tests/ui/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DATABASE_URL: mongodb://localhost:27017/bingo?replicaSet=rs0&directConnection=true
+      REDIS_DATABASE_URL: redis://localhost:6379
+      SMTP_HOST: localhost
+      SMTP_PORT: "1025"
+      SMTP_SERVICE: local
+      SMTP_USER: test@bingo.test
+      SMTP_PASS: unused
+      ACCESS_TOKEN_SECRET: e2e-access-secret
+      REFRESH_TOKEN_SECRET: e2e-refresh-secret
+      INTERNAL_SERVICE_TOKEN: e2e-internal-token
+      CORS_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3002
+      ENABLE_COD: "true"
+      STRIPE_SECRET_KEY: sk_test_dummy
+      STRIPE_WEBHOOK_SECRET: whsec_dummy
+      KAFKA_API_KEY: dummy
+      KAFKA_API_SECRET: dummy
+      IMAGEKIT_PUBLIC_KEY: dummy
+      IMAGEKIT_SECRET_KEY: dummy
+      IMAGEKIT_URL_ENDPOINT: https://ik.imagekit.io/dummy
+      FRONTEND_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+
+      - name: Start MongoDB (replica set), Redis and mail catcher
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          docker run -d --name redis -p 6379:6379 redis:7
+          docker run -d --name mailpit -p 1025:1025 -p 8025:8025 axllent/mailpit
+          for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1})' && break; sleep 2; done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          sleep 5
+          docker exec mongo mongosh --quiet --eval 'rs.status().ok'
+
+      - run: npm ci --legacy-peer-deps
+      - run: npx prisma generate
+      - run: npx prisma db push --skip-generate
+
+      - name: Build services
+        run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
+
+      - name: Start services
+        run: |
+          mkdir -p /tmp/e2e
+          cat > /tmp/e2e/start.sh <<'SH'
+          name=$1; port=$2
+          main=$(find "apps/$name" -name main.js -path "*dist*" -not -path "*/node_modules/*" | head -1)
+          echo "$name -> $main"
+          cd "$(dirname "$main")" && PORT=$port nohup node main.js > /tmp/e2e/$name.log 2>&1 &
+          SH
+          chmod +x /tmp/e2e/start.sh
+          root=$(pwd)
+          for pair in auth-service:6001 product-service:6002 seller-service:6003 order-service:6004 admin-service:6005 chatting-service:6006 recommendation-service:6007 logger-service:6008 blog-service:6009 api-gateway:8080; do
+            (cd "$root" && /tmp/e2e/start.sh "${pair%%:*}" "${pair##*:}")
+          done
+          for i in $(seq 1 60); do curl -sf localhost:8080/gateway-health && break; sleep 2; done
+          for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do (echo > /dev/tcp/localhost/$p) 2>/dev/null && echo "port $p up" || echo "port $p DOWN"; done
+
+      - name: Start the three UIs
+        run: |
+          start_ui() {
+            name=$1; port=$2; shift 2
+            (cd apps/$name && env "$@" PORT=$port nohup npx next dev -p $port > /tmp/e2e/$name.log 2>&1 &)
+          }
+          start_ui user-ui 3000 NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000 NEXT_PUBLIC_STRIPE_PUBLIC_KEY=pk_test_dummy
+          start_ui seller-ui 3001 NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
+          start_ui admin-ui 3002 NEXT_PUBLIC_SERVER_URI=http://localhost:3002 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
+          for p in 3000 3001 3002; do
+            for i in $(seq 1 60); do curl -s -o /dev/null localhost:$p/ && break; sleep 2; done
+            echo "ui port $p: $(curl -s -o /dev/null -w '%{http_code}' localhost:$p/)"
+          done
+
+      - name: Install the browser
+        run: |
+          npm install --no-save --legacy-peer-deps playwright@1.49.1
+          npx playwright install --with-deps chromium
+
+      - name: Run browser checks
+        run: node tests/ui/ui.mjs
+
+      - name: Service logs
+        if: always()
+        run: |
+          for f in /tmp/e2e/*.log; do echo "=== $f"; tail -n 30 "$f"; done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screenshots-and-errors
+          path: |
+            tests/ui/out
+            /tmp/e2e/*.log
