@@ -12,9 +12,8 @@ const safeEqual = (a: string, b: string) => {
 };
 
 const checkInternalToken = (req: Request, res: Response, next: NextFunction) => {
-  // Only GET / is exempt. Any future health check paths (e.g. /healthz, /status)
-  // must be added here manually.
-  if (req.method === "GET" && req.path === "/") {
+  // Only GET /, /health and /ready are exempt (load balancer checks).
+  if (req.method === "GET" && ["/", "/health", "/ready"].includes(req.path)) {
     return next();
   }
 

@@ -3,6 +3,7 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 import { errorMiddleware } from "@packages/error-handler/error-middleware";
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
+import { mountHealthRoutes } from "@packages/middleware/health";
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -25,6 +26,7 @@ app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
 
+mountHealthRoutes(app, "seller-service", { database: true, redis: false });
 app.use(createLoggingMiddleware('seller-service'));
 
 app.use(checkInternalToken);
