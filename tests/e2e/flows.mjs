@@ -15,7 +15,8 @@ const redis = new Redis(process.env.REDIS_DATABASE_URL);
 
 const run = Date.now().toString(36);
 const PASSWORD = "Passw0rdTest1";
-let ipCounter = 10;
+// each phase uses its own address range, so a phase never reuses an address the other one has limited
+let ipCounter = process.argv[2] === "early" ? 10 : 20000;
 const freshIp = () => `10.20.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 
 // minimal cookie jar
