@@ -47,11 +47,11 @@ const router: Router = express.Router();
 
 // debug endpoint removed in cleanup
 
-router.delete("/delete", isAuthenticated, deleteShop);
-router.put("/restore", isAuthenticated, restoreShop);
+router.delete("/delete", isAuthenticated, isSeller, deleteShop);
+router.put("/restore", isAuthenticated, isSeller, restoreShop);
 router.post("/upload-image", isAuthenticated, uploadImage);
-router.put("/update-image", isAuthenticated, updateProfilePictures);
-router.put("/edit-profile", isAuthenticated, editSellerProfile);
+router.put("/update-image", isAuthenticated, isSeller, updateProfilePictures);
+router.put("/edit-profile", isAuthenticated, isSeller, editSellerProfile);
 router.put("/update-shop-slug", isAuthenticated, isSeller, updateShopSlug);
 router.get("/get-seller/:id", getSellerInfo);
 router.get("/get-seller-products/:id", getSellerProducts);
