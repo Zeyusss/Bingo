@@ -23,6 +23,7 @@ import { clearAuthCookies, setCookie } from "../utils/cookies/setCookie";
 import Stripe from "stripe";
 import { createLogger } from "@packages/utils/logs/structured-logger";
 import { sendEmail } from "../utils/sendMail";
+import { generateUniqueSlug } from "@packages/utils/slug";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: "2025-06-30.basil",
@@ -623,6 +624,7 @@ export const createShop = async (
     const categoryArray = Array.isArray(category) ? category : [category];
     const shopData: any = {
       name,
+      slug: await generateUniqueSlug(prisma, name),
       bio,
       address,
       opening_hours,

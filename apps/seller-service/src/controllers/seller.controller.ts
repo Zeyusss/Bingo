@@ -7,6 +7,7 @@ import {
 } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
 import prisma from "@packages/libs/prisma";
+import { isValidSlug } from "@packages/utils/slug";
 import { isValidImageBase64 } from "@packages/libs/validateImageBase64";
 import { sendZodValidationError } from "@packages/libs/zodValidation";
 import {
@@ -292,6 +293,48 @@ export const updateProfilePictures = async (
   }
 };
 
+// change the storefront slug
+export const updateShopSlug = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
+    if (!req.seller?.id) {
+      return next(new AuthError("Only sellers can change their store link."));
+    }
+    if (!isValidSlug(slug)) {
+      return next(
+        new ValidationError(
+          "Store link must be 3-40 characters: lowercase letters, numbers and single dashes."
+        )
+      );
+    }
+
+    const shop = await prisma.shops.findUnique({
+      where: { sellerId: req.seller.id },
+      select: { id: true, slug: true },
+    });
+    if (!shop) {
+      return next(new NotFoundError("Shop not found for this seller."));
+    }
+
+    const taken = await prisma.shops.findFirst({
+      where: { slug, NOT: { id: shop.id } },
+      select: { id: true },
+    });
+    if (taken) {
+      return next(new ValidationError("That store link is already taken."));
+    }
+
+    await prisma.shops.update({ where: { id: shop.id }, data: { slug } });
+    return res.status(200).json({ success: true, slug });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 // edit seller profile
 export const editSellerProfile = async (
   req: any,
@@ -355,12 +398,15 @@ export const getSellerInfo = async (
   next: NextFunction
 ) => {
   try {
-    if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
-      return res.status(400).json({ status: "error", message: "Invalid shop id format" });
+    // The param is either a shop id or a storefront slug.
+    const idOrSlug = req.params.id;
+    const isObjectId = /^[0-9a-fA-F]{24}$/.test(idOrSlug);
+    if (!isObjectId && !isValidSlug(idOrSlug)) {
+      return res.status(400).json({ status: "error", message: "Invalid shop id or slug" });
     }
 
-    const shop = await prisma.shops.findUnique({
-      where: { id: req.params.id },
+    const shop = await prisma.shops.findFirst({
+      where: isObjectId ? { id: idOrSlug } : { slug: idOrSlug },
       include: {
         avatar: true,
         reviews: {
