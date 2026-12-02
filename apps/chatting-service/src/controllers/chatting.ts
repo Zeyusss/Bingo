@@ -1,5 +1,6 @@
 import {
   AuthError,
+  ForbiddenError,
   NotFoundError,
   ValidationError,
 } from "@packages/error-handler";
@@ -19,10 +20,24 @@ export const newConversation = async (
 ) => {
   try {
     const { sellerId } = req.body;
-    const userId = req.user.id;
+    const userId = req.user?.id;
 
     if (!sellerId) {
       return next(new ValidationError("Seller Id is required!"));
+    }
+
+    if (req.role !== "user" || !userId) {
+      return next(new ForbiddenError("Only customers can start a conversation with a seller."));
+    }
+    if (typeof sellerId !== "string" || !/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return next(new ValidationError("Invalid seller id"));
+    }
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      select: { id: true },
+    });
+    if (!seller) {
+      return next(new ValidationError("Seller not found"));
     }
 
     const existingGroup = await prisma.conversationGroup.findFirst({
