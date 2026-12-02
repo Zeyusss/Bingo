@@ -5,6 +5,7 @@ import {
   updateBlog,
   deleteBlog,
   getMyBlogs,
+  getMyBlogById,
 
   getAllBlogsForAdmin,
   publishBlog,
@@ -42,6 +43,7 @@ router.post("/comments/:commentId/report", isAuthenticated, isUser, reportCommen
 
 // ==================== SELLER ROUTES ====================
 router.get("/my-blogs", isAuthenticated, isSeller, getMyBlogs);
+router.get("/my-blogs/:blogId", isAuthenticated, isSeller, getMyBlogById);
 
 // Create a new blog post
 router.post("/", isAuthenticated, isSeller, createBlog);

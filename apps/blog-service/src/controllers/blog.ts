@@ -1,5 +1,5 @@
 import { Request as ExpressRequest, Response, NextFunction } from "express";
-import { BlogStatus, users, sellers, UserRole } from "@prisma/client";
+import { BlogStatus, Prisma, users, sellers, UserRole } from "@prisma/client";
 import { BusinessEventLogger } from "@packages/middleware/logging.middleware";
 import {
   AuthError,
@@ -19,6 +19,9 @@ interface AuthRequest extends ExpressRequest {
   logger?: BusinessEventLogger;
   requestId?: string;
 }
+
+const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
+const MAX_COMMENT_LENGTH = 2000;
 
 // --- SELLER ACTIONS ---
 export const createBlog = async (
@@ -499,6 +502,86 @@ export const getAllPublishedBlogs = async (
   }
 };
 
+const blogDetailInclude = {
+  author: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      shop: {
+        select: {
+          avatar: {
+            select: {
+              url: true,
+            },
+          },
+        },
+      },
+    },
+  },
+  likes: {
+    select: {
+      id: true,
+      user: {
+        select: {
+          id: true,
+          name: true,
+        },
+      },
+    },
+  },
+  comments: {
+    where: { isDeleted: false },
+    select: {
+      id: true,
+      content: true,
+      createdAt: true,
+      user: {
+        select: {
+          id: true,
+          name: true,
+          avatar: {
+            select: {
+              url: true,
+            },
+          },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  },
+} satisfies Prisma.BlogInclude;
+
+// Seller: open one of their own blogs in any status, so Pending and Rejected posts can be edited.
+export const getMyBlogById = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { blogId } = req.params;
+    const sellerId = req.seller?.id;
+
+    if (!sellerId) throw new AuthError("Unauthorized: Not a seller");
+    if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
+      return res.status(400).json({ status: "error", message: "Invalid blogId format" });
+    }
+
+    const blog = await prisma.blog.findFirst({
+      where: { id: blogId, authorId: sellerId, isDeleted: false },
+      include: blogDetailInclude,
+    });
+    if (!blog) throw new NotFoundError("Blog not found.");
+
+    return res.json({
+      success: true,
+      data: formatBlogResponse(blog),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 export const getBlogById = async (
   req: AuthRequest,
   res: Response,
@@ -517,55 +600,7 @@ export const getBlogById = async (
         status: BlogStatus.Accepted,
         isDeleted: false,
       },
-      include: {
-        author: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            shop: {
-              select: {
-                avatar: {
-                  select: {
-                    url: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-        likes: {
-          select: {
-            id: true,
-            user: {
-              select: {
-                id: true,
-                name: true,
-              },
-            },
-          },
-        },
-        comments: {
-          where: { isDeleted: false },
-          select: {
-            id: true,
-            content: true,
-            createdAt: true,
-            user: {
-              select: {
-                id: true,
-                name: true,
-                avatar: {
-                  select: {
-                    url: true,
-                  },
-                },
-              },
-            },
-          },
-          orderBy: { createdAt: "desc" },
-        },
-      },
+      include: blogDetailInclude,
     });
 
     if (!blog) throw new NotFoundError("Blog not found.");
@@ -590,10 +625,16 @@ export const addComment = async (
     const { content } = req.body;
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
-    if (!content) throw new BadRequestError("Content is required");
+    if (!OBJECT_ID.test(blogId)) throw new BadRequestError("Invalid blogId format");
+    if (typeof content !== "string" || !content.trim()) {
+      throw new BadRequestError("Content is required");
+    }
+    if (content.length > MAX_COMMENT_LENGTH) {
+      throw new BadRequestError(`Comment is too long (max ${MAX_COMMENT_LENGTH} characters)`);
+    }
 
-    const blog = await prisma.blog.findUnique({
-      where: { id: blogId },
+    const blog = await prisma.blog.findFirst({
+      where: { id: blogId, status: BlogStatus.Accepted, isDeleted: false },
     });
     if (!blog) throw new NotFoundError("Blog not found.");
 
@@ -643,8 +684,11 @@ export const toggleLike = async (
     const { blogId } = req.params;
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
+    if (!OBJECT_ID.test(blogId)) throw new BadRequestError("Invalid blogId format");
 
-    const blog = await prisma.blog.findUnique({ where: { id: blogId } });
+    const blog = await prisma.blog.findFirst({
+      where: { id: blogId, status: BlogStatus.Accepted, isDeleted: false },
+    });
     if (!blog) throw new NotFoundError("Blog not found.");
 
     const existingLike = await prisma.blogLike.findUnique({
@@ -853,6 +897,17 @@ export const uploadBlogImage = async (
       return res
         .status(400)
         .json({ success: false, message: "Missing required fields." });
+    }
+
+    if (
+      typeof file !== "string" ||
+      typeof fileName !== "string" ||
+      typeof folder !== "string" ||
+      !/^\/blogs(\/[A-Za-z0-9_-]+)*$/.test(folder)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Images can only go in the blogs folder." });
     }
 
     const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9.\-_]/g, "_").replace(/\.[^.]+$/, "") + ".webp";
