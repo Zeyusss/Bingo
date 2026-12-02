@@ -91,8 +91,10 @@ export const updateBlog = async (
     if (!blog) {
       throw new NotFoundError("Blog not found or permission denied");
     }
-    if (blog.status !== BlogStatus.Accepted) {
-      throw new ForbiddenError("Only Accepted blogs can be updated");
+    // Accepted and Pending blogs can be edited. Either way the blog goes back to Pending,
+    // so an edit never approves anything. Rejected blogs keep their own flow.
+    if (blog.status !== BlogStatus.Accepted && blog.status !== BlogStatus.Pending) {
+      throw new ForbiddenError("Only Accepted or Pending blogs can be updated");
     }
 
     if (title !== undefined && !title.trim()) {
