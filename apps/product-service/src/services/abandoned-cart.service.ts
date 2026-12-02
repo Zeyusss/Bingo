@@ -164,6 +164,11 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
 
 export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promise<void> => {
   try {
+    if (await hasOptedOut(cartData.userId)) {
+      console.log(`Skipping user ${cartData.userId} - opted out of cart emails`);
+      return;
+    }
+
     const cartUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/cart`;
     const unsubscribeUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/unsubscribe`;
 
@@ -213,6 +218,33 @@ const updateAbandonedCartEmailSent = async (userId: string): Promise<void> => {
 
 
 
+export const hasOptedOut = async (userId: string): Promise<boolean> => {
+  const record = await prisma.abandoned_carts.findUnique({
+    where: { userId },
+    select: { emailOptOut: true },
+  });
+  return Boolean(record?.emailOptOut);
+};
+
+export const optOutOfCartEmails = async (userId: string) => {
+  await prisma.abandoned_carts.upsert({
+    where: { userId },
+    update: { emailOptOut: true },
+    create: { userId, emailOptOut: true },
+  });
+};
+
+// Forget the reminder history. A row that carries an opt-out is kept.
+export const removeAbandonedCartRecord = async (userId: string) => {
+  await prisma.abandoned_carts.deleteMany({
+    where: { userId, emailOptOut: false },
+  });
+  await prisma.abandoned_carts.updateMany({
+    where: { userId, emailOptOut: true },
+    data: { emailSentAt: null, emailCount: 0 },
+  });
+};
+
 export const processAbandonedCarts = async (): Promise<{ sent: number; errors: number }> => {
   try {
     console.log('Starting abandoned cart processing...');
@@ -231,6 +263,8 @@ export const processAbandonedCarts = async (): Promise<{ sent: number; errors: n
         });
 
        
+        if (existingRecord?.emailOptOut) continue;
+
         if (existingRecord?.emailSentAt) {
           const hoursSinceLastEmail = (Date.now() - existingRecord.emailSentAt.getTime()) / (1000 * 60 * 60);
           if (hoursSinceLastEmail < 24) {

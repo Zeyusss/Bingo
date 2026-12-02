@@ -5,7 +5,9 @@ import {
   processAbandonedCarts, 
   getAbandonedCartStats,
   sendAbandonedCartEmail,
-  trackAbandonedCart 
+  trackAbandonedCart,
+  optOutOfCartEmails,
+  removeAbandonedCartRecord
 } from '../services/abandoned-cart.service';
 
 // Rate limiting store (in production, use Redis)
@@ -631,5 +633,28 @@ export const testAbandonedCartProcessing = async (req: Request, res: Response) =
       timestamp: new Date().toISOString(),
       ...(process.env.NODE_ENV === 'development' && { error: error.message })
     });
+  }
+};
+
+
+// A logged in user stops cart reminder emails for their own account.
+export const optOutOfCartEmailsController = async (req: any, res: Response) => {
+  try {
+    await optOutOfCartEmails(req.user.id);
+    return res.status(200).json({ success: true });
+  } catch (error) {
+    console.error('opt-out error:', error);
+    return res.status(500).json({ success: false, message: 'Could not save your choice' });
+  }
+};
+
+// A logged in user clears their own reminder history.
+export const removeAbandonedCartController = async (req: any, res: Response) => {
+  try {
+    await removeAbandonedCartRecord(req.user.id);
+    return res.status(200).json({ success: true });
+  } catch (error) {
+    console.error('remove abandoned cart error:', error);
+    return res.status(500).json({ success: false, message: 'Could not clear the reminder' });
   }
 };
