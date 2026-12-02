@@ -5,7 +5,7 @@ import { NextFunction, Response } from "express";
 export const getRecommendedProducts = async (
   req: any,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
 ) => {
   try {
     const userId = req.user.id;
@@ -66,7 +66,7 @@ export const getRecommendedProducts = async (
       select: {
         id: true,
         shopId: true,
-        categories: true,
+        category: true,
         ratings: true,
         isDeleted: true,
       },
@@ -87,7 +87,9 @@ export const getRecommendedProducts = async (
       },
     });
 
-    return res.status(200).json({ success: true, recommendations: recommended });
+    return res
+      .status(200)
+      .json({ success: true, recommendations: recommended });
   } catch (error) {
     return next(error);
   }

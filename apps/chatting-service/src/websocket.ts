@@ -22,14 +22,14 @@ export async function createWebSocketServer(server: HttpServer) {
   const wss = new WebSocketServer({ server });
   await producer.connect();
   console.log("kafka producer connected");
-  wss.on("connection", (ws: WebSocket, request) => {
+  wss.on("connection", async (ws: WebSocket, request) => {
     console.log("New Websocket connection");
 
     let decoded;
     try {
       decoded = await verifyAccessTokenWithDb(
         request.headers.cookie,
-        request.headers.authorization as string
+        request.headers.authorization as string,
       );
     } catch {
       ws.close(4001, "Unauthorized");
@@ -38,9 +38,7 @@ export async function createWebSocketServer(server: HttpServer) {
 
     const rawUserId = decoded.id;
     const registeredUserId =
-      decoded.role === "seller"
-        ? `seller_${decoded.id}`
-        : `user_${decoded.id}`;
+      decoded.role === "seller" ? `seller_${decoded.id}` : `user_${decoded.id}`;
 
     connectedUsers.set(registeredUserId, ws);
     console.log(`registered websocket for userId:${registeredUserId}`);
@@ -48,7 +46,9 @@ export async function createWebSocketServer(server: HttpServer) {
     let messageCount = 0;
     const RATE_LIMIT = 30;
     const RATE_WINDOW_MS = 60 * 1000;
-    setInterval(() => { messageCount = 0; }, RATE_WINDOW_MS);
+    setInterval(() => {
+      messageCount = 0;
+    }, RATE_WINDOW_MS);
 
     const isSeller = decoded.role === "seller";
     const redisKey = isSeller
@@ -67,7 +67,10 @@ export async function createWebSocketServer(server: HttpServer) {
       });
 
       connectedUsers.forEach((socket, userId) => {
-        if (socket.readyState === WebSocket.OPEN && userId !== registeredUserId) {
+        if (
+          socket.readyState === WebSocket.OPEN &&
+          userId !== registeredUserId
+        ) {
           socket.send(statusMessage);
         }
       });
@@ -84,7 +87,12 @@ export async function createWebSocketServer(server: HttpServer) {
     ws.on("message", async (rawMessage) => {
       messageCount++;
       if (messageCount > RATE_LIMIT) {
-        ws.send(JSON.stringify({ type: "ERROR", message: "Rate limit exceeded. Slow down." }));
+        ws.send(
+          JSON.stringify({
+            type: "ERROR",
+            message: "Rate limit exceeded. Slow down.",
+          }),
+        );
         return;
       }
       try {
@@ -122,12 +130,16 @@ export async function createWebSocketServer(server: HttpServer) {
           where: { id: conversationId },
         });
         if (!conversation || !conversation.participantIds.includes(rawUserId)) {
-          console.warn(`Unauthorized message attempt by ${rawUserId} on conversation ${conversationId}`);
+          console.warn(
+            `Unauthorized message attempt by ${rawUserId} on conversation ${conversationId}`,
+          );
           return;
         }
 
         if (!messageBody || messageBody.length > 2000) {
-          console.warn(`Message rejected: body missing or exceeds 2000 chars from ${rawUserId}`);
+          console.warn(
+            `Message rejected: body missing or exceeds 2000 chars from ${rawUserId}`,
+          );
           return;
         }
 
@@ -165,7 +177,7 @@ export async function createWebSocketServer(server: HttpServer) {
                 conversationId,
                 count: prevCount + 1,
               },
-            })
+            }),
           );
 
           console.log(`Delivered message + unseen count to ${receiverKey}`);

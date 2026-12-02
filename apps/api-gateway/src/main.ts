@@ -136,8 +136,8 @@ app.use("/admin", apiLimiter, proxy('http://localhost:6005', makeProxyOptions())
 app.use("/order", apiLimiter, proxy('http://localhost:6004', makeProxyOptions())); // standard limits 
 app.use("/seller", apiLimiter, proxy('http://localhost:6003', makeProxyOptions())); // standard limits 
 app.use("/product", apiLimiter, proxy('http://localhost:6002', makeProxyOptions())); // standard limits
-app.use('/api', authLimiter, proxy('http://localhost:6001', makeProxyOptions())); // auth routes (login, OTP, password-reset)
-app.use("/", generalLimiter, proxy('http://localhost:6001', makeProxyOptions())); // general limits 
+app.use('/api', authLimiter, proxy('http://localhost:6001', makeProxyOptions((req) => `/api${req.url}`))); // auth routes (login, OTP, password-reset)
+app.use("/", generalLimiter, proxy('http://localhost:6001', makeProxyOptions())); // general limits
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   console.error('[api-gateway] Unhandled error:', err);
