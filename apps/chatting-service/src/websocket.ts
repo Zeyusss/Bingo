@@ -1,6 +1,6 @@
 import redis from "@packages/libs/redis";
 import { Server as HttpServer } from "http";
-import { kafka } from "@packages/libs/kafka";
+import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { WebSocketServer, WebSocket } from "ws";
@@ -31,6 +31,10 @@ type IncomingMessage = {
 };
 
 const connectProducer = async () => {
+  if (!kafkaEnabled) {
+    console.log("kafka is off, chat messages will not be saved");
+    return;
+  }
   for (;;) {
     try {
       await producer.connect();
@@ -219,6 +223,7 @@ export async function createWebSocketServer(server: HttpServer) {
           console.log(`Echoed message to sender ${senderKey}`);
         }
 
+        if (!kafkaEnabled) return;
         await producer.send({
           topic: "chat.new_message",
           messages: [

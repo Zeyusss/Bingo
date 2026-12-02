@@ -1,7 +1,7 @@
 import * as dotenv from "dotenv";
 dotenv.config();
 
-import { kafka } from "@packages/libs/kafka";
+import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import {
   updateUserAnalytics,
   updateShopAnalytics,
@@ -52,6 +52,10 @@ setInterval(processQueue, 3000); // 3 sec
 
 //kafka consumer
 export const consumeKafkaMessages = async () => {
+  if (!kafkaEnabled) {
+    console.log("Kafka is off, user events are not consumed");
+    return;
+  }
   await consumer.connect();
   await consumer.subscribe({ topic: "users-events", fromBeginning: false });
   await consumer.run({
