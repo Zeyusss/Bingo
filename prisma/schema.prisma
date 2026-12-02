@@ -201,6 +201,10 @@ model products {
   cartItems             cart_items[]
   wishlistItems         wishlist_items[]
   reviews               productReviews[]
+
+  @@index([shopId])
+  @@index([category])
+  @@index([status, createdAt])
 }
 
 model productReviews {
@@ -268,6 +272,8 @@ model notifications {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([receiverId, status])
 }
 
 model orders {
@@ -297,6 +303,10 @@ model orders {
   shop                    shops         @relation(fields: [shopId], references: [id])
   isDeleted               Boolean       @default(false)
   deletedAt               DateTime?
+
+  @@index([shopId, createdAt])
+  @@index([userId, createdAt])
+  @@index([status])
 }
 
 enum addressType {
@@ -392,6 +402,8 @@ model message {
   createdAt      DateTime @default(now())
 
   @@unique([conversationId, senderId, content, createdAt])
+
+  @@index([conversationId, createdAt])
 }
 
 model cart_items {
