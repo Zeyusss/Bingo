@@ -1,7 +1,18 @@
 import axios from "axios";
 import { runRedirectToLogin } from "./redirect";
-import { toast } from "react-hot-toast";
+import { toast as hotToast } from "react-hot-toast";
 import { useStore } from "../store";
+
+// Pages fetch on the server too, where the toast library is not usable and threw, so the page returned 500.
+// Only show toasts in the browser.
+const toast = {
+  loading: (...args: Parameters<typeof hotToast.loading>) => {
+    if (typeof window !== "undefined") hotToast.loading(...args);
+  },
+  error: (...args: Parameters<typeof hotToast.error>) => {
+    if (typeof window !== "undefined") hotToast.error(...args);
+  },
+};
 
 const rateLimitState = {
   isRateLimited: false,
