@@ -151,8 +151,7 @@ Bingo/
 │   ├── recommendation-service/
 │   ├── seller-service/
 │   ├── seller-ui/
-│   ├── user-ui/
-│   └── user-uix/               # Angular storefront (work in progress)
+│   └── user-ui/
 ├── packages/
 │   ├── components/             # Shared React UI
 │   ├── error-handler/
