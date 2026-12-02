@@ -1,5 +1,5 @@
 import React from "react";
-import { cn } from "../../../../utils/cn";
+import { cn } from "packages/utils/cn";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: "default" | "outline" | "ghost" | "link";

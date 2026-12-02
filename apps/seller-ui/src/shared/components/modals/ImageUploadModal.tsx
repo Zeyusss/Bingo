@@ -2,7 +2,7 @@
 import React, { useState, useRef } from "react";
 import { X, Upload, Loader2 } from "lucide-react";
 import axiosInstance from "../../../utils/axiosInstance";
-import { convertToWebP } from "../../../utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 
 interface ImageUploadModalProps {
   isOpen: boolean;

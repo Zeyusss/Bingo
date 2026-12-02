@@ -14,7 +14,7 @@ import {
   Loader2
 } from 'lucide-react';
 import axiosInstance from '../../utils/axiosInstance';
-import { convertToWebP } from "../../utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 
 interface RichTextEditorProps {
   value: string;

@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useCreateBlog, useUploadBlogImage } from "../../../../../hooks/useBlogs";
 import RichTextEditor from "../../../../../shared/components/RichTextEditor";
-import { convertToWebP } from "../../../../../utils/convertToWebP";
+import { convertToWebP } from "packages/utils/convertToWebP";
 
 const CreateBlogPage = () => {
   const [title, setTitle] = useState("");
