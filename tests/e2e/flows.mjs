@@ -335,6 +335,14 @@ await check("seller can open their own Pending blog by id, the public route cann
   expect(pub.status === 404 || pub.status === 403, `public route returned ${pub.status} for a Pending blog`);
 });
 
+await check("seller can edit their Pending blog, it stays Pending", async () => {
+  const r = await call("PUT", `/blogs/${state.blog.id}`, { jar: sellerJar, body: { title: `Edited ${run}`, content: "<p>new body</p>" } });
+  expectStatus(r, [200], "edit pending blog");
+  const row = await prisma.blog.findUnique({ where: { id: state.blog.id } });
+  expect(row.status === "Pending", `status after edit is ${row.status}`);
+  expect(row.title === `Edited ${run}`, "title was not saved");
+});
+
 await check("a user cannot comment on a Pending blog", async () => {
   const r = await call("POST", `/blogs/${state.blog.id}/comments`, { jar: userJar, body: { content: "hello" } });
   expect(r.status >= 400, `comment on a Pending blog returned ${r.status}`);
