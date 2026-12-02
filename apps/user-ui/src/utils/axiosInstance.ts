@@ -251,7 +251,7 @@ axiosInstance.interceptors.response.use(
       try {
         await axios.post(
           `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`,
-          {},
+          { role: "user" },
           {
             withCredentials: true,
           },
