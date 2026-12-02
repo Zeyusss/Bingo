@@ -70,3 +70,6 @@ apps/*/.env.*.local
 __screenshots__/
 
 HANDOFF.md
+
+# build info
+*.tsbuildinfo
