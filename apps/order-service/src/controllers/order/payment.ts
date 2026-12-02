@@ -1,0 +1,322 @@
+import { NextFunction, Response } from "express";
+
+import Stripe from "stripe";
+import redis from "@packages/libs/redis";
+import { ValidationError } from "@packages/error-handler";
+import { sendApiError } from "@packages/error-handler/send-api-error";
+
+import { resolveCartFromDb, serializeCartForSessionCompare } from "../../utils/resolve-cart-pricing";
+import { resolveCouponFromDb } from "../../utils/resolve-coupon";
+import { AuthenticatedRequest, stripe } from "./shared";
+
+// create payment intent
+export const createPaymentIntent = async (
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    // TODO: [PAYMOB MIGRATION] - When replacing Stripe with Paymob, redesign this to support
+    // multi-seller checkout: split payment per seller based on their items in the cart session.
+    // sellerStripeAccountId is now validated against session.sellers (see validation below),
+    // but this single-seller-per-intent model will need rethinking for multi-seller carts.
+    const { amount, sellerStripeAccountId, sessionId } = req.body;
+
+    if (!sessionId) {
+      return sendApiError(res, 400, "Session ID is required.");
+    }
+
+    if (!sellerStripeAccountId) {
+      return sendApiError(res, 400, "Seller has not completed Stripe Connect onboarding yet.");
+    }
+
+    const sessionKey = `payment-session:${sessionId}`;
+    const sessionData = await redis.get(sessionKey);
+    if (!sessionData) {
+      return sendApiError(res, 404, "Session not found or expired.");
+    }
+
+    const session = JSON.parse(sessionData);
+    if (session.userId !== req.user.id) {
+      return sendApiError(res, 403, "Forbidden");
+    }
+
+    const validSeller = session.sellers?.find(
+      (s: any) => s.stripeAccountId === sellerStripeAccountId
+    );
+    if (!validSeller) {
+      return sendApiError(
+        res,
+        403,
+        "Invalid seller payment destination for this session."
+      );
+    }
+
+    const expectedTotal = session.totalAmount;
+    if (
+      typeof amount !== "number" ||
+      Math.abs(amount - expectedTotal) > 0.01
+    ) {
+      return res.status(400).json({
+        error: "Payment amount does not match checkout session.",
+      });
+    }
+
+    const minimumAmount = 50;
+    if (expectedTotal < minimumAmount) {
+      return res.status(400).json({
+        error: `Minimum order amount is ${minimumAmount} EGP. Current amount: ${expectedTotal} EGP`,
+      });
+    }
+
+    const customerAmount = Math.round(expectedTotal * 100);
+    const platformFee = Math.floor(customerAmount * 0.1);
+
+    const paymentIntent = await stripe.paymentIntents.create({
+      amount: customerAmount,
+      currency: "EGP",
+      payment_method_types: ["card"],
+      application_fee_amount: platformFee,
+      transfer_data: {
+        destination: sellerStripeAccountId,
+      },
+      metadata: {
+        sessionId,
+        userId: req.user.id,
+      },
+    });
+
+    res.send({
+      clientSecret: paymentIntent.client_secret,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// create payment session
+export const createPaymentSession = async (
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { cart, selectedAddressId, coupon } = req.body;
+    const userId = req.user.id;
+    if (!cart || !Array.isArray(cart) || cart.length === 0) {
+      return next(new ValidationError("Cart is empty or invalid."));
+    }
+
+    const { cart: resolvedCart, subtotal } = await resolveCartFromDb(
+      cart.map((item: any) => ({
+        id: item.id,
+        quantity: item.quantity,
+        selectedOptions: item.selectedOptions,
+        personalizationData: item.personalizationData,
+      })),
+    );
+
+    const couponCode =
+      typeof coupon?.code === "string" ? coupon.code.trim() : "";
+    const clientDiscountAmount = Number(coupon?.discountAmount ?? 0);
+    const clientDiscountPercent = Number(coupon?.discountPercent ?? 0);
+    const clientDiscountedProductId =
+      (typeof coupon?.discountedProductId === "string" &&
+        coupon.discountedProductId.trim()) ||
+      (typeof coupon?.discountProductId === "string" &&
+        coupon.discountProductId.trim()) ||
+      "";
+    const bodyDiscountAmount =
+      req.body.discountAmount != null ? Number(req.body.discountAmount) : 0;
+
+    const hasDiscountWithoutCode =
+      !couponCode &&
+      (clientDiscountAmount !== 0 ||
+        clientDiscountPercent !== 0 ||
+        Boolean(clientDiscountedProductId) ||
+        bodyDiscountAmount !== 0);
+
+    if (hasDiscountWithoutCode) {
+      return res.status(400).json({
+        success: false,
+        message: "Coupon code is required when applying a discount.",
+      });
+    }
+
+    let validatedCoupon = null;
+    if (couponCode) {
+      validatedCoupon = await resolveCouponFromDb(couponCode, resolvedCart);
+    }
+
+    const normailizedCart = serializeCartForSessionCompare(resolvedCart);
+
+    // One active session per user. We keep a pointer key per user so we don't
+    // have to scan every payment-session key in Redis.
+    const userSessionKey = `payment-session-user:${userId}`;
+    const existingSessionId = await redis.get(userSessionKey);
+    if (existingSessionId) {
+      const existingKey = `payment-session:${existingSessionId}`;
+      const data = await redis.get(existingKey);
+      if (data) {
+        const session = JSON.parse(data);
+        if (
+          session.userId === userId &&
+          serializeCartForSessionCompare(session.cart) === normailizedCart
+        ) {
+          return res.status(200).json({ sessionId: existingSessionId });
+        }
+        await redis.del(existingKey);
+      }
+      await redis.del(userSessionKey);
+    }
+    const uniqueShopIds = [...new Set(resolvedCart.map((item) => item.shopId))];
+    const shops = await prisma.shops.findMany({
+      where: {
+        id: { in: uniqueShopIds },
+      },
+      select: {
+        id: true,
+        sellerId: true,
+        sellers: {
+          select: {
+            stripeId: true,
+          },
+        },
+      },
+    });
+
+    const sellerData = shops.map((shop: any) => ({
+      shopId: shop.id,
+      sellerId: shop.sellerId,
+      stripeAccountId: shop?.sellers?.stripeId,
+    }));
+    const totalAmount = validatedCoupon
+      ? Math.max(
+          0,
+          Math.round((subtotal - validatedCoupon.discountAmount) * 100) / 100,
+        )
+      : subtotal;
+    const sessionId = crypto.randomUUID();
+    const sessionData = {
+      userId,
+      cart: resolvedCart,
+      sellers: sellerData,
+      totalAmount,
+      shippingAddressId: selectedAddressId || null,
+      coupon: validatedCoupon,
+    };
+
+    await redis.setex(
+      `payment-session:${sessionId}`,
+      600,
+      JSON.stringify(sessionData)
+    );
+    await redis.setex(userSessionKey, 600, sessionId);
+
+    // Create pending_payment orders now (one per shop), so the webhook
+    // only needs to update status — never silently drops a paid order
+    // due to Redis session expiry.
+    const cartByShop = resolvedCart.reduce((acc: Record<string, typeof resolvedCart>, item) => {
+      if (!acc[item.shopId]) acc[item.shopId] = [];
+      acc[item.shopId].push(item);
+      return acc;
+    }, {});
+
+    let shippingAddressSnapshot: any = null;
+    if (selectedAddressId) {
+      try {
+        const addressRecord = await prisma.address.findUnique({
+          where: { id: selectedAddressId },
+        });
+        if (addressRecord) {
+          shippingAddressSnapshot = {
+            name: addressRecord.name,
+            phone: addressRecord.phone,
+            street: addressRecord.street,
+            city: addressRecord.city,
+            zip: addressRecord.zip,
+            country: addressRecord.country,
+            label: addressRecord.label,
+          };
+        }
+      } catch (error) {
+        console.error("Failed to fetch address for snapshot:", error);
+      }
+    }
+
+    for (const shopId in cartByShop) {
+      const shopItems = cartByShop[shopId];
+
+      let orderTotal = shopItems.reduce(
+        (sum, p) => sum + p.quantity * p.sale_price,
+        0
+      );
+      if (
+        validatedCoupon &&
+        validatedCoupon.discountedProductId &&
+        shopItems.some((item) => item.id === validatedCoupon.discountedProductId)
+      ) {
+        orderTotal = Math.max(0, orderTotal - (validatedCoupon.discountAmount || 0));
+      }
+
+      await prisma.orders.create({
+        data: {
+          userId,
+          shopId,
+          total: orderTotal,
+          status: "pending_payment",
+          sessionId,
+          deliveryStatus: "Ordered",
+          shippingAddressId: selectedAddressId || null,
+          shippingAddressSnapshot,
+          couponCode: validatedCoupon?.code || null,
+          discountAmount: validatedCoupon?.discountAmount || 0,
+          items: {
+            create: shopItems.map((item) => ({
+              productId: item.id,
+              quantity: item.quantity,
+              price: item.sale_price,
+              selectedOptions: item.selectedOptions as Prisma.InputJsonValue,
+              personalizationData: item.personalizationData || null,
+            })),
+          },
+        },
+      });
+    }
+
+    return res.status(201).json({ sessionId });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// verifying payment session
+export const verifyingPaymentSession = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const sessionId = req.query.sessionId as string;
+    if (!sessionId) {
+      return sendApiError(res, 400, "Session ID is required.");
+    }
+    const sessionKey = `payment-session:${sessionId}`;
+    const sessionData = await redis.get(sessionKey);
+    if (!sessionData) {
+      return sendApiError(res, 404, "Session not found or expired.");
+    }
+
+    const session = JSON.parse(sessionData);
+    if (session.userId !== (req as any).user?.id) {
+      return sendApiError(res, 403, "Forbidden");
+    }
+
+    return res.status(200).json({
+      success: true,
+      session,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

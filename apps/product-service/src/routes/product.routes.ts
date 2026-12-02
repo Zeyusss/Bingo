@@ -36,7 +36,7 @@ import {
   deleteProductReview,
   getProductReviews,
   getUserProductReview,
-} from "../controllers/product.controller";
+} from "../controllers/product";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { isVerifiedSeller } from "@packages/middleware/authorizeRoles";
 import {

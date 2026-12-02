@@ -1,0 +1,632 @@
+import { NextFunction, Request, Response } from "express";
+import Stripe from "stripe";
+import redis from "@packages/libs/redis";
+import { NotFoundError, ValidationError } from "@packages/error-handler";
+import { sendApiError } from "@packages/error-handler/send-api-error";
+import prisma from "@packages/libs/prisma";
+import { stripe, logger, completeOrders } from "./shared";
+
+// create order
+export const createOrder = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const stripeSignature = req.headers["stripe-signature"];
+    if (!stripeSignature) {
+      return res.status(400).send("Missing Stripe signature");
+    }
+
+    const rowBody = (req as any).rawBody;
+
+    let event;
+    try {
+      event = stripe.webhooks.constructEvent(
+        rowBody,
+        stripeSignature,
+        process.env.STRIPE_WEBHOOK_SECRET!
+      );
+    } catch (error: any) {
+      console.error("Webhook signature verification failed.", error.message);
+      return res.status(400).send("Webhook Error: invalid signature");
+    }
+
+    const alreadyProcessed = await redis.get(`stripe-event:${event.id}`);
+    if (alreadyProcessed) {
+      return res.status(200).json({ received: true });
+    }
+
+    if (event.type === "payment_intent.succeeded") {
+      const paymentIntent = event.data.object as Stripe.PaymentIntent;
+      const sessionId = paymentIntent.metadata.sessionId;
+      const userId = paymentIntent.metadata.userId;
+
+      const orders = await prisma.orders.findMany({
+        where: { sessionId, status: "pending_payment" },
+        include: { items: true },
+      });
+
+      if (orders.length === 0) {
+        logger.error(`No pending_payment orders found for session ${sessionId} (paymentIntent ${paymentIntent.id}). Possible duplicate webhook or data issue.`);
+        await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+        return res.status(200).json({ received: true });
+      }
+
+      const user = await prisma.users.findUnique({ where: { id: userId } });
+      if (!user) {
+        logger.error(`User ${userId} not found while processing paid order for session ${sessionId}`);
+        await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+        return res.status(200).json({ received: true });
+      }
+
+      await completeOrders(
+        orders,
+        user,
+        { status: "Paid", paymentIntentId: paymentIntent.id },
+        "Credit Card",
+      );
+
+      await redis.del(`payment-session:${sessionId}`);
+      if (userId) {
+        await redis.del(`payment-session-user:${userId}`);
+      }
+      await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+      return res.status(200).json({ received: true });
+    }
+
+    return res.status(200).json({ received: true });
+  } catch (error) {
+
+    return next(error);
+  }
+};
+
+// get sellers orders
+export const getSellerOrders = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const shop = await prisma.shops.findUnique({
+      where: {
+        sellerId: req.seller.id,
+      },
+    });
+
+    if (!shop) {
+      return next(new NotFoundError("Shop not found"));
+    }
+
+
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
+    const search = (req.query.search as string || "").trim();
+    const status = req.query.status as string || "all";
+    const deliveryStatus = req.query.deliveryStatus as string || "all";
+    const sortBy = req.query.sortBy as string || "createdAt";
+    const sortOrder = req.query.sortOrder as string || "desc";
+    const dateFrom = req.query.dateFrom as string || "";
+    const dateTo = req.query.dateTo as string || "";
+
+    const skip = (page - 1) * limit;
+
+
+    const whereClause: any = {
+      shopId: shop.id,
+    };
+
+    if (search) {
+      const searchConditions: any[] = [];
+      
+     
+      if (search.length >= 6 && /^[0-9a-fA-F]+$/.test(search)) {
+        try {
+          if (search.length <= 24) {
+            searchConditions.push({
+              id: {
+                contains: search,
+                mode: 'insensitive'
+              }
+            });
+          }
+        } catch (error) {
+          console.error('Hex search filter error:', error);
+        }
+      }
+      
+      searchConditions.push(
+        {
+          user: {
+            name: {
+              contains: search,
+              mode: 'insensitive'
+            }
+          }
+        },
+        {
+          user: {
+            email: {
+              contains: search,
+              mode: 'insensitive'
+            }
+          }
+        }
+      );
+      
+      if (searchConditions.length > 0) {
+        whereClause.OR = searchConditions;
+      }
+    }
+
+    if (status !== "all" && status) {
+      const validStatuses = ["Paid", "Pending", "Cancelled"];
+      if (validStatuses.includes(status)) {
+        whereClause.status = status;
+      }
+    }
+
+    if (deliveryStatus !== "all" && deliveryStatus) {
+      const validDeliveryStatuses = ["Processing", "Packed", "Shipped", "Out for Delivery", "Delivered"];
+      if (validDeliveryStatuses.includes(deliveryStatus)) {
+        whereClause.deliveryStatus = deliveryStatus;
+      }
+    }
+
+    if (dateFrom && isNaN(new Date(dateFrom).getTime())) {
+      return res.status(400).json({ message: "Invalid dateFrom value" });
+    }
+    if (dateTo && isNaN(new Date(dateTo).getTime())) {
+      return res.status(400).json({ message: "Invalid dateTo value" });
+    }
+
+    if (dateFrom || dateTo) {
+      const createdAtFilter: Record<string, Date> = {};
+
+      if (dateFrom) {
+        const fromDate = new Date(dateFrom);
+        fromDate.setHours(0, 0, 0, 0);
+        createdAtFilter.gte = fromDate;
+      }
+
+      if (dateTo) {
+        const toDate = new Date(dateTo);
+        toDate.setHours(23, 59, 59, 999);
+        createdAtFilter.lte = toDate;
+      }
+
+      whereClause.createdAt = createdAtFilter;
+    }
+
+    const orderBy: any = {};
+    const validSortBy = ["createdAt", "total", "status", "deliveryStatus"];
+    const validSortOrder = ["asc", "desc"];
+    
+    const safeSortBy = validSortBy.includes(sortBy) ? sortBy : "createdAt";
+    const safeSortOrder = validSortOrder.includes(sortOrder) ? sortOrder : "desc";
+    
+    if (safeSortBy === "total") {
+      orderBy.total = safeSortOrder;
+    } else if (safeSortBy === "status") {
+      orderBy.status = safeSortOrder;
+    } else if (safeSortBy === "deliveryStatus") {
+      orderBy.deliveryStatus = safeSortOrder;
+    } else {
+      orderBy.createdAt = safeSortOrder;
+    }
+
+    const [orders, total] = await Promise.all([
+      prisma.orders.findMany({
+        where: whereClause,
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              avatar: {
+                select: {
+                  url: true
+                }
+              },
+            },
+          },
+          items: {
+            select: {
+              id: true,
+              productId: true,
+              quantity: true,
+              price: true,
+              selectedOptions: true,
+              personalizationData: true,
+            },
+          },
+        },
+        orderBy,
+        skip,
+        take: limit,
+      }),
+      prisma.orders.count({
+        where: whereClause,
+      }),
+    ]);
+
+    const totalPages = Math.ceil(total / limit);
+    const hasNext = page < totalPages;
+    const hasPrev = page > 1;
+
+    res.status(200).json({
+      success: true,
+      orders,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext,
+        hasPrev,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get order details
+export const getOrderDetails = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orderId = req.params.id;
+    
+    
+    const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(orderId);
+    
+    if (!isValidObjectId) {
+      return next(new NotFoundError("Invalid order ID format. Expected MongoDB ObjectId (24 characters)."));
+    }
+    
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      include: {
+        user: { select: { id: true, name: true, email: true, avatar: true } },
+        items: true,
+      },
+    });
+    if (!order) {
+      return next(new NotFoundError("Order not found with this id!"));
+    }
+
+    if (req.role === "seller") {
+      const shop = await prisma.shops.findUnique({
+        where: { sellerId: req.seller.id },
+        select: { id: true },
+      });
+      if (!shop || order.shopId !== shop.id) {
+        return res.status(403).json({ message: "Forbidden" });
+      }
+    } else if (req.role === "user") {
+      if (order.userId !== req.user?.id) {
+        return res.status(403).json({ message: "Forbidden" });
+      }
+    } else if (req.role !== "admin") {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const [shippingAddress, coupon] = await Promise.all([
+      order.shippingAddressId
+        ? prisma.address.findUnique({ where: { id: order.shippingAddressId } })
+        : Promise.resolve(null),
+      order.couponCode
+        ? prisma.discount_codes.findUnique({
+            where: { discountCode: order.couponCode },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const finalShippingAddress =
+      shippingAddress || order.shippingAddressSnapshot;
+
+    const productIds = order.items.map((item: any) => item.productId);
+    const products =
+      productIds.length > 0
+        ? await prisma.products.findMany({
+            where: { id: { in: productIds } },
+            select: { id: true, title: true, images: true },
+          })
+        : [];
+    const productMap = new Map(products.map((p: any) => [p.id, p]));
+    const items = order.items.map((item: any) => ({
+      ...item,
+      selectedOptions: item.selectedOptions,
+      product: productMap.get(item.productId) || null,
+    }));
+
+    res.status(200).json({
+      success: true,
+      order: {
+        ...order,
+        items,
+        shippingAddress: finalShippingAddress,
+        couponCode: coupon,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// update order status
+export const updateDeliveryStatus = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { orderId } = req.params;
+    const { deliveryStatus } = req.body;
+
+    if (!orderId || !deliveryStatus) {
+      return sendApiError(res, 400, "Missing order ID or delivery status.");
+    }
+
+    const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(orderId);
+
+    if (!isValidObjectId) {
+      return next(new NotFoundError("Invalid order ID format"));
+    }
+    const allowedStatuses = [
+      "Ordered",
+      "Packed",
+      "Shipped",
+      "Out for Delivery",
+      "Delivered",
+    ];
+    if (!allowedStatuses.includes(deliveryStatus)) {
+      return next(new ValidationError("Invalid delivery status."));
+    }
+
+    const shop = await prisma.shops.findUnique({
+      where: { sellerId: req.seller.id },
+      select: { id: true },
+    });
+
+    if (!shop) {
+      return next(new NotFoundError("Shop not found"));
+    }
+
+    const existingOrder = await prisma.orders.findFirst({
+      where: {
+        id: orderId,
+        shopId: shop.id,
+      },
+    });
+
+    if (!existingOrder) {
+      const orderExists = await prisma.orders.findUnique({
+        where: { id: orderId },
+        select: { id: true },
+      });
+      if (orderExists) {
+        return res.status(403).json({ message: "Forbidden" });
+      }
+      return next(new NotFoundError("Order not found!"));
+    }
+
+    // A cash on delivery order counts as paid once it has been delivered.
+    const isCodDelivered =
+      deliveryStatus === "Delivered" &&
+      existingOrder.paymentMethod === "Cash on Delivery" &&
+      existingOrder.status === "Pending";
+
+    const updatedOrder = await prisma.orders.update({
+      where: { id: orderId },
+      data: {
+        deliveryStatus,
+        ...(isCodDelivered ? { status: "Paid" } : {}),
+        updatedAt: new Date(),
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Delivery status updated successfully.",
+      order: updatedOrder,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get user orders
+export const getUserOrders = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orders = await prisma.orders.findMany({
+      where: {
+        userId: req.user.id,
+      },
+      include: {
+        items: true,
+      },
+      orderBy: {
+        createdAt: "desc",
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      orders: orders.map((order) => ({
+        ...order,
+        shippingAddress: order.shippingAddressSnapshot,
+      })),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get recent orders
+export const getRecentOrders = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orders = await prisma.orders.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 10,
+      include: {
+        user: {
+          select: { id: true, name: true, email: true },
+        },
+        items: {
+          take: 1, 
+          select: {
+            id: true,
+            productId: true,
+            quantity: true,
+            price: true,
+          },
+        },
+      },
+    });
+
+
+    const productIds = orders
+      .filter((order) => order.items.length > 0)
+      .map((order) => order.items[0].productId);
+
+    const products = await prisma.products.findMany({
+      where: { id: { in: productIds } },
+      select: { id: true, title: true, slug: true },
+    });
+
+    const productMap = new Map(products.map((p) => [p.id, p]));
+
+    const ordersWithProducts = orders.map((order) => ({
+      ...order,
+      items: order.items.map((item, index) =>
+        index === 0 ? { ...item, product: productMap.get(item.productId) ?? null } : item
+      ),
+    }));
+
+    res.json({ success: true, orders: ordersWithProducts });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// get admin orders
+export const getAdminOrders = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = parseInt(req.query.limit as string) || 20;
+    const skip = (page - 1) * limit;
+    const [orders, total] = await Promise.all([
+      prisma.orders.findMany({
+        skip,
+        take: limit,
+        include: {
+          user: true,
+          shop: true,
+        },
+        orderBy: {
+          createdAt: "desc",
+        },
+      }),
+      prisma.orders.count(),
+    ]);
+    const totalPages = Math.ceil(total / limit);
+    res.status(200).json({
+      success: true,
+      orders,
+      currentPage: page,
+      totalPages,
+      total,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// cancel order
+export const cancelOrder = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { orderId } = req.params;
+
+    if (!orderId) {
+      return next(new ValidationError("Order ID is required."));
+    }
+
+    const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(orderId);
+    if (!isValidObjectId) {
+      return next(new NotFoundError("Invalid order ID format."));
+    }
+
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+    });
+
+    if (!order || order.isDeleted) {
+      return next(new NotFoundError("Order not found."));
+    }
+
+    // Only the order owner can cancel
+    if (order.userId !== req.user.id) {
+      return res.status(403).json({ success: false, message: "Forbidden." });
+    }
+
+    // Can only cancel paid orders
+    if (order.status !== "Paid") {
+      return next(new ValidationError("Only paid orders can be cancelled."));
+    }
+
+    // Can only cancel if not yet packed
+    const nonCancellableStatuses = ["Packed", "Shipped", "Out for Delivery", "Delivered"];
+    if (order.deliveryStatus && nonCancellableStatuses.includes(order.deliveryStatus)) {
+      return next(new ValidationError("Order cannot be cancelled after it has been packed."));
+    }
+
+    // Process refund via payment abstraction
+    const { processRefund } = await import('../utils/processRefund');
+    const refundResult = await processRefund({
+      id: order.id,
+      paymentMethod: order.paymentMethod,
+      paymentIntentId: order.paymentIntentId,
+      total: order.total,
+    });
+
+    // Update order status
+    await prisma.orders.update({
+      where: { id: orderId },
+      data: {
+        status: "Cancelled",
+        deliveryStatus: "Cancelled",
+        updatedAt: new Date(),
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Order cancelled successfully.",
+      refund: refundResult,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

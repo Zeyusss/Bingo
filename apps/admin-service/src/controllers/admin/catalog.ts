@@ -1,0 +1,145 @@
+import { Request, Response, NextFunction } from "express";
+import prisma from "@packages/libs/prisma";
+
+// get all products
+export const getAllProducts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = parseInt(req.query.limit as string) || 20;
+    const skip = (page - 1) * limit;
+    const showDeleted = req.query.showDeleted === "true";
+    const where = showDeleted
+      ? { isDeleted: true, starting_date: null }
+      : { isDeleted: false, starting_date: null };
+
+    const [products, totalProducts] = await Promise.all([
+      prisma.products.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          title: true,
+          slug: true,
+          detailed_description: true,
+          short_description: true,
+          sale_price: true,
+          regular_price: true,
+          stock: true,
+          createdAt: true,
+          ratings: true,
+          category: true,
+          subCategory: true,
+          isDeleted: true,
+          tags: true,
+          images: {
+            select: { url: true },
+            take: 1,
+          },
+          Shop: {
+            select: { name: true },
+          },
+        },
+      }),
+      prisma.products.count({ where }),
+    ]);
+
+    const totalPages = Math.ceil(totalProducts / limit);
+    res.status(200).json({
+      success: true,
+      data: products,
+      meta: {
+        totalProducts,
+        currentPage: page,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+//get all events
+export const getAllEvents = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = parseInt(req.query.limit as string) || 20;
+    const skip = (page - 1) * limit;
+    const showDeleted = req.query.showDeleted === "true";
+    const where = showDeleted
+      ? { isDeleted: true, starting_date: { not: null } }
+      : { isDeleted: false, starting_date: { not: null } };
+
+    const [events, totalEvents] = await Promise.all([
+      prisma.products.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          title: true,
+          slug: true,
+          sale_price: true,
+          stock: true,
+          createdAt: true,
+          ratings: true,
+          category: true,
+          isDeleted: true,
+          starting_date: true,
+          ending_date: true,
+          images: {
+            select: { url: true },
+            take: 1,
+          },
+          Shop: {
+            select: { name: true },
+          },
+        },
+      }),
+      prisma.products.count({ where }),
+    ]);
+
+    const totalPages = Math.ceil(totalEvents / limit);
+    res.status(200).json({
+      success: true,
+      data: events,
+      meta: {
+        totalEvents,
+        currentPage: page,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// fetch all customizations
+export const getAllCustomizations = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const config = await prisma.site_config.findFirst();
+
+    return res.status(200).json({
+      categories: config?.categories || [],
+      subCategories: config?.subCategories || {},
+      logo: config?.logo || null,
+      banner: config?.banner || null,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

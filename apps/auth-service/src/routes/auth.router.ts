@@ -35,7 +35,7 @@ import {
   followShop,
   unfollowShop,
   getUserFollowedShops,
-} from '../controller/auth.controller';
+} from '../controllers/auth';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 import { isSeller } from '@packages/middleware/authorizeRoles';
 import { loginRateLimiter } from '../middleware/loginRateLimiter';

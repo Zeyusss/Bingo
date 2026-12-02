@@ -1,0 +1,196 @@
+import { NextFunction, Response } from "express";
+import redis from "@packages/libs/redis";
+import { NotFoundError, ValidationError } from "@packages/error-handler";
+import { sendApiError } from "@packages/error-handler/send-api-error";
+import prisma from "@packages/libs/prisma";
+import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
+import { resolveCartFromDb } from "../../utils/resolve-cart-pricing";
+import { resolveCouponFromDb } from "../../utils/resolve-coupon";
+import { completeOrders } from "./shared";
+
+// A wa.me link for an order. A seller gets a link to message the customer, a
+// customer gets a link to message the shop. Nothing is sent by the server.
+export const getOrderWhatsAppLink = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const orderId = req.params.orderId;
+    if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
+      return next(new NotFoundError("Invalid order ID format"));
+    }
+
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      include: {
+        items: true,
+        shop: {
+          select: { id: true, name: true, sellerId: true, sellers: { select: { phone_number: true } } },
+        },
+      },
+    });
+    if (!order) {
+      return next(new NotFoundError("Order not found!"));
+    }
+
+    const isSellerOfOrder = req.role === "seller" && order.shop.sellerId === req.seller?.id;
+    const isCustomer = req.role === "user" && order.userId === req.user?.id;
+    if (!isSellerOfOrder && !isCustomer) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const products = await prisma.products.findMany({
+      where: { id: { in: order.items.map((i) => i.productId) } },
+      select: { id: true, title: true },
+    });
+    const titleById = new Map(products.map((p) => [p.id, p.title]));
+    const itemLines = order.items
+      .map((i) => `- ${titleById.get(i.productId) || "Item"} x${i.quantity}`)
+      .join("\n");
+    const snapshot = order.shippingAddressSnapshot as any;
+    const addressLine = snapshot
+      ? [snapshot.name, snapshot.street, snapshot.city].filter(Boolean).join(", ")
+      : "";
+    const payment = order.paymentMethod === "Cash on Delivery" ? "Cash on delivery" : "Paid by card";
+
+    let phone: string | null | undefined;
+    let text: string;
+    if (isSellerOfOrder) {
+      phone = snapshot?.phone;
+      text = `Hi ${snapshot?.name || ""}, this is ${order.shop.name} about your order ${order.id}.\n${itemLines}\nTotal: ${order.total} EGP (${payment}).\nWe are preparing it now.`;
+    } else {
+      phone = order.shop.sellers?.phone_number;
+      text = `Hi ${order.shop.name}, I just placed order ${order.id}.\n${itemLines}\nTotal: ${order.total} EGP (${payment}).${addressLine ? `\nDelivery to: ${addressLine}` : ""}`;
+    }
+
+    const url = phone ? buildWhatsAppUrl(phone, text) : null;
+    if (!url) {
+      return res.status(200).json({ success: true, url: null, message: "No valid phone number on file." });
+    }
+    return res.status(200).json({ success: true, url });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// place an order as cash on delivery (no card payment)
+export const confirmCashOnDelivery = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    if (process.env.ENABLE_COD === "false") {
+      return sendApiError(res, 403, "Cash on delivery is not available.");
+    }
+
+    const { sessionId } = req.body;
+    if (!sessionId || typeof sessionId !== "string") {
+      return sendApiError(res, 400, "Session ID is required.");
+    }
+
+    const sessionData = await redis.get(`payment-session:${sessionId}`);
+    if (!sessionData) {
+      return sendApiError(res, 404, "Session not found or expired.");
+    }
+    const session = JSON.parse(sessionData);
+    if (session.userId !== req.user.id) {
+      return sendApiError(res, 403, "Forbidden");
+    }
+    if (!session.shippingAddressId) {
+      return sendApiError(res, 400, "A delivery address is required.");
+    }
+
+    const orders = await prisma.orders.findMany({
+      where: { sessionId, userId: req.user.id, status: "pending_payment" },
+      include: { items: true },
+    });
+    if (orders.length === 0) {
+      return sendApiError(res, 404, "No pending order found for this session.");
+    }
+
+    // make sure there is enough stock before we take it
+    for (const order of orders) {
+      for (const item of order.items) {
+        const product = await prisma.products.findUnique({
+          where: { id: item.productId },
+          select: { stock: true, title: true },
+        });
+        if (!product || product.stock < item.quantity) {
+          return sendApiError(
+            res,
+            409,
+            `Not enough stock for ${product?.title || "one of the items"}.`
+          );
+        }
+      }
+    }
+
+    await completeOrders(
+      orders,
+      req.user,
+      { status: "Pending", paymentMethod: "Cash on Delivery" },
+      "Cash on Delivery",
+    );
+
+    await redis.del(`payment-session:${sessionId}`);
+    await redis.del(`payment-session-user:${req.user.id}`);
+
+    return res.status(201).json({
+      success: true,
+      orderId: orders[0].id,
+      orderIds: orders.map((o) => o.id),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// verify coupon code
+export const verifyCouponCode = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { couponCode, cart } = req.body;
+
+    if (!couponCode || !cart || cart.length === 0) {
+      return next(new ValidationError("Coupon code and cart are required!"));
+    }
+
+    const { cart: resolvedCart } = await resolveCartFromDb(
+      cart.map((item: any) => ({
+        id: item.id,
+        quantity: item.quantity,
+        selectedOptions: item.selectedOptions,
+        personalizationData: item.personalizationData,
+      })),
+    );
+
+    try {
+      const validated = await resolveCouponFromDb(couponCode, resolvedCart);
+      return res.status(200).json({
+        valid: true,
+        discount: validated.discount,
+        discountAmount: validated.discountAmount.toFixed(2),
+        discountedProductId: validated.discountedProductId,
+        discountType: validated.discountType,
+        message: "Discount applied to 1 eligible product",
+      });
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return res.status(200).json({
+          valid: false,
+          discount: 0,
+          discountAmount: 0,
+          message: err.message,
+        });
+      }
+      throw err;
+    }
+  } catch (error) {
+    return next(error);
+  }
+};
