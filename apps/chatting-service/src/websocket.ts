@@ -6,7 +6,19 @@ import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-toke
 import { WebSocketServer, WebSocket } from "ws";
 
 const producer = kafka.producer();
-const connectedUsers: Map<string, WebSocket> = new Map();
+// A person can be connected from several tabs or devices at once.
+const connectedUsers: Map<string, Set<WebSocket>> = new Map();
+
+const sendToUser = (key: string, payload: string) => {
+  connectedUsers.get(key)?.forEach((socket) => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(payload);
+  });
+};
+
+const hasOpenSocket = (key: string) =>
+  Array.from(connectedUsers.get(key) ?? []).some(
+    (socket) => socket.readyState === WebSocket.OPEN,
+  );
 const unseenCounts: Map<string, number> = new Map();
 
 type IncomingMessage = {
@@ -18,10 +30,22 @@ type IncomingMessage = {
   senderType: string;
 };
 
+const connectProducer = async () => {
+  for (;;) {
+    try {
+      await producer.connect();
+      console.log("kafka producer connected");
+      return;
+    } catch (error) {
+      console.error("kafka producer connect failed, retrying in 5s:", error);
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+  }
+};
+
 export async function createWebSocketServer(server: HttpServer) {
   const wss = new WebSocketServer({ server });
-  await producer.connect();
-  console.log("kafka producer connected");
+  void connectProducer();
   wss.on("connection", async (ws: WebSocket, request) => {
     console.log("New Websocket connection");
 
@@ -40,13 +64,15 @@ export async function createWebSocketServer(server: HttpServer) {
     const registeredUserId =
       decoded.role === "seller" ? `seller_${decoded.id}` : `user_${decoded.id}`;
 
-    connectedUsers.set(registeredUserId, ws);
+    const sockets = connectedUsers.get(registeredUserId) ?? new Set<WebSocket>();
+    sockets.add(ws);
+    connectedUsers.set(registeredUserId, sockets);
     console.log(`registered websocket for userId:${registeredUserId}`);
 
     let messageCount = 0;
     const RATE_LIMIT = 30;
     const RATE_WINDOW_MS = 60 * 1000;
-    setInterval(() => {
+    const rateInterval = setInterval(() => {
       messageCount = 0;
     }, RATE_WINDOW_MS);
 
@@ -66,13 +92,11 @@ export async function createWebSocketServer(server: HttpServer) {
         },
       });
 
-      connectedUsers.forEach((socket, userId) => {
-        if (
-          socket.readyState === WebSocket.OPEN &&
-          userId !== registeredUserId
-        ) {
-          socket.send(statusMessage);
-        }
+      connectedUsers.forEach((userSockets, userId) => {
+        if (userId === registeredUserId) return;
+        userSockets.forEach((socket) => {
+          if (socket.readyState === WebSocket.OPEN) socket.send(statusMessage);
+        });
       });
     })();
 
@@ -135,6 +159,12 @@ export async function createWebSocketServer(server: HttpServer) {
           );
           return;
         }
+        if (toUserId === rawUserId || !conversation.participantIds.includes(toUserId)) {
+          console.warn(
+            `Rejected message from ${rawUserId}: ${toUserId} is not the other participant of ${conversationId}`,
+          );
+          return;
+        }
 
         if (!messageBody || messageBody.length > 2000) {
           console.warn(
@@ -166,11 +196,10 @@ export async function createWebSocketServer(server: HttpServer) {
         const prevCount = unseenCounts.get(unseenKey) || 0;
         unseenCounts.set(unseenKey, prevCount + 1);
 
-        const receiverSocket = connectedUsers.get(receiverKey);
-        if (receiverSocket && receiverSocket.readyState === WebSocket.OPEN) {
-          receiverSocket.send(messageEvent);
-
-          receiverSocket.send(
+        if (hasOpenSocket(receiverKey)) {
+          sendToUser(receiverKey, messageEvent);
+          sendToUser(
+            receiverKey,
             JSON.stringify({
               type: "UNSEEN_COUNT_UPDATE",
               payload: {
@@ -185,9 +214,8 @@ export async function createWebSocketServer(server: HttpServer) {
           console.log(`User ${receiverKey} is offline. Message queued.`);
         }
 
-        const senderSocket = connectedUsers.get(senderKey);
-        if (senderSocket && senderSocket.readyState === WebSocket.OPEN) {
-          senderSocket.send(messageEvent);
+        if (hasOpenSocket(senderKey)) {
+          sendToUser(senderKey, messageEvent);
           console.log(`Echoed message to sender ${senderKey}`);
         }
 
@@ -208,6 +236,13 @@ export async function createWebSocketServer(server: HttpServer) {
 
     ws.on("close", async () => {
       clearInterval(ttlInterval);
+      clearInterval(rateInterval);
+      const userSockets = connectedUsers.get(registeredUserId);
+      userSockets?.delete(ws);
+      if (userSockets && userSockets.size > 0) {
+        // still connected from another tab or device
+        return;
+      }
       connectedUsers.delete(registeredUserId);
       console.log(`Disconnected user ${registeredUserId}`);
       await redis.del(redisKey);
@@ -233,10 +268,10 @@ export async function createWebSocketServer(server: HttpServer) {
         },
       });
 
-      connectedUsers.forEach((socket, userId) => {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(statusMessage);
-        }
+      connectedUsers.forEach((otherSockets) => {
+        otherSockets.forEach((socket) => {
+          if (socket.readyState === WebSocket.OPEN) socket.send(statusMessage);
+        });
       });
     });
     ws.on("error", (err) => {
