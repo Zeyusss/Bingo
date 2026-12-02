@@ -115,6 +115,22 @@ export const updateProductAnalytics = async (event: any) => {
       updateFields.wishListAdds = { decrement: 1 };
     if (event.action === "purchase") updateFields.purchases = { increment: 1 };
 
+    // Removing something never takes a counter below zero.
+    if (event.action === "remove_from_cart") {
+      await prisma.productAnalytics.updateMany({
+        where: { productId: event.productId, cartAdds: { gt: 0 } },
+        data: { cartAdds: { decrement: 1 }, lastViewedAt: new Date() },
+      });
+      return;
+    }
+    if (event.action === "remove_from_wishlist") {
+      await prisma.productAnalytics.updateMany({
+        where: { productId: event.productId, wishListAdds: { gt: 0 } },
+        data: { wishListAdds: { decrement: 1 }, lastViewedAt: new Date() },
+      });
+      return;
+    }
+
     await prisma.productAnalytics.upsert({
       where: { productId: event.productId },
       update: {

@@ -57,7 +57,13 @@ export const consumeKafkaMessages = async () => {
   await consumer.run({
     eachMessage: async ({ message }) => {
       if (!message.value) return;
-      const event = JSON.parse(message.value.toString());
+      let event;
+      try {
+        event = JSON.parse(message.value.toString());
+      } catch (error) {
+        console.error("Skipping a users-events message that is not valid JSON:", error);
+        return;
+      }
       eventQueue.push(event);
     },
   });
