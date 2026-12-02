@@ -12,6 +12,7 @@ import {
   createErrorLoggingMiddleware,
 } from "@packages/middleware/logging.middleware";
 import checkInternalToken from "@packages/middleware/check-internal-token";
+import { mountHealthRoutes } from "@packages/middleware/health";
 
 const app = express();
 
@@ -30,6 +31,7 @@ app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
 app.use(cookieParser());
+mountHealthRoutes(app, "blog-service", { database: true, redis: false });
 app.use(createLoggingMiddleware("blog-service"));
 
 app.use(checkInternalToken);

@@ -129,6 +129,10 @@ app.get("/gateway-health", (req, res) => {
   res.send({ message: "Welcome to api-gateway!" });
 });
 
+app.get("/health", (req, res) => {
+  res.status(200).json({ status: "ok", service: "api-gateway", uptimeSeconds: Math.round(process.uptime()) });
+});
+
 const makeProxyOptions = (pathResolver?: (req: Request) => string) => ({
   proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
     proxyReqOpts.headers = proxyReqOpts.headers || {};

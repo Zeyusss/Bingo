@@ -18,6 +18,12 @@ describe("checkInternalToken", () => {
     expect(next).toHaveBeenCalled();
   });
 
+  it("lets GET /health and GET /ready through without a token, but not other methods", () => {
+    expect(run({ method: "GET", path: "/health", headers: {} }).next).toHaveBeenCalled();
+    expect(run({ method: "GET", path: "/ready", headers: {} }).next).toHaveBeenCalled();
+    expect(run({ method: "POST", path: "/health", headers: {} }).res.status).toHaveBeenCalledWith(403);
+  });
+
   it("accepts the right token", () => {
     process.env.INTERNAL_SERVICE_TOKEN = "secret";
     const { next } = run({ method: "GET", path: "/api/x", headers: { "x-internal-service-token": "secret" } });
