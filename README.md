@@ -250,6 +250,7 @@ An [`apps/auth-service/Dockerfile`](apps/auth-service/Dockerfile) exists; there 
 | `IMAGEKIT_*` / `IMAGEKIT_URL_ENDPOINT` | Media uploads |
 | `REDIS_DATABASE_URL` | Redis (`redis://` or `rediss://`) |
 | `KAFKA_API_KEY` / `KAFKA_API_SECRET` | Kafka SASL |
+| `KAFKA_BROKERS`, `KAFKA_CLIENT_ID`, `KAFKA_ENABLED` | Optional. Broker list, client id (default `kafka-service`), `false` turns Kafka off |
 | `FRONTEND_URL`, `USER_UI_URL` | Links inside emails |
 | `ORDER_SERVICE_URL`, `USER_SERVICE_URL` | Admin-service dashboard HTTP clients (defaults in code may not match your local ports—configure explicitly) |
 | `NEXT_PUBLIC_SERVER_URL` | Also read in **order-service** abandoned-cart email templates |
