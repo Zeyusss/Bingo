@@ -43,6 +43,7 @@ import {
   searchRateLimiter,
   suggestionsRateLimiter,
   filtersRateLimiter,
+  popularSearchesRateLimiter,
 } from "../middleware/rateLimiter";
 
 const router: Router = express.Router();
@@ -57,6 +58,7 @@ router.post(
   isVerifiedSeller,
   createDiscountCodes
 );
+router.get("/get-seller-categories", isAuthenticated, isVerifiedSeller, getSellerProductCategories);
 router.get("/get-discount-codes", isAuthenticated, isVerifiedSeller, getDiscountCodes);
 router.delete(
   "/delete-discount-code/:id",
@@ -116,7 +118,7 @@ router.get("/get-filtered-shops", getFilteredShops);
 router.get("/search-products", searchRateLimiter, searchProducts);
 router.get("/search-advanced", searchRateLimiter, searchAdvanced);
 router.get("/search-suggestions", suggestionsRateLimiter, getSearchSuggestions);
-router.get("/search-popular", filtersRateLimiter, getPopularSearches);
+router.get("/search-popular", popularSearchesRateLimiter, getPopularSearches);
 router.get("/search-filters", filtersRateLimiter, getSearchFilters);
 router.get("/top-shops", topShops);
 router.get("/categories-with-count", getCategoriesWithCount);
