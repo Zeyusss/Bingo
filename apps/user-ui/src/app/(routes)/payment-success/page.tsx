@@ -12,6 +12,7 @@ function PaymentSuccessContent() {
     const router = useRouter();
     const [orderId, setOrderId] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
+    const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
     
     useEffect(() => {
         useStore.setState({ cart: [] });
@@ -28,6 +29,12 @@ function PaymentSuccessContent() {
                 const orders = response.data.orders;
                 if (orders && orders.length > 0) {
                     setOrderId(orders[0].id);
+                    try {
+                        const link = await axiosInstance.get(`/order/api/whatsapp-link/${orders[0].id}`);
+                        setWhatsappUrl(link.data.url || null);
+                    } catch {
+                        // no link, the page works without it
+                    }
                 }
             } catch (error) {
                 console.error('Error fetching recent order:', error);
@@ -63,6 +70,11 @@ function PaymentSuccessContent() {
         {loading && <Loader2 className='animate-spin w-4 h-4'/>}
         {loading ? 'Loading...' : orderId ? 'Track Order' : 'View My Orders'}
         </button>
+        {whatsappUrl && (
+          <p className='mt-4 text-sm'>
+            <a href={whatsappUrl} target='_blank' rel='noreferrer'>Send this order to the shop on WhatsApp</a>
+          </p>
+        )}
         <div className='mt-8 text-xs text-gray-400'>
         Payment Session ID: <span className='font-mono'>{sessionId}</span>
         </div>
