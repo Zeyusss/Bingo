@@ -4,7 +4,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
-import { stripe, logger, completeOrders } from "./shared";
+import { stripe, logger, completeOrders, OutOfStockError } from "./shared";
 
 // create order
 export const createOrder = async (
@@ -60,12 +60,25 @@ export const createOrder = async (
         return res.status(200).json({ received: true });
       }
 
-      await completeOrders(
-        orders,
-        user,
-        { status: "Paid", paymentIntentId: paymentIntent.id },
-        "Credit Card",
-      );
+      try {
+        await completeOrders(
+          orders,
+          user,
+          { status: "Paid", paymentIntentId: paymentIntent.id },
+          "Credit Card",
+        );
+      } catch (error) {
+        if (error instanceof OutOfStockError) {
+          // The payment is already taken. Nothing was changed on our side.
+          // Retrying would fail the same way, so answer 200 and flag it for a person.
+          logger.error(
+            `Paid order could not be completed, product ${error.productId} is out of stock. session ${sessionId}, paymentIntent ${paymentIntent.id}, user ${userId}. Needs a manual refund or restock.`,
+          );
+          await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+          return res.status(200).json({ received: true });
+        }
+        throw error;
+      }
 
       await redis.del(`payment-session:${sessionId}`);
       if (userId) {

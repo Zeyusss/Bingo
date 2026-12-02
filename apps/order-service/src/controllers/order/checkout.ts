@@ -6,7 +6,7 @@ import prisma from "@packages/libs/prisma";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { resolveCartFromDb } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
-import { completeOrders } from "./shared";
+import { completeOrders, OutOfStockError } from "./shared";
 
 // A wa.me link for an order. A seller gets a link to message the customer, a
 // customer gets a link to message the shop. Nothing is sent by the server.
@@ -127,20 +127,31 @@ export const confirmCashOnDelivery = async (
       }
     }
 
-    await completeOrders(
-      orders,
-      req.user,
-      { status: "Pending", paymentMethod: "Cash on Delivery" },
-      "Cash on Delivery",
-    );
+    let completed;
+    try {
+      completed = await completeOrders(
+        orders,
+        req.user,
+        { status: "Pending", paymentMethod: "Cash on Delivery" },
+        "Cash on Delivery",
+      );
+    } catch (error) {
+      if (error instanceof OutOfStockError) {
+        return sendApiError(res, 409, "Not enough stock for one of the items.");
+      }
+      throw error;
+    }
+    if (completed.length === 0) {
+      return sendApiError(res, 409, "This order was already placed.");
+    }
 
     await redis.del(`payment-session:${sessionId}`);
     await redis.del(`payment-session-user:${req.user.id}`);
 
     return res.status(201).json({
       success: true,
-      orderId: orders[0].id,
-      orderIds: orders.map((o) => o.id),
+      orderId: completed[0].id,
+      orderIds: completed.map((o) => o.id),
     });
   } catch (error) {
     return next(error);
