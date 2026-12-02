@@ -63,7 +63,7 @@ async function seed() {
   if (![200, 201].includes(v.status)) throw new Error(`verify-seller ${v.status} ${v.text.slice(0, 150)}`);
   const s = await prisma.sellers.findUnique({ where: { email: seller.email } });
   const shop = await prisma.shops.create({ data: { name: `Shop ${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: s.id } });
-  await prisma.sellers.update({ where: { id: s.id }, data: { shopId: shop.id, isVerified: true, verificationStatus: "Approved" } }).catch(() => {});
+  await prisma.sellers.update({ where: { id: s.id }, data: { isVerified: true, verificationStatus: "Approved" } });
   const mk = (suffix, stock) =>
     prisma.products.create({
       data: {
@@ -167,6 +167,8 @@ async function main() {
 
   // login, cart, checkout
   const page = await desktop.newPage();
+  const createdUser = await prisma.users.findUnique({ where: { email: uiUser.email } });
+  await prisma.address.create({ data: { userId: createdUser.id, label: "Home", name: "UI User", phone: "201012345678", street: "1 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });
   await step(browser, "user login", { ctx: desktop, page }, async (p) => {
     await go(`${USER_UI}/login`)(p);
     await p.getByPlaceholder("zeyus@example.com").fill(uiUser.email);
@@ -186,7 +188,7 @@ async function main() {
     if (!/Mug a/i.test(text)) throw new Error("the product added to the cart is not shown on the cart page");
   });
   await step(browser, "cart to checkout", { ctx: desktop, page }, async (p) => {
-    await p.getByText(/view cart.*checkout/i).first().click({ timeout: 10000 });
+    await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 10000 });
     await p.waitForTimeout(4000);
   });
   await step(browser, "checkout page", { ctx: desktop, page }, async (p) => {
