@@ -54,9 +54,41 @@ export const createOrder = async (
         // Stripe would never retry, leaving money with no order.
         const anyOrder = await prisma.orders.findFirst({
           where: { sessionId },
-          select: { id: true },
+          select: { id: true, paymentIntentId: true },
         });
         if (anyOrder) {
+          // Duplicate deliveries of the SAME intent are normal; a DIFFERENT
+          // intent succeeding for a session that already has its orders means
+          // a second charge with nothing attached to it. Acknowledge so
+          // Stripe stops retrying, but route it to reconciliation instead of
+          // marking it processed.
+          const handledIntent = anyOrder.paymentIntentId;
+          if (handledIntent && handledIntent !== paymentIntent.id) {
+            logger.error(
+              `Second paid intent ${paymentIntent.id} for session ${sessionId}; the order holds ${handledIntent}. Money taken with no order - needs reconciliation.`
+            );
+            try {
+              const adminUser = await prisma.users.findFirst({
+                where: { role: "admin" },
+                select: { id: true },
+              });
+              if (adminUser) {
+                await prisma.notifications.create({
+                  data: {
+                    title: "Duplicate card charge needs reconciliation",
+                    message: `A second payment (${paymentIntent.id}) succeeded for checkout session ${sessionId}, but the order was already paid by ${handledIntent}. Refund or resolve manually.`,
+                    creatorId: adminUser.id,
+                    receiverId: adminUser.id,
+                    redirect_link: `/dashboard/orders`,
+                  },
+                });
+              }
+            } catch (notifyError) {
+              logger.error(`Failed to flag duplicate charge for session ${sessionId}: ${(notifyError as Error)?.message}`);
+            }
+            await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+            return res.status(200).json({ received: true });
+          }
           logger.info(`Orders for session ${sessionId} already handled (paymentIntent ${paymentIntent.id}), acknowledging duplicate webhook.`);
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
           return res.status(200).json({ received: true });
