@@ -699,7 +699,12 @@ export const toggleLike = async (
     });
 
     if (existingLike) {
-      await prisma.blogLike.delete({ where: { id: existingLike.id } });
+      try {
+        await prisma.blogLike.delete({ where: { id: existingLike.id } });
+      } catch (error: any) {
+        // A parallel request already removed it; the end state is the same.
+        if (error?.code !== "P2025") throw error;
+      }
       await req.logger?.logUserAction("Unliked blog", userId, { blogId });
       return res.json({
         success: true,
@@ -708,12 +713,22 @@ export const toggleLike = async (
       });
     }
 
-    await prisma.blogLike.create({
-      data: {
-        blog: { connect: { id: blogId } },
-        user: { connect: { id: userId } },
-      },
-    });
+    try {
+      await prisma.blogLike.create({
+        data: {
+          blog: { connect: { id: blogId } },
+          user: { connect: { id: userId } },
+        },
+      });
+    } catch (error: any) {
+      // A parallel request already liked it; the end state is the same.
+      if (error?.code !== "P2002") throw error;
+      return res.json({
+        success: true,
+        message: "Blog liked.",
+        liked: true,
+      });
+    }
 
     await req.logger?.logUserAction("Liked blog", userId, { blogId });
 
