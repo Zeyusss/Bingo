@@ -24,8 +24,8 @@ let ipCounter = 100;
 const freshIp = () => `10.30.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 
 // Issues the run always produces and nobody can act on: dev-only devtools noise,
-// anonymous-session probes, the dummy image host, SPA aborts and the sweep tripping
-// the rate limiter. They are reported but never fail the job; anything else does.
+// anonymous-session probes, the dummy image host and SPA aborts. They are
+// reported but never fail the job; anything else does.
 const NOISE = [
   /Incorrect locale information provided/,
   /tanstack.*query-devtools/,
@@ -33,10 +33,9 @@ const NOISE = [
   /http 400 POST [^ ]*\/api\/refresh-token/,
   /ik\.imagekit\.io\/dummy\//,
   /net::ERR_ABORTED/,
-  /http 429 /,
   // the console line is the same request the "http NNN METHOD url" line already
   // records with its URL; that line is where the precise rules above apply
-  /console: Failed to load resource: the server responded with a status of (400|401|404|429)/,
+  /console: Failed to load resource: the server responded with a status of (400|401|404)/,
   // known broken background/asset references, reported, styling decisions
   /\/assets\/blog\/bg-blog\.webp/,
   /\/wood-texture\.jpg/,
@@ -45,8 +44,6 @@ const NOISE = [
   /http 401 GET [^ ]*\/api\/(logged-in-seller|logged-in-admin)/,
   /console: Token refresh failed: Request failed with status code 400/,
   /console: Admin fetch failed: 400/,
-  // the app logging a 429 the sweep itself caused
-  /status code 429/,
   // CI has a dummy Stripe key, so creating a payment intent answers 400 by design
   /http 400 POST [^ ]*\/order\/api\/create-payment-intent/,
   /console: AxiosError: Request failed with status code 400/,

@@ -36,6 +36,8 @@ jobs:
       INTERNAL_SERVICE_TOKEN: e2e-internal-token
       EMAIL_UNSUBSCRIBE_SECRET: e2e-unsubscribe-secret
       CORS_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3002
+  RATE_LIMIT_GENERAL_MAX: 10000
+  RATE_LIMIT_API_MAX: 10000
       ENABLE_COD: "true"
       STRIPE_SECRET_KEY: sk_test_dummy
       STRIPE_WEBHOOK_SECRET: whsec_dummy
