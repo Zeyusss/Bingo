@@ -41,7 +41,7 @@ import {
   bulkDeleteReadNotifications,
 } from "../controllers/seller";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
-import { isSeller } from "@packages/middleware/authorizeRoles";
+import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 
 const router: Router = express.Router();
 
@@ -95,13 +95,13 @@ router.delete(
 router.post("/create-event/:id", isAuthenticated, isSeller, createEvent);
 router.put("/update-event/:id", isAuthenticated, isSeller, updateEvent);
 router.delete("/remove-event/:id", isAuthenticated, isSeller, removeEvent);
-router.post("/follow-shop", isAuthenticated, followShop);
-router.post("/unfollow-shop", isAuthenticated, unfollowShop);
-router.get("/is-following/:id", isAuthenticated, isFollowing);
-router.post("/create-review", isAuthenticated, createShopReview);
+router.post("/follow-shop", isAuthenticated, hasUserAccount, followShop);
+router.post("/unfollow-shop", isAuthenticated, hasUserAccount, unfollowShop);
+router.get("/is-following/:id", isAuthenticated, hasUserAccount, isFollowing);
+router.post("/create-review", isAuthenticated, hasUserAccount, createShopReview);
 router.get("/get-reviews/:id", getShopReviews);
-router.delete("/delete-review", isAuthenticated, deleteShopReview);
-router.get("/get-user-review/:id", isAuthenticated, getUserReview);
+router.delete("/delete-review", isAuthenticated, hasUserAccount, deleteShopReview);
+router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, getUserReview);
 router.get("/analytics", isAuthenticated, isSeller, getShopAnalytics);
 
 router.get("/dashboard/revenue", isAuthenticated, isSeller, getShopRevenue);

@@ -39,7 +39,7 @@ import {
 } from "../controllers/product";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { cacheProductList, clearProductListCache } from "../middleware/response-cache";
-import { isVerifiedSeller } from "@packages/middleware/authorizeRoles";
+import { hasUserAccount, isVerifiedSeller } from "@packages/middleware/authorizeRoles";
 import {
   searchRateLimiter,
   suggestionsRateLimiter,
@@ -51,8 +51,8 @@ const router: Router = express.Router();
 
 router.get("/get-categories", getCategories);
 // product reviews (authenticated users)
-router.post("/create-review", isAuthenticated, createProductReview);
-router.delete("/delete-review", isAuthenticated, deleteProductReview);
+router.post("/create-review", isAuthenticated, hasUserAccount, createProductReview);
+router.delete("/delete-review", isAuthenticated, hasUserAccount, deleteProductReview);
 router.post(
   "/create-discount-code",
   isAuthenticated,
@@ -114,7 +114,7 @@ router.get("/get-all-products", getAllProducts);
 router.get("/get-all-events", getAllEvents);
 router.get("/get-product/:slug", getProductDetails);
 router.get("/get-reviews/:id", getProductReviews);
-router.get("/get-user-review/:id", isAuthenticated, getUserProductReview);
+router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, getUserProductReview);
 router.get("/get-filtered-products", getFilteredProducts);
 router.get("/get-filtered-offers", getFilteredEvents);
 router.get("/get-todays-deals", cacheProductList(30), getTodaysDeals);
