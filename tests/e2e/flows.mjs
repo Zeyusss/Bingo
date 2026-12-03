@@ -222,7 +222,7 @@ await check("user login sets access and refresh cookies", async () => {
   expect(!JSON.stringify(me.json).includes("$2"), "logged-in-user returned the password hash");
 });
 
-await check("refresh rotates the token and the old one works during the grace time", async () => {
+await check("refresh rotates the token and a replayed old token revokes the family", async () => {
   const oldRefresh = userJar.c.refresh_token;
   const r = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
   expectStatus(r, [200, 201], "refresh");
@@ -230,7 +230,12 @@ await check("refresh rotates the token and the old one works during the grace ti
   const second = new Jar();
   second.c.refresh_token = oldRefresh;
   const r2 = await call("POST", "/api/refresh-token", { jar: second, body: { role: "user" } });
-  expectStatus(r2, [200, 201], "refresh with the old token inside the grace time");
+  expect(r2.status >= 400, `replayed rotated token returned ${r2.status}`);
+  // the replay revoked the whole family, so the session minted a moment ago is dead too
+  const r3 = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
+  expect(r3.status >= 400, `family revocation check returned ${r3.status}`);
+  const relogin = await call("POST", "/api/login-user", { jar: userJar, body: { email: user.email, password: user.password } });
+  expectStatus(relogin, [200], "login after family revocation");
 });
 
 await check("refresh asked for another role does not use the user cookie", async () => {
@@ -250,7 +255,7 @@ await check("a token without an id (old format) is refused", async () => {
 
 await check("logout makes the refresh token stop working", async () => {
   const saved = userJar.c.refresh_token;
-  const out = await call("GET", "/api/logout-user", { jar: userJar });
+  const out = await call("POST", "/api/logout-user", { jar: userJar });
   expectStatus(out, [200], "logout");
   const j = new Jar();
   j.c.refresh_token = saved;

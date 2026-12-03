@@ -69,8 +69,8 @@ router.put("/edit-address/:addressId",isAuthenticated,hasUserAccount,editUserAdd
 router.post("/change-password",isAuthenticated,hasUserAccount,updateUserPassword)
 router.post("/login-admin", loginRateLimiter, loginAdmin);
 router.get("/logged-in-admin", isAuthenticated, getLoggedInAdmin);
-router.get("/logout-user", logoutUser);
-router.get("/logout-seller", logoutSeller);
+router.post("/logout-user", logoutUser);
+router.post("/logout-seller", logoutSeller);
 router.post("/upload-user-image", isAuthenticated, hasUserAccount, uploadUserImage);
 router.get("/profile-picture-eligibility", isAuthenticated, hasUserAccount, getProfilePictureEligibility);
 router.put("/update-profile-picture", isAuthenticated, hasUserAccount, updateUserProfilePicture);

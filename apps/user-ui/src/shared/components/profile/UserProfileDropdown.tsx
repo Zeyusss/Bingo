@@ -35,7 +35,7 @@ const UserProfileDropdown = () => {
 
   const handleLogout = async () => {
     try {
-      await axiosInstance.get("/api/logout-user");
+      await axiosInstance.post("/api/logout-user");
       queryClient.invalidateQueries({ queryKey: ["user"] });
       
       const { clearSessionData } = useStore.getState();

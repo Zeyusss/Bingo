@@ -54,7 +54,7 @@ const useSeller = (options: UseSellerOptions = {}) => {
 
   const logout = async () => {
     try {
-      await axiosInstance.get("/api/logout-seller", {
+      await axiosInstance.post("/api/logout-seller", {}, {
         withCredentials: true
       });
       

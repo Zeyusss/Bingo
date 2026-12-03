@@ -20,7 +20,7 @@ const ClientRestrictionWrapper = ({
       if (!hasLoggedOut) {
         setTimeout(() => {
           axiosInstance
-            .get("/api/logout-user", { withCredentials: true })
+            .post("/api/logout-user", {}, { withCredentials: true })
             .catch(() => {})
             .finally(() => {
               setHasLoggedOut(true);

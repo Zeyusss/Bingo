@@ -23,24 +23,31 @@ export const registerSeller = async (
   try {
     validateRegistrationData(req.body, "seller");
     const { email, name } = req.body;
+    // Throttle first, and answer the same way whether or not the account
+    // already exists: a different answer here is an enumeration oracle.
+    await checkOtpRestrictions(email);
+    await trackOtpRequests(email);
+
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
     });
-    if (existingSeller) {
-      return next(new ValidationError("Seller already exists with this email"));
-    }
     // Compare the same canonical digit-only form verifySeller stores, or a
     // formatted duplicate slips past this check.
     const normalizedPhone = String(req.body.phone_number ?? "").replace(/[^0-9]/g, "");
-    const phoneInUse = await prisma.sellers.findFirst({
-      where: { phone_number: { in: [req.body.phone_number, normalizedPhone] } },
-      select: { id: true },
-    });
-    if (phoneInUse) {
-      return next(new ValidationError("A seller already uses this phone number"));
+    const phoneInUse = existingSeller
+      ? null
+      : await prisma.sellers.findFirst({
+          where: { phone_number: { in: [req.body.phone_number, normalizedPhone] } },
+          select: { id: true },
+        });
+    if (existingSeller || phoneInUse) {
+      // Same response as a real registration; no OTP goes out for a taken
+      // email or phone.
+      return res.status(200).json({
+        status: "success",
+        message: "OTP sent to your email. Please check your inbox.",
+      });
     }
-    await checkOtpRestrictions(email);
-    await trackOtpRequests(email);
     await sendOtp(email, name, "seller-activation-mail");
     return res.status(200).json({
       status: "success",
@@ -67,6 +74,9 @@ export const verifySeller = async (
       );
     }
     validateRegistrationData(req.body, "seller");
+    // Prove the inbox first; only someone who read the OTP learns whether the
+    // email or phone is already taken.
+    await verifyOtp(email, otp);
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
     });
@@ -83,7 +93,6 @@ export const verifySeller = async (
     if (phoneInUse) {
       return next(new ValidationError("A seller already uses this phone number"));
     }
-    await verifyOtp(email, otp);
     const hashedPassword = await bcrypt.hash(password, 10);
     const seller = await prisma.sellers.create({
       data: { name, email, phone_number: normalizedPhone, country, password: hashedPassword },

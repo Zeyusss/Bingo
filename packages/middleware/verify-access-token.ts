@@ -43,7 +43,17 @@ export async function verifyAccessTokenWithDb(
 ): Promise<DecodedAccessToken> {
   const decoded = verifyAccessToken(cookieHeader, authHeader);
 
-  if (decoded.role === "seller") {
+  if (decoded.role === "admin") {
+    // A demoted admin keeps a valid-looking token for its 15-minute life; the
+    // websocket path trusts this check, so confirm the role in the database.
+    const user = await prisma.users.findUnique({
+      where: { id: decoded.id },
+      select: { role: true, isDeleted: true, isBlocked: true },
+    });
+    if (!user || user.isDeleted || user.isBlocked || user.role !== "admin") {
+      throw new Error("Admin account is inactive or no longer an admin");
+    }
+  } else if (decoded.role === "seller") {
     const seller = await prisma.sellers.findUnique({
       where: { id: decoded.id },
       select: { isDeleted: true, isBlocked: true },
