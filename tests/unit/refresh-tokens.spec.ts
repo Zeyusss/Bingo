@@ -72,7 +72,10 @@ describe("refresh tokens", () => {
     const token = await issueRefreshToken("u1", "user");
     const payload = await verifyRefreshToken(token);
     await retireRefreshToken(payload!);
-    expect(store.get(`refresh:user:u1:${payload!.jti}`)).toBe(30);
+    // marked rotated and left only a short grace to live
+    expect(store.get(`refresh:user:u1:${payload!.jti}`)).toBe(10);
+    // still verifies inside the grace (a second tab refreshing at once)
+    expect(await verifyRefreshToken(token)).not.toBeNull();
   });
 
   it("revoking garbage does not throw", async () => {
