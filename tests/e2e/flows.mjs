@@ -845,6 +845,28 @@ await check("two parallel follows of one shop leave a single follow", async () =
   expectStatus(ghost, [404], "following a shop that does not exist");
 });
 
+await check("admin user routes answer 400 or 404 instead of 500 for bad ids and bodies", async () => {
+  const badId = "not-a-real-id";
+  const missingId = "64a1b2c3d4e5f60718293a4b";
+  const checks = [
+    await call("POST", `/admin/api/users/${badId}/block`, { jar: adminJar, body: { isBlocked: true } }),
+    await call("PUT", `/admin/api/users/${badId}`, { jar: adminJar, body: { name: "x" } }),
+    await call("PATCH", `/admin/api/users/${badId}/restore`, { jar: adminJar }),
+    await call("GET", `/admin/api/users/${badId}/details`, { jar: adminJar }),
+  ];
+  expect(checks.every((r) => r.status === 400), `bad ids got ${checks.map((r) => r.status)}`);
+  const missing = [
+    await call("POST", `/admin/api/users/${missingId}/block`, { jar: adminJar, body: { isBlocked: true } }),
+    await call("PUT", `/admin/api/users/${missingId}`, { jar: adminJar, body: { name: "x" } }),
+    await call("PATCH", `/admin/api/users/${missingId}/restore`, { jar: adminJar }),
+  ];
+  expect(missing.every((r) => r.status === 404), `unknown ids got ${missing.map((r) => r.status)}`);
+  const badRole = await call("PUT", `/admin/api/users/${state.userId}`, { jar: adminJar, body: { role: "superadmin" } });
+  expectStatus(badRole, [400], "update with an unknown role");
+  const badBlock = await call("POST", `/admin/api/users/${state.userId}/block`, { jar: adminJar, body: { isBlocked: "yes" } });
+  expectStatus(badBlock, [400], "block with a non-boolean flag");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

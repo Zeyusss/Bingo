@@ -60,11 +60,32 @@ export const blockUser = async (
     const { userId } = req.params;
     const { isBlocked } = req.body;
 
-    const user = await prisma.users.update({
-      omit: { password: true },
-      where: { id: userId },
-      data: { isBlocked, blockedAt: isBlocked ? new Date() : null },
-    });
+    if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid userId format" });
+    }
+    if (typeof isBlocked !== "boolean") {
+      return res
+        .status(400)
+        .json({ status: "error", message: "isBlocked must be a boolean" });
+    }
+
+    let user;
+    try {
+      user = await prisma.users.update({
+        omit: { password: true },
+        where: { id: userId },
+        data: { isBlocked, blockedAt: isBlocked ? new Date() : null },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        return res
+          .status(404)
+          .json({ success: false, message: "User not found" });
+      }
+      throw error;
+    }
 
     res.status(200).json({
       success: true,
@@ -117,11 +138,38 @@ export const updateUser = async (
     const { userId } = req.params;
     const { name, email, role } = req.body;
 
-    const user = await prisma.users.update({
-      omit: { password: true },
-      where: { id: userId },
-      data: { name, email, role },
-    });
+    if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid userId format" });
+    }
+    const VALID_ROLES = ["admin", "user", "seller"];
+    if (role !== undefined && !VALID_ROLES.includes(role)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid role value" });
+    }
+
+    let user;
+    try {
+      user = await prisma.users.update({
+        omit: { password: true },
+        where: { id: userId },
+        data: { name, email, role },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        return res
+          .status(404)
+          .json({ success: false, message: "User not found" });
+      }
+      if (error?.code === "P2002") {
+        return res
+          .status(400)
+          .json({ success: false, message: "Email is already in use" });
+      }
+      throw error;
+    }
 
     res.status(200).json({
       success: true,
@@ -141,10 +189,26 @@ export const restoreUser = async (
 ) => {
   try {
     const { userId } = req.params;
-    await prisma.users.update({
-      where: { id: userId },
-      data: { isDeleted: false, deletedAt: null },
-    });
+
+    if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid userId format" });
+    }
+
+    try {
+      await prisma.users.update({
+        where: { id: userId },
+        data: { isDeleted: false, deletedAt: null },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        return res
+          .status(404)
+          .json({ success: false, message: "User not found" });
+      }
+      throw error;
+    }
     await prisma.orders.updateMany({
       where: { userId },
       data: { isDeleted: false, deletedAt: null },
@@ -165,6 +229,13 @@ export const getUserDetails = async (
 ) => {
   try {
     const { userId } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid userId format" });
+    }
+
     const user = await prisma.users.findUnique({
       omit: { password: true },
       where: { id: userId },
