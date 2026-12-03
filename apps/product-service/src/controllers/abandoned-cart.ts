@@ -87,8 +87,7 @@ export const trackAbandonedCartController = async (req: Request, res: Response) 
     console.error('Error tracking abandoned cart:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to track abandoned cart',
-      error: error.message
+      message: 'Failed to track abandoned cart'
     });
   }
 };
@@ -157,8 +156,7 @@ export const getAllAbandonedCarts = async (req: Request, res: Response) => {
     console.error('Error fetching abandoned carts:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to fetch abandoned carts',
-      error: error.message
+      message: 'Failed to fetch abandoned carts'
     });
   }
 };
@@ -177,8 +175,7 @@ export const processAbandonedCartsController = async (req: Request, res: Respons
     console.error('Error processing abandoned carts:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to process abandoned carts',
-      error: error.message
+      message: 'Failed to process abandoned carts'
     });
   }
 };
@@ -203,8 +200,7 @@ export const getAbandonedCartStatsController = async (req: Request, res: Respons
     console.error('Error getting abandoned cart stats:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to get abandoned cart statistics',
-      error: error.message
+      message: 'Failed to get abandoned cart statistics'
     });
   }
 };
@@ -242,8 +238,7 @@ export const sendTestAbandonedCartEmail = async (req: Request, res: Response) =>
     console.error('Error sending test abandoned cart email:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to send test email',
-      error: error.message
+      message: 'Failed to send test email'
     });
   }
 };
