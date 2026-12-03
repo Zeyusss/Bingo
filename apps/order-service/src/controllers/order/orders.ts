@@ -464,6 +464,11 @@ export const getUserOrders = async (
   next: NextFunction
 ) => {
   try {
+    // Newest first. A user with a very long history would otherwise load every
+    // order at once, so the list is capped (default 200) and can be paged with
+    // ?page= and ?limit= (up to 200).
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 200));
     const orders = await prisma.orders.findMany({
       where: {
         userId: req.user.id,
@@ -474,6 +479,8 @@ export const getUserOrders = async (
       orderBy: {
         createdAt: "desc",
       },
+      skip: (page - 1) * limit,
+      take: limit,
     });
 
     res.status(200).json({
