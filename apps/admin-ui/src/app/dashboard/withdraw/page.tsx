@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
+import { toast } from "react-hot-toast";
 import { Button, Input, Modal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
 
@@ -167,8 +168,12 @@ const SellersPage = () => {
       );
       return response.data;
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["sellers"] });
+      toast.success(data?.message || "Seller updated");
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the seller");
     },
   });
   const deleteSellerMutation = useMutation({
@@ -179,8 +184,12 @@ const SellersPage = () => {
       );
       return response.data;
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["sellers"] });
+      toast.success(data?.message || "Seller deleted");
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not delete the seller");
     },
   });
 
@@ -203,6 +212,10 @@ const SellersPage = () => {
       queryClient.invalidateQueries({ queryKey: ["sellers"] });
       setIsEditModalOpen(false);
       setSelectedSeller(null);
+      toast.success("Seller saved");
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not save the seller");
     },
   });
 
@@ -231,7 +244,7 @@ const SellersPage = () => {
   const handleDeleteSeller = (sellerId: string) => {
     if (
       window.confirm(
-        "Are you sure you want to delete this seller? This action cannot be undone."
+        "Delete this seller? The seller, shop and products are hidden (soft delete) and can be restored later."
       )
     ) {
       deleteSellerMutation.mutate(sellerId);
