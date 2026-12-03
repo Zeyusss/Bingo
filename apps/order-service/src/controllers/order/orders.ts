@@ -645,20 +645,37 @@ export const cancelOrder = async (
 
     // One transaction: claim the cancellation once and give the stock back.
     const items = await prisma.order_items.findMany({ where: { orderId: order.id } });
-    const claimed = await prisma.$transaction(async (tx) => {
-      const result = await tx.orders.updateMany({
-        where: { id: orderId, status: order.status },
-        data: { status: "Cancelled", deliveryStatus: "Cancelled", updatedAt: new Date() },
-      });
-      if (result.count !== 1) return false;
-      for (const item of items) {
-        await tx.products.update({
-          where: { id: item.productId },
-          data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
+    const claimAndRestock = () =>
+      prisma.$transaction(async (tx) => {
+        const result = await tx.orders.updateMany({
+          where: { id: orderId, status: order.status },
+          data: { status: "Cancelled", deliveryStatus: "Cancelled", updatedAt: new Date() },
         });
+        if (result.count !== 1) return false;
+        for (const item of items) {
+          await tx.products.update({
+            where: { id: item.productId },
+            data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
+          });
+        }
+        return true;
+      });
+    // Two cancels at the same time can collide in Mongo with a write conflict.
+    // That race is transient, so try once more, then answer 409 like any lost race.
+    const isWriteConflict = (e: any) =>
+      e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
+    let claimed;
+    try {
+      claimed = await claimAndRestock();
+    } catch (e) {
+      if (!isWriteConflict(e)) throw e;
+      try {
+        claimed = await claimAndRestock();
+      } catch (e2) {
+        if (!isWriteConflict(e2)) throw e2;
+        claimed = false;
       }
-      return true;
-    });
+    }
     if (!claimed) {
       return sendApiError(res, 409, "This order was already cancelled or changed.");
     }
