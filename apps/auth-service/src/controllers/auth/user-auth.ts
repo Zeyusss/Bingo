@@ -50,8 +50,8 @@ export const userRegistration = async (
     // Throttle first, and answer the same way whether or not the email is
     // already registered: a different answer here is an account-enumeration
     // oracle. When the email exists we just skip sending the OTP.
-    await checkOtpRestrictions(email);
-    await trackOtpRequests(email);
+    await checkOtpRestrictions(email, "register", req.ip);
+    await trackOtpRequests(email, "register", req.ip);
 
     if (existingUser) {
       await requestLogger.warning(

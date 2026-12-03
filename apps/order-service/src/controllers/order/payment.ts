@@ -162,6 +162,14 @@ export const createPaymentIntent = async (
     session.paymentIntentId = paymentIntent.id;
     await redis.set(sessionKey, JSON.stringify(session), "KEEPTTL");
 
+    // Stamp the intent on the session's pending orders too: the redis session
+    // expires after 10 minutes, but the cron, the recovery job and the webhook
+    // all need to know which intent belongs to these orders an hour later.
+    await prisma.orders.updateMany({
+      where: { sessionId, status: "pending_payment", paymentIntentId: null },
+      data: { paymentIntentId: paymentIntent.id },
+    });
+
     res.send({
       clientSecret: paymentIntent.client_secret,
     });
@@ -233,7 +241,7 @@ export const createPaymentSession = async (
 
     let validatedCoupon = null;
     if (couponCode) {
-      validatedCoupon = await resolveCouponFromDb(couponCode, resolvedCart);
+      validatedCoupon = await resolveCouponFromDb(couponCode, resolvedCart, userId);
     }
 
     const normailizedCart = serializeCartForSessionCompare(resolvedCart);

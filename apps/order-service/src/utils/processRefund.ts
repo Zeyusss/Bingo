@@ -38,10 +38,19 @@ export const processRefund = async (order: {
     };
   }
 
+  // Refund this order's share, never the whole intent by default: several
+  // legacy orders share one PaymentIntent, and cancelling one must not refund
+  // the others. A zero/unknown total means the call is for the whole intent
+  // (the out-of-stock path closes the entire session on purpose).
+  const amount = order.total > 0 ? Math.round(order.total * 100) : undefined;
+
   // The idempotency key makes a repeated call for the same order return the
   // same refund instead of issuing a second one.
   await stripe.refunds.create(
-    { payment_intent: order.paymentIntentId },
+    {
+      payment_intent: order.paymentIntentId,
+      ...(amount !== undefined ? { amount } : {}),
+    },
     { idempotencyKey: `order-refund-${order.id}` },
   );
 
@@ -61,6 +70,7 @@ export const refundAlreadyIssued = async (order: {
   id?: string;
   paymentMethod: string | null;
   paymentIntentId: string | null;
+  total?: number;
 }): Promise<boolean | null> => {
   const method = order.paymentMethod?.toLowerCase() ?? "";
   if (method === "cod" || method === "cash_on_delivery" || method === "cash on delivery") {
@@ -83,10 +93,18 @@ export const refundAlreadyIssued = async (order: {
   );
   if (issued) return true;
   if (refunds.data.length === 0) return false;
-  // Only failed/canceled attempts exist: retry once with a fresh key.
+  // Only failed/canceled attempts exist: retry once with a fresh key, scoped
+  // to the order's share like the original call.
+  const amount =
+    order.total != null && order.total > 0
+      ? Math.round(order.total * 100)
+      : undefined;
   try {
     await stripe.refunds.create(
-      { payment_intent: order.paymentIntentId },
+      {
+        payment_intent: order.paymentIntentId,
+        ...(amount !== undefined ? { amount } : {}),
+      },
       {
         idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`,
       },

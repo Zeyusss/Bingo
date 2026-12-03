@@ -62,35 +62,51 @@ export const validateRegistrationData = (
   }
 };
 
-export const checkOtpRestrictions = async (email: string) => {
-  if (await redis.get(`otp_lock:${email}`)) {
+// Throttle keys are scoped by purpose AND client address: keyed by email
+// alone, two anonymous registration attempts with someone's address locked
+// that person out of registration AND password reset for an hour - a cheap
+// targeted lockout. With the scope and client ip in the key, an attacker's
+// requests only ever throttle themselves, and the lock lasts minutes.
+const otpKey = (name: string, scope: string, email: string, ip: string) =>
+  `otp_${name}:${scope}:${email}:${ip || "unknown"}`;
+
+export const checkOtpRestrictions = async (
+  email: string,
+  scope = "default",
+  ip = "",
+) => {
+  if (await redis.get(otpKey("lock", scope, email, ip))) {
     throw new ValidationError(
       "You have reached the maximum number of OTP requests. Please try again after 30min.",
     );
   }
-  if (await redis.get(`otp_spam_lock:${email}`)) {
+  if (await redis.get(otpKey("spam_lock", scope, email, ip))) {
     throw new ValidationError(
-      "You are sending OTP requests too frequently. Please try again after 1 hour.",
+      "You are sending OTP requests too frequently. Please try again in a few minutes.",
     );
   }
-  if (await redis.get(`otp_cooldown:${email}`)) {
+  if (await redis.get(otpKey("cooldown", scope, email, ip))) {
     throw new ValidationError(
       "You have already requested an OTP. Please wait for 1 minute before requesting again.",
     );
   }
 };
 
-export const trackOtpRequests = async (email: string) => {
-  const otpRequestKey = `otp_request_count:${email}`;
+export const trackOtpRequests = async (
+  email: string,
+  scope = "default",
+  ip = "",
+) => {
+  const otpRequestKey = otpKey("request_count", scope, email, ip);
   // INCR is atomic, so parallel requests cannot all slip under the limit.
   const otpRequests = await redis.incr(otpRequestKey);
   if (otpRequests === 1) {
     await redis.expire(otpRequestKey, 3600);
   }
   if (otpRequests > 2) {
-    await redis.set(`otp_spam_lock:${email}`, "locked", "EX", 3600);
+    await redis.set(otpKey("spam_lock", scope, email, ip), "locked", "EX", 600);
     throw new ValidationError(
-      "You have reached the maximum number of OTP requests. Please try again after 1 hour.",
+      "You have reached the maximum number of OTP requests. Please try again in a few minutes.",
     );
   }
 };
@@ -174,8 +190,8 @@ export const handleForgetPassword = async (
     if (!user) {
       return res.status(200).json({ status: "success", message: sentMessage });
     }
-    await checkOtpRestrictions(email);
-    await trackOtpRequests(email);
+    await checkOtpRestrictions(email, "password-reset", req.ip);
+    await trackOtpRequests(email, "password-reset", req.ip);
     await sendOtp(
       email,
       user.name,

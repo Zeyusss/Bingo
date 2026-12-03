@@ -79,6 +79,9 @@ export const completeOrders = async (
   user: { id: string; name: string; email: string },
   orderUpdate: Prisma.ordersUpdateInput,
   paymentMethodLabel: string,
+  // The webhook reopens orders the lifecycle cron abandoned mid-payment; every
+  // other path claims only orders still waiting for payment.
+  claimFromStatuses: string[] = ["pending_payment"],
 ) => {
   const userId = user.id;
   const name = user.name;
@@ -97,16 +100,45 @@ export const completeOrders = async (
         orders = await prisma.$transaction(async (tx) => {
         const done: Array<any> = [];
 
+      // Coupons are counted once, here at the claim, so a repeated webhook or
+      // a double click never burns an extra use.
+      const couponCodes = [
+        ...new Set(
+          candidateOrders
+            .map((order) => order.couponCode)
+            .filter((code): code is string => Boolean(code)),
+        ),
+      ];
+      const couponIdByCode = new Map<string, string>();
+      for (const code of couponCodes) {
+        const row = await prisma.discount_codes.findUnique({
+          where: { discountCode: code },
+          select: { id: true },
+        });
+        if (row) couponIdByCode.set(code, row.id);
+      }
+
       for (const order of candidateOrders) {
         // Only an order that is still waiting for payment can be claimed, so a
         // repeated webhook or a double click does not take stock twice.
         const claim = await tx.orders.updateMany({
-          where: { id: order.id, status: "pending_payment" },
+          where: { id: order.id, status: { in: claimFromStatuses } },
           data: orderUpdate as Prisma.ordersUpdateManyMutationInput,
         });
         if (claim.count === 0) {
           logger.info(`Order ${order.id} was already handled, skipping`);
           continue;
+        }
+
+        if (order.couponCode && couponIdByCode.get(order.couponCode)) {
+          const couponId = couponIdByCode.get(order.couponCode) as string;
+          await tx.discount_codes.update({
+            where: { id: couponId },
+            data: { usedCount: { increment: 1 } },
+          });
+          await tx.coupon_redemptions.create({
+            data: { couponId, userId, orderId: order.id },
+          });
         }
 
         for (const item of order.items) {

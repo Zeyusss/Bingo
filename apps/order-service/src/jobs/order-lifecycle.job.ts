@@ -3,6 +3,7 @@ import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
+import { stripe } from '../controllers/order/shared';
 
 const logger = createLogger('order-service');
 
@@ -13,22 +14,51 @@ const CLEANUP_AGE_DAYS = 30;
 // ─── Job 1: Mark stale pending_payment orders as abandoned ───────────────────
 // Runs every 15 minutes. Finds orders stuck in pending_payment for > 1 hour
 // (i.e. user started checkout but never completed payment) and marks them abandoned.
+// Intents that are still alive at Stripe: abandoning the order while one of
+// these is open leaves a charged buyer with an "abandoned" order.
+const LIVE_INTENT_STATUSES = new Set(['succeeded', 'processing', 'requires_capture']);
+
 const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
   try {
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
 
-    const result = await prisma.orders.updateMany({
+    const candidates = await prisma.orders.findMany({
       where: {
         status: 'pending_payment',
         createdAt: { lt: cutoff },
       },
-      data: {
-        status: 'abandoned',
-      },
+      select: { id: true, paymentIntentId: true, sessionId: true },
+      take: 50,
     });
 
-    if (result.count > 0) {
-      logger.info(`[order-lifecycle] Marked ${result.count} orders as abandoned`);
+    const abandonIds: string[] = [];
+    for (const order of candidates) {
+      if (order.paymentIntentId) {
+        try {
+          const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
+          if (LIVE_INTENT_STATUSES.has(intent.status)) {
+            logger.warn(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}. The webhook completes these orders.`);
+            continue;
+          }
+        } catch (checkError) {
+          // Stripe unreachable: leave the order for the next run rather than
+          // abandoning a checkout that may already be paid.
+          logger.error(`[order-lifecycle] Could not check payment intent for order ${order.id}; skipping this run: ${checkError}`);
+          continue;
+        }
+      }
+      abandonIds.push(order.id);
+    }
+
+    if (abandonIds.length > 0) {
+      const result = await prisma.orders.updateMany({
+        where: { id: { in: abandonIds } },
+        data: { status: 'abandoned' },
+      });
+
+      if (result.count > 0) {
+        logger.info(`[order-lifecycle] Marked ${result.count} orders as abandoned`);
+      }
     }
   } catch (error) {
     logger.error(`[order-lifecycle] markAbandonedJob failed: ${error}`);
@@ -65,6 +95,21 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
       try {
         if (!order.user?.email) continue;
 
+        // A payment can land after abandonment; never email a paid buyer
+        // about an "unpaid" order. The webhook completes these orders.
+        if (order.paymentIntentId) {
+          try {
+            const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
+            if (LIVE_INTENT_STATUSES.has(intent.status)) {
+              logger.warn(`[order-lifecycle] Skipping recovery email for order ${order.id}: its payment intent is ${intent.status}.`);
+              continue;
+            }
+          } catch (checkError) {
+            logger.error(`[order-lifecycle] Could not check payment intent for order ${order.id}; skipping recovery this run: ${checkError}`);
+            continue;
+          }
+        }
+
         // The opt-out recorded for cart reminders covers recovery emails too.
         const optOut = await prisma.abandoned_carts.findUnique({
           where: { userId: order.userId },
@@ -93,7 +138,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
         const cartUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/cart`;
         const unsubscribeUrl = unsubscribeUrlFor(order.userId);
 
-        await sendEmail(
+        const sent = await sendEmail(
           order.user.email,
           "You left something behind at Bingo!",
           'abandoned-cart',
@@ -105,6 +150,13 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
             unsubscribeUrl,
           }
         );
+
+        // sendEmail swallows delivery failures and returns false; an
+        // unconditional stamp would silence the retry for good.
+        if (!sent) {
+          logger.error(`[order-lifecycle] Recovery email for order ${order.id} was not sent; will retry on the next run.`);
+          continue;
+        }
 
         await prisma.orders.update({
           where: { id: order.id },
@@ -118,6 +170,98 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
     }
   } catch (error) {
     logger.error(`[order-lifecycle] sendRecoveryEmailsJob failed: ${error}`);
+  }
+});
+
+// ─── Job 4: Reconcile cancelled orders whose refund was never settled ────────
+// Runs every 30 minutes. A cancellation that crashes between the Stripe call
+// and the status write leaves the order Cancelled with refundStatus "pending"
+// forever. This job asks the provider for the truth: a refund that exists at
+// Stripe is recorded as refunded; one that is still unsettled after a day is
+// handed to an admin exactly once.
+const REFUND_CHECK_DELAY_MS = 15 * 60 * 1000;
+const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
+
+const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
+  try {
+    const checkAfter = new Date(Date.now() - REFUND_CHECK_DELAY_MS);
+
+    const pendingRefunds = await prisma.orders.findMany({
+      where: {
+        status: 'Cancelled',
+        refundStatus: 'pending',
+        updatedAt: { lt: checkAfter },
+      },
+      select: {
+        id: true,
+        paymentMethod: true,
+        paymentIntentId: true,
+        updatedAt: true,
+      },
+      take: 50,
+    });
+
+    if (pendingRefunds.length === 0) return;
+
+    const { refundAlreadyIssued } = require('../utils/processRefund');
+
+    for (const order of pendingRefunds) {
+      try {
+        let state = null;
+        try {
+          state = await refundAlreadyIssued({
+            paymentMethod: order.paymentMethod,
+            paymentIntentId: order.paymentIntentId,
+          });
+        } catch { /* unknown: try again next run */ }
+
+        if (state === true) {
+          // The money did move; only the status write was lost.
+          await prisma.orders.updateMany({
+            where: { id: order.id, refundStatus: 'pending' },
+            data: { refundStatus: 'refunded' },
+          });
+          logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
+          continue;
+        }
+
+        // No refund at the provider (or nobody can say) for over a day: this
+        // is a person-with-keys job now. "manual" is the dedupe marker, so the
+        // admin is notified exactly once.
+        if (order.updatedAt.getTime() < Date.now() - REFUND_MANUAL_AFTER_MS) {
+          const marked = await prisma.orders.updateMany({
+            where: { id: order.id, refundStatus: 'pending' },
+            data: { refundStatus: 'manual' },
+          });
+          if (marked.count !== 1) continue;
+
+          logger.error(`[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for over 24h; marked refundStatus "manual".`);
+          try {
+            const adminUser = await prisma.users.findFirst({
+              where: { role: 'admin' },
+              select: { id: true },
+            });
+            if (adminUser) {
+              await prisma.notifications.create({
+                data: {
+                  title: 'Cancelled order refund needs manual settling',
+                  message: `Order ${order.id} was cancelled over 24 hours ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
+                  creatorId: adminUser.id,
+                  receiverId: adminUser.id,
+                  redirect_link: `/dashboard/orders`,
+                },
+              });
+            }
+          } catch (notifyError) {
+            logger.error(`[order-lifecycle] Failed to notify admin about unsettled refund for order ${order.id}: ${notifyError}`);
+          }
+        }
+      } catch (orderError) {
+        logger.error(`[order-lifecycle] Failed to reconcile refund for order ${order.id}: ${orderError}`);
+      }
+    }
+  } catch (error) {
+    logger.error(`[order-lifecycle] reconcileRefundsJob failed: ${error}`);
   }
 });
 
