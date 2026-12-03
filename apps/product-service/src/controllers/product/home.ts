@@ -1,7 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
-import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
+import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE, stockFilterFromQuery } from "./shared";
 
 // top shops
 export const topShops = async (
@@ -165,6 +165,7 @@ export const getTrendingProducts = async (
       categories,
       colors,
       sizes,
+      status,
       priceRange,
       page = "1",
       limit = "12",
@@ -241,6 +242,9 @@ export const getTrendingProducts = async (
     // value is the UI availability filter, not the product status enum, so it
     // must never reach the status field.
     filterConditions.status = "Active";
+
+    const stockFilter = stockFilterFromQuery(status);
+    if (stockFilter) Object.assign(filterConditions, stockFilter);
 
     if (search) {
       const term = (search as string).slice(0, 200);

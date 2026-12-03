@@ -1,6 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
+import { priceRangeFilter, stockFilterFromQuery } from "./shared";
 
 // get All Products
 export const getAllProducts = async (
@@ -160,6 +161,7 @@ export const getFilteredProducts = async (
       sizes = [],
       page = 1,
       limit = 12,
+      status = [],
     } = req.query;
 
     const parsedPriceRange =
@@ -172,10 +174,7 @@ export const getFilteredProducts = async (
     const skip = (parsedPage - 1) * parsedLimit;
 
     const filters: Record<string, any> = {
-      sale_price: {
-        gte: parsedPriceRange[0],
-        lte: parsedPriceRange[1],
-      },
+      ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
       isDeleted: false,
       status: "Active",
     };
@@ -202,6 +201,9 @@ export const getFilteredProducts = async (
         hasSome: Array.isArray(sizes) ? sizes : [sizes],
       };
     }
+
+    const stockFilter = stockFilterFromQuery(status);
+    if (stockFilter) Object.assign(filters, stockFilter);
 
     const [products, total] = await Promise.all([
       prisma.products.findMany({
@@ -249,6 +251,7 @@ export const getFilteredEvents = async (
       sizes = [],
       page = 1,
       limit = 12,
+      status = [],
     } = req.query;
 
     const parsedPriceRange =
@@ -263,10 +266,7 @@ export const getFilteredEvents = async (
     const filters: Record<string, any> = {
       isDeleted: { not: true },
       status: "Active",
-      sale_price: {
-        gte: parsedPriceRange[0],
-        lte: parsedPriceRange[1],
-      },
+      ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
       starting_date: {
         not: null,
         lte: new Date(),
@@ -293,6 +293,9 @@ export const getFilteredEvents = async (
         hasSome: Array.isArray(sizes) ? sizes : [sizes],
       };
     }
+
+    const stockFilter = stockFilterFromQuery(status);
+    if (stockFilter) Object.assign(filters, stockFilter);
 
     const [products, total] = await Promise.all([
       prisma.products.findMany({
@@ -384,15 +387,8 @@ export const getTodaysDeals = async (
       };
     }
 
-    if (status && (status as string[]).length > 0) {
-      const statusArray = Array.isArray(status) ? status : [status];
-      if (statusArray.includes("in_stock")) {
-        baseQuery.stock = { gt: 0 };
-      }
-      if (statusArray.includes("out_of_stock")) {
-        baseQuery.stock = { lte: 0 };
-      }
-    }
+    const dealsStockFilter = stockFilterFromQuery(status);
+    if (dealsStockFilter) Object.assign(baseQuery, dealsStockFilter);
 
     if (search && typeof search === "string" && search.trim()) {
       const term = search.trim().slice(0, 200);
