@@ -428,6 +428,23 @@ await check("a demoted admin loses admin access right away", async () => {
   expect(after.status === 403 || after.status === 401, `demoted admin got ${after.status}`);
 });
 
+await check("an order cannot use someone else's delivery address, and a new address starts a new session", async () => {
+  const other = await prisma.users.create({ data: { name: "Other", email: `other-${run}@bingo.test`, phone: "201000000003", password: "x", role: "user" } });
+  const theirs = await prisma.address.create({ data: { userId: other.id, label: "Home", name: "Other", phone: "201012345670", street: "9 Secret St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });
+  const mine1 = await prisma.address.create({ data: { userId: state.userId, label: "Home", name: "Me", phone: "201012345671", street: "1 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });
+  const mine2 = await prisma.address.create({ data: { userId: state.userId, label: "Work", name: "Me", phone: "201012345671", street: "2 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: false } });
+  const cart = [{ id: state.productA.id, quantity: 1, selectedOptions: {} }];
+  const bad = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: { cart, selectedAddressId: theirs.id } });
+  expect(bad.status === 400, `another user's address got ${bad.status}`);
+  const s1 = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: { cart, selectedAddressId: mine1.id } });
+  expectStatus(s1, [200, 201], "own address");
+  const s2 = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: { cart, selectedAddressId: mine2.id } });
+  expectStatus(s2, [200, 201], "second own address");
+  expect(s1.json.sessionId !== s2.json.sessionId, "changing the address reused the old session");
+  const o = await prisma.orders.findFirst({ where: { sessionId: s2.json.sessionId } });
+  expect(o && o.shippingAddressSnapshot?.street === "2 Test St", `snapshot street is ${o?.shippingAddressSnapshot?.street}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
