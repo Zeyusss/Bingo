@@ -512,8 +512,14 @@ export const getFilteredShops = async (
       filters.category = { hasSome: category };
     }
     if (Array.isArray(country) && country.length > 0 && country[0] !== "") {
-      filters.country = { in: country };
+      // country lives on the seller, shops have no such field
+      filters.sellers = { is: { country: { in: country } } };
     }
+
+    // soft-deleted shops stay out of the public listing
+    filters.AND = [
+      { OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] },
+    ];
 
     if (notFollowed === "true" && userId) {
       if (!/^[0-9a-fA-F]{24}$/.test(userId as string)) {
