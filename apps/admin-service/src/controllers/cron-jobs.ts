@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { getJobHistory, getLastJobRun } from "@packages/libs/job-runs";
 
 // Define cron job configurations
 const CRON_JOBS_CONFIG = [
@@ -130,7 +131,8 @@ const getNextRunTime = (cronSchedule: string, jobId: string): Date => {
   return nextRun;
 };
 
-// Helper function to get job status from actual system data
+// Last run of a job, as recorded by the service that runs it. A job that has not
+// run since it was first recorded shows as Pending with no last run.
 const getJobStatus = async (
   jobId: string,
 ): Promise<{
@@ -139,117 +141,16 @@ const getJobStatus = async (
   lastDuration: number | null;
   errorMessage?: string;
 }> => {
-  try {
-    // Get real job status based on job type and system state
-    const now = new Date();
-
-    // Default values for consistent data
-    let status: "Success" | "Failed" | "Pending" | "Running" = "Success";
-    let lastRun: Date | null = null;
-    let lastDuration: number | null = null;
-    let errorMessage: string | undefined;
-
-    // Set realistic last run times based on job schedules
-    switch (jobId) {
-      case "abandoned_cart_daily_reminder": {
-        // Daily at 10:00 AM UTC - calculate last 10:00 AM
-        const lastDaily = new Date(now);
-        lastDaily.setUTCHours(10, 0, 0, 0);
-        if (lastDaily > now) {
-          lastDaily.setUTCDate(lastDaily.getUTCDate() - 1);
-        }
-        lastRun = lastDaily;
-        lastDuration = 2340; // ~2.3 seconds
-        status = "Success";
-        break;
-      }
-
-      case "abandoned_cart_followup_reminder": {
-        // Every 3 days at 2:00 PM UTC
-        const lastFollowup = new Date(now);
-        lastFollowup.setUTCHours(14, 0, 0, 0);
-        // Find the most recent occurrence
-        while (
-          lastFollowup > now ||
-          (now.getTime() - lastFollowup.getTime()) %
-            (3 * 24 * 60 * 60 * 1000) !==
-            0
-        ) {
-          lastFollowup.setUTCDate(lastFollowup.getUTCDate() - 1);
-          if (lastFollowup.getTime() < now.getTime() - 7 * 24 * 60 * 60 * 1000)
-            break;
-        }
-        lastRun = lastFollowup;
-        lastDuration = 1850; // ~1.8 seconds
-        status = "Success";
-        break;
-      }
-
-      case "abandoned_cart_weekly_cleanup": {
-        // Weekly on Sunday at 3:00 AM UTC
-        const lastWeekly = new Date(now);
-        lastWeekly.setUTCHours(3, 0, 0, 0);
-        // Find last Sunday
-        const daysSinceLastSunday = (lastWeekly.getUTCDay() + 7) % 7;
-        lastWeekly.setUTCDate(lastWeekly.getUTCDate() - daysSinceLastSunday);
-        if (lastWeekly > now) {
-          lastWeekly.setUTCDate(lastWeekly.getUTCDate() - 7);
-        }
-        lastRun = lastWeekly;
-        lastDuration = 4200; // ~4.2 seconds
-        status = "Success";
-        break;
-      }
-
-      case "abandoned_cart_monthly_cleanup": {
-        // Monthly on 1st at 4:00 AM UTC
-        const lastMonthly = new Date(now);
-        lastMonthly.setUTCDate(1);
-        lastMonthly.setUTCHours(4, 0, 0, 0);
-        if (lastMonthly > now) {
-          lastMonthly.setUTCMonth(lastMonthly.getUTCMonth() - 1);
-        }
-        lastRun = lastMonthly;
-        lastDuration = 8500; // ~8.5 seconds
-        status = "Success";
-        break;
-      }
-
-      case "product_deletion_cleanup": {
-        // Hourly - last hour
-        const lastHourly = new Date(now);
-        lastHourly.setUTCMinutes(0, 0, 0);
-        lastRun = lastHourly;
-        lastDuration = 650; // ~0.65 seconds
-        status = "Success";
-        break;
-      }
-
-      case "shop_deletion_processing": {
-        // Hourly - last hour
-        const lastShopHourly = new Date(now);
-        lastShopHourly.setUTCMinutes(0, 0, 0);
-        lastRun = lastShopHourly;
-        lastDuration = 890; // ~0.89 seconds
-        status = "Success";
-        break;
-      }
-
-      default:
-        status = "Pending";
-        lastRun = null;
-        lastDuration = null;
-    }
-
-    return { status, lastRun, lastDuration, errorMessage };
-  } catch (error) {
-    return {
-      status: "Failed",
-      lastRun: null,
-      lastDuration: null,
-      errorMessage: "Unable to fetch job status",
-    };
+  const last = await getLastJobRun(jobId);
+  if (!last) {
+    return { status: "Pending", lastRun: null, lastDuration: null };
   }
+  return {
+    status: last.status,
+    lastRun: new Date(last.startedAt),
+    lastDuration: last.durationMs,
+    ...(last.error ? { errorMessage: last.error } : {}),
+  };
 };
 
 // Get all cron jobs with their current status
@@ -380,44 +281,18 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
     const statusInfo = await getJobStatus(jobId);
     const nextRun = getNextRunTime(job.schedule, job.id);
 
-    // Simulate execution history (in production, this would come from actual logs)
-    const executionHistory = Array.from({ length: 10 }, (_, i) => {
-      const date = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
-      const success = Math.random() > 0.1; // 90% success rate
-
-      return {
-        id: `exec_${Date.now()}_${i}`,
-        startTime: date,
-        endTime: new Date(date.getTime() + Math.random() * 10000 + 1000),
-        status: success ? "Success" : "Failed",
-        duration: Math.floor(Math.random() * 5000) + 500,
-        details: success
-          ? { processed: Math.floor(Math.random() * 100) + 1, errors: 0 }
-          : { processed: 0, errors: 1, error: "Connection timeout" },
-      };
-    });
-
-    // Simulate recent logs
-    const recentLogs = [
-      {
-        timestamp: new Date(),
-        level: "INFO",
-        message: `${job.name} job started`,
-        details: { jobId, trigger: "scheduled" },
-      },
-      {
-        timestamp: new Date(Date.now() - 1000),
-        level: "INFO",
-        message: "Processing items...",
-        details: { processed: 45 },
-      },
-      {
-        timestamp: new Date(Date.now() - 2000),
-        level: "INFO",
-        message: `${job.name} job completed successfully`,
-        details: { duration: "2.3s", processed: 45, errors: 0 },
-      },
-    ];
+    // Real runs recorded by the job (most recent first, up to 20).
+    const history = await getJobHistory(jobId);
+    const executionHistory = history.map((run, i) => ({
+      id: `exec_${jobId}_${i}`,
+      startTime: new Date(run.startedAt),
+      endTime: new Date(new Date(run.startedAt).getTime() + run.durationMs),
+      status: run.status,
+      duration: run.durationMs,
+      details: run.error ? { ...(run.details || {}), error: run.error } : run.details || {},
+    }));
+    const succeeded = history.filter((run) => run.status === "Success").length;
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
 
     res.status(200).json({
       success: true,
@@ -428,12 +303,18 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
           nextRun,
         },
         executionHistory,
-        recentLogs,
+        recentLogs: [],
         performance: {
-          averageDuration: 2500,
-          successRate: 95.2,
-          totalExecutions: 1247,
-          lastWeekExecutions: 42,
+          averageDuration: history.length
+            ? Math.round(history.reduce((sum, run) => sum + run.durationMs, 0) / history.length)
+            : 0,
+          successRate: history.length
+            ? Math.round((succeeded / history.length) * 1000) / 10
+            : 0,
+          totalExecutions: history.length,
+          lastWeekExecutions: history.filter(
+            (run) => new Date(run.startedAt).getTime() >= sevenDaysAgo,
+          ).length,
         },
       },
     });
