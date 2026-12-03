@@ -454,6 +454,27 @@ await check("a broken coupon request never gives a 5xx", async () => {
   expect(objectCart.status < 500, `object cart returned ${objectCart.status}`);
 });
 
+await check("a seller token gets 401/403 on buyer routes, never a 500", async () => {
+  const urls = [
+    ["GET", "/api/logged-in-user"],
+    ["GET", "/api/shipping-addresses"],
+    ["GET", "/api/profile-picture-eligibility"],
+    ["GET", "/api/user-followed-shops"],
+    ["GET", "/order/api/get-user-orders"],
+    ["POST", "/order/api/create-payment-session"],
+    ["POST", "/order/api/confirm-cod-order"],
+    ["PUT", "/product/api/abandoned-cart/opt-out"],
+    ["DELETE", "/product/api/abandoned-cart/remove"],
+    ["GET", "/admin/api/get-user-notifications"],
+    ["PATCH", "/admin/api/user-notifications/mark-all-read"],
+    ["DELETE", "/admin/api/user-notifications/delete-all-read"],
+  ];
+  for (const [m, u] of urls) {
+    const r = await call(m, u, m === "GET" ? { jar: sellerJar } : { jar: sellerJar, body: {} });
+    expect(r.status === 401 || r.status === 403, `${m} ${u} returned ${r.status}`);
+  }
+});
+
 await check("an order cannot use someone else's delivery address, and a new address starts a new session", async () => {
   const other = await prisma.users.create({ data: { name: "Other", email: `other-${run}@bingo.test`, phone: "201000000003", password: "x", role: "user" } });
   const theirs = await prisma.address.create({ data: { userId: other.id, label: "Home", name: "Other", phone: "201012345670", street: "9 Secret St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });

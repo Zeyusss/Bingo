@@ -37,7 +37,7 @@ import {
   getUserFollowedShops,
 } from '../controllers/auth';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
-import { isSeller } from '@packages/middleware/authorizeRoles';
+import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
 import { loginRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 
 
@@ -48,7 +48,7 @@ router.post("/verify-user", sensitiveRouteLimiter, verifyUserRegistrationOtp);
 router.post("/login-user", loginRateLimiter, userLogin);
 // Needs a valid signed token, the gateway already limits it per address.
 router.post("/refresh-token", refreshToken);
-router.get("/logged-in-user",isAuthenticated,getUser);
+router.get("/logged-in-user",isAuthenticated,hasUserAccount,getUser);
 router.post("/forget-password-user", loginRateLimiter, userForgetPassword);
 router.post("/reset-password-user", sensitiveRouteLimiter, userResetPassword);
 router.post("/verify-password-user", loginRateLimiter, verifyUserForgetPasswordOtp);
@@ -61,22 +61,22 @@ router.get("/logged-in-seller",isAuthenticated,isSeller,getSeller)
 router.post("/forget-password-seller", loginRateLimiter, sellerForgetPassword);
 router.post("/verify-password-seller", loginRateLimiter, verifySellerForgetPasswordOtp);
 router.post("/reset-password-seller", sensitiveRouteLimiter, sellerResetPassword);
-router.get("/shipping-addresses",isAuthenticated,getUserAddresses)
-router.post("/add-address",isAuthenticated,addUserAddress)
-router.delete("/delete-address/:addressId",isAuthenticated,deleteUserAddress)
-router.put("/set-default-address/:addressId",isAuthenticated,setDefaultUserAddress)
-router.put("/edit-address/:addressId",isAuthenticated,editUserAddress)
-router.post("/change-password",isAuthenticated,updateUserPassword)
+router.get("/shipping-addresses",isAuthenticated,hasUserAccount,getUserAddresses)
+router.post("/add-address",isAuthenticated,hasUserAccount,addUserAddress)
+router.delete("/delete-address/:addressId",isAuthenticated,hasUserAccount,deleteUserAddress)
+router.put("/set-default-address/:addressId",isAuthenticated,hasUserAccount,setDefaultUserAddress)
+router.put("/edit-address/:addressId",isAuthenticated,hasUserAccount,editUserAddress)
+router.post("/change-password",isAuthenticated,hasUserAccount,updateUserPassword)
 router.post("/login-admin", loginRateLimiter, loginAdmin);
 router.get("/logged-in-admin", isAuthenticated, getLoggedInAdmin);
 router.get("/logout-user", logoutUser);
 router.get("/logout-seller", logoutSeller);
-router.post("/upload-user-image", isAuthenticated, uploadUserImage);
-router.get("/profile-picture-eligibility", isAuthenticated, getProfilePictureEligibility);
-router.put("/update-profile-picture", isAuthenticated, updateUserProfilePicture);
-router.put("/update-profile-phone", isAuthenticated, updateUserProfilePhone);
-router.put("/update-user-profile", isAuthenticated, updateUserProfile);
-router.post("/follow-shop", isAuthenticated, followShop);
-router.post("/unfollow-shop", isAuthenticated, unfollowShop);
-router.get("/user-followed-shops", isAuthenticated, getUserFollowedShops);
+router.post("/upload-user-image", isAuthenticated, hasUserAccount, uploadUserImage);
+router.get("/profile-picture-eligibility", isAuthenticated, hasUserAccount, getProfilePictureEligibility);
+router.put("/update-profile-picture", isAuthenticated, hasUserAccount, updateUserProfilePicture);
+router.put("/update-profile-phone", isAuthenticated, hasUserAccount, updateUserProfilePhone);
+router.put("/update-user-profile", isAuthenticated, hasUserAccount, updateUserProfile);
+router.post("/follow-shop", isAuthenticated, hasUserAccount, followShop);
+router.post("/unfollow-shop", isAuthenticated, hasUserAccount, unfollowShop);
+router.get("/user-followed-shops", isAuthenticated, hasUserAccount, getUserFollowedShops);
 export default router;

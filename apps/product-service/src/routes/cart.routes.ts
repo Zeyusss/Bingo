@@ -7,11 +7,12 @@ import {
   clearCart
 } from '../controllers/cart';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
+import { hasUserAccount } from '@packages/middleware/authorizeRoles';
 
 const router = Router();
 
 
-router.use(isAuthenticated);
+router.use(isAuthenticated, hasUserAccount);
 
 
 router.get('/', getCartItems);
