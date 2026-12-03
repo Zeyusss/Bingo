@@ -234,6 +234,11 @@ export const searchAdvanced = async (
       cleanProducts = scored
         .slice(skip, skip + limitNum)
         .map(({ relevanceScore, ...product }: any) => product);
+      // The candidate set was capped: past it there may be more matches the
+      // ranking never saw. Say so instead of presenting a quiet shortlist.
+      if (matches.length >= TEXT_MATCH_CAP) {
+        (res.locals as any).searchTruncated = true;
+      }
     } else {
       const orderBy =
         sortBy === "price_low" ? { sale_price: "asc" as const }
@@ -261,6 +266,9 @@ export const searchAdvanced = async (
         totalResults: totalCount,
         hasNext: pageNum < totalPages,
         hasPrev: pageNum > 1,
+        ...(res.locals.searchTruncated
+          ? { truncated: true, truncatedTo: 500 }
+          : {}),
       },
       filters: {
         query: searchQuery,

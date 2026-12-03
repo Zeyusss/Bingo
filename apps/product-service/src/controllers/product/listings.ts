@@ -229,6 +229,7 @@ export const getFilteredProducts = async (
         total,
         page: parsedPage,
         totalPages,
+        ...(truncated ? { truncated: true, truncatedTo: RATED_SHOPS_CAP } : {}),
       },
     });
   } catch (error) {
@@ -653,6 +654,9 @@ export const getFilteredShops = async (
       ? shopsWithRatings.slice(skip, skip + parsedLimit)
       : shopsWithRatings;
     const total = filteringByRating ? shopsWithRatings.length : dbTotal;
+    // The rated fetch is capped: past it there may be more shops the rating
+    // filter never saw. Surface the cap instead of a quiet shortlist.
+    const truncated = filteringByRating && allShops.length >= RATED_SHOPS_CAP;
 
     const totalPages = Math.ceil(total / parsedLimit);
 
