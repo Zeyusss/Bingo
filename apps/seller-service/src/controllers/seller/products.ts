@@ -21,7 +21,8 @@ const skip = (page - 1) * limit;
        prisma.products.findMany({
          where: {
            isDeleted: { not: true },
-           starting_date: null,
+           // an unwritten optional date is absent on Mongo, not null
+           OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
            shopId: req.params.id!,
         },
         skip,
@@ -47,7 +48,7 @@ const skip = (page - 1) * limit;
       prisma.products.count({
         where: {
           isDeleted: { not: true },
-          starting_date: null,
+          OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
           shopId: req.params.id!,
         },
       }),
