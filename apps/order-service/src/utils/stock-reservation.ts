@@ -88,7 +88,7 @@ export async function releaseReservation(
         },
       });
       if (released.count === 0) {
-        logger.warn(
+        logger.warning(
           `No reservation to release for product ${item.productId} (qty ${item.quantity}, ${reason}); leaving stock as is.`,
         );
       }

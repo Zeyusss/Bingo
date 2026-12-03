@@ -67,7 +67,7 @@ export const createRateLimiter = (options: RateLimitOptions) => {
 
       return next();
     } catch (error) {
-      logger.warn(`Rate limiter error, allowing request: ${error}`);
+      logger.warning(`Rate limiter error, allowing request: ${error}`);
       return next();
     }
   };
