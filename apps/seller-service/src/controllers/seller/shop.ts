@@ -1,3 +1,4 @@
+import { checkShopFields } from "@packages/libs/validation/shop-fields";
 import { NextFunction, Request, Response } from "express";
 import { NotFoundError, AuthError, ForbiddenError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
@@ -305,6 +306,8 @@ export const editSellerProfile = async (
     if (!name || !bio || !address || !opening_hours) {
       return next(new ValidationError("Please fill all the fields"));
     }
+    const shopFieldError = checkShopFields(req.body);
+    if (shopFieldError) return next(new ValidationError(shopFieldError));
     if (!req.seller?.id) {
       return next(new AuthError("Only sellers can edit thier profile."));
     }
