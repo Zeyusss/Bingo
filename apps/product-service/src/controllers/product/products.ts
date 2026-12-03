@@ -405,7 +405,7 @@ export const getProductDetails = async (
       return res.status(400).json({ message: "Product slug is required" });
     }
     const product = await prisma.products.findFirst({
-      where: { slug, isDeleted: { not: true } },
+      where: { slug, isDeleted: { not: true }, status: "Active" },
       include: {
         images: true,
         Shop: {
