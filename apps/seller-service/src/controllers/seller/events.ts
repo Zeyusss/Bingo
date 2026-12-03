@@ -87,15 +87,23 @@ const dateFrom = req.query.dateFrom as string;
 
 
     if (dateFrom) {
+      const from = new Date(dateFrom);
+      if (isNaN(from.getTime())) {
+        return next(new ValidationError("Invalid dateFrom"));
+      }
       whereClause.starting_date = {
         ...whereClause.starting_date,
-        gte: new Date(dateFrom),
+        gte: from,
       };
     }
     if (dateTo) {
+      const to = new Date(dateTo);
+      if (isNaN(to.getTime())) {
+        return next(new ValidationError("Invalid dateTo"));
+      }
       whereClause.ending_date = {
         ...whereClause.ending_date,
-        lte: new Date(dateTo),
+        lte: to,
       };
     }
 
