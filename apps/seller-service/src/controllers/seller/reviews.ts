@@ -23,6 +23,13 @@ export const createShopReview = async (
       );
     }
 
+    if (typeof reviews !== "string" || !reviews.trim()) {
+      return next(new ValidationError("Review text is required!"));
+    }
+    if (reviews.length > 2000) {
+      return next(new ValidationError("Review is too long (2000 characters max)."));
+    }
+
     if (typeof shopId !== "string" || !/^[0-9a-fA-F]{24}$/.test(shopId)) {
       return next(new ValidationError("Invalid shop id"));
     }
@@ -75,7 +82,7 @@ export const createShopReview = async (
         userId: req.user.id,
         shopsId: shopId,
         rating: ratingValue,
-        reviews,
+        reviews: reviews.trim(),
       },
       include: {
         user: {
