@@ -109,18 +109,16 @@ export const createPaymentSession = async (
       return next(new ValidationError("Cart is empty or invalid."));
     }
 
-    // The delivery address must belong to the person ordering.
-    if (selectedAddressId !== undefined && selectedAddressId !== null) {
-      if (typeof selectedAddressId !== "string" || !/^[0-9a-fA-F]{24}$/.test(selectedAddressId)) {
-        return next(new ValidationError("Delivery address not found."));
-      }
-      const ownAddress = await prisma.address.findFirst({
-        where: { id: selectedAddressId, userId },
-        select: { id: true },
-      });
-      if (!ownAddress) {
-        return next(new ValidationError("Delivery address not found."));
-      }
+    // An order always needs a delivery address, and it must belong to the person ordering.
+    if (typeof selectedAddressId !== "string" || !/^[0-9a-fA-F]{24}$/.test(selectedAddressId)) {
+      return next(new ValidationError("Please add an address first."));
+    }
+    const ownAddress = await prisma.address.findFirst({
+      where: { id: selectedAddressId, userId },
+      select: { id: true },
+    });
+    if (!ownAddress) {
+      return next(new ValidationError("Delivery address not found."));
     }
 
     const { cart: resolvedCart, subtotal } = await resolveCartFromDb(
