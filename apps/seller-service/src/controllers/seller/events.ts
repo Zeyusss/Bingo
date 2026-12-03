@@ -344,10 +344,14 @@ export const removeEvent = async (
   next: NextFunction
 ) => {
   try {
-    const { productId } = req.body;
+    const productId = req.body?.productId || req.params.id;
 
     if (!productId) {
       return next(new ValidationError("Product ID is required!"));
+    }
+
+    if (typeof productId !== "string" || !/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return next(new ValidationError("Invalid product id format"));
     }
 
     const shopId = req.seller?.shop?.id;
