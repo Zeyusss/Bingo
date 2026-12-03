@@ -321,6 +321,9 @@ model orders {
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
   recoveryEmailSentAt     DateTime?
+  // When the stock hold on a pending_payment order runs out. Slid forward on
+  // each checkout-session read, capped, and the abandonment cron reads it.
+  checkoutExpiresAt       DateTime?
   deliveredAt             DateTime?
   deliveryConfirmedAt     DateTime?
   deliveryConfirmReminderSentAt DateTime?

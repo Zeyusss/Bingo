@@ -54,8 +54,9 @@ router.get("/get-categories", getCategories);
 // storefront analytics events for the logged-in user
 router.post("/track-event", isAuthenticated, hasUserAccount, trackEvent);
 // product reviews (authenticated users)
-router.post("/create-review", isAuthenticated, hasUserAccount, createProductReview);
-router.delete("/delete-review", isAuthenticated, hasUserAccount, deleteProductReview);
+// A review changes the rating the cached lists show, so it clears them too.
+router.post("/create-review", isAuthenticated, hasUserAccount, clearProductListCache, createProductReview);
+router.delete("/delete-review", isAuthenticated, hasUserAccount, clearProductListCache, deleteProductReview);
 router.post(
   "/create-discount-code",
   isAuthenticated,
