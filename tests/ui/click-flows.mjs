@@ -1,0 +1,207 @@
+// Real browser clicks, and this one fails the job when a flow is broken:
+//   1. a customer logs in, adds a product to the cart and orders it with cash on delivery
+//   2. a seller logs in and creates a product with the product form
+// Test data only. The image upload is answered by the browser here because ImageKit is not
+// reachable in CI, everything else goes to the real services.
+import { createRequire } from "module";
+import fs from "fs";
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const { PrismaClient } = require("@prisma/client");
+const bcrypt = require("bcryptjs");
+
+const GATEWAY = "http://localhost:8080";
+const MAIL = "http://localhost:8025";
+const USER_UI = "http://localhost:3000";
+const SELLER_UI = "http://localhost:3001";
+const OUT = "tests/ui/out";
+fs.mkdirSync(OUT, { recursive: true });
+
+const prisma = new PrismaClient();
+const run = Date.now().toString(36);
+const PASSWORD = "Passw0rdTest1";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let ipCounter = 500;
+const freshIp = () => `10.40.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
+
+const api = async (path, body) => {
+  const res = await fetch(GATEWAY + path, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": freshIp() },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, text: await res.text() };
+};
+const otpFromMail = async (to) => {
+  for (let i = 0; i < 40; i++) {
+    const list = await (await fetch(`${MAIL}/api/v1/messages`)).json();
+    const hit = (list.messages || []).find((m) => (m.To || []).some((t) => t.Address === to));
+    if (hit) {
+      const msg = await (await fetch(`${MAIL}/api/v1/message/${hit.ID}`)).json();
+      const m = /<h2>\s*(\d+)\s*<\/h2>/.exec(msg.HTML || "");
+      if (m) return m[1];
+    }
+    await sleep(500);
+  }
+  throw new Error(`no OTP mail for ${to}`);
+};
+
+const results = [];
+const flow = async (name, browser, fn) => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  try {
+    await fn(page);
+    results.push({ name, ok: true });
+    console.log(`PASS ${name}`);
+  } catch (e) {
+    const why = String(e.message || e).split("\n")[0].slice(0, 300);
+    results.push({ name, ok: false, why });
+    console.log(`FAIL ${name}: ${why} (url ${page.url()})`);
+    await page.screenshot({ path: `${OUT}/click-fail-${name.replace(/\W+/g, "-")}.png`, fullPage: true }).catch(() => {});
+  }
+  await ctx.close();
+};
+// next dev compiles a page on first visit; clicking before it is ready submits nothing, so open every page once first
+const open = async (p, url) => {
+  await p.goto(url, { waitUntil: "domcontentloaded", timeout: 90000 });
+  await p.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
+  await p.waitForTimeout(1000);
+};
+const warmUp = async (browser, urls) => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  for (const u of urls) await open(p, u).catch(() => {});
+  await ctx.close();
+};
+const login = async (p, url, emailPh, passPh, email, password) => {
+  for (let i = 0; i < 3; i++) {
+    await open(p, url);
+    await p.getByPlaceholder(emailPh).fill(email);
+    await p.getByPlaceholder(passPh).fill(password);
+    await p.locator('button[type="submit"]').first().click();
+    try { await p.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 20000 }); return; } catch {}
+  }
+  throw new Error("login did not leave the login page after 3 tries");
+};
+const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+// ---------- test data ----------
+const seller = { name: "Click Seller", email: `click-seller-${run}@bingo.test`, phone_number: "201098765433", country: "EG", password: PASSWORD };
+const customer = { name: "Click User", email: `click-user-${run}@bingo.test`, password: PASSWORD };
+const data = {};
+
+async function seed() {
+  if (!(await prisma.site_config.findFirst())) {
+    await prisma.site_config.create({ data: { categories: ["home"], subCategories: { home: ["kitchen"] } } });
+  }
+  const r = await api("/api/seller-registration", seller);
+  if (r.status !== 200) throw new Error(`seller registration ${r.status} ${r.text.slice(0, 150)}`);
+  const otp = await otpFromMail(seller.email);
+  const v = await api("/api/verify-seller", { ...seller, otp });
+  if (![200, 201].includes(v.status)) throw new Error(`verify-seller ${v.status} ${v.text.slice(0, 150)}`);
+  data.seller = await prisma.sellers.findUnique({ where: { email: seller.email } });
+  data.shop = await prisma.shops.create({ data: { name: `Click Shop ${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: data.seller.id } });
+  await prisma.sellers.update({ where: { id: data.seller.id }, data: { isVerified: true, verificationStatus: "Approved" } });
+  data.product = await prisma.products.create({
+    data: {
+      title: `Click Mug ${run}`, slug: `click-mug-${run}`, category: "home", subCategory: "kitchen",
+      short_description: "A plain mug", detailed_description: "A plain mug for tests", stock: 5, regular_price: 100, sale_price: 80,
+      custom_properties: {}, tags: ["mug"], colors: [], sizes: [], discount_codes: [], shopId: data.shop.id,
+    },
+  });
+  data.customer = await prisma.users.create({
+    data: { name: customer.name, email: customer.email, phone: "201012345679", password: await bcrypt.hash(PASSWORD, 10), role: "user" },
+  });
+  await prisma.address.create({ data: { userId: data.customer.id, label: "Home", name: "Click User", phone: "201012345679", street: "1 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });
+}
+
+// a 1x1 png, the form converts it to webp in the browser
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
+
+async function main() {
+  await seed();
+  const browser = await chromium.launch();
+  await warmUp(browser, [`${USER_UI}/login`, `${USER_UI}/product/${data.product.slug}`, `${USER_UI}/cart`, `${USER_UI}/checkout`, `${SELLER_UI}/login`, `${SELLER_UI}/dashboard`, `${SELLER_UI}/dashboard/create-product`]);
+
+  await flow("customer: login, add to cart, order with cash on delivery", browser, async (p) => {
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
+
+    let inCart = false;
+    for (let i = 0; i < 3 && !inCart; i++) {
+      await open(p, `${USER_UI}/product/${data.product.slug}`);
+      await p.getByText(/add to cart/i).first().click();
+      await p.waitForTimeout(2000);
+      await open(p, `${USER_UI}/cart`);
+      inCart = await p.getByText(/\b1 items? in your cart/i).first().isVisible().catch(() => false);
+    }
+    expect(inCart, "the cart is still empty after clicking add to cart");
+    await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 15000 });
+    await p.waitForURL(/checkout/, { timeout: 30000 });
+
+    await p.getByText(/cash on delivery/i).first().waitFor({ timeout: 15000 });
+    await p.getByText(/pay cash on delivery/i).first().click({ timeout: 15000 });
+
+    let order = null;
+    for (let i = 0; i < 20 && !order; i++) {
+      // the order exists as pending_payment once checkout opens, wait for the one the click creates
+      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, paymentMethod: { not: null } } });
+      if (!order) await sleep(1000);
+    }
+    expect(order, `no order after clicking pay cash on delivery, page is ${p.url()}`);
+    expect(/cash on delivery|cod/i.test(order.paymentMethod ?? ""), `payment method is ${order.paymentMethod}`);
+    expect(order.status === "Pending", `order status is ${order.status}`);
+    const item = await prisma.order_items.findFirst({ where: { orderId: order.id } });
+    expect(item && item.productId === data.product.id, "the order does not hold the product from the cart");
+    const after = await prisma.products.findUnique({ where: { id: data.product.id } });
+    expect(after.stock === 4, `stock is ${after.stock}, expected 4`);
+  });
+
+  await flow("seller: login and create a product with the form", browser, async (p) => {
+    await p.route("**/product/api/upload-product-image", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ fileId: `fake-${run}`, file_url: `https://ik.imagekit.io/dummy/click-${run}.webp` }) }),
+    );
+    await login(p, `${SELLER_UI}/login`, "Enter your email", "Enter your password", seller.email, seller.password);
+
+    await open(p, `${SELLER_UI}/dashboard/create-product`);
+    const slugValue = `form-mug-${run}`;
+    await p.getByPlaceholder("Enter product title").fill(`Form Mug ${run}`);
+    await p.getByPlaceholder("Enter a short product description").fill("A mug made from the form");
+    await p.getByPlaceholder("e.g. Modern, Organic").fill("mug,form");
+    await p.getByPlaceholder("1 Year / No Warranty").fill("1 Year");
+    await p.getByPlaceholder("product-title-slug").fill(slugValue);
+    const catSelect = p.locator("select").filter({ has: p.locator("option", { hasText: "Select Category" }) });
+    await catSelect.waitFor({ timeout: 20000 });
+    await catSelect.selectOption({ index: 1 });
+    await p.locator("select").filter({ has: p.locator("option", { hasText: "Select Subcategory" }) }).selectOption({ index: 1 });
+    const editor = p.locator('[contenteditable="true"]').first();
+    await editor.click();
+    await p.keyboard.insertText(`<b>x</b> ${words(110)}`);
+    await p.getByPlaceholder("e.g., 20").fill("100");
+    await p.getByPlaceholder("e.g., 15").fill("80");
+    await p.getByPlaceholder("e.g., 100").fill("7");
+    await p.locator("#image-upload-0").setInputFiles({ name: "mug.png", mimeType: "image/png", buffer: PNG });
+    await p.waitForTimeout(2500);
+    await p.getByRole("button", { name: /create product/i }).click();
+    await p.waitForURL(/all-products/, { timeout: 30000 });
+
+    const row = await prisma.products.findFirst({ where: { slug: slugValue } });
+    expect(row, "no product row after clicking Create Product");
+    expect(row.shopId === data.shop.id, "the product belongs to another shop");
+    expect(row.title === `Form Mug ${run}`, `title is ${row.title}`);
+    expect(row.stock === 7, `stock is ${row.stock}`);
+  });
+
+  await browser.close();
+  await prisma.$disconnect();
+
+  const failed = results.filter((r) => !r.ok);
+  const md = ["| Browser click flow | Result |", "| --- | --- |", ...results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`)].join("\n") + "\n";
+  fs.writeFileSync(`${OUT}/click-results.md`, md);
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+  console.log("\n" + md);
+  process.exit(failed.length ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
