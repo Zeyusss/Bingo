@@ -566,6 +566,30 @@ export const updateDeliveryStatus = async (
     if (claimed.count === 0) {
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
+
+    // Silence only means something if the buyer was actually told: when a COD
+    // order is marked Delivered, notify the buyer at once so the 7-day
+    // auto-confirm counts down against an informed buyer, not an unaware one.
+    if (
+      isDelivered &&
+      existingOrder.paymentMethod === "Cash on Delivery" &&
+      existingOrder.status === "Pending"
+    ) {
+      try {
+        await prisma.notifications.create({
+          data: {
+            title: "Your order was marked as delivered",
+            message: `Order ${orderId} was marked as delivered. Please confirm you received it, or report a problem - if we do not hear from you, it will be marked as received automatically in 7 days.`,
+            creatorId: req.seller.id,
+            receiverId: existingOrder.userId,
+            redirect_link: `/order/${orderId}`,
+          },
+        });
+      } catch (notifyError) {
+        logger.error(`Delivery notification failed for order ${orderId}: ${(notifyError as Error)?.message}`);
+      }
+    }
+
     const updatedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
 
     return res.status(200).json({
