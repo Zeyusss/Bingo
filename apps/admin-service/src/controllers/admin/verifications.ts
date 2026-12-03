@@ -76,6 +76,10 @@ export const getVerificationDetails = async (
   try {
     const { sellerId } = req.params;
 
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return next(new ValidationError("Invalid seller id format"));
+    }
+
     const seller = await prisma.sellers.findUnique({
       where: { id: sellerId },
       select: {
@@ -128,6 +132,10 @@ export const reviewVerification = async (
 ) => {
   try {
     const { sellerId } = req.params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return next(new ValidationError("Invalid seller id format"));
+    }
     const { action, notes } = req.body;
     const adminId = req.user?.id;
 

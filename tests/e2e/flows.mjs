@@ -686,6 +686,18 @@ await check("malformed ids get a 400, not a 500, on the cart, wishlist and addre
   ];
   for (const [m, u, body] of calls) {
     const r = await call(m, u, body === undefined ? { jar: userJar } : { jar: userJar, body });
+await check("malformed ids get a 400, not a 500, on the admin verification, slider and promote routes", async () => {
+  const bad = "not-an-id";
+  const calls = [
+    ["GET", `/admin/api/verifications/${bad}`, undefined],
+    ["POST", `/admin/api/verifications/${bad}/review`, { action: "approve" }],
+    ["PUT", `/admin/api/sliders/${bad}`, { title: "x", imageUrl: "y" }],
+    ["DELETE", `/admin/api/sliders/${bad}`, {}],
+    ["POST", `/admin/api/sellers/${bad}/promote-to-admin`, {}],
+  ];
+  for (const [m, u, body] of calls) {
+    const r = await call(m, u, body === undefined ? { jar: adminJar } : { jar: adminJar, body });
+a252384 (Reject malformed ids with 400 on the admin verification, slider and promote routes)
     expect(r.status === 400, `${m} ${u} returned ${r.status}`);
   }
 });
