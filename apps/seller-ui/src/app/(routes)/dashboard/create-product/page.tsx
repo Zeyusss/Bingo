@@ -116,6 +116,15 @@ const Page = () => {
 
         if (
           data.event_discount_percentage &&
+          Number(data.event_discount_percentage) >= 100
+        ) {
+          toast.error("Event discount must be less than 100%");
+          setLoading(false);
+          return;
+        }
+
+        if (
+          data.event_discount_percentage &&
           data.event_discount_percentage > 0
         ) {
           const regularPrice = parseFloat(data.regular_price);
