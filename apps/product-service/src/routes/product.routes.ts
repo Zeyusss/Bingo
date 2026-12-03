@@ -37,6 +37,7 @@ import {
   getProductReviews,
   getUserProductReview,
 } from "../controllers/product";
+import { trackEvent } from "../controllers/track";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { cacheProductList, clearProductListCache } from "../middleware/response-cache";
 import { hasUserAccount, isVerifiedSeller } from "@packages/middleware/authorizeRoles";
@@ -50,6 +51,8 @@ import {
 const router: Router = express.Router();
 
 router.get("/get-categories", getCategories);
+// storefront analytics events for the logged-in user
+router.post("/track-event", isAuthenticated, hasUserAccount, trackEvent);
 // product reviews (authenticated users)
 router.post("/create-review", isAuthenticated, hasUserAccount, createProductReview);
 router.delete("/delete-review", isAuthenticated, hasUserAccount, deleteProductReview);
