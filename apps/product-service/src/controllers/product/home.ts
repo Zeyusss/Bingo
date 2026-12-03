@@ -244,10 +244,12 @@ export const getTrendingProducts = async (
     }
 
     if (search) {
+      const term = (search as string).slice(0, 200);
       filterConditions.OR = [
-        { title: { contains: search as string, mode: "insensitive" } },
-        { description: { contains: search as string, mode: "insensitive" } },
-        { tags: { hasSome: [(search as string).toLowerCase()] } },
+        { title: { contains: term, mode: "insensitive" } },
+        { short_description: { contains: term, mode: "insensitive" } },
+        { detailed_description: { contains: term, mode: "insensitive" } },
+        { tags: { hasSome: [term.toLowerCase()] } },
       ];
     }
 
