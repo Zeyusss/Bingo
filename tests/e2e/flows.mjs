@@ -445,6 +445,13 @@ await check("an order cannot use someone else's delivery address, and a new addr
   expect(o && o.shippingAddressSnapshot?.street === "2 Test St", `snapshot street is ${o?.shippingAddressSnapshot?.street}`);
 });
 
+await check("admin verification stats and history answer 200 (not read as a seller id)", async () => {
+  for (const path of ["/admin/api/verifications/stats", "/admin/api/verifications/history"]) {
+    const r = await call("GET", path, { jar: adminJar });
+    expectStatus(r, [200], path);
+  }
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
