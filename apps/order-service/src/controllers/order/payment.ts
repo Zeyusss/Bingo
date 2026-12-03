@@ -109,19 +109,58 @@ export const createPaymentIntent = async (
     const customerAmount = Math.round(expectedTotal * 100);
     const platformFee = Math.floor(customerAmount * 0.1);
 
-    const paymentIntent = await stripe.paymentIntents.create({
-      amount: customerAmount,
-      currency: "EGP",
-      payment_method_types: ["card"],
-      application_fee_amount: platformFee,
-      transfer_data: {
-        destination: sellerStripeAccountId,
+    // Remounts, double clicks and retries must not mint a second chargeable
+    // intent for the same checkout. Reuse the intent the session already
+    // holds while it is still payable; only a changed total updates it.
+    if (session.paymentIntentId) {
+      try {
+        const existing = await stripe.paymentIntents.retrieve(
+          session.paymentIntentId
+        );
+        const payable = [
+          "requires_payment_method",
+          "requires_confirmation",
+          "requires_action",
+        ].includes(existing.status);
+        if (payable) {
+          if (existing.amount !== customerAmount) {
+            await stripe.paymentIntents.update(existing.id, {
+              amount: customerAmount,
+              application_fee_amount: platformFee,
+            });
+          }
+          return res.send({ clientSecret: existing.client_secret });
+        }
+      } catch (error: any) {
+        // An intent Stripe no longer knows just gets replaced below.
+        if (error?.code !== "resource_missing") throw error;
+      }
+    }
+
+    const paymentIntent = await stripe.paymentIntents.create(
+      {
+        amount: customerAmount,
+        currency: "EGP",
+        payment_method_types: ["card"],
+        application_fee_amount: platformFee,
+        transfer_data: {
+          destination: sellerStripeAccountId,
+        },
+        metadata: {
+          sessionId,
+          userId: req.user.id,
+        },
       },
-      metadata: {
-        sessionId,
-        userId: req.user.id,
-      },
-    });
+      // Same session + same total collapsing into one intent even when two
+      // requests race; a changed total is a new intent on purpose.
+      { idempotencyKey: `pi-${sessionId}-${customerAmount}` }
+    );
+
+    // Remember the intent on the session: retries reuse it, and the webhook
+    // can tell its own delivery apart from a second intent paid for the
+    // same checkout.
+    session.paymentIntentId = paymentIntent.id;
+    await redis.set(sessionKey, JSON.stringify(session), "KEEPTTL");
 
     res.send({
       clientSecret: paymentIntent.client_secret,

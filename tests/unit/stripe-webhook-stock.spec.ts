@@ -132,12 +132,30 @@ describe("payment_intent.succeeded webhook", () => {
 
   it("acknowledges a duplicate when the session's orders were already handled", async () => {
     db.orders.findMany.mockResolvedValue([]);
-    db.orders.findFirst.mockResolvedValue({ id: "order-1" });
+    db.orders.findFirst.mockResolvedValue({ id: "order-1", paymentIntentId: "pi_1" });
 
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  });
+
+  it("flags a second paid intent for reconciliation instead of marking it processed", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.findFirst.mockResolvedValue({ id: "order-1", paymentIntentId: "pi_other" });
+    db.users.findFirst = db.users.findFirst || jest.fn();
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    db.notifications = db.notifications || { create: jest.fn() };
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "needs-reconciliation", "EX", 86400);
+    expect(db.notifications.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ receiverId: "admin-1" }),
+      }),
+    );
   });
 
   it("answers 500 and leaves the event unprocessed when the user is gone", async () => {
