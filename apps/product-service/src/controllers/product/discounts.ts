@@ -15,7 +15,7 @@ export const createDiscountCodes = async (
     if (!parsed.success) {
       return sendZodValidationError(res, parsed.error);
     }
-    const { public_name, discountType, discountValue, discountCode } =
+    const { public_name, discountType, discountValue, discountCode, expiresAt } =
       parsed.data;
 
     const isDiscountCodeExist = await prisma.discount_codes.findUnique({
@@ -39,6 +39,7 @@ export const createDiscountCodes = async (
           discountType,
           discountValue,
           discountCode,
+          ...(expiresAt ? { expiresAt } : {}),
           sellerId: req.seller.id,
         },
       });

@@ -14,7 +14,7 @@ export interface ValidatedCoupon {
 
 /**
  * Validate coupon against DB + resolved cart (DB prices).
- * NOTE: discount_codes has no validFrom/validUntil — add expiry via schema migration when ready.
+ * Codes with an expiresAt in the past are refused. Older codes have no expiresAt and never expire.
  */
 export async function resolveCouponFromDb(
   couponCode: string,
@@ -39,6 +39,10 @@ export async function resolveCouponFromDb(
 
   if (!discount) {
     throw new ValidationError("Coupon code isn't valid!");
+  }
+
+  if (discount.expiresAt && discount.expiresAt.getTime() <= Date.now()) {
+    throw new ValidationError("This coupon has expired.");
   }
 
   const shopIds = [...new Set(resolvedCart.map((item) => item.shopId))];

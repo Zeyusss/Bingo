@@ -48,6 +48,13 @@ export const createDiscountCodesSchema = z
       .trim()
       .min(1, "discountCode is required")
       .max(64, "discountCode is too long"),
+    expiresAt: z.preprocess(
+      (v) => (v === "" || v === null ? undefined : v),
+      z.coerce
+        .date({ invalid_type_error: "expiresAt must be a valid date" })
+        .refine((d) => d.getTime() > Date.now(), "expiresAt must be in the future")
+        .optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     if (data.discountType === "percentage" && data.discountValue > 100) {
