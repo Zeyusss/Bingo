@@ -722,6 +722,13 @@ await check("malformed ids get a 400, not a 500, on the follow and unfollow rout
   }
 });
 
+
+await check("creating a second shop answers 409, not a 500", async () => {
+  const body = { name: `Second ${run}`, bio: "bio", address: "2 Test St", opening_hours: "9-5", category: ["home"] };
+  const r = await call("POST", "/api/create-shop", { jar: sellerJar, body });
+  expect(r.status === 409, `second create-shop returned ${r.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
