@@ -737,6 +737,22 @@ await check("search with a non-numeric price filter or a huge query answers 200,
   expect(huge.status === 200, `huge query returned ${huge.status}`);
 });
 
+
+await check("a seller cannot delete another shop's product image", async () => {
+  const other = await prisma.sellers.create({ data: { name: "Img Seller", email: `img-${run}@bingo.test`, phone_number: "201000000099", country: "EG", password: "x" } });
+  const otherShop = await prisma.shops.create({ data: { name: `Img Shop ${run}`, address: "3 Test St", category: [], socialLinks: [], sellerId: other.id } });
+  const otherProduct = await prisma.products.create({
+    data: {
+      title: `Img Mug ${run}`, slug: `img-mug-${run}`, category: "home", subCategory: "kitchen",
+      short_description: "s", detailed_description: "l", stock: 1, regular_price: 10, sale_price: 10,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: otherShop.id,
+    },
+  });
+  await prisma.images.create({ data: { file_id: `fake-file-${run}`, url: "https://example.com/x.webp", productsId: otherProduct.id } });
+  const r = await call("DELETE", "/product/api/delete-product-image", { jar: sellerJar, body: { fileId: `fake-file-${run}` } });
+  expect(r.status === 403, `deleting another shop's image returned ${r.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

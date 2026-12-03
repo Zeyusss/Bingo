@@ -45,16 +45,31 @@ export const deleteProductImage = async (
 
     const shopId = req.seller?.shop?.id;
 
+    if (!fileId) {
+      return res.status(400).json({ status: "error", message: "fileId is required" });
+    }
+
     const image = await prisma.images.findFirst({
       where: { file_id: fileId },
       include: { products: { select: { shopId: true } } },
     });
 
-    if (!image || image.products?.shopId !== shopId) {
-      return res.status(403).json({ status: "error", message: "Forbidden" });
+    // A saved image belongs to the product's shop. An orphan upload row belongs to
+    // the shop that uploaded it. No row at all means a fresh upload the form is
+    // removing before the product was ever saved: file ids come only from the
+    // upload response, so only the uploader knows them.
+    if (image) {
+      const ownerShopId = image.products?.shopId ?? image.shopId;
+      if (ownerShopId !== shopId) {
+        return res.status(403).json({ status: "error", message: "Forbidden" });
+      }
     }
 
     const response = await imagekit.deleteFile(fileId);
+
+    if (image) {
+      await prisma.images.delete({ where: { id: image.id } });
+    }
 
     res.status(200).json({
       success: true,
