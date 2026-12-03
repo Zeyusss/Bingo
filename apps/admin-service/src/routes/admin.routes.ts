@@ -56,7 +56,7 @@ import {
   uploadSliderImage,
 } from "../controllers/admin";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
-import { isAdmin } from "@packages/middleware/authorizeRoles";
+import { hasUserAccount, isAdmin } from "@packages/middleware/authorizeRoles";
 import cronJobsRouter from "./cron-jobs.routes";
 
 const router: Router = express.Router();
@@ -137,25 +137,29 @@ router.delete(
 );
 
 // User Notification routes
-router.get("/get-user-notifications", isAuthenticated, getUserNotifications);
+router.get("/get-user-notifications", isAuthenticated, hasUserAccount, getUserNotifications);
 router.patch(
   "/user-notifications/mark-all-read",
   isAuthenticated,
+  hasUserAccount,
   markAllUserNotificationsAsRead,
 );
 router.delete(
   "/user-notifications/delete-all-read",
   isAuthenticated,
+  hasUserAccount,
   deleteAllReadUserNotifications,
 );
 router.patch(
   "/user-notifications/:id/read",
   isAuthenticated,
+  hasUserAccount,
   markUserNotificationAsRead,
 );
 router.delete(
   "/user-notifications/:id",
   isAuthenticated,
+  hasUserAccount,
   deleteUserNotification,
 );
 router.post("/users/:userId/block", isAuthenticated, isAdmin, blockUser);
