@@ -497,6 +497,15 @@ await check("odd page, limit, price and query values never give a 5xx", async ()
   expect(big.status === 200 && (big.json?.products?.length ?? 0) <= 100, "limit is not capped at 100");
 });
 
+await check("caller mistakes answer 4xx: bad JSON, huge body, malformed id", async () => {
+  const bad = await fetch(GATEWAY + "/api/login-user", { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": freshIp() }, body: "{not json" });
+  expect(bad.status === 400, `malformed JSON returned ${bad.status}`);
+  const huge = await fetch(GATEWAY + "/api/login-user", { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": freshIp() }, body: JSON.stringify({ a: "x".repeat(6 * 1024 * 1024) }) });
+  expect(huge.status === 413, `huge body returned ${huge.status}`);
+  const id = await call("GET", "/product/api/get-user-review/not-an-id", { jar: userJar });
+  expect(id.status >= 400 && id.status < 500, `malformed id returned ${id.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
