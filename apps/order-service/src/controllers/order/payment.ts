@@ -9,10 +9,38 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 
 import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
-import { releaseReservation, reserveCartStock, RESERVATION_MINUTES } from "../../utils/stock-reservation";
+import { releaseReservation, reserveCartStock, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, stripe } from "./shared";
 
 // create payment intent
+// A slow address form or a 3-D Secure detour must not expire a live checkout:
+// every read slides the hold forward, up to the cap. Best effort, because a
+// Redis hiccup must not stop a buyer from paying.
+const slideCheckoutWindow = async (
+  sessionId: string,
+  session: any,
+): Promise<number> => {
+  const startedAt = Date.parse(String(session?.startedAt ?? "")) || Date.now();
+  const remainingMs = remainingCheckoutMs(startedAt, Date.now());
+  if (remainingMs <= 0) return 0;
+  const seconds = Math.max(1, Math.floor(remainingMs / 1000));
+  try {
+    await redis.expire(`payment-session:${sessionId}`, seconds);
+    if (session?.userId) {
+      // The per-user pointer has to outlive its session, or a later checkout
+      // would not find this one to release its stock.
+      await redis.expire(`payment-session-user:${session.userId}`, seconds);
+    }
+    await prisma.orders.updateMany({
+      where: { sessionId, status: "pending_payment" },
+      data: { checkoutExpiresAt: new Date(Date.now() + remainingMs) },
+    });
+  } catch (error) {
+    console.error(`Could not extend checkout session ${sessionId}:`, error);
+  }
+  return seconds;
+};
+
 export const createPaymentIntent = async (
   req: AuthenticatedRequest,
   res: Response,
@@ -42,6 +70,15 @@ export const createPaymentIntent = async (
     const session = JSON.parse(sessionData);
     if (session.userId !== req.user.id) {
       return sendApiError(res, 403, "Forbidden");
+    }
+
+    // The buyer is at the payment step; keep the hold alive while they are.
+    if ((await slideCheckoutWindow(sessionId, session)) === 0) {
+      return sendApiError(
+        res,
+        404,
+        "Checkout expired. Please start checkout again.",
+      );
     }
 
     const validSeller = session.sellers?.find(
@@ -279,13 +316,52 @@ export const createPaymentSession = async (
         // The buyer changed the cart or address: the replaced session gives
         // its reserved stock back and its payment intent is cancelled, so a
         // half-finished old checkout can neither hold stock nor still charge.
-        await releaseReservation(
-          (session.cart ?? []).map((item: any) => ({
-            productId: item.id,
-            quantity: item.quantity,
-          })),
-          `session ${existingSessionId} replaced`,
-        );
+        //
+        // Its pending_payment orders have to be closed here too. Left in
+        // pending_payment, the abandonment cron would find them past the
+        // reservation window and release the same stock a second time - and
+        // that second release lands on whatever reservation exists by then,
+        // which is this buyer's new session or another buyer's checkout.
+        const replacedOrders = await prisma.orders.findMany({
+          where: { sessionId: existingSessionId, status: "pending_payment" },
+          select: {
+            id: true,
+            items: { select: { productId: true, quantity: true } },
+          },
+        });
+        let releasedLines = 0;
+        for (const replaced of replacedOrders) {
+          // Claim the transition, so the cron and this path can never both
+          // release the same order's reservation.
+          const claimed = await prisma.orders.updateMany({
+            where: { id: replaced.id, status: "pending_payment" },
+            data: {
+              status: "abandoned",
+              updatedAt: new Date(),
+              // The buyer did not walk away, they changed their cart and are
+              // still checking out: no "you left something behind" email for
+              // a cart they already replaced.
+              recoveryEmailSentAt: new Date(),
+            },
+          });
+          if (claimed.count !== 1) continue;
+          releasedLines += replaced.items.length;
+          await releaseReservation(
+            replaced.items,
+            `session ${existingSessionId} replaced`,
+          );
+        }
+        if (releasedLines === 0) {
+          // No pending order to close (an older session, or one whose orders
+          // were already settled): release what the session itself holds.
+          await releaseReservation(
+            (session.cart ?? []).map((item: any) => ({
+              productId: item.id,
+              quantity: item.quantity,
+            })),
+            `session ${existingSessionId} replaced`,
+          );
+        }
         if (session.paymentIntentId) {
           try {
             await stripe.paymentIntents.cancel(session.paymentIntentId);
@@ -348,6 +424,8 @@ export const createPaymentSession = async (
       totalAmount,
       shippingAddressId: selectedAddressId || null,
       coupon: validatedCoupon,
+      // The cap on sliding is measured from here, not from the last read.
+      startedAt: new Date().toISOString(),
     };
 
     await redis.setex(
@@ -410,6 +488,9 @@ export const createPaymentSession = async (
           total: orderTotal,
           status: "pending_payment",
           sessionId,
+          // The abandonment cron uses this instead of createdAt, so a buyer
+          // who keeps the checkout page open keeps their hold.
+          checkoutExpiresAt: new Date(Date.now() + RESERVATION_MS),
           deliveryStatus: "Ordered",
           shippingAddressId: selectedAddressId || null,
           shippingAddressSnapshot,
@@ -454,6 +535,18 @@ export const verifyingPaymentSession = async (
     const session = JSON.parse(sessionData);
     if (session.userId !== (req as any).user?.id) {
       return sendApiError(res, 403, "Forbidden");
+    }
+
+    const seconds = await slideCheckoutWindow(sessionId, session);
+    if (seconds === 0) {
+      // Past the cap: say it here, instead of letting the buyer fill in a
+      // payment form for a session that is about to be abandoned.
+      await redis.del(sessionKey);
+      return sendApiError(
+        res,
+        404,
+        "Checkout expired. Please start checkout again.",
+      );
     }
 
     return res.status(200).json({

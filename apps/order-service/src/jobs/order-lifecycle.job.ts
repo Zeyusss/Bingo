@@ -11,6 +11,8 @@ const logger = createLogger('order-service');
 
 // A pending_payment order outlives its checkout session (and its stock
 // reservation) after this window, so the cron abandons it and frees the stock.
+// Each read of the checkout session pushes that window forward (up to the cap
+// in stock-reservation.ts) by stamping checkoutExpiresAt.
 const ABANDONMENT_THRESHOLD_MS = RESERVATION_MS;
 const RECOVERY_EMAIL_DELAY_MS = 60 * 60 * 1000;  // 1 hour after abandonment
 const CLEANUP_AGE_DAYS = 30;
@@ -31,7 +33,11 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
     const candidates = await prisma.orders.findMany({
       where: {
         status: 'pending_payment',
-        createdAt: { lt: cutoff },
+        OR: [
+          { checkoutExpiresAt: { lt: new Date() } },
+          // Orders written before the sliding window existed carry no expiry.
+          { checkoutExpiresAt: null, createdAt: { lt: cutoff } },
+        ],
       },
       select: {
         id: true,
