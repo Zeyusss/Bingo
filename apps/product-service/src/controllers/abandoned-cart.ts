@@ -2,7 +2,8 @@ import { Request, Response } from 'express';
 import { isValidUnsubscribeToken } from '@packages/utils/unsubscribe-token';
 import prisma from '@packages/libs/prisma';
 import { 
-  getAbandonedCarts, 
+  getAbandonedCarts,
+  getAbandonedCartsPage,
   processAbandonedCarts, 
   getAbandonedCartStats,
   sendAbandonedCartEmail,
@@ -93,54 +94,41 @@ export const trackAbandonedCartController = async (req: Request, res: Response) 
   }
 };
 
+
+// hours must be a sane lookback window. A negative or zero value used to
+// invert the threshold and match every live cart in the database.
+const parseHoursThreshold = (raw: unknown): number | null => {
+  if (raw === undefined) return 24;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 720) return null;
+  return parsed;
+};
+
 // Get all abandoned carts (Admin endpoint)
 export const getAllAbandonedCarts = async (req: Request, res: Response) => {
   try {
-    const hoursThreshold = parseFloat(req.query.hours as string) || 24;
+    const hoursThreshold = parseHoursThreshold(req.query.hours);
+    if (hoursThreshold === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'hours must be a number greater than 0 and at most 720'
+      });
+    }
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
     const search = req.query.search as string || '';
     const filter = req.query.filter as string || 'all';
 
-    // Get all abandoned carts first
-    const allAbandonedCarts = await getAbandonedCarts(hoursThreshold);
-
-    // Apply search filter
-    let filteredCarts = allAbandonedCarts;
-    if (search) {
-      filteredCarts = allAbandonedCarts.filter(cart => 
-        cart.userEmail.toLowerCase().includes(search.toLowerCase()) ||
-        cart.userName.toLowerCase().includes(search.toLowerCase())
-      );
-    }
-
-    // Apply additional filters
-    switch (filter) {
-      case 'high-value':
-        filteredCarts = filteredCarts.filter(cart => cart.totalAmount >= 100);
-        break;
-      case 'recent': {
-        const last24Hours = new Date();
-        last24Hours.setHours(last24Hours.getHours() - 24);
-        filteredCarts = filteredCarts.filter(cart => 
-          new Date(cart.lastUpdated) >= last24Hours
-        );
-        break;
-      }
-      case 'multiple-items':
-        filteredCarts = filteredCarts.filter(cart => cart.cartItems.length > 1);
-        break;
-      default:
-        // 'all' - no additional filtering
-        break;
-    }
-
-    // Apply pagination
-    const totalItems = filteredCarts.length;
+    // Paginate BEFORE loading: only the requested page's carts are read
+    // with their products and users, not every stale cart in the database.
+    const { carts: paginatedCarts, totalItems } = await getAbandonedCartsPage({
+      hoursThreshold,
+      page,
+      limit,
+      search,
+      filter,
+    });
     const totalPages = Math.ceil(totalItems / limit);
-    const startIndex = (page - 1) * limit;
-    const endIndex = startIndex + limit;
-    const paginatedCarts = filteredCarts.slice(startIndex, endIndex);
 
     return res.status(200).json({
       success: true,
@@ -184,7 +172,13 @@ export const processAbandonedCartsController = async (req: Request, res: Respons
 // Get abandoned cart statistics (Admin dashboard)
 export const getAbandonedCartStatsController = async (req: Request, res: Response) => {
   try {
-    const hoursThreshold = parseFloat(req.query.hours as string) || 24;
+    const hoursThreshold = parseHoursThreshold(req.query.hours);
+    if (hoursThreshold === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'hours must be a number greater than 0 and at most 720'
+      });
+    }
     const stats = await getAbandonedCartStats(hoursThreshold);
 
     return res.status(200).json({

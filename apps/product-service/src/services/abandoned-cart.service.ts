@@ -1,3 +1,4 @@
+import { escapeRegex } from '@packages/libs/validation/escape-regex';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
@@ -19,6 +20,147 @@ interface AbandonedCartData {
   lastUpdated: Date;
 }
 
+
+
+interface AbandonedCartPageOptions {
+  hoursThreshold: number;
+  page: number;
+  limit: number;
+  search?: string;
+  filter?: string;
+}
+
+const buildCartForUser = (user: { id: string; email: string; name: string | null }, items: any[]): AbandonedCartData => {
+  const cartItems = items.map((item) => ({
+    id: item.product.id,
+    name: item.product.title,
+    price: parseFloat((item.product.sale_price || item.product.regular_price).toString()),
+    quantity: item.quantity,
+    image: item.product.images?.[0]?.url || null,
+  }));
+  const totalAmount = cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const lastUpdated = items.reduce((latest, item) => (item.updatedAt > latest ? item.updatedAt : latest), items[0].updatedAt);
+  return {
+    userId: user.id,
+    userEmail: user.email,
+    userName: user.name || 'Valued Customer',
+    cartItems,
+    totalAmount,
+    lastUpdated,
+  };
+};
+
+/**
+ * Paginated abandoned carts for the admin list. The expensive work (loading
+ * cart items with their products and one user lookup per cart) only happens
+ * for the requested page of users; the scan that decides who is stale reads
+ * just userId + updatedAt. The old implementation loaded every stale cart
+ * item and every user before slicing out 10 rows.
+ */
+export const getAbandonedCartsPage = async ({
+  hoursThreshold,
+  page,
+  limit,
+  search = '',
+  filter = 'all',
+}: AbandonedCartPageOptions): Promise<{ carts: AbandonedCartData[]; totalItems: number }> => {
+  const thresholdDate = new Date(Date.now() - hoursThreshold * 60 * 60 * 1000);
+
+  // A search narrows to matching users first (escaped: `contains` is a raw
+  // regex on MongoDB), so only their carts are ever touched.
+  let searchedUserIds: string[] | null = null;
+  if (search.trim()) {
+    const needle = escapeRegex(search.trim());
+    const matches = await prisma.users.findMany({
+      where: {
+        OR: [
+          { email: { contains: needle, mode: 'insensitive' } },
+          { name: { contains: needle, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+      take: 500,
+    });
+    searchedUserIds = matches.map((u) => u.id);
+    if (searchedUserIds.length === 0) return { carts: [], totalItems: 0 };
+  }
+
+  const staleRows = await prisma.cart_items.findMany({
+    where: {
+      updatedAt: { lt: thresholdDate },
+      ...(searchedUserIds ? { userId: { in: searchedUserIds } } : {}),
+    },
+    select: { userId: true, updatedAt: true },
+  });
+
+  const perUser = new Map<string, { count: number; lastUpdated: Date }>();
+  for (const row of staleRows) {
+    const entry = perUser.get(row.userId);
+    if (entry) {
+      entry.count += 1;
+      if (row.updatedAt > entry.lastUpdated) entry.lastUpdated = row.updatedAt;
+    } else {
+      perUser.set(row.userId, { count: 1, lastUpdated: row.updatedAt });
+    }
+  }
+
+  let userEntries = [...perUser.entries()].sort(
+    (a, b) => b[1].lastUpdated.getTime() - a[1].lastUpdated.getTime(),
+  );
+
+  if (filter === 'recent') {
+    const cut = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    userEntries = userEntries.filter(([, e]) => e.lastUpdated >= cut);
+  } else if (filter === 'multiple-items') {
+    userEntries = userEntries.filter(([, e]) => e.count > 1);
+  }
+
+  // high-value needs each cart's total, so only then do we load every
+  // candidate's items; the other filters paginate before loading anything.
+  const loadCartsFor = async (userIds: string[]): Promise<AbandonedCartData[]> => {
+    if (userIds.length === 0) return [];
+    const [users, items] = await Promise.all([
+      prisma.users.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, email: true, name: true },
+      }),
+      prisma.cart_items.findMany({
+        where: { userId: { in: userIds }, updatedAt: { lt: thresholdDate } },
+        include: {
+          product: {
+            select: { id: true, title: true, images: true, regular_price: true, sale_price: true },
+          },
+        },
+      }),
+    ]);
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const itemsByUser = new Map<string, any[]>();
+    for (const item of items) {
+      if (!itemsByUser.has(item.userId)) itemsByUser.set(item.userId, []);
+      itemsByUser.get(item.userId)!.push(item);
+    }
+    const carts: AbandonedCartData[] = [];
+    for (const userId of userIds) {
+      const user = userById.get(userId);
+      const userItems = itemsByUser.get(userId);
+      if (!user || !user.email || !userItems || userItems.length === 0) continue;
+      carts.push(buildCartForUser(user, userItems));
+    }
+    return carts;
+  };
+
+  if (filter === 'high-value') {
+    const allCarts = await loadCartsFor(userEntries.map(([userId]) => userId));
+    const valuable = allCarts.filter((cart) => cart.totalAmount >= 100);
+    const start = (page - 1) * limit;
+    return { carts: valuable.slice(start, start + limit), totalItems: valuable.length };
+  }
+
+  const totalItems = userEntries.length;
+  const pageUserIds = userEntries.slice((page - 1) * limit, page * limit).map(([userId]) => userId);
+  const carts = await loadCartsFor(pageUserIds);
+  return { carts, totalItems };
+};
 
 export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedCartData[]> => {
   try {

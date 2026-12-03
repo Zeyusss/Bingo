@@ -27,6 +27,27 @@ function unitPrice(product: {
   return product.sale_price ?? product.regular_price;
 }
 
+// Client-supplied per-line extras land in the order row and the Redis
+// session verbatim, so they get a shape and a size cap. Without one a buyer
+// could park up to the 5MB body limit on every line of every order.
+const MAX_SELECTED_OPTIONS_BYTES = 2048;
+const MAX_PERSONALIZATION_BYTES = 4096;
+
+function boundedExtras(
+  value: unknown,
+  maxBytes: number,
+  label: string,
+): Record<string, unknown> {
+  if (value == null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new ValidationError(`${label} must be an object.`);
+  }
+  if (JSON.stringify(value).length > maxBytes) {
+    throw new ValidationError(`${label} is too large.`);
+  }
+  return value as Record<string, unknown>;
+}
+
 /** Replace client prices with DB prices; keep qty / options / personalization from request. */
 export async function resolveCartFromDb(
   cartInput: CartLineInput[],
@@ -95,11 +116,18 @@ export async function resolveCartFromDb(
       sale_price: price,
       regular_price: product.regular_price,
       discount_codes: product.discount_codes,
-      selectedOptions:
-        item.selectedOptions && typeof item.selectedOptions === "object"
-          ? item.selectedOptions
-          : {},
-      personalizationData: item.personalizationData ?? null,
+      selectedOptions: boundedExtras(
+        item.selectedOptions,
+        MAX_SELECTED_OPTIONS_BYTES,
+        "selectedOptions",
+      ),
+      personalizationData: item.personalizationData == null
+        ? null
+        : boundedExtras(
+            item.personalizationData,
+            MAX_PERSONALIZATION_BYTES,
+            "personalizationData",
+          ),
     });
   }
 
