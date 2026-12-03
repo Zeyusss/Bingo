@@ -13,6 +13,47 @@ const parseOptionalDate = (value: any, field: string) => {
   return date;
 };
 
+
+const checkSliderFields = (
+  body: any,
+): string | null => {
+  if (
+    typeof body.title !== "string" ||
+    body.title.trim().length === 0 ||
+    body.title.length > 150
+  )
+    return "Title must be 1-150 characters";
+  if (typeof body.imageUrl !== "string" || !body.imageUrl.trim())
+    return "Image URL is required";
+  if (body.description !== undefined && body.description !== null &&
+      (typeof body.description !== "string" || body.description.length > 500))
+    return "Description must be at most 500 characters";
+  for (const field of ["linkUrl", "buttonUrl"] as const) {
+    const value = body[field];
+    if (value !== undefined && value !== null && value !== "") {
+      if (typeof value !== "string" || !/^https?:\/\//.test(value))
+        return field + " must be an http(s) URL";
+    }
+  }
+  if (
+    body.overlayOpacity !== undefined &&
+    (typeof body.overlayOpacity !== "number" ||
+      body.overlayOpacity < 0 ||
+      body.overlayOpacity > 1)
+  )
+    return "overlayOpacity must be between 0 and 1";
+  if (
+    body.autoplaySpeed !== undefined &&
+    (typeof body.autoplaySpeed !== "number" ||
+      body.autoplaySpeed < 1000 ||
+      body.autoplaySpeed > 60000)
+  )
+    return "autoplaySpeed must be between 1000 and 60000 ms";
+  if (body.isActive !== undefined && typeof body.isActive !== "boolean")
+    return "isActive must be a boolean";
+  return null;
+};
+
 // Get all sliders
 export const getAllSliders = async (
   req: Request,
@@ -62,8 +103,9 @@ export const createSlider = async (
       autoplaySpeed,
     } = req.body;
 
-    if (!title || !imageUrl) {
-      return next(new ValidationError("Title and image URL are required"));
+    const invalid = checkSliderFields(req.body);
+    if (invalid) {
+      return next(new ValidationError(invalid));
     }
 
     // Get the highest position to add new slider at the end
@@ -132,8 +174,9 @@ export const updateSlider = async (
       autoplaySpeed,
     } = req.body;
 
-    if (!title || !imageUrl) {
-      return next(new ValidationError("Title and image URL are required"));
+    const invalid = checkSliderFields(req.body);
+    if (invalid) {
+      return next(new ValidationError(invalid));
     }
 
     let slider;
