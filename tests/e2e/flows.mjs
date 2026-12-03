@@ -577,3 +577,22 @@ if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_S
 await prisma.$disconnect();
 redis.disconnect();
 process.exit(failed.length ? 1 : 0);
+
+await check("malformed ids get a 400, not a 500, on the cart, wishlist and address routes", async () => {
+  const bad = "not-an-id";
+  const calls = [
+    ["DELETE", `/product/api/cart/remove/${bad}`, undefined],
+    ["GET", `/product/api/wishlist/check/${bad}`, undefined],
+    ["DELETE", `/product/api/wishlist/remove/${bad}`, undefined],
+    ["POST", "/product/api/cart/add", { productId: bad, quantity: 1 }],
+    ["PUT", "/product/api/cart/update", { productId: bad, quantity: 2 }],
+    ["POST", "/product/api/wishlist/add", { productId: bad }],
+    ["DELETE", `/api/delete-address/${bad}`, {}],
+    ["PUT", `/api/edit-address/${bad}`, { label: "Home" }],
+    ["PUT", `/api/set-default-address/${bad}`, {}],
+  ];
+  for (const [m, u, body] of calls) {
+    const r = await call(m, u, body === undefined ? { jar: userJar } : { jar: userJar, body });
+    expect(r.status === 400, `${m} ${u} returned ${r.status}`);
+  }
+});
