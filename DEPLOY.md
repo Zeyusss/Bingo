@@ -29,6 +29,8 @@ After pulling, run:
 
 Recent schema changes that need this: `sellers.contractSignedImage`, `discountCodes.expiresAt`, `orders.refundStatus`, `address.state`, and a unique index on `sellers.phone_number`.
 
+New indexes added (created automatically by the push, no data change): `orders.sessionId`, `participant.conversationId/userId/sellerId`, `Blog.status+isDeleted+createdAt`, `BlogComment.blogId+createdAt`, `shopReviws.shopsId`.
+
 Before the push, check for duplicate seller phone numbers. The unique index fails to build if two sellers share one. Fix the duplicates first.
 
 ## 3. Build
