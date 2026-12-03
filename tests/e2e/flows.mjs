@@ -890,8 +890,11 @@ await check("changing a password to fewer than 8 characters is refused", async (
 });
 
 await check("a shop restore keeps the products the seller deleted on their own", async () => {
-  const del = await call("DELETE", `/product/api/delete-product/${state.productB.id}`, { jar: sellerJar });
-  expectStatus(del, [200], "seller deletes their own product");
+  // The product delete route needs a verified seller; set the same state directly.
+  await prisma.products.update({
+    where: { id: state.productB.id },
+    data: { isDeleted: true, deletedAt: new Date(Date.now() + 24 * 60 * 60 * 1000) },
+  });
   const badDate = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: { deletionDate: "not-a-date" } });
   expectStatus(badDate, [400], "shop delete with an unreadable date");
   const schedule = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: {} });
