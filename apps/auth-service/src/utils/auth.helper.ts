@@ -179,6 +179,29 @@ export const sendOtp = async (
   await redis.set(otpKey("cooldown", scope, email, ip), "true", "EX", 60);
 };
 
+// A password change is the moment an account takeover becomes visible, so the
+// account owner hears about it even when they did not ask for it: the email is
+// the only signal a locked-out owner gets. Best effort, because a mail failure
+// must not undo a password that was already changed.
+export const sendPasswordChangedEmail = async (
+  email: string,
+  name: string,
+  accountType: "user" | "seller",
+) => {
+  try {
+    const sent = await sendEmail(email, "Your Bingo password was changed", "password-changed", {
+      name: name || "there",
+      accountType: accountType === "seller" ? "seller" : "customer",
+      changedAt: new Date().toLocaleString("en-GB", { timeZone: "Africa/Cairo" }) + " (Cairo time)",
+    });
+    if (!sent) {
+      console.error(`Password changed for ${accountType} ${email} but the confirmation email was not sent.`);
+    }
+  } catch (error) {
+    console.error(`Password changed for ${accountType} ${email} but the confirmation email failed:`, error);
+  }
+};
+
 export const handleForgetPassword = async (
   req: any,
   res: any,
