@@ -984,6 +984,19 @@ await check("shop and admin product listings show a product without event dates"
   expect(!JSON.stringify(events.json).includes(state.productA.id), "a product without dates leaked into the events listing");
 });
 
+await check("shop listings filter by country without erroring and hide deleted shops", async () => {
+  const byCountry = await call("GET", "/product/api/get-filtered-shops?country=Egypt");
+  expect(byCountry.status === 200, `country filter got ${byCountry.status}: ${JSON.stringify(byCountry.json).slice(0, 120)}`);
+  await prisma.shops.update({ where: { id: state.shopId }, data: { isDeleted: true } });
+  const listed = await call("GET", "/product/api/get-filtered-shops?limit=100");
+  expect(listed.status === 200, `filtered shops got ${listed.status}`);
+  expect(!JSON.stringify(listed.json).includes(state.shopId), "a deleted shop is still in the filtered listing");
+  const brands = await call("GET", `/product/api/brands/showcase?probe=${run}`);
+  expect(brands.status === 200, `brands showcase got ${brands.status}`);
+  expect(!JSON.stringify(brands.json).includes(state.shopId), "a deleted shop is still in the brands showcase");
+  await prisma.shops.update({ where: { id: state.shopId }, data: { isDeleted: false } });
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

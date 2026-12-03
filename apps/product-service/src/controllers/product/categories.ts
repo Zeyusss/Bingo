@@ -220,6 +220,9 @@ export const getBrandsShowcase = async (
   try {
     const brands = await prisma.shops.findMany({
       take: 10,
+      where: {
+        OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
+      },
       include: {
         avatar: true,
         sellers: {
