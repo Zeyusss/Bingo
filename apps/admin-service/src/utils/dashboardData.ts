@@ -9,6 +9,8 @@ import {
   endOfDay,
 } from "date-fns";
 import os from "os";
+import { statfsSync } from "fs";
+import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 
 
 const ORDER_SERVICE = process.env.ORDER_SERVICE_URL || "http://localhost:4002";
@@ -120,8 +122,48 @@ export async function fetchWorldActivity() {
     }));
 }
 
+const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+  Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("timeout")), ms)),
+  ]);
+
+/** Round trip to the database in ms, or null when it does not answer in 3 seconds. */
+async function pingDatabase(): Promise<number | null> {
+  const started = Date.now();
+  try {
+    await withTimeout((prisma as any).$runCommandRaw({ ping: 1 }), 3000);
+    return Date.now() - started;
+  } catch {
+    return null;
+  }
+}
+
+// Connecting to Kafka is slow, so the answer is reused for 30 seconds.
+let kafkaCache: { at: number; health: string; lag: number } | null = null;
+
+async function checkKafka(): Promise<{ health: string; lag: number }> {
+  if (!kafkaEnabled) return { health: "disabled", lag: 0 };
+  if (kafkaCache && Date.now() - kafkaCache.at < 30_000) return kafkaCache;
+  const admin = kafka.admin();
+  const started = Date.now();
+  let result = { health: "critical", lag: 0 };
+  try {
+    await withTimeout(admin.connect(), 4000);
+    await withTimeout(admin.describeCluster(), 4000);
+    const ms = Date.now() - started;
+    result = { health: ms > 2000 ? "warning" : "healthy", lag: ms };
+  } catch {
+    result = { health: "critical", lag: 0 };
+  } finally {
+    admin.disconnect().catch(() => {});
+  }
+  kafkaCache = { at: Date.now(), ...result };
+  return result;
+}
+
 export async function fetchSystemStats() {
-  const [totalUsers, activeSellers, ordersToday] = await Promise.all([
+  const [totalUsers, activeSellers, ordersToday, dbLatency] = await Promise.all([
     prisma.users.count(),
     prisma.sellers.count(),
     prisma.orders.count({
@@ -132,29 +174,36 @@ export async function fetchSystemStats() {
         },
       },
     }),
+    pingDatabase(),
   ]);
-  const uptime = 99.98;
-  const apiLatency = 120;
+  // Measured now, not a long-term figure: 100 when the database answers, 0 when it does not.
+  // apiLatency is the database round trip in ms.
   return {
     totalUsers,
     activeSellers,
     ordersToday,
-    uptime,
-    apiLatency,
+    uptime: dbLatency === null ? 0 : 100,
+    apiLatency: dbLatency ?? 0,
   };
 }
 
 export async function fetchResourceMonitor() {
-  
   const cpuLoad = os.loadavg()[0];
   const cpuCount = os.cpus().length;
   const cpu = Math.min(100, Math.round((cpuLoad / cpuCount) * 100));
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
   const memory = Math.round(((totalMem - freeMem) / totalMem) * 100);
-  const disk = 55; 
-  const kafkaHealth = "healthy";
-  const kafkaLag = 3;
+  let disk = 0;
+  try {
+    const fsInfo = statfsSync(process.cwd());
+    if (fsInfo.blocks > 0) {
+      disk = Math.round(((fsInfo.blocks - fsInfo.bavail) / fsInfo.blocks) * 100);
+    }
+  } catch {
+    disk = 0;
+  }
+  const { health: kafkaHealth, lag: kafkaLag } = await checkKafka();
   return {
     cpu,
     memory,
