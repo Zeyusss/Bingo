@@ -123,6 +123,21 @@ describe("createPaymentIntent", () => {
     expect(res.status).toHaveBeenCalledWith(403);
   });
 
+  it("refuses a card payment for a cart from several shops", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({
+        ...session,
+        sellers: [{ stripeAccountId: "acct_1" }, { stripeAccountId: "acct_2" }],
+      }),
+    );
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    const stripeMock = (globalThis as any).__stripe;
+    expect(stripeMock.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
   it("rejects an amount the client made up", async () => {
     const { res } = await call({ ...validBody, amount: 1 });
 

@@ -48,16 +48,28 @@ export const createOrder = async (
       });
 
       if (orders.length === 0) {
-        logger.error(`No pending_payment orders found for session ${sessionId} (paymentIntent ${paymentIntent.id}). Possible duplicate webhook or data issue.`);
-        await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
-        return res.status(200).json({ received: true });
+        // Already-completed orders are a duplicate delivery: acknowledge. No
+        // orders at all means the state is broken (or the webhook beat the
+        // order creation): answering 200 would mark the event processed and
+        // Stripe would never retry, leaving money with no order.
+        const anyOrder = await prisma.orders.findFirst({
+          where: { sessionId },
+          select: { id: true },
+        });
+        if (anyOrder) {
+          logger.info(`Orders for session ${sessionId} already handled (paymentIntent ${paymentIntent.id}), acknowledging duplicate webhook.`);
+          await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+          return res.status(200).json({ received: true });
+        }
+        logger.error(`No orders found for paid session ${sessionId} (paymentIntent ${paymentIntent.id}); answering 500 so Stripe retries.`);
+        return res.status(500).json({ received: false });
       }
 
       const user = await prisma.users.findUnique({ where: { id: userId } });
       if (!user) {
-        logger.error(`User ${userId} not found while processing paid order for session ${sessionId}`);
-        await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
-        return res.status(200).json({ received: true });
+        // Same reasoning: retry instead of dropping a paid order.
+        logger.error(`User ${userId} not found while processing paid order for session ${sessionId}; answering 500 so Stripe retries.`);
+        return res.status(500).json({ received: false });
       }
 
       try {
