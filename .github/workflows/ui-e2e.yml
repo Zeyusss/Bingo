@@ -7,6 +7,9 @@ on:
     paths:
       - ".github/workflows/ui-e2e.yml"
       - "tests/ui/**"
+      - "apps/user-ui/**"
+      - "apps/seller-ui/**"
+      - "apps/admin-ui/**"
   workflow_dispatch:
 
 permissions:
