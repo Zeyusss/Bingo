@@ -227,22 +227,24 @@ export const getTrendingProducts = async (
       isDeleted: false,
     };
 
+    // Repeated query params arrive as arrays; String() joins them back with
+    // commas, which is what the split below expects.
     if (categories) {
-      const categoryArray = (categories as string)
+      const categoryArray = String(categories)
         .split(",")
         .map((cat) => cat.trim());
       filterConditions.category = { in: categoryArray };
     }
 
     if (colors) {
-      const colorArray = (colors as string)
+      const colorArray = String(colors)
         .split(",")
         .map((color) => color.trim());
       filterConditions.colors = { hasSome: colorArray };
     }
 
     if (sizes) {
-      const sizeArray = (sizes as string).split(",").map((size) => size.trim());
+      const sizeArray = String(sizes).split(",").map((size) => size.trim());
       filterConditions.sizes = { hasSome: sizeArray };
     }
 
@@ -255,7 +257,7 @@ export const getTrendingProducts = async (
     if (stockFilter) Object.assign(filterConditions, stockFilter);
 
     if (search) {
-      const term = (search as string).slice(0, 200);
+      const term = String(Array.isArray(search) ? search[0] : search).slice(0, 200);
       filterConditions.OR = [
         { title: { contains: term, mode: "insensitive" } },
         { short_description: { contains: term, mode: "insensitive" } },
@@ -265,7 +267,7 @@ export const getTrendingProducts = async (
     }
 
     if (priceRange) {
-      const [minPrice, maxPrice] = (priceRange as string)
+      const [minPrice, maxPrice] = String(Array.isArray(priceRange) ? priceRange[0] : priceRange)
         .split(",")
         .map(Number);
       if (!isNaN(minPrice) && !isNaN(maxPrice)) {

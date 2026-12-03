@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
-import { ValidationError } from "@packages/error-handler";
+import { ValidationError, NotFoundError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 
@@ -202,7 +202,7 @@ export const updateSlider = async (
       });
     } catch (error: any) {
       if (error?.code === "P2025") {
-        return next(new ValidationError("Slider not found"));
+        return next(new NotFoundError("Slider not found"));
       }
       throw error;
     }
