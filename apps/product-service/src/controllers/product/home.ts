@@ -18,7 +18,9 @@ export const topShops = async (
       take: 10,
       where: {
         shopId: { not: undefined },
-        status: { in: ["Paid", "completed", "delivered", "shipped"] },
+        // Only money that actually arrived counts; the lowercase values this
+        // list used to carry are never written to an order.
+        status: { in: ["Paid"] },
       },
     });
     const topShopIds = salesAgg.map((s) => s.shopId as string);
@@ -201,9 +203,7 @@ export const getTrendingProducts = async (
           gte: startOfWeek,
         },
         order: {
-          status: {
-            in: ["Paid", "completed", "delivered", "shipped"],
-          },
+          status: { in: ["Paid"] },
         },
       },
       include: {
