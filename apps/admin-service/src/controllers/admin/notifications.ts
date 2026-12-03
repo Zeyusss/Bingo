@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
-import { ValidationError } from "@packages/error-handler";
+import { NotFoundError, ValidationError } from "@packages/error-handler";
 
 //get all notifications
 export const getAllNotifications = async (
@@ -132,10 +132,16 @@ export const deleteNotification = async (
 ) => {
   try {
     const { notificationId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(notificationId)) {
+      return next(new ValidationError("Invalid notification ID format"));
+    }
 
-    await prisma.notifications.delete({
+    const result = await prisma.notifications.deleteMany({
       where: { id: notificationId },
     });
+    if (result.count === 0) {
+      return next(new NotFoundError("Notification not found"));
+    }
 
     res.status(200).json({
       success: true,
@@ -244,7 +250,7 @@ export const markUserNotificationAsRead = async (
       return next(new ValidationError("Invalid notification ID format"));
     }
 
-    await prisma.notifications.update({
+    const result = await prisma.notifications.updateMany({
       where: {
         id: id,
         receiverId: req.user.id,
@@ -253,6 +259,9 @@ export const markUserNotificationAsRead = async (
         status: "Read",
       },
     });
+    if (result.count === 0) {
+      return next(new NotFoundError("Notification not found"));
+    }
 
     res.status(200).json({
       success: true,
@@ -275,12 +284,15 @@ export const deleteUserNotification = async (
       return next(new ValidationError("Invalid notification ID format"));
     }
 
-    await prisma.notifications.delete({
+    const result = await prisma.notifications.deleteMany({
       where: {
         id: id,
         receiverId: req.user.id,
       },
     });
+    if (result.count === 0) {
+      return next(new NotFoundError("Notification not found"));
+    }
 
     res.status(200).json({
       success: true,
