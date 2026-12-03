@@ -153,10 +153,12 @@
       <div class="order-details">
         <h3 style="margin-top: 0; color: #0070f3;">Order Details</h3>
         
+        <% (typeof orderIds !== 'undefined' && orderIds.length ? orderIds : [orderId]).forEach(function(id) { %>
         <div class="order-info">
           <span class="label">Order ID:</span>
-          <span class="value">#<%= orderId %></span>
+          <span class="value">#<%= id %></span>
         </div>
+        <% }); %>
         
         <div class="order-info">
           <span class="label">Order Date:</span>
@@ -233,9 +235,19 @@
         <li>Expected delivery: 3-5 business days</li>
       </ul>
 
+      <% if (typeof trackingLinks !== 'undefined' && trackingLinks.length > 1) { %>
+      <p style="margin-top: 30px;"><strong>Your order ships in <%= trackingLinks.length %> parts</strong></p>
+      <p>Each shop sends its own delivery, so each part has its own order and tracking:</p>
+      <ul style="line-height: 1.8;">
+        <% trackingLinks.forEach(function(link) { %>
+        <li><a href="<%= link.url %>">Order #<%= link.id %></a></li>
+        <% }); %>
+      </ul>
+      <% } else { %>
       <div style="text-align: center; margin-top: 30px;">
         <a href="<%= orderTrackingUrl %>" class="button">Track My Order</a>
       </div>
+      <% } %>
 
       <p style="margin-top: 30px;">If you have any questions about your order, please don't hesitate to contact our customer support team.</p>
     </div>
