@@ -152,6 +152,15 @@ const monitoringLimiter = createRateLimiter(
   'Monitoring rate limit exceeded. Please contact system administrator.'
 );
 
+// Refresh sits between login and ordinary API use: it must work every 15
+// minutes per open tab, but it mints sessions, so it gets its own tighter
+// limit instead of the shared API one.
+const refreshLimiter = createRateLimiter(
+  60 * 1000,
+  limitFromEnv("RATE_LIMIT_REFRESH_MAX", 30),
+  'Too many session refreshes. Please wait a moment before trying again.'
+);
+
 const authLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: limitFromEnv("RATE_LIMIT_AUTH_MAX", 5),
@@ -210,8 +219,9 @@ app.use("/admin", apiLimiter, proxy(services.admin, makeProxyOptions())); // sta
 app.use("/order", apiLimiter, proxy(services.order, makeProxyOptions())); // standard limits 
 app.use("/seller", apiLimiter, proxy(services.seller, makeProxyOptions())); // standard limits 
 app.use("/product", apiLimiter, proxy(services.product, makeProxyOptions())); // standard limits
-// Only the sensitive auth paths get the strict limit. Everything else under /api
-// (logged-in-user, addresses, follows, refresh-token...) uses the normal API limit.
+// Only the sensitive auth paths get the strict limit; /refresh-token gets its
+// own dedicated one. Everything else under /api (logged-in-user, addresses,
+// follows...) uses the normal API limit.
 const strictAuthPaths = new Set([
   "/login-user",
   "/login-seller",
@@ -227,8 +237,12 @@ const strictAuthPaths = new Set([
   "/reset-password-user",
   "/reset-password-seller",
 ]);
-const authRouteLimiter = (req: Request, res: Response, next: NextFunction) =>
-  strictAuthPaths.has(req.path) ? authLimiter(req, res, next) : apiLimiter(req, res, next);
+const authRouteLimiter = (req: Request, res: Response, next: NextFunction) => {
+  if (req.path === "/refresh-token") return refreshLimiter(req, res, next);
+  return strictAuthPaths.has(req.path)
+    ? authLimiter(req, res, next)
+    : apiLimiter(req, res, next);
+};
 
 app.use('/api', authRouteLimiter, proxy(services.auth, makeProxyOptions((req) => `/api${req.url}`))); // auth routes
 app.use("/", generalLimiter, proxy(services.auth, makeProxyOptions())); // general limits
