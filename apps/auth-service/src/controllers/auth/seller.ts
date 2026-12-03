@@ -62,6 +62,7 @@ export const verifySeller = async (
         ),
       );
     }
+    validateRegistrationData(req.body, "seller");
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
     });
