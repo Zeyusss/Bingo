@@ -12,9 +12,10 @@ export const unsubscribeTokenFor = (userId: string): string =>
 
 export const isValidUnsubscribeToken = (userId: string, token: string): boolean => {
   if (!/^[a-f0-9]{64}$/i.test(token)) return false;
-  const expected = unsubscribeTokenFor(userId);
-  const a = Buffer.from(token, "hex");
-  const b = Buffer.from(expected, "hex");
+  const expected = unsubscribeTokenFor(userId).toLowerCase();
+  const given = token.toLowerCase();
+  const a = new TextEncoder().encode(given);
+  const b = new TextEncoder().encode(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 
