@@ -15,14 +15,14 @@ const logger = createLogger("rate-limit");
 export class RedisRateLimitStore implements Store {
   private windowMs = 60_000;
 
-  constructor(private readonly prefix: string) {}
+  constructor(private readonly keyPrefix: string) {}
 
   init(options: { windowMs: number }): void {
     this.windowMs = options.windowMs;
   }
 
   private key(key: string): string {
-    return `ratelimit:${this.prefix}:${key}`;
+    return `ratelimit:${this.keyPrefix}:${key}`;
   }
 
   async increment(key: string): Promise<IncrementResponse> {
@@ -41,8 +41,8 @@ export class RedisRateLimitStore implements Store {
       }
       return { totalHits, resetTime: new Date(Date.now() + ttl) };
     } catch (error) {
-      logger.warn(`rate-limit store unreachable, allowing request: ${error}`);
-      return { totalHits: 0 };
+      logger.warning(`rate-limit store unreachable, allowing request: ${error}`);
+      return { totalHits: 0, resetTime: new Date(Date.now() + this.windowMs) };
     }
   }
 
