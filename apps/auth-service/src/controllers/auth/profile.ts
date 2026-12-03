@@ -6,16 +6,9 @@ import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase6
 import { imagekit } from "@packages/libs/imagekit";
 import { logger } from "./shared";
 
-// An avatar must be an image this app uploaded: a string URL under the ImageKit
-// endpoint (when one is configured), never an arbitrary address.
-export function isOwnImageUrl(url: unknown, endpoint = process.env.IMAGEKIT_URL_ENDPOINT): boolean {
-  if (typeof url !== "string" || url.length > 2000) return false;
-  // without a configured endpoint there is nothing trustworthy to compare
-  // against, so refuse rather than accept any address
-  if (!endpoint) return false;
-  const base = endpoint.replace(/\/+$/, "");
-  return url === base || url.startsWith(base + "/");
-}
+// An avatar must be an image this app uploaded; the shared helper owns the check.
+export { isOwnImageUrl } from "@packages/libs/validation/own-image-url";
+import { isOwnImageUrl } from "@packages/libs/validation/own-image-url";
 
 // Upload image to ImageKit
 export const uploadUserImage = async (

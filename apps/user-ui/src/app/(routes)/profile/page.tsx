@@ -161,7 +161,7 @@ function ProfileContent() {
   };
 
   const logOutHandler = useCallback(async () => {
-    await axiosInstance.get("/api/logout-user").then((res) => {
+    await axiosInstance.post("/api/logout-user").then((res) => {
       queryClient.invalidateQueries({ queryKey: ["user"] });
       const { clearSessionData } = useStore.getState();
       clearSessionData();
