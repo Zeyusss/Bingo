@@ -48,7 +48,7 @@ export const registerSeller = async (
         message: "OTP sent to your email. Please check your inbox.",
       });
     }
-    await sendOtp(email, name, "seller-activation-mail");
+    await sendOtp(email, name, "seller-activation-mail", "register", req.ip);
     return res.status(200).json({
       status: "success",
       message: "OTP sent to your email. Please check your inbox.",
@@ -76,7 +76,7 @@ export const verifySeller = async (
     validateRegistrationData(req.body, "seller");
     // Prove the inbox first; only someone who read the OTP learns whether the
     // email or phone is already taken.
-    await verifyOtp(email, otp);
+    await verifyOtp(email, otp, "register", req.ip);
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
     });

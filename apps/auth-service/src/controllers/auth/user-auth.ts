@@ -67,7 +67,7 @@ export const userRegistration = async (
     }
 
     const otpStartTime = Date.now();
-    await sendOtp(email, name, "user-activation-mail");
+    await sendOtp(email, name, "user-activation-mail", "register", req.ip);
     const otpDuration = Date.now() - otpStartTime;
 
     await requestLogger.externalApiCall(
@@ -117,7 +117,7 @@ export const verifyUserRegistrationOtp = async (
     validateRegistrationData(req.body, "user");
     // Prove the inbox first; only someone who read the OTP learns whether the
     // email already has an account.
-    await verifyOtp(email, otp);
+    await verifyOtp(email, otp, "register", req.ip);
     const user = await prisma.users.findUnique({
       where: { email },
     });

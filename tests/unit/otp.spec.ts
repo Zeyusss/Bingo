@@ -29,6 +29,7 @@ jest.mock("@packages/mail", () => ({
 
 import { sendEmail } from "@packages/mail";
 import {
+  checkOtpRestrictions,
   sendOtp,
   trackOtpRequests,
   verifyUserRegistrationOtp,
@@ -60,8 +61,33 @@ describe("OTP", () => {
     await expect(verifyUserRegistrationOtp(email, "000000")).rejects.toThrow("2 attempts remaining");
     await expect(verifyUserRegistrationOtp(email, "000001")).rejects.toThrow("1 attempts remaining");
     await expect(verifyUserRegistrationOtp(email, "000002")).rejects.toThrow("maximum number of OTP attempts");
-    expect(store.get(`otp_lock:${email}`)).toBe("locked");
+    // The lock lands on the scoped key checkOtpRestrictions reads; the old
+    // unscoped otp_lock:<email> write was dead and nothing enforced it.
+    expect(store.get(`otp_lock:default:${email}:unknown`)).toBe("locked");
     expect(store.has(`otp:${email}`)).toBe(false);
+  });
+
+  it("the verify lock blocks requesting a fresh code", async () => {
+    store.set(`otp:${email}`, "123456");
+    for (const wrong of ["000000", "000001", "000002"]) {
+      await expect(
+        verifyUserRegistrationOtp(email, wrong, "register", "1.2.3.4"),
+      ).rejects.toThrow();
+    }
+    await expect(
+      checkOtpRestrictions(email, "register", "1.2.3.4"),
+    ).rejects.toThrow("after 30min");
+    // A different visitor of the same inbox is not locked out by the attacker.
+    await expect(
+      checkOtpRestrictions(email, "register", "5.6.7.8"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("the resend cooldown is enforced after sending", async () => {
+    await sendOtp(email, "A", "tpl", "register", "1.2.3.4");
+    await expect(
+      checkOtpRestrictions(email, "register", "1.2.3.4"),
+    ).rejects.toThrow("wait for 1 minute");
   });
 
   it("a wrong length code is just wrong", async () => {

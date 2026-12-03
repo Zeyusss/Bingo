@@ -139,7 +139,7 @@ export const completeOrders = async (
           // race cannot push the code past maxUses.
           const coupon = await tx.discount_codes.findUnique({
             where: { id: couponId },
-            select: { usedCount: true, maxUses: true },
+            select: { usedCount: true, maxUses: true, perUserLimit: true },
           });
           const capReached =
             coupon?.maxUses != null && (coupon?.usedCount ?? 0) >= coupon.maxUses;
@@ -151,11 +151,29 @@ export const completeOrders = async (
             });
             counted = redeemed.count === 1;
           }
+          if (counted && coupon?.perUserLimit != null) {
+            // Per-user re-check inside the claim transaction: the check at
+            // session creation is advisory. Concurrent checkouts with the
+            // same code serialize on the coupon document write above, so the
+            // loser of that race retries and sees this redemption committed.
+            const mine = await tx.coupon_redemptions.count({
+              where: { couponId, userId },
+            });
+            if (mine >= coupon.perUserLimit) {
+              counted = false;
+              // Hand the global use straight back; this redemption never happened.
+              await tx.discount_codes.updateMany({
+                where: { id: couponId, usedCount: { gt: 0 } },
+                data: { usedCount: { decrement: 1 } },
+              });
+              logger.error(`Coupon ${order.couponCode} hit its per-user limit between checkout and payment (order ${order.id}, user ${userId}); the discount was honored but not counted. Reconcile manually.`);
+            }
+          }
           if (counted) {
             await tx.coupon_redemptions.create({
               data: { couponId, userId, orderId: order.id },
             });
-          } else {
+          } else if (coupon?.perUserLimit == null || capReached) {
             // The order still completes: the buyer already paid the discounted
             // price and cannot be un-charged here. Flag it instead of quietly
             // recording past the cap.
