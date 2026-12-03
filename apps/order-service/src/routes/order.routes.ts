@@ -7,6 +7,8 @@ import {
   getSellerOrders,
   getOrderDetails,
   updateDeliveryStatus,
+  confirmDeliveryReceived,
+  disputeDelivery,
   verifyCouponCode,
   getUserOrders,
   getRecentOrders,
@@ -38,6 +40,8 @@ router.put(
 );
 router.put("/verify-coupon", isAuthenticated, hasUserAccount, couponRateLimiter, verifyCouponCode);
 router.put("/cancel-order/:orderId", isAuthenticated, hasUserAccount, cancelOrder);
+router.post("/confirm-delivery/:orderId", isAuthenticated, hasUserAccount, confirmDeliveryReceived);
+router.post("/dispute-delivery/:orderId", isAuthenticated, hasUserAccount, disputeDelivery);
 router.get("/get-user-orders", isAuthenticated, hasUserAccount, getUserOrders);
 router.get("/get-recent-orders", isAuthenticated, isAdmin, getRecentOrders);
 router.get ("/get-admin-orders",isAuthenticated,isAdmin,getAdminOrders)

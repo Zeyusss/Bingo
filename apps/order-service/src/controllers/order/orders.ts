@@ -547,11 +547,11 @@ export const updateDeliveryStatus = async (
       );
     }
 
-    // A cash on delivery order counts as paid once it has been delivered.
-    const isCodDelivered =
-      deliveryStatus === "Delivered" &&
-      existingOrder.paymentMethod === "Cash on Delivery" &&
-      existingOrder.status === "Pending";
+    // Delivery no longer marks a cash-on-delivery order paid: the buyer
+    // confirms receipt (or the lifecycle job auto-confirms after 7 days), so a
+    // seller cannot turn an undelivered order into money by flipping a status.
+    // deliveredAt starts that clock for every payment method.
+    const isDelivered = deliveryStatus === "Delivered";
 
     // Only write when the status is still what we just read, so a cancel that
     // lands in between is not overwritten.
@@ -559,19 +559,152 @@ export const updateDeliveryStatus = async (
       where: { id: orderId, status: existingOrder.status },
       data: {
         deliveryStatus,
-        ...(isCodDelivered ? { status: "Paid" } : {}),
+        ...(isDelivered ? { deliveredAt: new Date() } : {}),
         updatedAt: new Date(),
       },
     });
     if (claimed.count === 0) {
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
+
+    // Silence only means something if the buyer was actually told: when a COD
+    // order is marked Delivered, notify the buyer at once so the 7-day
+    // auto-confirm counts down against an informed buyer, not an unaware one.
+    if (
+      isDelivered &&
+      existingOrder.paymentMethod === "Cash on Delivery" &&
+      existingOrder.status === "Pending"
+    ) {
+      try {
+        await prisma.notifications.create({
+          data: {
+            title: "Your order was marked as delivered",
+            message: `Order ${orderId} was marked as delivered. Please confirm you received it, or report a problem - if we do not hear from you, it will be marked as received automatically in 7 days.`,
+            creatorId: req.seller.id,
+            receiverId: existingOrder.userId,
+            redirect_link: `/order/${orderId}`,
+          },
+        });
+      } catch (notifyError) {
+        logger.error(`Delivery notification failed for order ${orderId}: ${(notifyError as Error)?.message}`);
+      }
+    }
+
     const updatedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
 
     return res.status(200).json({
       success: true,
       message: "Delivery status updated successfully.",
       order: updatedOrder,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// The buyer confirms they received a delivered cash-on-delivery order, which
+// releases the seller's money. Prepaid orders are already Paid at checkout.
+export const confirmDeliveryReceived = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { orderId } = req.params;
+    const order = await prisma.orders.findUnique({ where: { id: orderId } });
+    if (!order || order.userId !== req.user.id) {
+      return next(new ValidationError("Order not found."));
+    }
+    if (order.deliveryStatus !== "Delivered") {
+      return next(new ValidationError("This order has not been delivered yet."));
+    }
+    if (order.deliveryDisputedAt) {
+      return next(new ValidationError("This order has an open dispute and cannot be confirmed."));
+    }
+    if (order.status !== "Pending" || order.paymentMethod !== "Cash on Delivery") {
+      return next(new ValidationError("This order does not need a receipt confirmation."));
+    }
+
+    // Claim only while still Pending, so the auto-confirm job or a second tap
+    // cannot run the same transition twice.
+    const claimed = await prisma.orders.updateMany({
+      where: { id: orderId, status: "Pending", deliveryStatus: "Delivered" },
+      data: { status: "Paid", deliveryConfirmedAt: new Date(), updatedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      return sendApiError(res, 409, "The order changed. Reload and try again.");
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Thank you! The order is marked as received.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// The buyer reports a problem with a delivered order instead of confirming
+// receipt. A dispute stops the 7-day auto-confirm; there is no dispute
+// management UI yet, so seller and admin are notified and settle it by hand.
+export const disputeDelivery = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { orderId } = req.params;
+    const note = typeof req.body?.note === "string" ? req.body.note.slice(0, 500) : null;
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      include: { Shop: { select: { sellerId: true } } },
+    });
+    if (!order || order.userId !== req.user.id) {
+      return next(new ValidationError("Order not found."));
+    }
+    if (order.deliveryStatus !== "Delivered") {
+      return next(new ValidationError("This order has not been delivered yet."));
+    }
+    if (order.status !== "Pending" || order.paymentMethod !== "Cash on Delivery") {
+      return next(new ValidationError("This order does not need a dispute."));
+    }
+    if (order.deliveryDisputedAt) {
+      return next(new ValidationError("A dispute is already open for this order."));
+    }
+
+    const claimed = await prisma.orders.updateMany({
+      where: { id: orderId, status: "Pending", deliveryStatus: "Delivered", deliveryDisputedAt: null },
+      data: {
+        deliveryDisputedAt: new Date(),
+        ...(note ? { deliveryDisputeNote: note } : {}),
+        updatedAt: new Date(),
+      },
+    });
+    if (claimed.count === 0) {
+      return sendApiError(res, 409, "The order changed. Reload and try again.");
+    }
+
+    const title = "Delivery problem reported";
+    const message = `The buyer reported a problem with the delivery of order ${order.id}${note ? `: ${note}` : "."} The order will not be auto-confirmed while the dispute is open.`;
+    try {
+      if (order.Shop?.sellerId) {
+        await prisma.notifications.create({
+          data: { title, message, creatorId: req.user.id, receiverId: order.Shop.sellerId, redirect_link: `/dashboard/orders` },
+        });
+      }
+      const adminUser = await prisma.users.findFirst({ where: { role: "admin" }, select: { id: true } });
+      if (adminUser) {
+        await prisma.notifications.create({
+          data: { title, message, creatorId: req.user.id, receiverId: adminUser.id, redirect_link: `/dashboard/orders` },
+        });
+      }
+    } catch (notifyError) {
+      logger.error(`Dispute opened for order ${order.id} but a notification failed: ${(notifyError as Error)?.message}`);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "We opened a case for this order. The seller will be in touch, and the order will not be auto-confirmed.",
     });
   } catch (error) {
     return next(error);
