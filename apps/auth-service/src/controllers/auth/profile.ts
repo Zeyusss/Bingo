@@ -23,6 +23,16 @@ export const uploadUserImage = async (
     const { image, file, fileName, folder = "chat-images" } = req.body;
     const imageData = image || file;
 
+    if (
+      typeof folder !== "string" ||
+      !/^\/?(user_profiles|chat-images)(\/[A-Za-z0-9_-]+)*$/.test(folder)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Images can only go in the profile and chat folders.",
+      });
+    }
+
     if (!imageData || !fileName) {
       throw new ValidationError("Image and fileName are required");
     }
