@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import cron from "node-cron";
 
@@ -8,6 +9,7 @@ console.log("Shop deletion service: SOFT DELETE ONLY mode - No permanent deletio
 
 
 cron.schedule("0 * * * *", async () => {
+    if (!(await acquireCronLock("shop-deletion-processing", 50 * 60 * 1000))) return;
     const started = Date.now();
     try {
         const now = new Date();
