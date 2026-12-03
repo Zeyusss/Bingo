@@ -52,6 +52,23 @@ export const retireRefreshToken = async (payload: RefreshPayload) => {
   }
 };
 
+// Password change or reset: every session of this account stops working.
+// Access tokens live at most 15 minutes; the refresh keys are the sessions.
+export const revokeAllRefreshTokens = async (role: AuthRole, id: string) => {
+  let cursor = "0";
+  do {
+    const [nextCursor, keys] = await redis.scan(
+      cursor,
+      "MATCH",
+      `refresh:${role}:${id}:*`,
+      "COUNT",
+      100,
+    );
+    cursor = nextCursor;
+    if (keys.length > 0) await redis.del(...keys);
+  } while (cursor !== "0");
+};
+
 // Logout: the token stops working right away.
 export const revokeRefreshToken = async (token: string | undefined) => {
   if (!token) return;
