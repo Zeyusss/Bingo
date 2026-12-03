@@ -1,0 +1,83 @@
+// Listing filters: price matches the price a buyer pays, availability works.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    products: { findMany: jest.fn(), count: jest.fn() },
+    order_items: { findMany: jest.fn() },
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import {
+  priceRangeFilter,
+  stockFilterFromQuery,
+} from "../../apps/product-service/src/controllers/product/shared";
+import {
+  getFilteredProducts,
+  getTodaysDeals,
+} from "../../apps/product-service/src/controllers/product/listings";
+import { getTrendingProducts } from "../../apps/product-service/src/controllers/product/home";
+
+const db = prisma as any;
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+const next = jest.fn();
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.products.findMany.mockResolvedValue([]);
+  db.products.count.mockResolvedValue(0);
+  db.order_items.findMany.mockResolvedValue([]);
+});
+
+it("priceRangeFilter covers products with and without a sale price", () => {
+  const f = priceRangeFilter(10, 100);
+  expect(f.OR).toContainEqual({ sale_price: { gte: 10, lte: 100 } });
+  expect(f.OR[1].AND[1]).toEqual({ regular_price: { gte: 10, lte: 100 } });
+});
+
+it("stockFilterFromQuery understands the UI labels and snake_case", () => {
+  expect(stockFilterFromQuery("In Stock")).toEqual({ stock: { gt: 0 } });
+  expect(stockFilterFromQuery(["out_of_stock"])).toEqual({ stock: { lte: 0 } });
+  expect(stockFilterFromQuery("In Stock,Out of Stock")).toBeNull();
+  expect(stockFilterFromQuery([{ a: 1 }, ""])).toBeNull();
+  expect(stockFilterFromQuery(undefined)).toBeNull();
+});
+
+it("getFilteredProducts applies the price fallback and availability filter", async () => {
+  await getFilteredProducts(
+    { query: { status: "In Stock" } } as any,
+    makeRes(),
+    next,
+  );
+  const where = db.products.findMany.mock.calls[0][0].where;
+  expect(where.OR).toBeDefined();
+  expect(where.OR[1].AND[1].regular_price).toBeDefined();
+  expect(where.stock).toEqual({ gt: 0 });
+});
+
+it("getTodaysDeals honours the UI availability labels", async () => {
+  await getTodaysDeals(
+    { query: { status: "Out of Stock" } } as any,
+    makeRes(),
+    next,
+  );
+  expect(db.products.findMany.mock.calls[0][0].where.stock).toEqual({
+    lte: 0,
+  });
+});
+
+it("getTrendingProducts maps availability to stock, not product status", async () => {
+  await getTrendingProducts(
+    { query: { status: "In Stock" } } as any,
+    makeRes(),
+    next,
+  );
+  const where = db.products.findMany.mock.calls[0][0].where;
+  expect(where.status).toBe("Active");
+  expect(where.stock).toEqual({ gt: 0 });
+});
