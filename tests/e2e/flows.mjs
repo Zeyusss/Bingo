@@ -778,6 +778,11 @@ await check("blog comment report with a bad id answers 400, not a 500", async ()
   expect([400, 404].includes(adminR.status), `bad report id on review returned ${adminR.status}`);
 });
 
+await check("a blog upload that is not an image is refused before ImageKit", async () => {
+  const r = await call("POST", "/blogs/upload-image", { jar: sellerJar, body: { file: "aGVsbG8gd29ybGQ=", fileName: "notes.txt", folder: "/blogs" } });
+  expectStatus(r, [400], "non-image blog upload");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

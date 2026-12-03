@@ -9,6 +9,7 @@ import {
 } from "@packages/error-handler"; 
 import prisma from "@packages/libs/prisma";
 import { sanitizeRichHtml, withCleanContent } from "@packages/libs/validation/sanitizeHtml";
+import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { imagekit } from "@packages/libs/imagekit";
 
 
@@ -941,6 +942,12 @@ export const uploadBlogImage = async (
       return res
         .status(400)
         .json({ success: false, message: "Images can only go in the blogs folder." });
+    }
+
+    if (!isValidImageBase64(file)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "The file is not a valid image." });
     }
 
     const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9.\-_]/g, "_").replace(/\.[^.]+$/, "") + ".webp";
