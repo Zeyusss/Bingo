@@ -85,6 +85,9 @@ export const newConversation = async (
 // get user conv
 export const getUserConversations = async (req: any, res: Response, next: NextFunction) => {
   try {
+    if (req.role !== "user" || !req.user?.id) {
+      return next(new ForbiddenError("Only customers can read their conversations."));
+    }
     const userId = req.user.id;
 
     const conversations = await prisma.conversationGroup.findMany({
@@ -226,6 +229,9 @@ export const fetchMessages = async (
   next: NextFunction
 ) => {
   try {
+    if (req.role !== "user" || !req.user?.id) {
+      return next(new ForbiddenError("Only customers can read these messages."));
+    }
     const userId = req.user.id;
     const { conversationId } = req.params;
 
