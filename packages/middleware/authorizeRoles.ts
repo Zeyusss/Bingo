@@ -2,6 +2,9 @@ import { NextFunction, Response } from "express";
 import { AuthError, ForbiddenError } from "../error-handler";
 
 export const isSeller = (req: any, res: Response, next: NextFunction) => {
+  // Logged in as something else first but holding a seller session too?
+  // Switch to the seller identity for this route.
+  if (req.role !== "seller" && req.seller) req.role = "seller";
   if (req.role !== "seller") {
     return next(new AuthError("Access Denied ! You are not a seller."));
   }
@@ -13,6 +16,7 @@ export const isVerifiedSeller = (
   res: Response,
   next: NextFunction
 ) => {
+  if (req.role !== "seller" && req.seller) req.role = "seller";
   if (req.role !== "seller") {
     return next(new ForbiddenError("Access Denied ! You are not a seller."));
   }
@@ -38,6 +42,7 @@ export const hasUserAccount = (req: any, res: Response, next: NextFunction) => {
 };
 
 export const isUser = (req: any, res: Response, next: NextFunction) => {
+  if (req.role !== "user" && req.user && req.user.role !== "admin") req.role = "user";
   if (req.role !== "user") {
     return next(new AuthError("Access Denied ! You are not a user."));
   }
@@ -45,6 +50,10 @@ export const isUser = (req: any, res: Response, next: NextFunction) => {
 };
 
 export const isAdmin = (req: any, res: Response, next: NextFunction) => {
+  if (req.role !== "admin" && req.admin) {
+    req.role = "admin";
+    req.user = req.user ?? req.admin;
+  }
   if (req.role !== "admin") {
     return next(new AuthError("Access Denied ! You are not an admin."));
   }
