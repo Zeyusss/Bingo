@@ -76,6 +76,30 @@ export const newConversation = async (
       ],
     });
 
+    // Two requests can pass the check above at the same time and both create a
+    // group for the same pair. Keep the older group so the pair ends up with
+    // one chat; the loser removes its own group and answers with the winner.
+    const twin = await prisma.conversationGroup.findFirst({
+      where: {
+        isGroup: false,
+        participantIds: { hasEvery: [userId, sellerId] },
+        id: { not: newGroup.id },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    if (
+      twin &&
+      (twin.createdAt < newGroup.createdAt ||
+        (twin.createdAt.getTime() === newGroup.createdAt.getTime() &&
+          twin.id < newGroup.id))
+    ) {
+      await prisma.participant.deleteMany({
+        where: { conversationId: newGroup.id },
+      });
+      await prisma.conversationGroup.delete({ where: { id: newGroup.id } });
+      return res.status(200).json({ conversation: twin, isNew: false });
+    }
+
     return res.status(201).json({ conversation: newGroup, isNew: true });
   } catch (error) {
     return next(error);
