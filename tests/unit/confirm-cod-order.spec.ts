@@ -115,7 +115,7 @@ beforeEach(() => {
   mockedPrisma.orders.updateMany.mockResolvedValue({ count: 1 });
   mockedPrisma.products.updateMany.mockResolvedValue({ count: 1 });
   mockedPrisma.products.findUnique.mockResolvedValue({ stock: 5, title: "Mug" });
-  mockedPrisma.products.findMany.mockResolvedValue([{ id: "product-1", title: "Mug" }]);
+  mockedPrisma.products.findMany.mockResolvedValue([{ id: "product-1", stock: 5, title: "Mug" }]);
   mockedPrisma.products.update.mockResolvedValue({});
   mockedPrisma.productAnalytics.upsert.mockResolvedValue({});
   mockedPrisma.userAnalytics.findUnique.mockResolvedValue(null);
@@ -190,13 +190,23 @@ describe("confirmCashOnDelivery", () => {
   });
 
   it("refuses to take stock that is not there", async () => {
-    mockedPrisma.products.findUnique.mockResolvedValue({ stock: 1, title: "Mug" });
+    mockedPrisma.products.findMany.mockResolvedValue([{ id: "product-1", stock: 1, title: "Mug" }]);
 
     const { res } = await call(makeReq());
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(mockedPrisma.orders.updateMany).not.toHaveBeenCalled();
     expect(mockedPrisma.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("checks stock with one batched query", async () => {
+    await call(makeReq());
+
+    expect(mockedPrisma.products.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ["product-1"] } },
+      select: { id: true, stock: true, title: true },
+    });
+    expect(mockedPrisma.products.findUnique).not.toHaveBeenCalled();
   });
 
   it("answers 409 when the stock runs out during the transaction", async () => {
