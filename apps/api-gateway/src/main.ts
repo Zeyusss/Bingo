@@ -40,7 +40,24 @@ app.use(morgan("dev"));
 app.use(express.json({ limit: "5mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());
-app.set("trust proxy", 1);
+// Client address behind a load balancer or reverse proxy.
+// TRUST_PROXY accepts what Express accepts: a hop count (1), "false", or a list
+// of addresses/ranges. The default trusts only private and loopback peers, so a
+// proxy on the same network is understood, while a client connecting directly
+// from the internet cannot fake its address with an x-forwarded-for header.
+const trustProxyEnv = (process.env.TRUST_PROXY || "").trim();
+app.set(
+  "trust proxy",
+  trustProxyEnv === ""
+    ? "loopback, linklocal, uniquelocal"
+    : /^\d+$/.test(trustProxyEnv)
+      ? Number(trustProxyEnv)
+      : trustProxyEnv === "false"
+        ? false
+        : trustProxyEnv === "true"
+          ? true
+          : trustProxyEnv
+);
 
 app.use((req: Request, res: Response, next: NextFunction) => {
   req.headers['x-request-id'] = (req.headers['x-request-id'] as string) || uuidv4();
