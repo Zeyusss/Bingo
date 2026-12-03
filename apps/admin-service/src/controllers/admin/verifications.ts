@@ -10,8 +10,12 @@ export const getPendingVerifications = async (
   next: NextFunction,
 ) => {
   try {
-    const { page = 1, limit = 10 } = req.query;
-    const skip = (Number(page) - 1) * Number(limit);
+    const pageNum = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limitNum = Math.min(
+      100,
+      Math.max(1, parseInt(req.query.limit as string) || 10),
+    );
+    const skip = (pageNum - 1) * limitNum;
 
     const pendingVerifications = await prisma.sellers.findMany({
       where: {
@@ -40,7 +44,7 @@ export const getPendingVerifications = async (
         verificationSubmittedAt: "asc",
       },
       skip,
-      take: Number(limit),
+      take: limitNum,
     });
 
     const totalCount = await prisma.sellers.count({
@@ -56,8 +60,8 @@ export const getPendingVerifications = async (
       success: true,
       verifications: pendingVerifications,
       pagination: {
-        currentPage: Number(page),
-        totalPages: Math.ceil(totalCount / Number(limit)),
+        currentPage: pageNum,
+        totalPages: Math.ceil(totalCount / limitNum),
         totalCount,
         hasMore: skip + pendingVerifications.length < totalCount,
       },
@@ -307,9 +311,13 @@ export const getVerificationHistory = async (
   next: NextFunction,
 ) => {
   try {
-    const { page = 1, limit = 10, status, termsAccepted, search } = req.query;
-
-    const skip = (Number(page) - 1) * Number(limit);
+    const { status, termsAccepted, search } = req.query;
+    const pageNum = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limitNum = Math.min(
+      100,
+      Math.max(1, parseInt(req.query.limit as string) || 10),
+    );
+    const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {};
 
@@ -355,7 +363,7 @@ export const getVerificationHistory = async (
           verificationReviewedAt: "desc",
         },
         skip,
-        take: Number(limit),
+        take: limitNum,
       }),
 
       prisma.sellers.count({
@@ -367,8 +375,8 @@ export const getVerificationHistory = async (
       success: true,
       verifications,
       pagination: {
-        currentPage: Number(page),
-        totalPages: Math.ceil(totalCount / Number(limit)),
+        currentPage: pageNum,
+        totalPages: Math.ceil(totalCount / limitNum),
         totalCount,
         hasMore: skip + verifications.length < totalCount,
       },
