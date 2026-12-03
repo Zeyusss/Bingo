@@ -233,7 +233,7 @@ export const fetchMessages = async (
       return res.status(400).json({ status: "error", message: "Invalid conversationId format" });
     }
 
-    const page = parseInt(req.query.page as string) || 1;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const pageSize = 10;
 
     if (!conversationId) {
@@ -322,7 +322,7 @@ export const fetchSellerMessages = async (
       return res.status(400).json({ status: "error", message: "Invalid conversationId format" });
     }
 
-    const page = parseInt(req.query.page as string) || 1;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const pageSize = 10;
 
     if (!conversationId) {

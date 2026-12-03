@@ -9,8 +9,8 @@ export const getAllProducts = async (
   next: NextFunction,
 ) => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 20, 100));
     const skip = (page - 1) * limit;
     const type = req.query.type;
 
@@ -89,8 +89,8 @@ export const getAllEvents = async (
   next: NextFunction,
 ) => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 20, 100));
     const skip = (page - 1) * limit;
 
     const baseFilter = {
@@ -157,10 +157,10 @@ export const getFilteredProducts = async (
 
     const parsedPriceRange =
       typeof priceRange === "string"
-        ? priceRange.split(",").map(Number)
+        ? priceRange.split(",").map((v, i) => (v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : i === 0 ? 0 : 10000))
         : [0, 10000];
-    const parsedPage = Number(page);
-    const parsedLimit = Math.min(Number(limit) || 12, 100);
+    const parsedPage = Math.max(1, Math.floor(Number(page)) || 1);
+    const parsedLimit = Math.max(1, Math.min(Number(limit) || 12, 100));
 
     const skip = (parsedPage - 1) * parsedLimit;
 
@@ -245,10 +245,10 @@ export const getFilteredEvents = async (
 
     const parsedPriceRange =
       typeof priceRange === "string"
-        ? priceRange.split(",").map(Number)
+        ? priceRange.split(",").map((v, i) => (v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : i === 0 ? 0 : 10000))
         : [0, 10000];
-    const parsedPage = Number(page);
-    const parsedLimit = Math.min(Number(limit) || 12, 100);
+    const parsedPage = Math.max(1, Math.floor(Number(page)) || 1);
+    const parsedLimit = Math.max(1, Math.min(Number(limit) || 12, 100));
 
     const skip = (parsedPage - 1) * parsedLimit;
 
@@ -338,10 +338,10 @@ export const getTodaysDeals = async (
 
     const parsedPriceRange =
       typeof priceRange === "string"
-        ? priceRange.split(",").map(Number)
+        ? priceRange.split(",").map((v, i) => (v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : i === 0 ? 0 : 10000))
         : [0, 10000];
-    const parsedPage = Number(page);
-    const parsedLimit = Number(limit);
+    const parsedPage = Math.max(1, Math.floor(Number(page)) || 1);
+    const parsedLimit = Math.max(1, Math.min(Number(limit) || 12, 100));
 
     const skip = (parsedPage - 1) * parsedLimit;
 
@@ -489,8 +489,8 @@ export const getFilteredShops = async (
     if (typeof category === "string") category = category.split(",");
     if (typeof country === "string") country = country.split(",");
 
-    const parsedPage = Number(page);
-    const parsedLimit = Number(limit);
+    const parsedPage = Math.max(1, Math.floor(Number(page)) || 1);
+    const parsedLimit = Math.max(1, Math.min(Number(limit) || 12, 100));
     const parsedMinRating = minRating ? Number(minRating) : 0;
     const skip = (parsedPage - 1) * parsedLimit;
 
