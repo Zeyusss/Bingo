@@ -889,6 +889,25 @@ await check("changing a password to fewer than 8 characters is refused", async (
   expect(reset.status === 400 || reset.status === 403, `reset with a short password got ${reset.status}`);
 });
 
+await check("a shop restore keeps the products the seller deleted on their own", async () => {
+  // The product delete route needs a verified seller; set the same state directly.
+  await prisma.products.update({
+    where: { id: state.productB.id },
+    data: { isDeleted: true, deletedAt: new Date(Date.now() + 24 * 60 * 60 * 1000) },
+  });
+  const badDate = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: { deletionDate: "not-a-date" } });
+  expectStatus(badDate, [400], "shop delete with an unreadable date");
+  const schedule = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: {} });
+  expectStatus(schedule, [200], "schedule shop deletion");
+  const during = await prisma.products.findUnique({ where: { id: state.productA.id } });
+  expect(during.isDeleted === true, "shop deletion did not take the product down");
+  const restore = await call("PUT", "/seller/api/restore", { jar: sellerJar });
+  expectStatus(restore, [200], "restore the shop");
+  const a = await prisma.products.findUnique({ where: { id: state.productA.id } });
+  const b = await prisma.products.findUnique({ where: { id: state.productB.id } });
+  expect(a.isDeleted === false, "product a was not restored");
+  expect(b.isDeleted === true, "the seller's own delete was resurrected by the shop restore");});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
