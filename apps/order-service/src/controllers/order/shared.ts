@@ -258,7 +258,9 @@ export const completeOrders = async (
 
     const orderTrackingUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/order/${orderId}`;
 
-    await sendEmail(
+    // sendEmail swallows delivery failures and answers false; a paid buyer
+    // whose confirmation never left must not vanish silently.
+    const confirmationSent = await sendEmail(
       email,
       "Your Bingo Order Confirmation",
       "order-confirmation",
@@ -277,6 +279,9 @@ export const completeOrders = async (
         orderTrackingUrl,
       }
     );
+    if (!confirmationSent) {
+      logger.error(`Order confirmation email was not delivered for order ${orderId} (${email}). The order is paid and complete; resend manually.`);
+    }
 
     const shopIds = [...new Set(orders.map((o) => o.shopId))];
 
