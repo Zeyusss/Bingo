@@ -4,16 +4,20 @@ import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 import { stripe } from '../controllers/order/shared';
+import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
 
 const logger = createLogger('order-service');
 
-const ABANDONMENT_THRESHOLD_MS = 60 * 60 * 1000; // 1 hour
+// A pending_payment order outlives its checkout session (and its stock
+// reservation) after this window, so the cron abandons it and frees the stock.
+const ABANDONMENT_THRESHOLD_MS = RESERVATION_MS;
 const RECOVERY_EMAIL_DELAY_MS = 60 * 60 * 1000;  // 1 hour after abandonment
 const CLEANUP_AGE_DAYS = 30;
 
 // ─── Job 1: Mark stale pending_payment orders as abandoned ───────────────────
-// Runs every 15 minutes. Finds orders stuck in pending_payment for > 1 hour
-// (i.e. user started checkout but never completed payment) and marks them abandoned.
+// Runs every 15 minutes. Finds orders stuck in pending_payment past the
+// reservation window (the buyer started checkout but never completed payment),
+// marks them abandoned and gives their reserved stock back to the shelf.
 // Intents that are still alive at Stripe: abandoning the order while one of
 // these is open leaves a charged buyer with an "abandoned" order.
 const LIVE_INTENT_STATUSES = new Set(['succeeded', 'processing', 'requires_capture']);
@@ -27,7 +31,12 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
         status: 'pending_payment',
         createdAt: { lt: cutoff },
       },
-      select: { id: true, paymentIntentId: true, sessionId: true },
+      select: {
+        id: true,
+        paymentIntentId: true,
+        sessionId: true,
+        items: { select: { productId: true, quantity: true } },
+      },
       take: 50,
     });
 
@@ -50,15 +59,26 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
       abandonIds.push(order.id);
     }
 
-    if (abandonIds.length > 0) {
-      const result = await prisma.orders.updateMany({
-        where: { id: { in: abandonIds } },
+    const candidateById = new Map(candidates.map((order) => [order.id, order]));
+    let abandonedCount = 0;
+    for (const orderId of abandonIds) {
+      // Claim the transition per order: only the run that actually moves the
+      // order out of pending_payment releases its reservation, so overlapping
+      // runs can never hand the same stock back twice.
+      const abandoned = await prisma.orders.updateMany({
+        where: { id: orderId, status: 'pending_payment' },
         data: { status: 'abandoned' },
       });
-
-      if (result.count > 0) {
-        logger.info(`[order-lifecycle] Marked ${result.count} orders as abandoned`);
+      if (abandoned.count === 0) continue;
+      abandonedCount += 1;
+      const order = candidateById.get(orderId);
+      if (order && order.items.length > 0) {
+        await releaseReservation(order.items, `order ${orderId} abandoned`);
       }
+    }
+
+    if (abandonedCount > 0) {
+      logger.info(`[order-lifecycle] Marked ${abandonedCount} orders as abandoned`);
     }
   } catch (error) {
     logger.error(`[order-lifecycle] markAbandonedJob failed: ${error}`);

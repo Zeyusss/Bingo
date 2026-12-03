@@ -195,6 +195,7 @@ model products {
   starting_date         DateTime?
   ending_date           DateTime?
   stock                 Int
+  reservedStock         Int           @default(0)
   sale_price            Float?
   regular_price         Float
   ratings               Float         @default(0)
