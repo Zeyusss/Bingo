@@ -266,7 +266,7 @@ Examples: `NEXT_PUBLIC_SERVER_URL`, `NEXT_PUBLIC_SERVER_URI`, `NEXT_PUBLIC_STRIP
 ## 10. Testing & CI
 
 - **Local**: `npx nx run-many -t test` or project-scoped `npx nx test <project>`.  
-- **CI**: On `master` and PRs, [`npm ci --legacy-peer-deps`](.github/workflows/ci.yml) then **`npx nx affected -t lint test build`**.
+- **CI**: On `master` and PRs, [`npm ci --legacy-peer-deps`](.github/workflows/ci.yml), then the shared **unit suite** (`npm run test:unit`), then **`npx nx affected -t lint build test`**.  
 
 ---
 
