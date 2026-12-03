@@ -12,9 +12,50 @@ const page = () => {
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [disputing, setDisputing] = useState(false);
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
+  const awaitingReceiptConfirm =
+    isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
+
+  const handleConfirmReceived = async () => {
+    try {
+      setConfirming(true);
+      await axiosInstance.post(`/order/api/confirm-delivery/${orderId}`);
+      toast.success("Thank you! The order is marked as received.");
+      setOrder((prev: any) => ({
+        ...prev,
+        status: "Paid",
+        deliveryConfirmedAt: new Date().toISOString(),
+      }));
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || "Could not confirm the order.");
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const handleDispute = async () => {
+    const note = window.prompt(
+      "What went wrong with the delivery? (optional)"
+    );
+    if (note === null) return;
+    try {
+      setDisputing(true);
+      await axiosInstance.post(`/order/api/dispute-delivery/${orderId}`, { note });
+      toast.success("We opened a case for this order. The seller will be in touch.");
+      setOrder((prev: any) => ({
+        ...prev,
+        deliveryDisputedAt: new Date().toISOString(),
+      }));
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || "Could not open a case.");
+    } finally {
+      setDisputing(false);
+    }
+  };
   const canCancel =
     (order?.status === "Paid" || isPendingCod) &&
     (!order?.deliveryStatus || order?.deliveryStatus === "Ordered");
@@ -154,6 +195,36 @@ const page = () => {
           })}
         </div>
       </div>
+      {awaitingReceiptConfirm && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <button
+            onClick={handleConfirmReceived}
+            disabled={confirming || disputing}
+            className="flex items-center gap-2 px-4 py-2 bg-green-50 text-green-700 border border-green-200 rounded-lg hover:bg-green-100 transition-colors text-sm font-medium disabled:opacity-50"
+          >
+            {confirming && <Loader2 className="w-4 h-4 animate-spin" />}
+            {confirming ? "Confirming..." : "Received the order"}
+          </button>
+          <button
+            onClick={handleDispute}
+            disabled={confirming || disputing}
+            className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
+          >
+            {disputing && <Loader2 className="w-4 h-4 animate-spin" />}
+            {disputing ? "Opening a case..." : "There's a problem"}
+          </button>
+          <p className="text-xs text-gray-500 w-full">
+            Confirming releases the payment to the seller. If you do nothing,
+            the order is marked as received automatically 7 days after delivery.
+          </p>
+        </div>
+      )}
+      {order?.deliveryDisputedAt && isPendingCod && (
+        <div className="mb-4 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
+          A case is open for this order. It will not be marked as received
+          while the case is open.
+        </div>
+      )}
       {canCancel && (
         <div className="mb-4">
           <button
