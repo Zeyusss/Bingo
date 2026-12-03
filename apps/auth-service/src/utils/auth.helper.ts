@@ -162,8 +162,11 @@ export const handleForgetPassword = async (
       userType === "user"
         ? await prisma.users.findUnique({ where: { email } })
         : await prisma.sellers.findUnique({ where: { email } });
+    // One answer either way, so the response cannot reveal whether the
+    // email has an account.
+    const sentMessage = "If an account exists for this email, a code has been sent. Please check your inbox.";
     if (!user) {
-      throw new ValidationError("User not found");
+      return res.status(200).json({ status: "success", message: sentMessage });
     }
     await checkOtpRestrictions(email);
     await trackOtpRequests(email);
@@ -176,7 +179,7 @@ export const handleForgetPassword = async (
     );
     res.status(200).json({
       status: "success",
-      message: `OTP sent to user email. Please check your inbox.`,
+      message: sentMessage,
     });
   } catch (error) {
     return next(error);
