@@ -1,5 +1,4 @@
 import prisma from "@packages/libs/prisma";
-import fetch from "node-fetch";
 import {
   subMonths,
   startOfMonth,
@@ -11,10 +10,6 @@ import {
 import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
-
-
-const ORDER_SERVICE = process.env.ORDER_SERVICE_URL || "http://localhost:4002";
-const USER_SERVICE = process.env.USER_SERVICE_URL || "http://localhost:4001";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
