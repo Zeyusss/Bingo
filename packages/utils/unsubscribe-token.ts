@@ -3,9 +3,14 @@ import crypto from "crypto";
 // One-click unsubscribe links in emails must work without a login, so the
 // link carries a signed token instead of a bare user id (a bare id would let
 // anyone opt out anyone else).
-const SECRET = () =>
-  process.env.EMAIL_UNSUBSCRIBE_SECRET ||
-  (process.env.INTERNAL_SERVICE_TOKEN as string);
+// Dedicated secret on purpose: sharing the internal service token would mean
+// rotating it silently invalidates every link already sent, and one secret
+// would be doing two jobs. Services require it at boot (requireEnv).
+const SECRET = () => {
+  const secret = process.env.EMAIL_UNSUBSCRIBE_SECRET;
+  if (!secret) throw new Error("EMAIL_UNSUBSCRIBE_SECRET is not set");
+  return secret;
+};
 
 export const unsubscribeTokenFor = (userId: string): string =>
   crypto.createHmac("sha256", SECRET()).update(`cart-emails:${userId}`).digest("hex");

@@ -2,6 +2,13 @@
 jest.mock("stripe", () => {
   return class StripeMock {
     webhooks = { constructEvent: jest.fn() };
+    accounts = {
+      retrieve: jest.fn(async () => ({
+        id: "acct_mock",
+        charges_enabled: true,
+        payouts_enabled: true,
+      })),
+    };
     paymentIntents = {
       create: jest.fn().mockResolvedValue({ client_secret: "secret_123" }),
     };
@@ -153,6 +160,20 @@ describe("createPaymentIntent", () => {
     const { res } = await call({ ...validBody, amount: 20 });
 
     expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+
+  it("400s before creating an intent when the seller cannot take card payments", async () => {
+    (globalThis as any).__stripe.accounts.retrieve.mockResolvedValueOnce({
+      id: "acct_1",
+      charges_enabled: false,
+      payouts_enabled: false,
+    });
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
 
   it("creates the intent for the session total with the platform fee", async () => {

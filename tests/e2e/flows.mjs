@@ -286,7 +286,7 @@ await check("admin login", async () => {
 await check("seed: shop, product, blog", async () => {
   const s = await prisma.sellers.findUnique({ where: { email: seller.email } });
   state.sellerId = s.id;
-  const shop = await prisma.shops.create({ data: { name: `Shop ${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: s.id } });
+  const shop = await prisma.shops.create({ data: { name: `Shop ${run}`, slug: `shop-${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: s.id } });
   state.shopId = shop.id;
   const mk = (suffix, stock) =>
     prisma.products.create({
@@ -454,7 +454,7 @@ await check("seller creates a product through the API, missing images refused", 
 await check("review needs a purchase and allows one per user", async () => {
   // a paid order on a spare shop, so the shop-deletion checks on the main shop are untouched
   const reviewSeller = await prisma.sellers.create({ data: { name: "Review Seller", email: `review-${run}@bingo.test`, phone_number: "201000000096", country: "EG", password: "x" } });
-  const reviewShop = await prisma.shops.create({ data: { name: `Review Shop ${run}`, address: "5 Test St", category: [], socialLinks: [], sellerId: reviewSeller.id } });
+  const reviewShop = await prisma.shops.create({ data: { name: `Review Shop ${run}`, slug: `review-shop-${run}`, address: "5 Test St", category: [], socialLinks: [], sellerId: reviewSeller.id } });
   const bought = await prisma.products.create({
     data: {
       title: `Bought Lamp ${run}`, slug: `bought-lamp-${run}`, category: "home", subCategory: "lighting",
@@ -796,7 +796,7 @@ await check("search with a non-numeric price filter or a huge query answers 200,
 
 await check("a seller cannot delete another shop's product image", async () => {
   const other = await prisma.sellers.create({ data: { name: "Img Seller", email: `img-${run}@bingo.test`, phone_number: "201000000099", country: "EG", password: "x" } });
-  const otherShop = await prisma.shops.create({ data: { name: `Img Shop ${run}`, address: "3 Test St", category: [], socialLinks: [], sellerId: other.id } });
+  const otherShop = await prisma.shops.create({ data: { name: `Img Shop ${run}`, slug: `img-shop-${run}`, address: "3 Test St", category: [], socialLinks: [], sellerId: other.id } });
   const otherProduct = await prisma.products.create({
     data: {
       title: `Img Mug ${run}`, slug: `img-mug-${run}`, category: "home", subCategory: "kitchen",
@@ -974,7 +974,7 @@ await check("a shop restore keeps the products the seller deleted on their own",
 
 await check("two parallel follows on the auth route leave a single follow", async () => {
   const spareSeller = await prisma.sellers.create({ data: { name: "Follow Seller", email: `follow-${run}@bingo.test`, phone_number: "201000000098", country: "EG", password: "x" } });
-  const spare = await prisma.shops.create({ data: { name: `Follow Shop ${run}`, address: "4 Test St", category: [], socialLinks: [], sellerId: spareSeller.id } });
+  const spare = await prisma.shops.create({ data: { name: `Follow Shop ${run}`, slug: `follow-shop-${run}`, address: "4 Test St", category: [], socialLinks: [], sellerId: spareSeller.id } });
   const both = await Promise.all([
     call("POST", "/api/follow-shop", { jar: userJar, body: { shopId: spare.id } }),
     call("POST", "/api/follow-shop", { jar: userJar, body: { shopId: spare.id } }),

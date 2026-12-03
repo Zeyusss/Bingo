@@ -73,7 +73,7 @@ model shopReviws {
 model shops {
   id            String         @id @default(auto()) @map("_id") @db.ObjectId
   name          String
-  slug          String?        @unique
+  slug          String         @unique
   bio           String?
   category      String[]
   avatarId      String?        @db.ObjectId
