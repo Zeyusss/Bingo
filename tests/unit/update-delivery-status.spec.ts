@@ -1,11 +1,12 @@
-// Seller delivery updates: a cancelled order cannot be moved on, and a cancel that lands mid-update wins.
+// Seller delivery updates: COD turns Paid on delivery, cancelled orders stay
+// cancelled, shop ownership enforced, lost races answer 409.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    shops: { findUnique: jest.fn() },
     orders: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    shops: { findUnique: jest.fn() },
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -24,33 +25,87 @@ const makeRes = () => {
   res.json = jest.fn().mockReturnValue(res);
   return res;
 };
-const run = async (order: any, claimCount = 1) => {
-  db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
-  db.orders.findFirst.mockResolvedValue(order);
-  db.orders.updateMany.mockResolvedValue({ count: claimCount });
-  db.orders.findUnique.mockResolvedValue({ ...order, deliveryStatus: "Packed" });
-  const res = makeRes();
-  const next = jest.fn();
-  await updateDeliveryStatus({ params: { orderId: oid }, body: { deliveryStatus: "Packed" }, seller: { id: "s1" } } as any, res, next);
-  return { res, next };
+const makeReq = (deliveryStatus = "Delivered") => ({
+  params: { orderId: oid },
+  body: { deliveryStatus },
+  seller: { id: "seller-1" },
+});
+const codOrder = {
+  id: oid,
+  shopId: "shop-1",
+  status: "Pending",
+  paymentMethod: "Cash on Delivery",
+  deliveryStatus: "Out for Delivery",
 };
 
-beforeEach(() => jest.clearAllMocks());
-
-it("updates a live order", async () => {
-  const { res } = await run({ id: oid, status: "Paid", deliveryStatus: "Ordered", paymentMethod: "Credit Card" });
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ id: oid, status: "Paid" });
+let next: jest.Mock;
+beforeEach(() => {
+  jest.clearAllMocks();
+  next = jest.fn();
+  db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
+  db.orders.findFirst.mockResolvedValue(codOrder);
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.orders.findUnique.mockResolvedValue({ ...codOrder, deliveryStatus: "Delivered", status: "Paid" });
 });
 
-it("refuses to move a cancelled order on", async () => {
-  const { res, next } = await run({ id: oid, status: "Cancelled", deliveryStatus: "Cancelled", paymentMethod: "Credit Card" });
-  expect(next).toHaveBeenCalled();
-  expect(res.status).not.toHaveBeenCalled();
-  expect(db.orders.updateMany).not.toHaveBeenCalled();
-});
+describe("updateDeliveryStatus", () => {
+  it("marks a cash on delivery order Paid once Delivered", async () => {
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "Paid", deliveryStatus: "Delivered" }),
+      }),
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(next).not.toHaveBeenCalled();
+  });
 
-it("answers 409 when the order changed between the read and the write", async () => {
-  const { res } = await run({ id: oid, status: "Paid", deliveryStatus: "Ordered", paymentMethod: "Credit Card" }, 0);
-  expect(res.status).toHaveBeenCalledWith(409);
+  it("claims the write while the order is still in the state it read", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ id: oid, status: "Paid" });
+  });
+
+  it("does not change the payment status of a card order", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data.deliveryStatus).toBe("Delivered");
+    expect(data.status).toBeUndefined();
+  });
+
+  it("refuses to move a cancelled order", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Cancelled" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+    expect(next).toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown delivery status", async () => {
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Teleported") as any, res as any, next);
+    expect(next).toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 403 for an order that belongs to another shop", async () => {
+    db.orders.findFirst.mockResolvedValue(null);
+    db.orders.findUnique.mockResolvedValue({ id: oid });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when the order changed underneath it", async () => {
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(409);
+  });
 });
