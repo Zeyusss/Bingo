@@ -191,6 +191,10 @@ export const deleteShopReview = async (
       return next(new ValidationError("Review ID is required!"));
     }
 
+    if (typeof reviewId !== "string" || !/^[0-9a-fA-F]{24}$/.test(reviewId)) {
+      return next(new ValidationError("Invalid review id"));
+    }
+
     if (!req.user?.id) {
       return next(
         new AuthError("Only authenticated users can delete reviews.")
