@@ -520,6 +520,16 @@ await check("an order cannot use someone else's delivery address, and a new addr
   expect(o && o.shippingAddressSnapshot?.street === "2 Test St", `snapshot street is ${o?.shippingAddressSnapshot?.street}`);
 });
 
+await check("an upload folder outside the allowed list is rejected", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  for (const folder of ["/products", "../products", "shops/../../products"]) {
+    const r = await call("POST", "/seller/api/upload-image", { jar: sellerJar, body: { file: png, fileName: "x.png", folder } });
+    expect(r.status === 400, `folder ${folder} got ${r.status}`);
+  }
+  const ok = await call("POST", "/seller/api/upload-image", { jar: sellerJar, body: { file: png, fileName: "x.png", folder: "shops" } });
+  expect(ok.status !== 400 || !/folder/.test(ok.json?.message || ""), `allowed folder rejected: ${ok.status}`);
+});
+
 await check("admin verification stats and history answer 200 (not read as a seller id)", async () => {
   for (const path of ["/admin/api/verifications/stats", "/admin/api/verifications/history"]) {
     const r = await call("GET", path, { jar: adminJar });

@@ -20,6 +20,15 @@ export const uploadImage = async (
         .json({ success: false, message: "Missing required fields." });
     }
 
+    if (
+      typeof folder !== "string" ||
+      !/^\/?(shops|shop_profiles|chat-images)(\/[A-Za-z0-9_-]+)*$/.test(folder)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Images can only go in the shop folders." });
+    }
+
     const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9.\-_]/g, "_").replace(/\.[^.]+$/, "") + ".webp";
 
     if (!isValidImageBase64(file)) {

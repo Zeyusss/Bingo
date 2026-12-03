@@ -246,6 +246,14 @@ export const uploadSliderImage = async (
       return next(new ValidationError("No image file provided"));
     }
 
+    if (
+      folder !== undefined &&
+      folder !== null &&
+      (typeof folder !== "string" || !/^\/?sliders(\/[A-Za-z0-9_-]+)*$/.test(folder))
+    ) {
+      return next(new ValidationError("Images can only go in the sliders folder."));
+    }
+
     // Upload to ImageKit using base64
     const baseName = (fileName || `slider_${Date.now()}`).replace(/[^a-zA-Z0-9.\-_]/g, "_").replace(/\.[^.]+$/, "");
     const uploadResponse = await imagekit.upload({
