@@ -132,13 +132,35 @@ export const completeOrders = async (
 
         if (order.couponCode && couponIdByCode.get(order.couponCode)) {
           const couponId = couponIdByCode.get(order.couponCode) as string;
-          await tx.discount_codes.update({
+          // Compare-and-set on the count read inside this transaction: the
+          // cap was checked at session creation, but two checkouts can pass
+          // that check together. Only one of them may take the last
+          // redemption - the increment itself enforces the cap, so a lost
+          // race cannot push the code past maxUses.
+          const coupon = await tx.discount_codes.findUnique({
             where: { id: couponId },
-            data: { usedCount: { increment: 1 } },
+            select: { usedCount: true, maxUses: true },
           });
-          await tx.coupon_redemptions.create({
-            data: { couponId, userId, orderId: order.id },
-          });
+          const capReached =
+            coupon?.maxUses != null && (coupon?.usedCount ?? 0) >= coupon.maxUses;
+          let counted = false;
+          if (coupon && !capReached) {
+            const redeemed = await tx.discount_codes.updateMany({
+              where: { id: couponId, usedCount: coupon.usedCount },
+              data: { usedCount: { increment: 1 } },
+            });
+            counted = redeemed.count === 1;
+          }
+          if (counted) {
+            await tx.coupon_redemptions.create({
+              data: { couponId, userId, orderId: order.id },
+            });
+          } else {
+            // The order still completes: the buyer already paid the discounted
+            // price and cannot be un-charged here. Flag it instead of quietly
+            // recording past the cap.
+            logger.error(`Coupon ${order.couponCode} hit its usage cap between checkout and payment (order ${order.id}); the discount was honored but not counted. Reconcile manually.`);
+          }
         }
 
         for (const item of order.items) {
@@ -258,7 +280,9 @@ export const completeOrders = async (
 
     const orderTrackingUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/order/${orderId}`;
 
-    await sendEmail(
+    // sendEmail swallows delivery failures and answers false; a paid buyer
+    // whose confirmation never left must not vanish silently.
+    const confirmationSent = await sendEmail(
       email,
       "Your Bingo Order Confirmation",
       "order-confirmation",
@@ -277,6 +301,9 @@ export const completeOrders = async (
         orderTrackingUrl,
       }
     );
+    if (!confirmationSent) {
+      logger.error(`Order confirmation email was not delivered for order ${orderId} (${email}). The order is paid and complete; resend manually.`);
+    }
 
     const shopIds = [...new Set(orders.map((o) => o.shopId))];
 
