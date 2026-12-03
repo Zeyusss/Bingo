@@ -104,7 +104,7 @@ export const getShopRecentOrders = async (
       return next(new AuthError("Only sellers can access shop recent orders."));
     }
 
-    const limit = parseInt(req.query.limit as string) || 5;
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 5));
     const data = await fetchShopRecentOrders(req.seller.id, limit);
     res.status(200).json(data);
   } catch (error) {

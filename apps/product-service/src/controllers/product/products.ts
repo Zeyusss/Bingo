@@ -417,8 +417,8 @@ export const getShopProducts = async (
       stockStatus = "all",
     } = req.query;
 
-    const pageNum = parseInt(page as string) || 1;
-    const limitNum = Math.min(parseInt(limit as string) || 10, 100);
+    const pageNum = Math.max(1, parseInt(page as string) || 1);
+    const limitNum = Math.max(1, Math.min(parseInt(limit as string) || 10, 100));
     const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {

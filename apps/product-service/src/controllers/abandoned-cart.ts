@@ -97,8 +97,8 @@ export const trackAbandonedCartController = async (req: Request, res: Response) 
 export const getAllAbandonedCarts = async (req: Request, res: Response) => {
   try {
     const hoursThreshold = parseFloat(req.query.hours as string) || 24;
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 10;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
     const search = req.query.search as string || '';
     const filter = req.query.filter as string || 'all';
 

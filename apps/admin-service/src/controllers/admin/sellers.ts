@@ -9,8 +9,8 @@ export const getAllSellers = async (
   next: NextFunction,
 ) => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 20;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
     const skip = (page - 1) * limit;
     const showDeleted = req.query.showDeleted === "true";
     const where = showDeleted ? { isDeleted: true } : { isDeleted: false };
