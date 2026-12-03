@@ -205,7 +205,7 @@ async function main() {
     expect(row.stock === 7, `stock is ${row.stock}`);
   });
 
-  await flow("customer: double-clicking pay creates one order", async (p) => {
+  await flow("customer: double-clicking pay creates one order", browser, async (p) => {
     await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
     let inCart = false;
     for (let i = 0; i < 3 && !inCart; i++) {
@@ -228,7 +228,7 @@ async function main() {
     expect(after.stock === 1, `stock is ${after.stock}, expected 1`);
   });
 
-  await flow("customer: refresh mid-checkout keeps the order payable", async (p) => {
+  await flow("customer: refresh mid-checkout keeps the order payable", browser, async (p) => {
     await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
     let inCart = false;
     for (let i = 0; i < 3 && !inCart; i++) {
@@ -254,14 +254,14 @@ async function main() {
     expect(order, "no order after paying from a refreshed checkout");
   });
 
-  await flow("customer: a fresh account sees an empty cart, not an error", async (p) => {
+  await flow("customer: a fresh account sees an empty cart, not an error", browser, async (p) => {
     await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", data.freshUser.email, data.freshUser.password);
     await open(p, `${USER_UI}/cart`);
     const empty = await p.getByText(/0 items? in your cart/i).first().isVisible().catch(() => false);
     expect(empty, `empty cart not shown, page is ${p.url()}`);
   });
 
-  await flow("admin: login opens the dashboard", async (p) => {
+  await flow("admin: login opens the dashboard", browser, async (p) => {
     await open(p, `${ADMIN_UI}/`);
     await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
