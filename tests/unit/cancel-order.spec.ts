@@ -4,7 +4,7 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 
 const tx = {
   orders: { updateMany: jest.fn() },
-  products: { update: jest.fn() },
+  products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 };
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -58,7 +58,7 @@ describe("cancelOrder", () => {
   it("cancels a pending cash on delivery order and gives the stock back", async () => {
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.products.update).toHaveBeenCalledWith({
+    expect(tx.products.updateMany).toHaveBeenCalledWith({
       where: { id: "p1" },
       data: { stock: { increment: 2 }, totalSales: { decrement: 2 } },
     });
@@ -107,7 +107,7 @@ describe("cancelOrder", () => {
     expect(tx.orders.updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: "Paid", refundStatus: null }) }),
     );
-    expect(tx.products.update).toHaveBeenLastCalledWith({
+    expect(tx.products.updateMany).toHaveBeenLastCalledWith({
       where: { id: "p1" },
       data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
@@ -135,6 +135,6 @@ describe("cancelOrder", () => {
     tx.orders.updateMany.mockResolvedValue({ count: 0 });
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(tx.products.update).not.toHaveBeenCalled();
+    expect(tx.products.updateMany).not.toHaveBeenCalled();
   });
 });
