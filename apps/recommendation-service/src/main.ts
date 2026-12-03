@@ -1,3 +1,6 @@
+import { requireEnv } from "@packages/libs/validation/requireEnv";
+requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
+
 import  cookieParser  from 'cookie-parser';
 import express from 'express';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';

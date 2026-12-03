@@ -1,6 +1,9 @@
 // Load environment variables
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
+import { requireEnv } from "@packages/libs/validation/requireEnv";
+requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "STRIPE_SECRET_KEY");
+
 import { plainBodyFields } from "@packages/middleware/plain-body-fields";
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
