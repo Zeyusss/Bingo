@@ -228,7 +228,7 @@ export const getSellerInfo = async (
     const productsCount = await prisma.products.count({
       where: {
         shopId: shop?.id,
-        starting_date: null,
+        OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
       },
     });
 
