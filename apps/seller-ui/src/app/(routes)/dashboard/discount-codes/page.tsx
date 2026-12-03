@@ -218,7 +218,7 @@ const Page = () => {
                           }`}>
                             {discount.discountType === 'percentage'
                               ? `${discount.discountValue}% OFF`
-                              : `$${discount.discountValue} OFF`}
+                              : `${discount.discountValue} EGP OFF`}
                           </span>
                           <div className="flex items-center space-x-2 bg-gray-100 rounded-lg px-3 py-1">
                             <code className="text-sm font-mono text-gray-900">{discount.discountCode}</code>

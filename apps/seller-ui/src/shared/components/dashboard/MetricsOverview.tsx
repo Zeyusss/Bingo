@@ -81,7 +81,7 @@ export const MetricsOverview: React.FC = () => {
     },
     {
       title: "Total Revenue",
-      value: `$${(stats?.totalRevenue || 0).toLocaleString()}`,
+      value: `${(stats?.totalRevenue || 0).toLocaleString()} EGP`,
       description: "All time earnings",
       icon: <DollarSign className="h-5 w-5" />,
       trend: {

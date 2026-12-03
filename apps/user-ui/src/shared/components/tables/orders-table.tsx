@@ -29,7 +29,7 @@ const OrdersTable = () => {
         },{
             accessorKey:"total",
             header: "Total ($)",
-            cell : (info:any) => `$${info.getValue()?.toFixed(2)}`,
+            cell : (info:any) => `${info.getValue()?.toFixed(2)} EGP`,
 
         },
         {
