@@ -221,8 +221,19 @@ export const getSellerInfo = async (
       return res.status(400).json({ status: "error", message: "Invalid shop id or slug" });
     }
 
+    // Soft-deleted shops are hidden from the public storefront while they
+    // sit in the restore grace period. An unset isDeleted is not matched by
+    // "not: true" on Mongo, so accept both.
+    const notDeleted = {
+      OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
+    };
     const shop = await prisma.shops.findFirst({
-      where: isObjectId ? { id: idOrSlug } : { slug: idOrSlug },
+      where: {
+        AND: [
+          isObjectId ? { id: idOrSlug } : { slug: idOrSlug },
+          notDeleted,
+        ],
+      },
       include: {
         avatar: true,
         reviews: {
@@ -248,20 +259,30 @@ export const getSellerInfo = async (
       },
     });
 
+    if (!shop) {
+      return res
+        .status(404)
+        .json({ status: "error", message: "Shop not found" });
+    }
+
     const followersCount = await prisma.followers.count({
-      where: { shopId: shop?.id },
+      where: { shopId: shop.id },
     });
 
     const productsCount = await prisma.products.count({
       where: {
-        shopId: shop?.id,
+        shopId: shop.id,
+        isDeleted: { not: true },
+        status: "Active",
         OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
       },
     });
 
     const eventsCount = await prisma.products.count({
       where: {
-        shopId: shop?.id,
+        shopId: shop.id,
+        isDeleted: { not: true },
+        status: "Active",
         starting_date: {
           not: null,
         },
@@ -270,10 +291,10 @@ export const getSellerInfo = async (
 
     const shopWithDefaults = {
       ...shop,
-      avatar: shop?.avatar?.url || DEFAULT_PROFILE_IMAGE,
-      coverBanner: shop?.coverBanner || DEFAULT_COVER_IMAGE,
+      avatar: shop.avatar?.url || DEFAULT_PROFILE_IMAGE,
+      coverBanner: shop.coverBanner || DEFAULT_COVER_IMAGE,
       reviews:
-        shop?.reviews?.map((review: any) => ({
+        shop.reviews?.map((review: any) => ({
           ...review,
           user: {
             ...review.user,
