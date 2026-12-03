@@ -870,6 +870,7 @@ export const reviewCommentReport = async (
     const adminId = req.user?.id;
 
     if (!adminId) throw new AuthError("Unauthorized: Admin ID not found");
+    if (!OBJECT_ID.test(reportId)) throw new BadRequestError("Invalid reportId format");
     if (!["REVIEWED", "DISMISSED"].includes(action)) {
       throw new BadRequestError("Invalid action");
     }
