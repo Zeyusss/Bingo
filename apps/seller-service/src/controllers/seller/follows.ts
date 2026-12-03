@@ -20,7 +20,7 @@ export const followShop = async (
     }
 
     const shop = await prisma.shops.findUnique({ where: { id: shopId } });
-    if (!shop) {
+    if (!shop || shop.isDeleted) {
       return next(new NotFoundError("Shop not found"));
     }
 
