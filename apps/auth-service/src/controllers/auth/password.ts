@@ -201,7 +201,8 @@ export const updateUserPassword = async (
       where: { id: userId },
       data: { password: hashedPassword },
     });
-    // end every other session; the caller logs in again with the new password
+    // end every session, the caller's included; access tokens live at most
+    // 15 more minutes (stateless JWT), then everyone logs in again
     await revokeAllRefreshTokens("user", userId);
 
     res.status(200).json({ message: "password updated successfully" });

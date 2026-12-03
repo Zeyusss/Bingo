@@ -70,8 +70,11 @@ export const verifySeller = async (
     if (existingSeller) {
       return next(new ValidationError("Seller already exists with this email"));
     }
+    // phone numbers come in with or without the leading + and with spacing;
+    // compare and store one canonical digit-only form
+    const normalizedPhone = String(phone_number).replace(/[^0-9]/g, "");
     const phoneInUse = await prisma.sellers.findFirst({
-      where: { phone_number },
+      where: { phone_number: { in: [phone_number, normalizedPhone] } },
       select: { id: true },
     });
     if (phoneInUse) {
@@ -80,7 +83,7 @@ export const verifySeller = async (
     await verifyOtp(email, otp);
     const hashedPassword = await bcrypt.hash(password, 10);
     const seller = await prisma.sellers.create({
-      data: { name, email, phone_number, country, password: hashedPassword },
+      data: { name, email, phone_number: normalizedPhone, country, password: hashedPassword },
     });
 
     const accessToken = jwt.sign(
