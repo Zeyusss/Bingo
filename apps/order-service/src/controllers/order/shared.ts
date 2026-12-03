@@ -102,7 +102,7 @@ export const handlePaidOrderOutOfStock = async (details: {
 // The buyer paid and is getting their money back, so they have to hear it from
 // us: an in-app notification they see when they next open Bingo, and an email
 // with the amount and what happens next.
-const tellBuyerAboutTheRefund = async (details: {
+export const tellBuyerAboutTheRefund = async (details: {
   userId: string;
   productId: string;
   orderIds: string[];
