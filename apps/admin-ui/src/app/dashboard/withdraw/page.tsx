@@ -30,101 +30,40 @@ const SellersPage = () => {
   const helpSections: HelpSection[] = [
     {
       title: "Overview",
-      content: "The Withdraw/Sellers Management page provides comprehensive oversight of seller accounts and withdrawal requests. Monitor seller performance, manage withdrawal approvals, and maintain seller relationships effectively.",
+      content: "This page lists all seller accounts. You can search them, edit a seller's name and email, block or unblock a seller, and delete a seller. It does not handle withdrawals or payouts.",
       subsections: [
         {
-          title: "Seller Management",
-          content: "View and manage all seller accounts, their status, and account information"
+          title: "Seller list",
+          content: "Each row shows the seller, their status (active or blocked) and when the account was created"
         },
         {
-          title: "Withdrawal Processing",
-          content: "Review and process seller withdrawal requests with proper verification"
-        },
-        {
-          title: "Financial Oversight",
-          content: "Monitor seller earnings, withdrawal patterns, and financial activities"
+          title: "Search",
+          content: "Filter the list by seller name or email"
         }
       ]
     },
     {
-      title: "Seller Account Management",
-      content: "Comprehensive seller account tools:",
+      title: "Actions",
+      content: "What you can do with a seller:",
       subsections: [
         {
-          title: "Account Information",
-          content: "View seller profiles, contact details, registration dates, and account status"
+          title: "Edit",
+          content: "Change the seller's name and email. The email must be valid and not used by another account"
         },
         {
-          title: "Edit Seller Details",
-          content: "Update seller information including name, email, and contact information"
+          title: "Block/Unblock",
+          content: "A blocked seller cannot use their account. Their data is kept and you can unblock them at any time"
         },
         {
-          title: "Block/Unblock Sellers",
-          content: "Temporarily restrict seller access while preserving account data"
-        },
-        {
-          title: "Account Deletion",
-          content: "Permanently remove seller accounts when necessary (use with caution)"
+          title: "Delete",
+          content: "Hides the seller, their shop and their products (soft delete). Nothing is erased, and the seller can be restored later"
         }
       ]
     },
     {
-      title: "Withdrawal Management",
-      content: "Process and manage seller withdrawals:",
-      subsections: [
-        {
-          title: "Withdrawal Requests",
-          content: "Review pending withdrawal requests with amounts and seller details"
-        },
-        {
-          title: "Verification Process",
-          content: "Verify seller identity, account standing, and withdrawal eligibility"
-        },
-        {
-          title: "Approval/Rejection",
-          content: "Approve legitimate withdrawals or reject with clear reasons"
-        },
-        {
-          title: "Payment Processing",
-          content: "Process approved withdrawals through secure payment methods"
-        }
-      ]
-    },
-    {
-      title: "Financial Monitoring",
-      content: "Track seller financial activities:",
-      subsections: [
-        {
-          title: "Earnings Overview",
-          content: "Monitor seller revenue, commission rates, and total earnings"
-        },
-        {
-          title: "Withdrawal History",
-          content: "Review past withdrawal requests, amounts, and processing dates"
-        },
-        {
-          title: "Fraud Detection",
-          content: "Identify suspicious withdrawal patterns or unusual account activities"
-        }
-      ]
-    },
-    {
-      title: "Best Practices",
-      content: "Effective seller and withdrawal management:",
-      subsections: [
-        {
-          title: "Verification Standards",
-          content: "Maintain consistent verification processes and documentation requirements"
-        },
-        {
-          title: "Communication",
-          content: "Keep sellers informed about withdrawal status and any required actions"
-        },
-        {
-          title: "Security",
-          content: "Implement robust security measures for financial transactions and data protection"
-        }
-      ]
+      title: "Good to know",
+      content: "Failed actions show a message with the reason. If a change does not appear, refresh the page.",
+      subsections: []
     }
   ];
 
@@ -277,7 +216,7 @@ const SellersPage = () => {
           <div className="text-sm text-gray-500">{sellers.length} sellers</div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
-            text="Withdraw Help"
+            text="Sellers Help"
           />
         </div>
       </div>
@@ -461,8 +400,8 @@ const SellersPage = () => {
       <HelpModal
         isOpen={showHelpModal}
         onClose={() => setShowHelpModal(false)}
-        title="Withdraw & Sellers Management Guide"
-        description="Learn how to effectively manage seller accounts, process withdrawal requests, and maintain secure financial operations on your platform."
+        title="Sellers Management Guide"
+        description="How to view, edit, block and delete seller accounts."
         sections={helpSections}
       />
     </div>
