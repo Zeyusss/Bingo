@@ -729,6 +729,14 @@ await check("creating a second shop answers 409, not a 500", async () => {
   expect(r.status === 409, `second create-shop returned ${r.status}`);
 });
 
+
+await check("search with a non-numeric price filter or a huge query answers 200, not a 500", async () => {
+  const bad = await call("GET", "/product/api/search-advanced?minPrice=abc&maxPrice=xyz", { jar: userJar });
+  expect(bad.status === 200, `non-numeric price filter returned ${bad.status}`);
+  const huge = await call("GET", `/product/api/search-products?q=${"a".repeat(5000)}`, { jar: userJar });
+  expect(huge.status === 200, `huge query returned ${huge.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

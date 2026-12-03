@@ -15,19 +15,20 @@ export const searchProducts = async (
     if (!query || query.trim().length === 0) {
       return res.status(400).json({ message: "Search query is required." });
     }
+    const cappedQuery = query.slice(0, 200);
     const products = await prisma.products.findMany({
       where: {
         isDeleted: { not: true },
         OR: [
           {
             title: {
-              contains: query,
+              contains: cappedQuery,
               mode: "insensitive",
             },
           },
           {
             short_description: {
-              contains: query,
+              contains: cappedQuery,
               mode: "insensitive",
             },
           },
@@ -69,7 +70,7 @@ export const searchAdvanced = async (
       limit = 20,
     } = req.query;
 
-    const searchQuery = typeof query === "string" ? query : "";
+    const searchQuery = (typeof query === "string" ? query : "").slice(0, 200);
     const pageNum = Math.max(1, parseInt(page as string) || 1);
     const limitNum = Math.max(1, Math.min(parseInt(limit as string) || 20, 100));
     const skip = (pageNum - 1) * limitNum;
@@ -84,9 +85,14 @@ export const searchAdvanced = async (
     }
 
     if (minPrice || maxPrice) {
+      const min = parseFloat(minPrice as string);
+      const max = parseFloat(maxPrice as string);
       whereClause.sale_price = {};
-      if (minPrice) whereClause.sale_price.gte = parseFloat(minPrice as string);
-      if (maxPrice) whereClause.sale_price.lte = parseFloat(maxPrice as string);
+      if (minPrice && !Number.isNaN(min)) whereClause.sale_price.gte = min;
+      if (maxPrice && !Number.isNaN(max)) whereClause.sale_price.lte = max;
+      if (Object.keys(whereClause.sale_price).length === 0) {
+        delete whereClause.sale_price;
+      }
     }
 
     if (tags) {
