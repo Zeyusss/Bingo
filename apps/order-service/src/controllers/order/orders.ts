@@ -71,7 +71,7 @@ export const createOrder = async (
         if (error instanceof OutOfStockError) {
           // The payment is already taken and nothing was changed on our side.
           // Retrying would fail the same way, so answer 200 and flag it.
-          handlePaidOrderOutOfStock({
+          await handlePaidOrderOutOfStock({
             productId: error.productId,
             sessionId,
             paymentReference: paymentIntent.id,
@@ -702,36 +702,67 @@ export const cancelOrder = async (
       });
     } catch (refundError) {
       logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
+      // The refund call may have reached the provider even though its answer
+      // never came back (a timeout, a dropped connection). Undoing the
+      // cancellation then would leave the buyer with both the refund and a
+      // live Paid order, so check before reverting anything.
+      let refundState = null;
       try {
-        await prisma.$transaction(async (tx) => {
-          const reverted = await tx.orders.updateMany({
-            where: { id: orderId, status: "Cancelled", refundStatus: "pending" },
-            data: {
-              status: order.status,
-              deliveryStatus: order.deliveryStatus,
-              refundStatus: null,
-              updatedAt: new Date(),
-            },
-          });
-          if (reverted.count !== 1) return;
-          for (const item of items) {
-            await tx.products.update({
-              where: { id: item.productId },
-              data: { stock: { decrement: item.quantity }, totalSales: { increment: item.quantity } },
-            });
-          }
+        const { refundAlreadyIssued } = require("../../utils/processRefund");
+        refundState = await refundAlreadyIssued({
+          paymentMethod: order.paymentMethod,
+          paymentIntentId: order.paymentIntentId,
         });
-      } catch (revertError) {
-        // The order stays Cancelled with refundStatus "pending" so it can be found and settled by hand.
-        logger.error(
-          `Could not undo the cancellation of order ${order.id} after a failed refund: ${(revertError as Error)?.message}`,
+      } catch { /* treated as unknown below */ }
+      if (refundState === true) {
+        refundResult = { refunded: true, message: "Refund confirmed at the provider after a lost response." };
+      } else if (refundState === null) {
+        // Nobody can say whether the money moved. Keep the cancellation with
+        // refundStatus "pending" so the order is found and settled by hand,
+        // instead of risking a refund on top of a live order.
+        logger.error(`Could not confirm the refund state of order ${order.id}; it stays Cancelled with a pending refund for manual settling.`);
+        return sendApiError(
+          res,
+          502,
+          "The order was cancelled, but its refund could not be confirmed and will be settled shortly. Please contact support if it does not arrive.",
         );
       }
-      return sendApiError(
-        res,
-        502,
-        "The refund could not be processed, so the order was not cancelled. Please try again or contact support.",
-      );
+      if (refundState === false) {
+        // definitely no refund at the provider: undo the cancellation so the
+        // order stays exactly as it was
+        try {
+          await prisma.$transaction(async (tx) => {
+            const reverted = await tx.orders.updateMany({
+              where: { id: orderId, status: "Cancelled", refundStatus: "pending" },
+              data: {
+                status: order.status,
+                deliveryStatus: order.deliveryStatus,
+                refundStatus: null,
+                updatedAt: new Date(),
+              },
+            });
+            if (reverted.count !== 1) return;
+            for (const item of items) {
+              await tx.products.update({
+                where: { id: item.productId },
+                data: { stock: { decrement: item.quantity }, totalSales: { increment: item.quantity } },
+              });
+            }
+          });
+        } catch (revertError) {
+          // The order stays Cancelled with refundStatus "pending" so it can be found and settled by hand.
+          logger.error(
+            `Could not undo the cancellation of order ${order.id} after a failed refund: ${(revertError as Error)?.message}`,
+          );
+        }
+        return sendApiError(
+          res,
+          502,
+          "The refund could not be processed, so the order was not cancelled. Please try again or contact support.",
+        );
+      }
+      // refundState === true: the refund exists at the provider, so the
+      // cancellation stands and the success path below marks it refunded.
     }
 
     await prisma.orders

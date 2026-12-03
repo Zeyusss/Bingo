@@ -19,7 +19,11 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 const processRefund = jest.fn();
-jest.mock("../../apps/order-service/src/utils/processRefund", () => ({ processRefund: (...a: any[]) => processRefund(...a) }));
+const refundAlreadyIssued = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => processRefund(...a),
+  refundAlreadyIssued: (...a: any[]) => refundAlreadyIssued(...a),
+}));
 
 import prisma from "@packages/libs/prisma";
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
@@ -39,6 +43,7 @@ beforeEach(() => {
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
   tx.orders.updateMany.mockResolvedValue({ count: 1 });
   processRefund.mockResolvedValue({ refunded: false, message: "ok" });
+  refundAlreadyIssued.mockResolvedValue(false);
 });
 
 const run = async (order: any) => {
@@ -92,8 +97,9 @@ describe("cancelOrder", () => {
     expect(processRefund).not.toHaveBeenCalled();
   });
 
-  it("answers 502 and undoes the cancellation and stock when the refund fails", async () => {
+  it("answers 502 and undoes the cancellation and stock when the refund fails and none exists at the provider", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     expect(res.status).toHaveBeenCalledWith(502);
     // claim, then the undo
@@ -105,6 +111,24 @@ describe("cancelOrder", () => {
       where: { id: "p1" },
       data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
+  });
+
+  it("keeps the cancellation when the provider already has the refund despite a lost response", async () => {
+    processRefund.mockRejectedValue(new Error("timeout after refund"));
+    refundAlreadyIssued.mockResolvedValue(true);
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+    expect(res.status).toHaveBeenCalledWith(200);
+    // claimed once, never undone
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the cancellation with a pending refund when the refund state cannot be confirmed", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(null);
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+    expect(res.status).toHaveBeenCalledWith(502);
+    // claimed once, never undone: nobody can say the money did not move
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it("answers 409 when someone else already changed the order", async () => {
