@@ -75,6 +75,19 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
       if (order && order.items.length > 0) {
         await releaseReservation(order.items, `order ${orderId} abandoned`);
       }
+      // Its payment intent must die with the order: an abandoned checkout
+      // whose intent stays open can still be paid later, which is a charge
+      // with no live order behind it. Intents already past the point of
+      // cancelling throw; the webhook owns those.
+      if (order?.paymentIntentId) {
+        try {
+          await stripe.paymentIntents.cancel(order.paymentIntentId);
+        } catch (cancelError) {
+          logger.warn(
+            `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
+          );
+        }
+      }
     }
 
     if (abandonedCount > 0) {
