@@ -508,6 +508,9 @@ await check("an order cannot use someone else's delivery address, and a new addr
   const cart = [{ id: state.productA.id, quantity: 1, selectedOptions: {} }];
   const bad = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: { cart, selectedAddressId: theirs.id } });
   expect(bad.status === 400, `another user's address got ${bad.status}`);
+  const noAddr = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: { cart } });
+  expect(noAddr.status === 400, `no address got ${noAddr.status}`);
+  expect(!noAddr.json?.sessionId, "address-less call still opened a session");
   const s1 = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: { cart, selectedAddressId: mine1.id } });
   expectStatus(s1, [200, 201], "own address");
   const s2 = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: { cart, selectedAddressId: mine2.id } });
