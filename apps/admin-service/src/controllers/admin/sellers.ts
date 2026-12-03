@@ -146,11 +146,33 @@ export const updateSeller = async (
   try {
     const { sellerId } = req.params;
     const { name, email } = req.body;
-    const seller = await prisma.sellers.update({
-      omit: { password: true },
-      where: { id: sellerId },
-      data: { name, email },
-    });
+
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid sellerId format" });
+    }
+
+    let seller;
+    try {
+      seller = await prisma.sellers.update({
+        omit: { password: true },
+        where: { id: sellerId },
+        data: { name, email },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        return res
+          .status(404)
+          .json({ success: false, message: "Seller not found" });
+      }
+      if (error?.code === "P2002") {
+        return res
+          .status(400)
+          .json({ success: false, message: "Email is already in use" });
+      }
+      throw error;
+    }
     res
       .status(200)
       .json({ success: true, message: "Seller updated successfully", seller });
@@ -218,12 +240,29 @@ export const restoreSeller = async (
 ) => {
   try {
     const { sellerId } = req.params;
-    const seller = await prisma.sellers.update({
-      omit: { password: true },
-      where: { id: sellerId },
-      data: { isDeleted: false, deletedAt: null },
-      include: { shop: true },
-    });
+
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid sellerId format" });
+    }
+
+    let seller;
+    try {
+      seller = await prisma.sellers.update({
+        omit: { password: true },
+        where: { id: sellerId },
+        data: { isDeleted: false, deletedAt: null },
+        include: { shop: true },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        return res
+          .status(404)
+          .json({ success: false, message: "Seller not found" });
+      }
+      throw error;
+    }
     if (seller.shop) {
       await prisma.shops.update({
         where: { id: seller.shop.id },

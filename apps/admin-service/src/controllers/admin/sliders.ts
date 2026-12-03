@@ -4,6 +4,15 @@ import { ValidationError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 
+const parseOptionalDate = (value: any, field: string) => {
+  if (value === undefined || value === null || value === "") return null;
+  const date = new Date(value);
+  if (isNaN(date.getTime())) {
+    throw new ValidationError(`${field} is not a valid date`);
+  }
+  return date;
+};
+
 // Get all sliders
 export const getAllSliders = async (
   req: Request,
@@ -71,8 +80,8 @@ export const createSlider = async (
         imageUrl,
         linkUrl: linkUrl || null,
         isActive: isActive !== undefined ? isActive : true,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
+        startDate: parseOptionalDate(startDate, "startDate"),
+        endDate: parseOptionalDate(endDate, "endDate"),
         textColor: textColor || "#ffffff",
         textPosition: textPosition || "left",
         overlayOpacity: overlayOpacity !== undefined ? overlayOpacity : 0.3,
@@ -127,16 +136,18 @@ export const updateSlider = async (
       return next(new ValidationError("Title and image URL are required"));
     }
 
-    const slider = await prisma.sliders.update({
-      where: { id: sliderId },
-      data: {
+    let slider;
+    try {
+      slider = await prisma.sliders.update({
+        where: { id: sliderId },
+        data: {
         title,
         description: description || null,
         imageUrl,
         linkUrl: linkUrl || null,
         isActive: isActive !== undefined ? isActive : true,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
+        startDate: parseOptionalDate(startDate, "startDate"),
+        endDate: parseOptionalDate(endDate, "endDate"),
         textColor: textColor || "#ffffff",
         textPosition: textPosition || "left",
         overlayOpacity: overlayOpacity !== undefined ? overlayOpacity : 0.3,
@@ -144,8 +155,14 @@ export const updateSlider = async (
         buttonColor: buttonColor || "#000000",
         buttonUrl: buttonUrl || null,
         autoplaySpeed: autoplaySpeed || 6000,
-      },
-    });
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        return next(new ValidationError("Slider not found"));
+      }
+      throw error;
+    }
 
     res.status(200).json({
       success: true,
@@ -218,6 +235,13 @@ export const reorderSliders = async (
 
     if (!Array.isArray(sliderIds)) {
       return next(new ValidationError("sliderIds array is required"));
+    }
+    if (
+      sliderIds.some(
+        (id: any) => typeof id !== "string" || !/^[0-9a-fA-F]{24}$/.test(id),
+      )
+    ) {
+      return next(new ValidationError("Invalid slider id format"));
     }
 
     // Update positions based on the new order
