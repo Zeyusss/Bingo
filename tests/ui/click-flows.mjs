@@ -266,8 +266,14 @@ async function main() {
     await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
     await p.locator('button[type="submit"]').first().click();
-    await p.waitForURL(/dashboard/, { timeout: 30000 });
-    await p.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
+    // First hit compiles the admin dashboard on demand; under CI load that
+    // alone used to eat the whole 30s URL wait and flake the run. Give the
+    // redirect more room, then anchor on the rendered sidebar nav instead of
+    // the URL alone, so a slow compile fails only when the page truly never
+    // comes up.
+    await p.waitForURL(/dashboard/, { timeout: 90000 });
+    await p.locator("nav").first().waitFor({ state: "visible", timeout: 60000 });
+    await p.waitForLoadState("networkidle", { timeout: 60000 }).catch(() => {});
     const broken = await p.getByText(/something went wrong|application error/i).first().isVisible().catch(() => false);
     expect(!broken, "the dashboard shows an error page");
   });
