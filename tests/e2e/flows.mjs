@@ -1008,6 +1008,21 @@ await check("parallel discount code creates leave one code", async () => {
   expect(count === 1, `discount codes with the raced code: ${count}`);
 });
 
+await check("the home page slider list respects each slider's schedule window", async () => {
+  const future = await prisma.sliders.create({
+    data: { title: `Future ${run}`, imageUrl: "https://example.com/f.webp", position: 90, startDate: new Date(Date.now() + 86400000) },
+  });
+  const live = await prisma.sliders.create({
+    data: { title: `Live ${run}`, imageUrl: "https://example.com/l.webp", position: 91 },
+  });
+  const r = await call("GET", `/admin/api/sliders/active?probe=${run}`);
+  expect(r.status === 200, `active sliders got ${r.status}`);
+  const body = JSON.stringify(r.json);
+  expect(!body.includes(future.id), "a slider scheduled for tomorrow is already showing");
+  expect(body.includes(live.id), "an unscheduled active slider is not showing");
+  await prisma.sliders.deleteMany({ where: { id: { in: [future.id, live.id] } } });
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

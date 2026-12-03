@@ -8,8 +8,17 @@ export const getActiveSliders = async (
   next: NextFunction
 ) => {
   try {
+    const now = new Date();
     const sliders = await prisma.sliders.findMany({
-      where: { isActive: true },
+      where: {
+        isActive: true,
+        // Respect the schedule window the admin sets. An unset date is an
+        // absent field on Mongo, not a null, so match that too.
+        AND: [
+          { OR: [{ startDate: null }, { startDate: { isSet: false } }, { startDate: { lte: now } }] },
+          { OR: [{ endDate: null }, { endDate: { isSet: false } }, { endDate: { gte: now } }] },
+        ],
+      },
       orderBy: { position: 'asc' },
       select: {
         id: true,
