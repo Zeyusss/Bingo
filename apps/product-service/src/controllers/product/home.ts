@@ -59,7 +59,7 @@ export const getBestSellersByCategory = async (
 ) => {
   try {
     const category = req.query.category as string;
-    const limit = Math.min(parseInt(req.query.limit as string) || 8, 100);
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 8, 100));
 
     const products = await prisma.products.findMany({
       where: {
@@ -137,7 +137,7 @@ export const getNewProducts = async (
       orderBy: {
         createdAt: "desc",
       },
-      take: parseInt(limit as string),
+      take: Math.max(1, Math.min(parseInt(limit as string) || 10, 100)),
       include: {
         images: true,
         Shop: {
@@ -173,8 +173,8 @@ export const getTrendingProducts = async (
       search,
     } = req.query;
 
-    const pageNum = parseInt(page as string) || 1;
-    const limitNum = Math.min(parseInt(limit as string) || 12, 100);
+    const pageNum = Math.max(1, parseInt(page as string) || 1);
+    const limitNum = Math.max(1, Math.min(parseInt(limit as string) || 12, 100));
     const offset = (pageNum - 1) * limitNum;
 
     const now = new Date();

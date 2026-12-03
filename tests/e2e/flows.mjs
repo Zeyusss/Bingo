@@ -478,6 +478,25 @@ await check("admin verification stats and history answer 200 (not read as a sell
   }
 });
 
+await check("odd page, limit, price and query values never give a 5xx", async () => {
+  const urls = [
+    "/product/api/search-advanced?query[$ne]=x",
+    "/product/api/search-advanced?query=mug&page=-1&limit=20",
+    "/product/api/search-advanced?query=mug&page=abc&limit=-4",
+    "/product/api/get-filtered-products?priceRange=a,b&page=0",
+    "/product/api/get-filtered-offers?page=-5&limit=0",
+    "/product/api/get-filtered-shops?page=-2&limit=-1",
+    "/blogs?page=-1&limit=999999",
+    "/product/api/get-todays-deals?page=-3",
+  ];
+  for (const u of urls) {
+    const r = await call("GET", u);
+    expect(r.status < 500, `${u} returned ${r.status}`);
+  }
+  const big = await call("GET", "/product/api/search-advanced?query=mug&page=1&limit=100000");
+  expect(big.status === 200 && (big.json?.products?.length ?? 0) <= 100, "limit is not capped at 100");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

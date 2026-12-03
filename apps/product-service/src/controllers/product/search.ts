@@ -10,7 +10,7 @@ export const searchProducts = async (
 ) => {
   try {
     const query = req.query.q as string;
-    const limit = Math.min(parseInt(req.query.limit as string) || 10, 100);
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 10, 100));
 
     if (!query || query.trim().length === 0) {
       return res.status(400).json({ message: "Search query is required." });
@@ -69,9 +69,9 @@ export const searchAdvanced = async (
       limit = 20,
     } = req.query;
 
-    const searchQuery = query as string;
-    const pageNum = parseInt(page as string) || 1;
-    const limitNum = Math.min(parseInt(limit as string) || 20, 100);
+    const searchQuery = typeof query === "string" ? query : "";
+    const pageNum = Math.max(1, parseInt(page as string) || 1);
+    const limitNum = Math.max(1, Math.min(parseInt(limit as string) || 20, 100));
     const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {
@@ -282,7 +282,7 @@ export const getSearchSuggestions = async (
       });
     }
 
-    const maxLimit = Math.min(parseInt(limit as string) || 10, 20);
+    const maxLimit = Math.max(1, Math.min(parseInt(limit as string) || 10, 20));
     const productLimit = Math.floor(maxLimit / 2) || 5;
 
     const productSuggestions = await prisma.products.findMany({
