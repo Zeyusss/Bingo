@@ -25,6 +25,33 @@ interface AuthRequest extends ExpressRequest {
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const MAX_COMMENT_LENGTH = 2000;
 
+// Blog fields must be strings of a sane size (an object used to crash with a 500).
+// Returns an error message, or null when fine. With requireAll, title and content must be present.
+export function checkBlogFields(
+  body: { title?: unknown; content?: unknown; coverImage?: unknown },
+  requireAll: boolean,
+): string | null {
+  const { title, content, coverImage } = body;
+  if (title !== undefined || requireAll) {
+    if (typeof title !== "string" || !title.trim()) {
+      return "Title and content are required and cannot be empty";
+    }
+    if (title.length > 200) return "Title is too long (max 200 characters)";
+  }
+  if (content !== undefined || requireAll) {
+    if (typeof content !== "string" || !content.trim()) {
+      return "Title and content are required and cannot be empty";
+    }
+    if (content.length > 200_000) return "Content is too long";
+  }
+  if (coverImage !== undefined && coverImage !== null) {
+    if (typeof coverImage !== "string" || coverImage.length > 2000) {
+      return "Cover image isn't valid";
+    }
+  }
+  return null;
+}
+
 // --- SELLER ACTIONS ---
 export const createBlog = async (
   req: AuthRequest,
@@ -38,8 +65,9 @@ export const createBlog = async (
     if (!sellerId) {
       throw new AuthError("Unauthorized: Not a seller");
     }
-    if (!title?.trim() || !content?.trim()) {
-      return res.status(400).json({ status: "error", message: "Title and content are required and cannot be empty" });
+    const fieldError = checkBlogFields(req.body, true);
+    if (fieldError) {
+      return res.status(400).json({ status: "error", message: fieldError });
     }
 
     const blog = await prisma.blog.create({
@@ -98,11 +126,9 @@ export const updateBlog = async (
       throw new ForbiddenError("Only Accepted or Pending blogs can be updated");
     }
 
-    if (title !== undefined && !title.trim()) {
-      return res.status(400).json({ status: "error", message: "Title cannot be empty or whitespace" });
-    }
-    if (content !== undefined && !content.trim()) {
-      return res.status(400).json({ status: "error", message: "Content cannot be empty or whitespace" });
+    const fieldError = checkBlogFields(req.body, false);
+    if (fieldError) {
+      return res.status(400).json({ status: "error", message: fieldError });
     }
 
     const updatedBlog = await prisma.blog.update({
@@ -759,6 +785,12 @@ export const reportComment = async (
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
     if (!reason) throw new BadRequestError("Reason is required");
+    if (typeof reason !== "string" || reason.length > 200) {
+      throw new BadRequestError("Reason isn't valid");
+    }
+    if (description !== undefined && description !== null && (typeof description !== "string" || description.length > 2000)) {
+      throw new BadRequestError("Description isn't valid");
+    }
     if (!OBJECT_ID.test(commentId)) throw new BadRequestError("Invalid commentId format");
 
     const comment = await prisma.blogComment.findUnique({
