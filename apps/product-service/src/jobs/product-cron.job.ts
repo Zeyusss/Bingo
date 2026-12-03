@@ -1,17 +1,30 @@
 import prisma from "@packages/libs/prisma";
+import { recordJobRun } from "@packages/libs/job-runs";
 import cron from "node-cron";
 
-cron.schedule("0 * * * *",async()=>{
+cron.schedule("0 * * * *", async () => {
+    const started = Date.now();
     try {
         const now = new Date();
-        await prisma.products.deleteMany({
-        where:{
-            isDeleted: true,
-            deletedAt : { lte: now},
-        }
-     });
-    
-    } catch (error) {
-     console.log(error)
+        const result = await prisma.products.deleteMany({
+            where: {
+                isDeleted: true,
+                deletedAt: { lte: now },
+            },
+        });
+        await recordJobRun("product_deletion_cleanup", {
+            status: "Success",
+            startedAt: new Date(started).toISOString(),
+            durationMs: Date.now() - started,
+            details: { deleted: result.count },
+        });
+    } catch (error: any) {
+        console.log(error);
+        await recordJobRun("product_deletion_cleanup", {
+            status: "Failed",
+            startedAt: new Date(started).toISOString(),
+            durationMs: Date.now() - started,
+            error: error?.message || "Job failed",
+        });
     }
-})
+});
