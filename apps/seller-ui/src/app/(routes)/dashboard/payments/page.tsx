@@ -88,21 +88,35 @@ const SellerPayments = () => {
       {
         header: 'Seller Earning',
         cell: ({ row }: any) => {
-          const sellerShare = row.original.total * 0.9;
+          // Cash on delivery pays you in cash, so the whole total is yours; a
+          // card order pays the 10% the payment intent charged, computed in
+          // minor units so it matches Stripe instead of drifting on floats.
+          const isCashOnDelivery = /cash on delivery|cod/i.test(
+            row.original.paymentMethod ?? ''
+          );
+          const adminFee = isCashOnDelivery
+            ? 0
+            : Math.floor(row.original.total * 100 * 0.1) / 100;
+          const sellerShare = row.original.total - adminFee;
           return (
             <span className="text-orange-600 font-semibold">
-              ${sellerShare.toFixed(2)}
+              {sellerShare.toFixed(2)} EGP
             </span>
           );
         },
       },
       {
-        header: 'Admin Fee (10%)',
+        header: 'Platform Fee (10%)',
         cell: ({ row }: any) => {
-          const adminFee = row.original.total * 0.1;
+          const isCashOnDelivery = /cash on delivery|cod/i.test(
+            row.original.paymentMethod ?? ''
+          );
+          const adminFee = isCashOnDelivery
+            ? 0
+            : Math.floor(row.original.total * 100 * 0.1) / 100;
           return (
             <span className="text-gray-600 font-semibold">
-              ${adminFee.toFixed(2)}
+              {isCashOnDelivery ? 'None (cash)' : `${adminFee.toFixed(2)} EGP`}
             </span>
           );
         },
