@@ -48,6 +48,47 @@ export const createOrder = async (
       });
 
       if (orders.length === 0) {
+        // The lifecycle cron abandons unpaid checkouts after an hour; a
+        // payment that succeeds anyway reopens and completes those orders
+        // instead of leaving a charged buyer with an "abandoned" order.
+        const abandonedOrders = await prisma.orders.findMany({
+          where: { sessionId, status: "abandoned" },
+          include: { items: true },
+        });
+        if (abandonedOrders.length > 0) {
+          const abandonedUser = await prisma.users.findUnique({
+            where: { id: userId },
+          });
+          if (!abandonedUser) {
+            logger.error(`User ${userId} not found while reopening abandoned orders for paid session ${sessionId}; answering 500 so Stripe retries.`);
+            return res.status(500).json({ received: false });
+          }
+          try {
+            await completeOrders(
+              abandonedOrders,
+              abandonedUser,
+              { status: "Paid", paymentIntentId: paymentIntent.id },
+              "Credit Card",
+              ["abandoned"],
+            );
+          } catch (error) {
+            if (error instanceof OutOfStockError) {
+              await handlePaidOrderOutOfStock({
+                productId: error.productId,
+                sessionId,
+                paymentReference: paymentIntent.id,
+                userId,
+              });
+              await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+              return res.status(200).json({ received: true });
+            }
+            throw error;
+          }
+          logger.info(`Reopened and completed ${abandonedOrders.length} abandoned order(s) for paid session ${sessionId} (paymentIntent ${paymentIntent.id}).`);
+          await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+          return res.status(200).json({ received: true });
+        }
+
         // Already-completed orders are a duplicate delivery: acknowledge. No
         // orders at all means the state is broken (or the webhook beat the
         // order creation): answering 200 would mark the event processed and
@@ -482,6 +523,28 @@ export const updateDeliveryStatus = async (
       existingOrder.deliveryStatus === "Cancelled"
     ) {
       return next(new ValidationError("This order was cancelled."));
+    }
+
+    // Delivery is a one-way street: each step follows the last, never
+    // backwards and never a repeat. Regressing Delivered to Ordered used to
+    // re-open cancellation on goods already out the door.
+    const statusOrder = [
+      "Ordered",
+      "Packed",
+      "Shipped",
+      "Out for Delivery",
+      "Delivered",
+    ];
+    const currentIndex = statusOrder.indexOf(
+      existingOrder.deliveryStatus || "Ordered",
+    );
+    const nextIndex = statusOrder.indexOf(deliveryStatus);
+    if (nextIndex <= currentIndex) {
+      return next(
+        new ValidationError(
+          `Cannot move an order from ${statusOrder[currentIndex]} back to ${deliveryStatus}.`,
+        ),
+      );
     }
 
     // A cash on delivery order counts as paid once it has been delivered.

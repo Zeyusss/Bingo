@@ -13,7 +13,7 @@ beforeEach(() => {
 it("sends an idempotency key derived from the order id", async () => {
   const result = await processRefund({ id: "order-1", paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 10 });
   expect(result.refunded).toBe(true);
-  expect(create).toHaveBeenCalledWith({ payment_intent: "pi_1" }, { idempotencyKey: "order-refund-order-1" });
+  expect(create).toHaveBeenCalledWith({ payment_intent: "pi_1", amount: 1000 }, { idempotencyKey: "order-refund-order-1" });
 });
 
 it("does not call the provider for cash on delivery or a missing payment intent", async () => {

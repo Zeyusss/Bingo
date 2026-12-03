@@ -155,8 +155,21 @@ model discount_codes {
   sellerId      String   @db.ObjectId
   // Optional. Codes created before this field existed have none and never expire.
   expiresAt     DateTime?
+  // Usage limits. Null means unlimited, as every legacy code was.
+  maxUses       Int?
+  perUserLimit  Int?
+  usedCount     Int      @default(0)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+}
+
+// One row per coupon redemption, recorded when the order is claimed.
+model coupon_redemptions {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  couponId  String   @db.ObjectId
+  userId    String   @db.ObjectId
+  orderId   String?  @db.ObjectId
+  createdAt DateTime @default(now())
 }
 
 enum productStatus {

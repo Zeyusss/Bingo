@@ -9,6 +9,13 @@ import { v4 as uuidv4 } from 'uuid';
 
 const app = express();
 
+// In production the CORS allowlist and the Origin check below must not fall
+// back to localhost: that silently breaks login for every real user. Fail at
+// boot so the value gets set at deploy time instead.
+if (process.env.NODE_ENV === "production" && !process.env.CORS_ORIGINS) {
+  console.error("[api-gateway] CORS_ORIGINS is not set. Refusing to start in production.");
+  process.exit(1);
+}
 const corsOrigins = (process.env.CORS_ORIGINS || "http://localhost:3000").split(",");
 const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
 
@@ -53,6 +60,27 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 app.use(morgan("dev"));
+
+// Stripe signs the exact bytes it sent, so the webhook must be proxied before
+// the JSON parser touches the body (order-service verifies the signature with
+// bodyParser.raw on its side). Mount it here even though the rest of /order
+// is proxied below: if the webhook endpoint ever points at the gateway, the
+// signature still verifies. No rate limiter - Stripe retries must get through.
+app.use(
+  "/order/api/create-order",
+  proxy(process.env.ORDER_SERVICE_URL || "http://localhost:6004", {
+    parseReqBody: false,
+    proxyReqPathResolver: () => "/api/create-order",
+    proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
+      proxyReqOpts.headers = proxyReqOpts.headers || {};
+      proxyReqOpts.headers["x-forwarded-for"] =
+        srcReq.ip || srcReq.socket.remoteAddress || "";
+      proxyReqOpts.headers["x-internal-service-token"] = INTERNAL_SERVICE_TOKEN;
+      return proxyReqOpts;
+    },
+  })
+);
+
 app.use(express.json({ limit: "5mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());

@@ -109,7 +109,7 @@ describe("payment_intent.succeeded webhook", () => {
 
     expect(db.$transaction).toHaveBeenCalledTimes(1);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", status: "pending_payment" },
+      where: { id: "order-1", status: { in: ["pending_payment"] } },
       data: { status: "Paid", paymentIntentId: "pi_1" },
     });
     expect(db.products.updateMany).toHaveBeenCalledWith({

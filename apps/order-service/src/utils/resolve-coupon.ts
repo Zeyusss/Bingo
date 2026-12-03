@@ -19,6 +19,7 @@ export interface ValidatedCoupon {
 export async function resolveCouponFromDb(
   couponCode: string,
   resolvedCart: ResolvedCartLine[],
+  userId?: string,
 ): Promise<ValidatedCoupon> {
   // The code is plain text from the request body. An object, array or huge
   // string is never a real coupon, so refuse it before it reaches the query.
@@ -43,6 +44,19 @@ export async function resolveCouponFromDb(
 
   if (discount.expiresAt && discount.expiresAt.getTime() <= Date.now()) {
     throw new ValidationError("This coupon has expired.");
+  }
+
+  // Usage limits: without them a one-time code can be reused forever.
+  if (discount.maxUses != null && discount.usedCount >= discount.maxUses) {
+    throw new ValidationError("This coupon has been fully used.");
+  }
+  if (discount.perUserLimit != null && userId) {
+    const mine = await prisma.coupon_redemptions.count({
+      where: { couponId: discount.id, userId },
+    });
+    if (mine >= discount.perUserLimit) {
+      throw new ValidationError("You have already used this coupon.");
+    }
   }
 
   const shopIds = [...new Set(resolvedCart.map((item) => item.shopId))];

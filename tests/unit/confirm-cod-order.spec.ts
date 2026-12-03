@@ -239,7 +239,7 @@ describe("confirmCashOnDelivery", () => {
       orderIds: ["order-1"],
     });
     expect(mockedPrisma.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", status: "pending_payment" },
+      where: { id: "order-1", status: { in: ["pending_payment"] } },
       data: { status: "Pending", paymentMethod: "Cash on Delivery" },
     });
     expect(mockedPrisma.products.updateMany).toHaveBeenCalledWith({

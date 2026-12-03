@@ -11,14 +11,15 @@ Copy `.env.example` and fill every value that has no default. Required in produc
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLIC_KEY`
 - `IMAGEKIT_*`, `SMTP_*`
 - `KAFKA_API_KEY`, `KAFKA_API_SECRET` (and `KAFKA_BROKERS` if not the default)
-- `CORS_ORIGINS`: the real UI origins, comma separated
+- `CORS_ORIGINS`: the real UI origins, comma separated. **Required in production** - the gateway refuses to boot without it (the localhost default would break login for every user and leave the cross-site request check allowlisting nothing real).
+- `COOKIE_SAME_SITE`: goes with `CORS_ORIGINS`. Leave it unset (SameSite=Lax) while the UIs and the API share one site. If the UIs and API are ever deployed on different sites (e.g. `shop.example.com` calling `api.example.com`), set `COOKIE_SAME_SITE=none` so the browser sends auth cookies cross-site; SameSite=None requires Secure, which production already turns on.
 - `NEXT_PUBLIC_*` URLs for the apps (these are baked in at build time, so rebuild after changing them)
 
 Optional:
 
 - `TRUST_PROXY`: hop count, address list, or `false`. Default trusts private and loopback peers only. Set it to match your load balancer so rate limits see the real client address.
 - `ENABLE_COD`: set `false` to turn cash on delivery off.
-- `COOKIE_SECURE`, `COOKIE_SAME_SITE`: cookie flags when UIs and API sit on different sites.
+- `COOKIE_SECURE`: cookie Secure flag. Defaults to on in production, off in development. Only override for a plain-HTTP deploy (never do that for real users).
 
 ## 2. Database
 

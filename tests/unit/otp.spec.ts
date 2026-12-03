@@ -73,6 +73,6 @@ describe("OTP", () => {
     await trackOtpRequests(email);
     await trackOtpRequests(email);
     await expect(trackOtpRequests(email)).rejects.toThrow("maximum number of OTP requests");
-    expect(store.get(`otp_spam_lock:${email}`)).toBe("locked");
+    expect(store.get(`otp_spam_lock:default:${email}:unknown`)).toBe("locked");
   });
 });
