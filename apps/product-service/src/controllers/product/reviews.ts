@@ -63,6 +63,10 @@ export const getUserProductReview = async (
   try {
     const productsId = req.params.id;
 
+    if (!/^[0-9a-fA-F]{24}$/.test(productsId)) {
+      return next(new ValidationError("Invalid product id format"));
+    }
+
     if (!req.user?.id) {
       return res.status(200).json({
         success: true,
@@ -107,6 +111,10 @@ export const createProductReview = async (
       return next(
         new ValidationError("Product ID, rating, and review are required!"),
       );
+    }
+
+    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return next(new ValidationError("Invalid product id format"));
     }
 
     const parsedRating = parseFloat(rating);
@@ -207,6 +215,10 @@ export const deleteProductReview = async (
 
     if (!reviewId) {
       return next(new ValidationError("Review ID is required!"));
+    }
+
+    if (!/^[0-9a-fA-F]{24}$/.test(reviewId)) {
+      return next(new ValidationError("Invalid review id format"));
     }
 
     if (!req.user?.id) {
