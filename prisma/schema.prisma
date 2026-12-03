@@ -327,6 +327,7 @@ model address {
   phone     String?
   street    String
   city      String
+  state     String?
   zip       String
   country   String
   isDefault Boolean     @default(true)

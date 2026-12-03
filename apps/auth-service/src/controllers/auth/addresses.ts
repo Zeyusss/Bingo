@@ -2,6 +2,27 @@ import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
 
+const ADDRESS_LABELS = ["Home", "Work", "Other"];
+const ADDRESS_TEXT_FIELDS = ["name", "phone", "street", "city", "state", "zip", "country"];
+
+// Text fields must be plain strings of a sane length; the label is one of the enum values.
+// Returns an error message, or null when the input is fine.
+export function checkAddressInput(body: any, requireAll: boolean): string | null {
+  if (body.label !== undefined || requireAll) {
+    if (!ADDRESS_LABELS.includes(body.label)) {
+      return "Address label must be Home, Work or Other.";
+    }
+  }
+  for (const field of ADDRESS_TEXT_FIELDS) {
+    const value = body[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string" || value.length > 200) {
+      return `Address ${field} isn't valid.`;
+    }
+  }
+  return null;
+}
+
 // add new address
 export const addUserAddress = async (
   req: any,
@@ -15,6 +36,8 @@ export const addUserAddress = async (
     if (!label || !name || !street || !city || !state || !zip || !country) {
       return next(new ValidationError("All fields are required"));
     }
+    const inputError = checkAddressInput(req.body, true);
+    if (inputError) return next(new ValidationError(inputError));
     const count = await prisma.address.count({ where: { userId } });
     if (count >= 3) {
       return next(new ValidationError("You can only have up to 3 addresses."));
@@ -38,6 +61,7 @@ export const addUserAddress = async (
         phone,
         street,
         city,
+        state,
         zip,
         country,
         isDefault: !!isDefault,
@@ -61,10 +85,12 @@ export const editUserAddress = async (
   try {
     const userId = req.user?.id;
     const { addressId } = req.params;
-    const { label, name, phone, street, city, zip, country, isDefault } =
+    const { label, name, phone, street, city, state, zip, country, isDefault } =
       req.body;
 
     if (!userId) return next(new ValidationError("User not authenticated"));
+    const inputError = checkAddressInput(req.body, false);
+    if (inputError) return next(new ValidationError(inputError));
     if (!addressId) return next(new ValidationError("Address ID is required"));
     if (!/^[0-9a-fA-F]{24}$/.test(addressId)) {
       return next(new ValidationError("Invalid address ID format"));
@@ -90,6 +116,7 @@ export const editUserAddress = async (
         phone,
         street,
         city,
+        state,
         zip,
         country,
         isDefault: !!isDefault,
