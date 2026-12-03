@@ -154,7 +154,7 @@
                 <div class="item-details">
                     <div class="item-name"><%= item.name %></div>
                     <div class="item-quantity">Quantity: <%= item.quantity %></div>
-                    <div class="item-price">$<%= (item.price * item.quantity).toFixed(2) %></div>
+                    <div class="item-price"><%= (item.price * item.quantity).toFixed(2) %> EGP</div>
                 </div>
             </div>
             <% }); %>
@@ -162,7 +162,7 @@
 
         <div class="total-section">
             <p>Total Cart Value</p>
-            <div class="total-amount">$<%= totalAmount.toFixed(2) %></div>
+            <div class="total-amount"><%= totalAmount.toFixed(2) %> EGP</div>
         </div>
 
         <div style="text-align: center;">
@@ -172,7 +172,7 @@
         <div style="text-align: center; margin: 30px 0;">
             <p style="color: #6b7280; margin-bottom: 15px;">Need help? We're here for you!</p>
             <p style="color: #6b7280;">
-                <strong>Free Shipping</strong> on orders over $50 |
+                <strong>Free Shipping</strong> on orders over 1000 EGP |
                 <strong>30-Day Returns</strong> |
                 <strong>24/7 Support</strong>
             </p>
