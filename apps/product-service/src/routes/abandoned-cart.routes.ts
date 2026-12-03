@@ -11,6 +11,7 @@ import {
   adminForceAbandonedCartEmail,
   testAbandonedCartProcessing,
   optOutOfCartEmailsController,
+  unsubscribeByLinkController,
   removeAbandonedCartController
 } from '../controllers/abandoned-cart';
 
@@ -32,6 +33,9 @@ router.post('/trigger/:userId', isAuthenticated, isAdmin, triggerAbandonedCartEm
 router.post('/admin/force-trigger/:userId', isAuthenticated, isAdmin, adminForceAbandonedCartEmail);
 
 router.post('/test-processing', isAuthenticated, isAdmin, testAbandonedCartProcessing);
+
+// One-click unsubscribe from an email link (signed token, no login)
+router.get('/unsubscribe-by-link', unsubscribeByLinkController);
 
 // Logged in user, own account only
 router.put('/opt-out', isAuthenticated, hasUserAccount, optOutOfCartEmailsController);

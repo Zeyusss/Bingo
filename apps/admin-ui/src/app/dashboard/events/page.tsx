@@ -195,7 +195,7 @@ const EventsPage = () => {
           <div className='flex items-center space-x-2 justify-center'>
             <button
               className="text-blue-600 hover:text-blue-800 text-sm font-medium px-3 py-1 rounded border border-blue-200 hover:bg-blue-50 transition-colors"
-              onClick={() => window.open(`${process.env.NEXT_PUBLIC_USE_UI_LINK}/product/${row.original.slug}`, '_blank')}
+              onClick={() => window.open(`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${row.original.slug}`, '_blank')}
             >
               View
             </button>

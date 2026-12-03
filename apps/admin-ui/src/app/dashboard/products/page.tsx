@@ -357,7 +357,7 @@ const ProductsPage = () => {
                   <TableCell className="text-center">
                     <div className="flex justify-center">
                       <a
-                        href={`${process.env.NEXT_PUBLIC_USE_UI_LINK}/product/${product.slug}`}
+                        href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${product.slug}`}
                         className="text-blue-600 hover:underline"
                       >
                         {product.title.length > 25

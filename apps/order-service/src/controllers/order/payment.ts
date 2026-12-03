@@ -54,6 +54,29 @@ export const createPaymentIntent = async (
       );
     }
 
+    // A seller who never finished (or lost) Stripe onboarding cannot receive
+    // card payments; say so clearly instead of dying inside the intent call.
+    // The checkout page falls back to cash on delivery on this error.
+    try {
+      const account = await stripe.accounts.retrieve(sellerStripeAccountId);
+      if (!account.charges_enabled || !account.payouts_enabled) {
+        return sendApiError(
+          res,
+          400,
+          "This seller cannot receive card payments yet. Please choose cash on delivery."
+        );
+      }
+    } catch (error: any) {
+      if (error?.statusCode === 404 || error?.code === "resource_missing") {
+        return sendApiError(
+          res,
+          400,
+          "This seller cannot receive card payments yet. Please choose cash on delivery."
+        );
+      }
+      throw error;
+    }
+
     // One PaymentIntent pays one destination account. Charging the whole cart
     // to the first seller while the webhook marks every shop's order paid
     // would hand that seller the other sellers' money, so multi-shop carts

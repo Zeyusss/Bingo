@@ -1,4 +1,5 @@
 import prisma from '@packages/libs/prisma';
+import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
 
 
@@ -113,7 +114,7 @@ export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promi
     }
 
     const cartUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/cart`;
-    const unsubscribeUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/unsubscribe`;
+    const unsubscribeUrl = unsubscribeUrlFor(cartData.userId);
 
     const sent = await sendEmail(
       cartData.userEmail,

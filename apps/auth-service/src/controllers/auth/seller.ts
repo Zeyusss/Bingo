@@ -145,9 +145,31 @@ export const createShop = async (
       shopData.website = website;
     }
 
-    const shop = await prisma.shops.create({
-      data: shopData,
-    });
+    // Two parallel creates can both pass the findUnique above; the unique
+    // constraints let only one through. A sellerId collision is the 409 the
+    // check meant to give; a slug collision retries once with a fresh slug.
+    let shop;
+    try {
+      shop = await prisma.shops.create({
+        data: shopData,
+      });
+    } catch (error: any) {
+      if (error?.code !== "P2002") throw error;
+      const target = String(error?.meta?.target ?? "");
+      if (target.includes("slug")) {
+        shopData.slug = await generateUniqueSlug(prisma, name);
+        try {
+          shop = await prisma.shops.create({
+            data: shopData,
+          });
+        } catch (retryError: any) {
+          if (retryError?.code !== "P2002") throw retryError;
+          return next(new ConflictError("This seller already has a shop"));
+        }
+      } else {
+        return next(new ConflictError("This seller already has a shop"));
+      }
+    }
     // The shop already exists at this point, so a mail problem must not fail the request.
     try {
       await sendEmail(
@@ -189,25 +211,40 @@ export const createStripeConnectLink = async (
       return next(new ValidationError("Seller not found"));
     }
 
-    const account = await stripe.accounts.create({
-      type: "standard",
-      email: seller?.email,
-      country: "AE",
-      capabilities: {
-        card_payments: { requested: true },
-        transfers: {
-          requested: true,
-        },
-      },
-    });
+    // A seller who already started onboarding keeps that account: creating a
+    // new one every call strands the old account and its payout details.
+    let accountId = seller.stripeId;
+    if (accountId) {
+      try {
+        await stripe.accounts.retrieve(accountId);
+      } catch {
+        // The stored account is gone from Stripe; onboard fresh.
+        accountId = null;
+      }
+    }
 
-    await prisma.sellers.update({
-      where: { id: sellerId },
-      data: { stripeId: account.id },
-    });
+    if (!accountId) {
+      const account = await stripe.accounts.create({
+        type: "standard",
+        email: seller?.email,
+        country: seller?.country || "EG",
+        capabilities: {
+          card_payments: { requested: true },
+          transfers: {
+            requested: true,
+          },
+        },
+      });
+
+      accountId = account.id;
+      await prisma.sellers.update({
+        where: { id: sellerId },
+        data: { stripeId: account.id },
+      });
+    }
 
     const accountLink = await stripe.accountLinks.create({
-      account: account.id,
+      account: accountId,
       refresh_url: `${process.env.SELLER_ONBOARDING_URL || "http://localhost:3000"}/success`,
       return_url: `${process.env.SELLER_ONBOARDING_URL || "http://localhost:3000"}/success`,
       type: "account_onboarding",

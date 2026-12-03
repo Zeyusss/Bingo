@@ -100,15 +100,30 @@ export const createProduct = async (
         personalizationEnabled: Boolean(personalizationEnabled),
         personalizationInstructions,
         personalizationRequired: Boolean(personalizationRequired),
-        images: {
-          create: images.map((img) => ({
-            file_id: img.fileId,
-            url: img.file_url,
-          })),
-        },
       },
-        include: { images: true },
       });
+
+      // Uploads were recorded when the files were sent; attach those rows to
+      // the product. Rows that do not exist (older clients) are created.
+      for (const img of images) {
+        const linked = await prisma.images.updateMany({
+          where: { file_id: img.fileId, shopId: req.seller?.shop?.id },
+          data: { productsId: newProduct.id },
+        });
+        if (linked.count === 0) {
+          await prisma.images.create({
+            data: {
+              file_id: img.fileId,
+              url: img.file_url,
+              productsId: newProduct.id,
+            },
+          });
+        }
+      }
+      newProduct = (await prisma.products.findUnique({
+        where: { id: newProduct.id },
+        include: { images: true },
+      }))!;
     } catch (error: any) {
       // Two requests can pass the slug check together; the unique constraint
       // lets only one through, and the other lands here.
