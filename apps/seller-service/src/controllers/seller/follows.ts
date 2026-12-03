@@ -14,6 +14,10 @@ export const followShop = async (
     if (!shopId) {
       return next(new ValidationError("Shop id is required!"));
     }
+
+    if (!/^[0-9a-fA-F]{24}$/.test(shopId)) {
+      return next(new ValidationError("Invalid shop id format"));
+    }
     const existingFollow = await prisma.followers.findFirst({
       where: {
         userId: req.user?.id,
@@ -53,6 +57,10 @@ export const unfollowShop = async (
 
     if (!shopId) {
       return next(new ValidationError("Shop id is required!"));
+    }
+
+    if (!/^[0-9a-fA-F]{24}$/.test(shopId)) {
+      return next(new ValidationError("Invalid shop id format"));
     }
 
     const existingFollow = await prisma.followers.findFirst({

@@ -707,6 +707,21 @@ await check("malformed ids get a 400, not a 500, on the review routes", async ()
   }
 });
 
+
+await check("malformed ids get a 400, not a 500, on the follow and unfollow routes", async () => {
+  const bad = "not-an-id";
+  const calls = [
+    ["POST", "/api/follow-shop", { shopId: bad }],
+    ["POST", "/api/unfollow-shop", { shopId: bad }],
+    ["POST", "/seller/api/follow-shop", { shopId: bad }],
+    ["POST", "/seller/api/unfollow-shop", { shopId: bad }],
+  ];
+  for (const [m, u, body] of calls) {
+    const r = await call(m, u, { jar: userJar, body });
+    expect(r.status === 400, `${m} ${u} returned ${r.status}`);
+  }
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
