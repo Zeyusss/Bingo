@@ -164,16 +164,32 @@ export const completeOrders = async (
         }
 
         for (const item of order.items) {
-          // Take stock only while enough is left.
-          const taken = await tx.products.updateMany({
-            where: { id: item.productId, stock: { gte: item.quantity } },
+          // The checkout session reserved this stock when it was created, so
+          // completing the order converts the reservation into the sale and
+          // leaves available stock alone. An order whose session predates
+          // reservations (or whose reservation already lapsed) falls back to
+          // taking available stock directly, and only while enough is left.
+          const converted = await tx.products.updateMany({
+            where: {
+              id: item.productId,
+              reservedStock: { gte: item.quantity },
+            },
             data: {
-              stock: { decrement: item.quantity },
+              reservedStock: { decrement: item.quantity },
               totalSales: { increment: item.quantity },
             },
           });
-          if (taken.count === 0) {
-            throw new OutOfStockError(item.productId);
+          if (converted.count === 0) {
+            const taken = await tx.products.updateMany({
+              where: { id: item.productId, stock: { gte: item.quantity } },
+              data: {
+                stock: { decrement: item.quantity },
+                totalSales: { increment: item.quantity },
+              },
+            });
+            if (taken.count === 0) {
+              throw new OutOfStockError(item.productId);
+            }
           }
         }
 

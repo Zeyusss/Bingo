@@ -34,26 +34,29 @@ cron.schedule("0 * * * *", async () => {
 
             for (const shop of shopsToProcess) {
                 try {
-                 
-                    await prisma.sellers.update({
-                        where: { id: shop.sellerId },
-                        data: {
-                            isDeleted: true,
-                            deletedAt: now
-                        }
-                    });
+                    // One transaction per shop: a crash between these writes
+                    // must not leave a blocked seller with a live shop (or a
+                    // deleted shop whose products still show up for buyers).
+                    await prisma.$transaction(async (tx) => {
+                        await tx.sellers.update({
+                            where: { id: shop.sellerId },
+                            data: {
+                                isDeleted: true,
+                                deletedAt: now
+                            }
+                        });
 
-             
-                    await prisma.shops.update({
-                        where: { id: shop.id },
-                        data: {
-                            isDeleted: true
-                        }
-                    });
+                        await tx.shops.update({
+                            where: { id: shop.id },
+                            data: {
+                                isDeleted: true
+                            }
+                        });
 
-                    await prisma.products.updateMany({
-                        where: { shopId: shop.id, isDeleted: false },
-                        data: { isDeleted: true },
+                        await tx.products.updateMany({
+                            where: { shopId: shop.id, isDeleted: false },
+                            data: { isDeleted: true },
+                        });
                     });
 
                     console.log(`Successfully blocked seller ${shop.sellerId} for shop ${shop.name} (ID: ${shop.id})`);

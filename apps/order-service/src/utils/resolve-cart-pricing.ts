@@ -30,6 +30,7 @@ function unitPrice(product: {
 /** Replace client prices with DB prices; keep qty / options / personalization from request. */
 export async function resolveCartFromDb(
   cartInput: CartLineInput[],
+  opts: { skipStockCheck?: boolean } = {},
 ): Promise<{ cart: ResolvedCartLine[]; subtotal: number }> {
   if (!Array.isArray(cartInput) || cartInput.length === 0) {
     throw new ValidationError("Cart is empty or invalid.");
@@ -79,7 +80,7 @@ export async function resolveCartFromDb(
     if (!Number.isInteger(quantity) || quantity < 1) {
       throw new ValidationError(`Invalid quantity for product ${product.title}.`);
     }
-    if (product.stock < quantity) {
+    if (!opts.skipStockCheck && product.stock < quantity) {
       throw new ValidationError(
         `Insufficient stock for ${product.title}. Only ${product.stock} available.`,
       );
@@ -158,7 +159,11 @@ export async function revalidateSessionTotal(session: {
   totalAmount: number;
   coupon?: { discountAmount?: number } | null;
 }): Promise<void> {
-  const { subtotal } = await resolveCartFromDb(session.cart);
+  // The session already holds this stock as a reservation, so the raw
+  // available count is smaller by design; only prices are re-checked here.
+  const { subtotal } = await resolveCartFromDb(session.cart, {
+    skipStockCheck: true,
+  });
   const freshTotal = sessionTotalFromSubtotal(subtotal, session.coupon ?? null);
   if (Math.abs(freshTotal - Number(session.totalAmount)) > 0.01) {
     throw new PriceChangedError();

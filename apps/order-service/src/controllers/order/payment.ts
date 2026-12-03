@@ -9,6 +9,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 
 import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
+import { releaseReservation, reserveCartStock, RESERVATION_MINUTES } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, stripe } from "./shared";
 
 // create payment intent
@@ -274,9 +275,48 @@ export const createPaymentSession = async (
         ) {
           return res.status(200).json({ sessionId: existingSessionId });
         }
+
+        // The buyer changed the cart or address: the replaced session gives
+        // its reserved stock back and its payment intent is cancelled, so a
+        // half-finished old checkout can neither hold stock nor still charge.
+        await releaseReservation(
+          (session.cart ?? []).map((item: any) => ({
+            productId: item.id,
+            quantity: item.quantity,
+          })),
+          `session ${existingSessionId} replaced`,
+        );
+        if (session.paymentIntentId) {
+          try {
+            await stripe.paymentIntents.cancel(session.paymentIntentId);
+          } catch (error) {
+            // Already succeeded or long gone: the webhook or the cron owns it.
+            console.error(
+              `Could not cancel payment intent ${session.paymentIntentId} of replaced session ${existingSessionId}:`,
+              error,
+            );
+          }
+        }
         await redis.del(existingKey);
       }
       await redis.del(userSessionKey);
+    }
+
+    // Hold the stock for this checkout before the session exists anywhere, so
+    // a card payment and a cash-on-delivery order cannot both take the same
+    // last unit. The conditional writes are the atomic guard and the
+    // transaction rolls a partial reservation back.
+    try {
+      await prisma.$transaction(async (tx) => {
+        await reserveCartStock(tx, resolvedCart);
+      });
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        return res
+          .status(409)
+          .json({ success: false, message: error.message });
+      }
+      throw error;
     }
     const uniqueShopIds = [...new Set(resolvedCart.map((item) => item.shopId))];
     const shops = await prisma.shops.findMany({
@@ -312,10 +352,10 @@ export const createPaymentSession = async (
 
     await redis.setex(
       `payment-session:${sessionId}`,
-      600,
+      RESERVATION_MINUTES * 60,
       JSON.stringify(sessionData)
     );
-    await redis.setex(userSessionKey, 600, sessionId);
+    await redis.setex(userSessionKey, RESERVATION_MINUTES * 60, sessionId);
 
     // Create pending_payment orders now (one per shop), so the webhook
     // only needs to update status — never silently drops a paid order
