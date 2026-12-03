@@ -1,63 +1,6 @@
 import prisma from '@packages/libs/prisma';
-import nodemailer from 'nodemailer';
-import ejs from 'ejs';
-import path from 'path';
-import dotenv from 'dotenv';
+import { sendEmail } from '@packages/mail';
 
-dotenv.config();
-
-
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: Number(process.env.SMTP_PORT) || 587,
-  service: process.env.SMTP_SERVICE || "gmail",
-  auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASS,
-  },
-});
-
-
-const renderTemplate = (
-  templateName: string,
-  data: Record<string, any>
-): Promise<string> => {
-  const templatePath = path.join(
-    process.cwd(),
-    "apps",
-    "auth-service",
-    "src",
-    "utils",
-    "email-templates",
-    `${templateName}.ejs`
-  );
-
-  return ejs.renderFile(templatePath, data);
-};
-
-
-const sendEmail = async (
-  to: string,
-  subject: string,
-  templateName: string,
-  data: Record<string, any>
-) => {
-  try {
-    const html = await renderTemplate(templateName, data);
-
-    await transporter.sendMail({
-      from: `Bingo Store <${process.env.SMTP_USER}>`,
-      to,
-      subject,
-      html,
-    });
-
-    console.log(`Abandoned cart email sent to: ${to}`);
-  } catch (error) {
-    console.error('Error sending abandoned cart email:', error);
-    throw error;
-  }
-};
 
 
 interface AbandonedCartData {
@@ -172,7 +115,7 @@ export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promi
     const cartUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/cart`;
     const unsubscribeUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/unsubscribe`;
 
-    await sendEmail(
+    const sent = await sendEmail(
       cartData.userEmail,
       "Don't forget your cart! Complete your purchase now 🛒",
       'abandoned-cart',
@@ -185,7 +128,9 @@ export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promi
       }
     );
 
-    
+    if (!sent) {
+      throw new Error(`abandoned cart email to ${cartData.userEmail} was not sent`);
+    }
     await updateAbandonedCartEmailSent(cartData.userId);
   } catch (error) {
     console.error('Error sending abandoned cart email:', error);
