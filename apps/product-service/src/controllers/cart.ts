@@ -26,7 +26,18 @@ export const getCartItems = async (req: Request, res: Response) => {
       orderBy: { createdAt: 'desc' }
     });
 
-    const transformedItems = cartItems.map(item => ({
+    // A deleted or deactivated product leaves the cart: showing it would let
+    // the buyer check out something the seller no longer sells. Drop the rows
+    // too so the cart self-heals.
+    const staleIds = cartItems
+      .filter(item => item.product.isDeleted || item.product.status !== 'Active')
+      .map(item => item.id);
+    if (staleIds.length > 0) {
+      await prisma.cart_items.deleteMany({ where: { id: { in: staleIds } } });
+    }
+    const liveItems = cartItems.filter(item => !staleIds.includes(item.id));
+
+    const transformedItems = liveItems.map(item => ({
       id: item.product.id,
       title: item.product.title,
       price: item.product.sale_price || item.product.regular_price,

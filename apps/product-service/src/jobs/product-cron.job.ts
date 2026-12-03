@@ -1,8 +1,10 @@
 import prisma from "@packages/libs/prisma";
+import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import cron from "node-cron";
 
 cron.schedule("0 * * * *", async () => {
+    if (!(await acquireCronLock("product-deletion-cleanup", 50 * 60 * 1000))) return;
     const started = Date.now();
     try {
         const now = new Date();
