@@ -21,7 +21,7 @@ export const loginAdmin = async (
 
     const user = await prisma.users.findUnique({ where: { email } });
 
-    if (!user) return next(new AuthError("User doesn't exists!"));
+    if (!user) return next(new AuthError("Invalid email or password"));
 
     if (user.role !== "admin") {
       return next(new AuthError("Access denied. Admin privileges required."));

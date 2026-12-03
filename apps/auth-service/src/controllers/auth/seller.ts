@@ -1,6 +1,6 @@
 import { omitPassword } from "../../utils/omit-password";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
-import { ValidationError } from "@packages/error-handler/index";
+import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
@@ -202,7 +202,7 @@ export const loginSeller = async (
     });
 
     if (!seller) {
-      return next(new ValidationError("Seller not found"));
+      return next(new AuthError("Invalid email or password"));
     }
     if (seller.isBlocked || seller.isDeleted) {
       return res.status(403).json({

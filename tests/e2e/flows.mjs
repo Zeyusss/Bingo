@@ -431,6 +431,17 @@ await check("two parallel orders for the last item: one wins, stock never goes b
   expect(lo.status === "pending_payment", `losing order status ${lo.status}`);
 });
 
+await check("unknown emails get the same answer as wrong passwords", async () => {
+  const noUser = await call("POST", "/api/login-user", { body: { email: `ghost-${run}@bingo.test`, password: PASSWORD } });
+  expect(noUser.status === 401 && /Invalid email or password/.test(JSON.stringify(noUser.json)), `unknown user login: ${noUser.status} ${noUser.text}`);
+  const noSeller = await call("POST", "/api/login-seller", { body: { email: `ghost-${run}@bingo.test`, password: PASSWORD } });
+  expect(noSeller.status === 401 && /Invalid email or password/.test(JSON.stringify(noSeller.json)), `unknown seller login: ${noSeller.status} ${noSeller.text}`);
+  const noAdmin = await call("POST", "/api/login-admin", { body: { email: `ghost-${run}@bingo.test`, password: PASSWORD } });
+  expect(noAdmin.status === 401 && /Invalid email or password/.test(JSON.stringify(noAdmin.json)), `unknown admin login: ${noAdmin.status} ${noAdmin.text}`);
+  const fp = await call("POST", "/api/forget-password-user", { body: { email: `ghost-${run}@bingo.test` } });
+  expect(fp.status === 200 && /If an account exists/.test(JSON.stringify(fp.json)), `unknown email forgot password: ${fp.status} ${fp.text}`);
+});
+
 await check("a demoted admin loses admin access right away", async () => {
   const email = `demoted-${run}@bingo.test`;
   const u = await prisma.users.create({ data: { name: "Demoted", email, phone: "201000000002", password: await bcrypt.hash(PASSWORD, 10), role: "admin" } });

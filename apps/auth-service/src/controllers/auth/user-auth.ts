@@ -197,7 +197,7 @@ export const userLogin = async (
       await requestLogger.authFailure("User not found", {
         metadata: { email, reason: "user_not_found" },
       });
-      return next(new AuthError("User not found"));
+      return next(new AuthError("Invalid email or password"));
     }
 
     if (user.isBlocked || user.isDeleted) {
