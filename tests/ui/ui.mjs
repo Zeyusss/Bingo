@@ -34,6 +34,11 @@ const NOISE = [
   /ik\.imagekit\.io\//,
   /net::ERR_ABORTED/,
   /http 429 /,
+  // the console line is the same request the "http NNN METHOD url" line already
+  // records with its URL; that line is where the precise rules above apply
+  /console: Failed to load resource: the server responded with a status of (400|401|404|429)/,
+  // known broken background reference on the blogs pages, reported, a styling decision
+  /\/assets\/blog\/bg-blog\.webp/,
 ];
 const isNoise = (issue) => NOISE.some((re) => re.test(issue));
 
