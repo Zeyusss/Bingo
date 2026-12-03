@@ -1,5 +1,5 @@
 import { Response } from "express";
-import { ZodError } from "zod";
+import { ZodError } from "zod/v3";
 
 export function formatZodFieldErrors(
   error: ZodError,
