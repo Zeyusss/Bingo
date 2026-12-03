@@ -1,6 +1,6 @@
 # Bingo
 
-A **production-minded, full-stack handmade marketplace**: three **Next.js 15** apps (customers, sellers, admins), a fleet of **Express** microservices, a central **API gateway** with sliding-window **rate limiting**, **MongoDB + Prisma**, **Redis**, **Kafka** event processing, **Stripe** payments, **ImageKit** media, and a recommendation API, wired together in an **Nx** monorepo with **TypeScript** end-to-end.
+A **production-minded, full-stack handmade marketplace**: three **Next.js 16** apps (customers, sellers, admins), a fleet of **Express** microservices, a central **API gateway** with sliding-window **rate limiting**, **MongoDB + Prisma**, **Redis**, **Kafka** event processing, **Stripe** payments, **ImageKit** media, and a recommendation API, wired together in an **Nx** monorepo with **TypeScript** end-to-end.
 
 [![CI](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -296,7 +296,7 @@ Grounded suggestions from repository shape—not a roadmap promise:
 - **True full-stack scope** in one repo: **three** production-style frontends **and** **many** cooperating backends—not a demo-only API or a UI-only spike.  
 - **Gateway-first operations**: tiered **rate limiting**, structured **429** responses, and clear **path-based routing** to microservices.  
 - **Rich domain model** in **Prisma** (orders, shops, messaging, blogs, analytics, abandoned carts, sliders—see `prisma/schema.prisma`).  
-- **Modern client stack**: **React 19**, **Next.js 15**, **TanStack Query**, and **Zustand** working together for scalable UI state.  
+- **Modern client stack**: **React 19**, **Next.js 16**, **TanStack Query**, and **Zustand** working together for scalable UI state.  
 - **Real integrations**: **Stripe**, **ImageKit**, **Kafka**, **Redis** and the recommendation service. Dependencies are not decorative; they appear in service code.  
 - **Documentation**: Swagger on **auth** and **product** services plus this README and a README in each app and package.
 
