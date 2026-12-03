@@ -119,7 +119,14 @@ export const restoreShop = async (
       // Products the seller deleted on their own carry a deletedAt date and
       // stay deleted.
       prisma.products.updateMany({
-        where: { shopId: seller.shop.id, isDeleted: true, deletedAt: null },
+        where: {
+          shopId: seller.shop.id,
+          isDeleted: true,
+          // The shop deletion leaves deletedAt unset; products the seller
+          // deleted on their own carry a date and stay deleted. null alone
+          // misses documents where the field was never written.
+          OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+        },
         data: { isDeleted: false },
       }),
     ]);
