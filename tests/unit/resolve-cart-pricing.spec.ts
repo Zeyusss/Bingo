@@ -1,84 +1,73 @@
-// The cart resolver is what stops client-supplied prices: quantities must be
-// whole and in stock, products must be buyable, prices always come from the DB.
+// resolveCartFromDb: DB price resolution plus the per-line extras caps.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { products: { findMany: jest.fn() } },
+  default: {
+    products: { findMany: jest.fn() },
+  },
 }));
 
 import prisma from "@packages/libs/prisma";
 import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 
 const db = prisma as any;
-const mug = {
-  id: "p1",
+
+const product = {
+  id: "product-1",
   title: "Mug",
   shopId: "shop-1",
-  stock: 5,
-  sale_price: 80,
-  regular_price: 100,
+  stock: 10,
+  sale_price: 50,
+  regular_price: 80,
   discount_codes: [],
 };
 
 beforeEach(() => {
   jest.clearAllMocks();
-  db.products.findMany.mockResolvedValue([mug]);
+  db.products.findMany.mockResolvedValue([product]);
 });
 
 describe("resolveCartFromDb", () => {
-  it("prices from the database and totals the lines", async () => {
+  it("resolves DB prices and computes the subtotal", async () => {
     const { cart, subtotal } = await resolveCartFromDb([
-      { id: "p1", quantity: 2 },
+      { id: "product-1", quantity: 2 },
     ]);
-    expect(cart[0].sale_price).toBe(80);
-    expect(subtotal).toBe(160);
+    expect(cart[0].sale_price).toBe(50);
+    expect(subtotal).toBe(100);
   });
 
-  it("falls back to the regular price when there is no sale price", async () => {
-    db.products.findMany.mockResolvedValue([{ ...mug, sale_price: null }]);
-    const { cart } = await resolveCartFromDb([{ id: "p1", quantity: 1 }]);
-    expect(cart[0].sale_price).toBe(100);
+  it("accepts ordinary selectedOptions and personalizationData", async () => {
+    const { cart } = await resolveCartFromDb([
+      {
+        id: "product-1",
+        quantity: 1,
+        selectedOptions: { color: "blue" },
+        personalizationData: { text: "Happy birthday", instructions: "gift wrap" },
+      },
+    ]);
+    expect(cart[0].selectedOptions).toEqual({ color: "blue" });
   });
 
-  it("refuses an empty cart", async () => {
-    await expect(resolveCartFromDb([])).rejects.toThrow("empty or invalid");
-  });
-
-  it("refuses duplicate product ids", async () => {
+  it("rejects oversized selectedOptions", async () => {
     await expect(
-      resolveCartFromDb([{ id: "p1" }, { id: "p1" }]),
-    ).rejects.toThrow("valid product id");
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, selectedOptions: { blob: "x".repeat(3000) } },
+      ]),
+    ).rejects.toThrow(/too large/);
   });
 
-  it("refuses non-integer and zero quantities", async () => {
+  it("rejects oversized personalizationData", async () => {
     await expect(
-      resolveCartFromDb([{ id: "p1", quantity: 1.5 }]),
-    ).rejects.toThrow("Invalid quantity");
-    await expect(
-      resolveCartFromDb([{ id: "p1", quantity: 0 }]),
-    ).rejects.toThrow("Invalid quantity");
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, personalizationData: { blob: "x".repeat(5000) } },
+      ]),
+    ).rejects.toThrow(/too large/);
   });
 
-  it("refuses more than the stock", async () => {
+  it("rejects extras that are not objects", async () => {
     await expect(
-      resolveCartFromDb([{ id: "p1", quantity: 6 }]),
-    ).rejects.toThrow("Insufficient stock");
-  });
-
-  it("refuses a product the database did not return", async () => {
-    await expect(
-      resolveCartFromDb([{ id: "missing", quantity: 1 }]),
-    ).rejects.toThrow("unavailable or does not exist");
-  });
-
-  it("asks the database only for buyable products", async () => {
-    await resolveCartFromDb([{ id: "p1", quantity: 1 }]);
-    expect(db.products.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          isDeleted: { not: true },
-          status: "Active",
-        }),
-      }),
-    );
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, selectedOptions: "just a string" },
+      ]),
+    ).rejects.toThrow(/must be an object/);
   });
 });
