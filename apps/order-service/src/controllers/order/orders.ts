@@ -988,8 +988,12 @@ export const cancelOrder = async (
       try {
         const { refundAlreadyIssued } = require("../../utils/processRefund");
         refundState = await refundAlreadyIssued({
+          id: order.id,
           paymentMethod: order.paymentMethod,
           paymentIntentId: order.paymentIntentId,
+          // Without the order's share, the check cannot tell this order's
+          // refund from another order's on the same intent.
+          total: order.total,
         });
       } catch { /* treated as unknown below */ }
       if (refundState === true) {

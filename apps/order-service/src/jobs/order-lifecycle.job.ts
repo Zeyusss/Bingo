@@ -357,6 +357,8 @@ const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
         id: true,
         paymentMethod: true,
         paymentIntentId: true,
+        // The order's share decides which refund on a shared intent is its own.
+        total: true,
         updatedAt: true,
       },
       take: 50,
@@ -371,8 +373,10 @@ const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
         let state = null;
         try {
           state = await refundAlreadyIssued({
+            id: order.id,
             paymentMethod: order.paymentMethod,
             paymentIntentId: order.paymentIntentId,
+            total: order.total,
           });
         } catch { /* unknown: try again next run */ }
 
