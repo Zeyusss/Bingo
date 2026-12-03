@@ -66,6 +66,8 @@ model shopReviws {
   updatedAt DateTime @updatedAt
   shopsId   String   @db.ObjectId
   shops     shops?   @relation(fields: [shopsId], references: [id])
+
+  @@index([shopsId])
 }
 
 model shops {
@@ -312,6 +314,7 @@ model orders {
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
   @@index([status])
+  @@index([sessionId])
 }
 
 enum addressType {
@@ -394,7 +397,10 @@ model participant {
   unreadCount    Int       @default(0)
   muted          Boolean   @default(false)
   joinedAt       DateTime  @default(now())
-  
+
+  @@index([conversationId])
+  @@index([userId])
+  @@index([sellerId])
  }
 
 model message {
@@ -466,6 +472,8 @@ model Blog {
   reviewedAt  DateTime?
   isDeleted   Boolean       @default(false)
   deletedAt   DateTime?
+
+  @@index([status, isDeleted, createdAt])
 }
 
 enum BlogStatus {
@@ -486,6 +494,8 @@ model BlogComment {
   isDeleted Boolean  @default(false)
   deletedAt DateTime?
   reports   BlogCommentReport[] @relation("CommentReports")
+
+  @@index([blogId, createdAt])
 }
 
 model BlogLike {
