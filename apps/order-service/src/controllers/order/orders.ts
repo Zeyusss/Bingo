@@ -918,7 +918,10 @@ export const cancelOrder = async (
         });
         if (result.count !== 1) return false;
         for (const item of items) {
-          await tx.products.update({
+          // updateMany, not update: a hard-deleted product makes update throw
+          // P2025, which used to 500 the whole cancellation. Restocking a
+          // product that no longer exists is a no-op; the cancel must proceed.
+          await tx.products.updateMany({
             where: { id: item.productId },
             data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
           });
@@ -1000,7 +1003,7 @@ export const cancelOrder = async (
             });
             if (reverted.count !== 1) return;
             for (const item of items) {
-              await tx.products.update({
+              await tx.products.updateMany({
                 where: { id: item.productId },
                 data: { stock: { decrement: item.quantity }, totalSales: { increment: item.quantity } },
               });
