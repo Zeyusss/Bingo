@@ -19,6 +19,10 @@ export const followShop = async (
       return res.status(400).json({ message: "Shop ID is required" });
     }
 
+    if (!/^[0-9a-fA-F]{24}$/.test(shopId)) {
+      return res.status(400).json({ message: "Invalid shopId format" });
+    }
+
     const shop = await prisma.shops.findUnique({
       where: { id: shopId },
     });
@@ -72,6 +76,10 @@ export const unfollowShop = async (
 
     if (!shopId) {
       return res.status(400).json({ message: "Shop ID is required" });
+    }
+
+    if (!/^[0-9a-fA-F]{24}$/.test(shopId)) {
+      return res.status(400).json({ message: "Invalid shopId format" });
     }
 
     const existingFollow = await prisma.followers.findFirst({
