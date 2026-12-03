@@ -565,6 +565,63 @@ await check("caller mistakes answer 4xx: bad JSON, huge body, malformed id", asy
   expect(id.status >= 400 && id.status < 500, `malformed id returned ${id.status}`);
 });
 
+await check("forgot password: right OTP resets, wrong and reused OTPs do not", async () => {
+  const email = `otp-${run}@bingo.test`;
+  await prisma.users.create({ data: { name: "Otp User", email, phone: "201000000011", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
+  const req1 = await call("POST", "/api/forget-password-user", { body: { email } });
+  expect(req1.status === 200 && /If an account exists/.test(JSON.stringify(req1.json)), `forget-password: ${req1.status} ${req1.text}`);
+  const otp = await redis.get(`otp:${email}`);
+  expect(otp && otp.length >= 4, "no OTP in redis after forget-password");
+  const badVerify = await call("POST", "/api/verify-password-user", { body: { email, otp: otp === "999999" ? "000000" : "999999" } });
+  expect(badVerify.status >= 400 && badVerify.status < 500, `wrong OTP verify: ${badVerify.status}`);
+  const okVerify = await call("POST", "/api/verify-password-user", { body: { email, otp } });
+  expectStatus(okVerify, [200], "verify-password-user with right OTP");
+  const reset = await call("POST", "/api/reset-password-user", { body: { email, newPassword: "NewPassw0rd9" } });
+  expectStatus(reset, [200], "reset-password-user");
+  const reuse = await call("POST", "/api/reset-password-user", { body: { email, newPassword: "NewPassw0rd8" } });
+  expect(reuse.status >= 400 && reuse.status < 500, `reset without a fresh OTP grant: ${reuse.status}`);
+  const oldLogin = await call("POST", "/api/login-user", { body: { email, password: PASSWORD } });
+  expect(oldLogin.status === 401, `old password still works: ${oldLogin.status}`);
+  const newLogin = await call("POST", "/api/login-user", { body: { email, password: "NewPassw0rd9" } });
+  expectStatus(newLogin, [200], "login with the new password");
+});
+
+await check("chat: a user cannot read another user's conversation, sellers stay off user routes", async () => {
+  const mine = await call("POST", "/chatting/api/create-user-conversationGroup", { jar: userJar, body: { sellerId: state.sellerId } });
+  expectStatus(mine, [200, 201], "create conversation");
+  const convoId = mine.json?.conversation?.id || mine.json?.conversationGroup?.id || mine.json?.id;
+  expect(convoId, `no conversation id in ${JSON.stringify(mine.json).slice(0, 150)}`);
+  const otherEmail = `peek-${run}@bingo.test`;
+  const other = await prisma.users.create({ data: { name: "Peek", email: otherEmail, phone: "201000000012", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
+  const otherJar = new Jar();
+  await call("POST", "/api/login-user", { jar: otherJar, body: { email: otherEmail, password: PASSWORD } });
+  const peek = await call("GET", `/chatting/api/get-messages/${convoId}`, { jar: otherJar });
+  expect(peek.status === 401 || peek.status === 403 || peek.status === 404, `other user read the conversation: ${peek.status}`);
+  const sellerPeek = await call("GET", `/chatting/api/get-messages/${convoId}`, { jar: sellerJar });
+  expect(sellerPeek.status === 401 || sellerPeek.status === 403, `seller on user messages route: ${sellerPeek.status}`);
+});
+
+await check("tokens: an expired or forged access token gets 401, never data", async () => {
+  const jwt = require("jsonwebtoken");
+  const expired = jwt.sign({ id: state.userId, role: "user" }, process.env.ACCESS_TOKEN_SECRET, { expiresIn: -10 });
+  const bad = jwt.sign({ id: state.userId, role: "user" }, "wrong-secret", { expiresIn: 900 });
+  for (const token of [expired, bad, "not-a-token"]) {
+    const r = await fetch(GATEWAY + "/api/logged-in-user", { headers: { cookie: `access_token=${token}` } });
+    expect(r.status === 401, `token check returned ${r.status}`);
+  }
+});
+
+await check("odd input stays 4xx: unicode, huge strings, empty bodies", async () => {
+  const weird = await call("GET", `/product/api/search-advanced?query=${encodeURIComponent("\u202e\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \ud83d\ude00 " + "x".repeat(5000))}`);
+  expect(weird.status < 500, `unicode+huge search returned ${weird.status}`);
+  const empty = await call("POST", "/order/api/create-payment-session", { jar: userJar, body: {} });
+  expect(empty.status >= 400 && empty.status < 500, `empty session body: ${empty.status}`);
+  const emptyVerify = await call("POST", "/api/verify-user", { body: {} });
+  expect(emptyVerify.status >= 400 && emptyVerify.status < 500, `empty verify body: ${emptyVerify.status}`);
+  const longName = await call("PUT", "/order/api/cancel-order/not-an-id", { jar: userJar, body: { reason: "x".repeat(20000) } });
+  expect(longName.status < 500, `huge reason returned ${longName.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
