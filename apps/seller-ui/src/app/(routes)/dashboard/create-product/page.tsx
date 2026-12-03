@@ -133,12 +133,6 @@ const Page = () => {
           productData.sale_price = Math.round(discountedPrice * 100) / 100;
         }
 
-        console.log("Creating product with event dates:", {
-          starting_date: productData.starting_date,
-          ending_date: productData.ending_date,
-          discount_percentage: data.event_discount_percentage,
-          sale_price: productData.sale_price,
-        });
       }
 
       await axiosInstance.post("/product/api/create-product", productData);
@@ -182,7 +176,8 @@ const Page = () => {
       setImages(updatedImages);
       setValue("images", updatedImages);
     } catch (error) {
-      console.log(error);
+      console.error(error);
+      toast.error("Image upload failed. Please try again.");
     } finally {
       setPictureUploadingLoader(false);
     }
@@ -204,7 +199,8 @@ const Page = () => {
       setImages(updatedImages);
       setValue("images", updatedImages);
     } catch (error) {
-      console.log(error);
+      console.error(error);
+      toast.error("Failed to remove image. Please try again.");
     }
   };
 
@@ -222,7 +218,8 @@ const Page = () => {
         : `${baseUrl}?tr=${transformation}`;
       setSelectedImage(transformedUrl);
     } catch (error) {
-      console.log(error);
+      console.error(error);
+      toast.error("Failed to apply image effect.");
     } finally {
       setProcessing(false);
     }
