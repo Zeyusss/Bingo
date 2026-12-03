@@ -32,6 +32,7 @@ const Page = () => {
       discountType: "percentage",
       discountValue: "",
       discountCode: "",
+      expiresAt: "",
     }
   });
 
@@ -66,7 +67,11 @@ const Page = () => {
       toast.error("You can only create up to 8 discount codes.");
       return;
     }
-    createDiscountCodeMutation.mutate(data);
+    // Optional expiry: the code stops working at the end of the chosen day.
+    const { expiresAt, ...rest } = data;
+    createDiscountCodeMutation.mutate(
+      (expiresAt ? { ...rest, expiresAt: new Date(`${expiresAt}T23:59:59`).toISOString() } : rest) as any,
+    );
   }
 
   const copyToClipboard = (text: string) => {
@@ -222,6 +227,12 @@ const Page = () => {
                               <Copy className="w-4 h-4" />
                             </button>
                           </div>
+                          {discount.expiresAt && (
+                            <span className="text-xs text-gray-500">
+                              {new Date(discount.expiresAt).getTime() < Date.now() ? 'Expired' : 'Expires'}{' '}
+                              {new Date(discount.expiresAt).toLocaleDateString()}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -348,6 +359,17 @@ const Page = () => {
                     </p>
                   )}
                   <p className="text-xs text-gray-500">Use uppercase letters and numbers only</p>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-semibold text-gray-900">Expires on (optional)</label>
+                  <Input
+                    type="date"
+                    min={new Date().toISOString().slice(0, 10)}
+                    {...register("expiresAt")}
+                    className="h-11"
+                  />
+                  <p className="text-xs text-gray-500">Leave empty for a code that never expires</p>
                 </div>
                 
                 <div className="flex space-x-3 pt-4">
