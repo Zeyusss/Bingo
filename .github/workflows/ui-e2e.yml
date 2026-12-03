@@ -4,12 +4,16 @@ name: UI browser checks
 # then runs tests/e2e/flows.mjs. Test data only, no payment provider is called.
 on:
   pull_request:
+    # anything the local stack serves can break these checks, so all apps and
+    # shared packages trigger it; costs CI minutes on backend-only changes too
     paths:
       - ".github/workflows/ui-e2e.yml"
       - "tests/ui/**"
-      - "apps/user-ui/**"
-      - "apps/seller-ui/**"
-      - "apps/admin-ui/**"
+      - "tests/e2e/**"
+      - "apps/**"
+      - "packages/**"
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -80,7 +84,11 @@ jobs:
             (cd "$root" && /tmp/e2e/start.sh "${pair%%:*}" "${pair##*:}")
           done
           for i in $(seq 1 60); do curl -sf localhost:8080/gateway-health && break; sleep 2; done
-          for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do (echo > /dev/tcp/localhost/$p) 2>/dev/null && echo "port $p up" || echo "port $p DOWN"; done
+          down=0
+          for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do (echo > /dev/tcp/localhost/$p) 2>/dev/null && echo "port $p up" || { echo "port $p DOWN"; down=1; }; done
+          # a service that never came up means the checks below ran against a
+          # broken stack; fail here with its log instead of a green run
+          if [ "$down" = 1 ]; then tail -n 50 /tmp/e2e/*.log; exit 1; fi
 
       - name: Start the three UIs
         run: |
@@ -91,10 +99,14 @@ jobs:
           start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000 NEXT_PUBLIC_STRIPE_PUBLIC_KEY=pk_test_dummy
           start_ui seller-ui 3001 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           start_ui admin-ui 3002 NEXT_PUBLIC_SERVER_URI=http://localhost:8080 NEXT_PUBLIC_SOCKET_URI=ws://localhost:6008 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
+          down=0
           for p in 3000 3001 3002; do
             for i in $(seq 1 60); do curl -s -o /dev/null localhost:$p/ && break; sleep 2; done
-            echo "ui port $p: $(curl -s -o /dev/null -w '%{http_code}' localhost:$p/)"
+            code=$(curl -s -o /dev/null -w '%{http_code}' localhost:$p/)
+            echo "ui port $p: $code"
+            [ "$code" = 200 ] || down=1
           done
+          if [ "$down" = 1 ]; then tail -n 50 /tmp/e2e/user-ui.log /tmp/e2e/seller-ui.log /tmp/e2e/admin-ui.log; exit 1; fi
 
       - name: Install the browser
         run: |

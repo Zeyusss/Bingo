@@ -943,6 +943,15 @@ await check("admin seller and slider routes answer 400 or 404 instead of 500 for
   expectStatus(missingSlider, [404], "updating a slider that does not exist");
 });
 
+await check("the strict auth limiter answers 429 past 5 attempts a minute from one address", async () => {
+  const ip = freshIp();
+  const results = [];
+  for (let i = 0; i < 7; i++)
+    results.push(await call("POST", "/api/login-user", { ip, body: { email: `nobody-${run}@bingo.test`, password: "Passw0rdTest1" } }));
+  expect(results.some((r) => r.status === 429), `no 429 among ${results.map((r) => r.status).join(",")}`);
+  expect(results.filter((r) => r.status === 429).length <= 2, `more than 2 of 7 limited: ${results.map((r) => r.status).join(",")}`);
+});
+
 await check("changing a password to fewer than 8 characters is refused", async () => {
   const short = await call("POST", "/api/change-password", { jar: userJar, body: { currentPassword: PASSWORD, newPassword: "short1", confirmPassword: "short1" } });
   expectStatus(short, [400], "short new password");
@@ -958,8 +967,10 @@ await check("a shop restore keeps the products the seller deleted on their own",
   });
   const badDate = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: { deletionDate: "not-a-date" } });
   expectStatus(badDate, [400], "shop delete with an unreadable date");
-  // earlier COD checks leave pending orders on this shop, and the shop cannot be
-  // deleted while it has open orders
+  // earlier COD checks leave pending orders on this shop: an open order must
+  // refuse the deletion, and it goes through once they are cancelled
+  const blocked = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: {} });
+  expectStatus(blocked, [400], "shop delete with an open order");
   await prisma.orders.updateMany({ where: { shopId: state.shopId, status: { in: ["Paid", "Pending"] } }, data: { status: "Cancelled" } });
   const schedule = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: {} });
   expectStatus(schedule, [200], "schedule shop deletion");

@@ -31,7 +31,7 @@ const NOISE = [
   /tanstack.*query-devtools/,
   /http 401 GET [^ ]*\/api\/(logged-in-user|shipping-addresses)/,
   /http 400 POST [^ ]*\/api\/refresh-token/,
-  /ik\.imagekit\.io\//,
+  /ik\.imagekit\.io\/dummy\//,
   /net::ERR_ABORTED/,
   /http 429 /,
   // the console line is the same request the "http NNN METHOD url" line already
@@ -130,12 +130,18 @@ async function step(browser, name, opts, fn) {
   let error = null;
   try { await fn(page); } catch (e) { error = String(e.message || e).split("\n")[0].slice(0, 300); }
   await page.waitForTimeout(500);
-  // a blank page: record what the page and the Next overlay say
+  // page-level breakage a console listener does not see: a blank page, the Next
+  // error overlay (open on an unhandled error even when the page has text), or a
+  // generic failure banner like "something went wrong"
   const blank = await page.evaluate(() => {
     const text = (document.body?.innerText || "").trim();
-    if (text.length > 20) return null;
     const overlay = document.querySelector("nextjs-portal")?.shadowRoot?.textContent || "";
-    return `blank page, body text "${text.slice(0, 80)}", overlay "${overlay.replace(/\s+/g, " ").slice(0, 700)}"`;
+    const showOverlay = overlay.replace(/\s+/g, " ").slice(0, 700);
+    if (overlay.trim()) return `Next error overlay open: "${showOverlay}"`;
+    if (text.length <= 20) return `blank page, body text "${text.slice(0, 80)}", overlay "${showOverlay}"`;
+    if (/something went wrong|application error|client-side exception|internal server error/i.test(text))
+      return `error banner on page: "${text.slice(0, 200)}"`;
+    return null;
   }).catch(() => null);
   if (blank) issues.push(blank);
   const file = `${String(++shot).padStart(2, "0")}-${slug(name)}.png`;
