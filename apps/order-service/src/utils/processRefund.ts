@@ -51,9 +51,14 @@ export const processRefund = async (order: {
 /**
  * Recovery check for a refund call whose answer was lost (for example a
  * timeout): the provider may already have the refund even though the call
- * threw. True = refund exists, false = definitely none, null = could not tell.
+ * threw. A refund that failed or was canceled does not count as issued - when
+ * every attempt failed, one fresh retry is made with a new idempotency key
+ * (the original key would just return the failed refund again).
+ * True = money is refunded or on its way, false = definitely no refund,
+ * null = could not tell.
  */
 export const refundAlreadyIssued = async (order: {
+  id?: string;
   paymentMethod: string | null;
   paymentIntentId: string | null;
 }): Promise<boolean | null> => {
@@ -64,12 +69,29 @@ export const refundAlreadyIssued = async (order: {
   if (method === "paymob" || !order.paymentIntentId) {
     return null;
   }
+  let refunds;
   try {
-    const refunds = await stripe.refunds.list({
+    refunds = await stripe.refunds.list({
       payment_intent: order.paymentIntentId,
-      limit: 1,
+      limit: 10,
     });
-    return refunds.data.length > 0;
+  } catch {
+    return null;
+  }
+  const issued = refunds.data.some(
+    (r) => r.status === "succeeded" || r.status === "pending",
+  );
+  if (issued) return true;
+  if (refunds.data.length === 0) return false;
+  // Only failed/canceled attempts exist: retry once with a fresh key.
+  try {
+    await stripe.refunds.create(
+      { payment_intent: order.paymentIntentId },
+      {
+        idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`,
+      },
+    );
+    return true;
   } catch {
     return null;
   }

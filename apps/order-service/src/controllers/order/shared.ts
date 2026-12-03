@@ -42,10 +42,30 @@ export const handlePaidOrderOutOfStock = async (details: {
       paymentIntentId: details.paymentReference,
       total: 0,
     });
+    // Durable record: the buyer's orders close as cancelled-refunded instead
+    // of hanging in pending_payment forever.
+    await prisma.orders.updateMany({
+      where: { sessionId: details.sessionId, status: "pending_payment" },
+      data: {
+        status: "Cancelled",
+        refundStatus: "refunded",
+        paymentIntentId: details.paymentReference,
+      },
+    });
     logger.info(
       `Payment captured but out of stock, refund issued: product ${details.productId}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
     );
   } catch (error: any) {
+    // Still leave a durable trace: the refund is owed and findable.
+    await prisma.orders
+      .updateMany({
+        where: { sessionId: details.sessionId, status: "pending_payment" },
+        data: {
+          refundStatus: "pending",
+          paymentIntentId: details.paymentReference,
+        },
+      })
+      .catch(() => {});
     logger.error(
       `Payment captured but out of stock and the refund failed: product ${details.productId}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. Settle by hand. ${error?.message}`,
     );
