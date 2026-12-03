@@ -21,21 +21,22 @@ export const loginAdmin = async (
 
     const user = await prisma.users.findUnique({ where: { email } });
 
-    if (!user) return next(new AuthError("Invalid email or password"));
-
-    if (user.role !== "admin") {
-      return next(new AuthError("Access denied. Admin privileges required."));
+    // One message for unknown emails, non-admins and wrong passwords: each
+    // different answer would reveal which emails belong to admins.
+    if (!user || user.role !== "admin") {
+      return next(new AuthError("Invalid email or password"));
     }
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) {
+      return next(new AuthError("Invalid email or password"));
+    }
+    // Only someone who proved the password hears the account is restricted.
     if (user.isBlocked || user.isDeleted) {
       return res.status(403).json({
         message:
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
-    }
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
-      return next(new AuthError("Invalid email or password"));
     }
 
     clearAuthCookies(res);
