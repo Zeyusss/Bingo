@@ -10,7 +10,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn((fn: any) => fn(tx)),
-    orders: { findUnique: jest.fn() },
+    orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
   },
 }));
@@ -77,11 +77,34 @@ describe("cancelOrder", () => {
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it("answers 502 and keeps the order when the refund fails", async () => {
+  it("claims the cancellation before it refunds", async () => {
+    const calls: string[] = [];
+    tx.orders.updateMany.mockImplementation(async () => { calls.push("claim"); return { count: 1 }; });
+    processRefund.mockImplementation(async () => { calls.push("refund"); return { refunded: true, message: "ok" }; });
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+    expect(calls).toEqual(["claim", "refund"]);
+  });
+
+  it("does not refund when it loses the claim", async () => {
+    tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+
+  it("answers 502 and undoes the cancellation and stock when the refund fails", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     expect(res.status).toHaveBeenCalledWith(502);
-    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    // claim, then the undo
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.orders.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "Paid", refundStatus: null }) }),
+    );
+    expect(tx.products.update).toHaveBeenLastCalledWith({
+      where: { id: "p1" },
+      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
+    });
   });
 
   it("answers 409 when someone else already changed the order", async () => {

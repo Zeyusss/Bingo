@@ -630,33 +630,20 @@ export const cancelOrder = async (
       return next(new ValidationError("Order cannot be cancelled after it has been packed."));
     }
 
-    // Process refund via payment abstraction. If the provider fails, the order stays as it is.
-    // loaded here so the Stripe client is only created when a refund is needed
-    const { processRefund } = require("../../utils/processRefund");
-    let refundResult;
-    try {
-      refundResult = await processRefund({
-        id: order.id,
-        paymentMethod: order.paymentMethod,
-        paymentIntentId: order.paymentIntentId,
-        total: order.total,
-      });
-    } catch (refundError) {
-      logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
-      return sendApiError(
-        res,
-        502,
-        "The refund could not be processed, so the order was not cancelled. Please try again or contact support.",
-      );
-    }
-
-    // One transaction: claim the cancellation once and give the stock back.
+    // Claim the cancellation first, in one transaction with the stock giving back,
+    // so only one request can ever reach the refund. The order is marked
+    // refundStatus "pending" until the refund is settled.
     const items = await prisma.order_items.findMany({ where: { orderId: order.id } });
     const claimAndRestock = () =>
       prisma.$transaction(async (tx) => {
         const result = await tx.orders.updateMany({
           where: { id: orderId, status: order.status },
-          data: { status: "Cancelled", deliveryStatus: "Cancelled", updatedAt: new Date() },
+          data: {
+            status: "Cancelled",
+            deliveryStatus: "Cancelled",
+            refundStatus: "pending",
+            updatedAt: new Date(),
+          },
         });
         if (result.count !== 1) return false;
         for (const item of items) {
@@ -686,6 +673,61 @@ export const cancelOrder = async (
     if (!claimed) {
       return sendApiError(res, 409, "This order was already cancelled or changed.");
     }
+
+    // Refund through the payment abstraction (the provider call is idempotent per order).
+    // If it fails, the cancellation is undone so the order stays as it was.
+    // loaded here so the Stripe client is only created when a refund is needed
+    const { processRefund } = require("../../utils/processRefund");
+    let refundResult;
+    try {
+      refundResult = await processRefund({
+        id: order.id,
+        paymentMethod: order.paymentMethod,
+        paymentIntentId: order.paymentIntentId,
+        total: order.total,
+      });
+    } catch (refundError) {
+      logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
+      try {
+        await prisma.$transaction(async (tx) => {
+          const reverted = await tx.orders.updateMany({
+            where: { id: orderId, status: "Cancelled", refundStatus: "pending" },
+            data: {
+              status: order.status,
+              deliveryStatus: order.deliveryStatus,
+              refundStatus: null,
+              updatedAt: new Date(),
+            },
+          });
+          if (reverted.count !== 1) return;
+          for (const item of items) {
+            await tx.products.update({
+              where: { id: item.productId },
+              data: { stock: { decrement: item.quantity }, totalSales: { increment: item.quantity } },
+            });
+          }
+        });
+      } catch (revertError) {
+        // The order stays Cancelled with refundStatus "pending" so it can be found and settled by hand.
+        logger.error(
+          `Could not undo the cancellation of order ${order.id} after a failed refund: ${(revertError as Error)?.message}`,
+        );
+      }
+      return sendApiError(
+        res,
+        502,
+        "The refund could not be processed, so the order was not cancelled. Please try again or contact support.",
+      );
+    }
+
+    await prisma.orders
+      .update({
+        where: { id: orderId },
+        data: { refundStatus: refundResult?.refunded ? "refunded" : "manual" },
+      })
+      .catch((e: any) =>
+        logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
+      );
 
     return res.status(200).json({
       success: true,
