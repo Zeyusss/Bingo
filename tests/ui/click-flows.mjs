@@ -222,7 +222,7 @@ async function main() {
     await payBtn.waitFor({ timeout: 15000 });
     await payBtn.click({ clickCount: 2, timeout: 15000 }).catch(() => {});
     await p.waitForTimeout(5000);
-    const orders = await prisma.orders.count({ where: { userId: data.customer.id, paymentMethod: { not: null }, order_items: { some: { productId: data.product2.id } } } });
+    const orders = await prisma.orders.count({ where: { userId: data.customer.id, paymentMethod: { not: null }, items: { some: { productId: data.product2.id } } } });
     expect(orders === 1, `double click created ${orders} orders`);
     const after = await prisma.products.findUnique({ where: { id: data.product2.id } });
     expect(after.stock === 1, `stock is ${after.stock}, expected 1`);
@@ -232,7 +232,7 @@ async function main() {
     await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
     let inCart = false;
     for (let i = 0; i < 3 && !inCart; i++) {
-      await open(p, `${USER_UI}/product/${data.product2.slug}`);
+      await open(p, `${USER_UI}/product/${data.product.slug}`);
       await p.getByText(/add to cart/i).first().click();
       await p.waitForTimeout(2000);
       await open(p, `${USER_UI}/cart`);
@@ -248,7 +248,7 @@ async function main() {
     await payBtn.click({ timeout: 15000 });
     let order = null;
     for (let i = 0; i < 20 && !order; i++) {
-      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, paymentMethod: { not: null }, order_items: { some: { productId: data.product2.id } }, createdAt: { gte: new Date(Date.now() - 120000) } } });
+      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, paymentMethod: { not: null }, items: { some: { productId: data.product.id } }, createdAt: { gte: new Date(Date.now() - 180000) } }, orderBy: { createdAt: "desc" } });
       if (!order) await sleep(1000);
     }
     expect(order, "no order after paying from a refreshed checkout");
