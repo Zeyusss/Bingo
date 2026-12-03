@@ -908,6 +908,24 @@ await check("a shop restore keeps the products the seller deleted on their own",
   expect(a.isDeleted === false, "product a was not restored");
   expect(b.isDeleted === true, "the seller's own delete was resurrected by the shop restore");});
 
+await check("two parallel follows on the auth route leave a single follow", async () => {
+  const spareSeller = await prisma.sellers.create({ data: { name: "Follow Seller", email: `follow-${run}@bingo.test`, phone_number: "201000000098", country: "EG", password: "x" } });
+  const spare = await prisma.shops.create({ data: { name: `Follow Shop ${run}`, address: "4 Test St", category: [], socialLinks: [], sellerId: spareSeller.id } });
+  const both = await Promise.all([
+    call("POST", "/api/follow-shop", { jar: userJar, body: { shopId: spare.id } }),
+    call("POST", "/api/follow-shop", { jar: userJar, body: { shopId: spare.id } }),
+  ]);
+  expect(both.every((r) => [200, 400].includes(r.status)), `parallel auth follows got ${both.map((r) => r.status)}`);
+  const count = await prisma.followers.count({ where: { userId: state.userId, shopId: spare.id } });
+  expect(count === 1, `auth follow count is ${count}`);
+  const unfollows = await Promise.all([
+    call("POST", "/api/unfollow-shop", { jar: userJar, body: { shopId: spare.id } }),
+    call("POST", "/api/unfollow-shop", { jar: userJar, body: { shopId: spare.id } }),
+  ]);
+  expect(unfollows.every((r) => [200, 400].includes(r.status)), `parallel auth unfollows got ${unfollows.map((r) => r.status)}`);
+  const left = await prisma.followers.count({ where: { userId: state.userId, shopId: spare.id } });
+  expect(left === 0, `auth follow rows left: ${left}`);
+});
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

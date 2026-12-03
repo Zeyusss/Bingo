@@ -43,12 +43,21 @@ export const followShop = async (
     }
 
     // Create follow relationship
-    await prisma.followers.create({
-      data: {
-        userId,
-        shopId,
-      },
-    });
+    try {
+      await prisma.followers.create({
+        data: {
+          userId,
+          shopId,
+        },
+      });
+    } catch (error: any) {
+      // Two requests can pass the already-following check together; the
+      // unique constraint lets only one through, and the other lands here.
+      if (error?.code === "P2002") {
+        return res.status(400).json({ message: "Already following this shop" });
+      }
+      throw error;
+    }
 
     res.status(200).json({
       message: "Successfully followed shop",
@@ -93,11 +102,19 @@ export const unfollowShop = async (
       return res.status(400).json({ message: "Not following this shop" });
     }
 
-    await prisma.followers.delete({
-      where: {
-        id: existingFollow.id,
-      },
-    });
+    try {
+      await prisma.followers.delete({
+        where: {
+          id: existingFollow.id,
+        },
+      });
+    } catch (error: any) {
+      // A parallel unfollow already removed the row; report the same state.
+      if (error?.code === "P2025") {
+        return res.status(400).json({ message: "Not following this shop" });
+      }
+      throw error;
+    }
 
     res.status(200).json({
       message: "Successfully unfollowed shop",
