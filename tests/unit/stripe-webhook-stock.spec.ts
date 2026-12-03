@@ -27,6 +27,11 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
+  refundAlreadyIssued: jest.fn().mockResolvedValue(true),
+}));
+
 jest.mock("@packages/mail", () => ({
   sendEmail: jest.fn().mockResolvedValue(undefined),
 }));
@@ -171,12 +176,23 @@ describe("payment_intent.succeeded webhook", () => {
     expect(cache.set).not.toHaveBeenCalled();
   });
 
-  it("changes nothing and sends no email when stock ran out", async () => {
+  it("refunds, closes the order and tells the buyer when stock ran out", async () => {
     db.products.updateMany.mockResolvedValue({ count: 0 });
     // a real transaction would roll back, the mock just rethrows
     const { res, next } = await run();
 
-    expect(sendEmail).not.toHaveBeenCalled();
+    // The buyer paid and gets their money back, so silence is not an option.
+    expect(sendEmail).toHaveBeenCalledWith(
+      "z@example.com",
+      expect.stringContaining("refund"),
+      "order-out-of-stock-refund",
+      expect.objectContaining({ amount: "200.00", refunded: true }),
+    );
+    expect(db.notifications.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ receiverId: "user-1" }),
+      }),
+    );
     expect(db.productAnalytics.upsert).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
     expect(next).not.toHaveBeenCalled();
