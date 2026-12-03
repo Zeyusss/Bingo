@@ -1,10 +1,10 @@
 
 @import url('https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,100..900;1,100..900&display=swap');
+@import "../styles/root.css";
 
 :root {
   --font-poppins: 'Poppins', sans-serif;
 }
-@import "../styles/root.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
