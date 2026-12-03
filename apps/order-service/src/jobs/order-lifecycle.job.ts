@@ -57,7 +57,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
         try {
           const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
           if (LIVE_INTENT_STATUSES.has(intent.status)) {
-            logger.warn(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}. The webhook completes these orders.`);
+            logger.warning(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}. The webhook completes these orders.`);
             continue;
           }
         } catch (checkError) {
@@ -94,7 +94,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
         try {
           await stripe.paymentIntents.cancel(order.paymentIntentId);
         } catch (cancelError) {
-          logger.warn(
+          logger.warning(
             `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
           );
         }
@@ -132,7 +132,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
           data: { paymentIntentId: null },
         });
       } catch (sweepError) {
-        logger.warn(`[order-lifecycle] Could not settle payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}; next run retries: ${sweepError}`);
+        logger.warning(`[order-lifecycle] Could not settle payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}; next run retries: ${sweepError}`);
       }
     }
   } catch (error) {
@@ -177,7 +177,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
           try {
             const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
             if (LIVE_INTENT_STATUSES.has(intent.status)) {
-              logger.warn(`[order-lifecycle] Skipping recovery email for order ${order.id}: its payment intent is ${intent.status}.`);
+              logger.warning(`[order-lifecycle] Skipping recovery email for order ${order.id}: its payment intent is ${intent.status}.`);
               continue;
             }
           } catch (checkError) {
