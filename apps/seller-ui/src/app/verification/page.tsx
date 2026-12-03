@@ -29,6 +29,7 @@ interface VerificationData {
   idFrontImage?: string;
   idBackImage?: string;
   personalImage?: string;
+  contractSignedImage?: string;
   termsAccepted: boolean;
   termsAcceptedAt?: string;
   verificationSubmittedAt?: string;
@@ -241,6 +242,7 @@ const VerificationPage = () => {
     verification.idFrontImage &&
     verification.idBackImage &&
     verification.personalImage &&
+    verification.contractSignedImage &&
     verification.termsAccepted &&
     (verification.verificationStatus === "None" ||
       verification.verificationStatus === "RequiresResubmission");
@@ -320,6 +322,20 @@ const VerificationPage = () => {
                 <Download className="w-4 h-4" />
                 <span>Download Contract</span>
               </button>
+
+              <div className="mt-4">
+                <DocumentUpload
+                  title="Signed Contract"
+                  description="Upload a clear photo of the signed contract"
+                  documentType="contract"
+                  currentImage={verification.contractSignedImage}
+                  selectedFile={selectedFiles.contract}
+                  preview={previews.contract}
+                  onFileSelect={handleFileSelect}
+                  onUpload={handleUpload}
+                  isUploading={uploadDocumentMutation.isPending}
+                />
+              </div>
             </div>
 
             {/* Step 2: Upload Documents */}

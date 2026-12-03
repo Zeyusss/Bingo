@@ -22,6 +22,7 @@ export const getVerificationStatus = async (
         idFrontImage: true,
         idBackImage: true,
         personalImage: true,
+        contractSignedImage: true,
         termsAccepted: true,
         termsAcceptedAt: true,
         verificationSubmittedAt: true,
@@ -184,6 +185,7 @@ export const submitVerification = async (
         idFrontImage: true,
         idBackImage: true,
         personalImage: true,
+        contractSignedImage: true,
         termsAccepted: true,
         verificationStatus: true,
       },
@@ -194,10 +196,15 @@ export const submitVerification = async (
     }
 
     
-    if (!seller.idFrontImage || !seller.idBackImage || !seller.personalImage) {
+    if (
+      !seller.idFrontImage ||
+      !seller.idBackImage ||
+      !seller.personalImage ||
+      !seller.contractSignedImage
+    ) {
       return next(
         new ValidationError(
-          "All verification documents (ID front, ID back, and personal photo) must be uploaded before submission"
+          "All verification documents (ID front, ID back, personal photo, and signed contract) must be uploaded before submission"
         )
       );
     }
