@@ -28,6 +28,7 @@ const dateFrom = req.query.dateFrom as string;
 
     const whereClause: any = {
       isDeleted: { not: true },
+      status: "Active",
       starting_date: {
         not: null,
       },
@@ -141,6 +142,7 @@ const dateFrom = req.query.dateFrom as string;
       prisma.products.count({
         where: {
           shopId,
+          status: "Active",
           starting_date: { not: null, lte: now2 },
           ending_date: { not: null, gte: now2 },
         },
@@ -148,12 +150,14 @@ const dateFrom = req.query.dateFrom as string;
       prisma.products.count({
         where: {
           shopId,
+          status: "Active",
           starting_date: { not: null, gt: now2 },
         },
       }),
       prisma.products.count({
         where: {
           shopId,
+          status: "Active",
           ending_date: { not: null, lt: now2 },
         },
       }),

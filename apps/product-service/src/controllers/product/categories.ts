@@ -39,6 +39,7 @@ export const getCategoriesWithCount = async (
           where: {
             category,
             isDeleted: false,
+            status: "Active",
           },
         });
         return {
