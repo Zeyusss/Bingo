@@ -1,5 +1,8 @@
 import * as dotenv from "dotenv";
+
+import { requireEnv } from "@packages/libs/validation/requireEnv";
 dotenv.config();
+requireEnv("DATABASE_URL", "INTERNAL_SERVICE_TOKEN");
 
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import {

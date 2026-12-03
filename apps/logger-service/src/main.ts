@@ -1,5 +1,8 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
+import { requireEnv } from "@packages/libs/validation/requireEnv";
+requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
+
 import express from 'express';
 import WebSocket from "ws";
 import http from "http"

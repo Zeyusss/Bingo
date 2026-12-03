@@ -1,5 +1,8 @@
 import * as dotenv from 'dotenv';
+
+import { requireEnv } from "@packages/libs/validation/requireEnv";
 dotenv.config();
+requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import  cookieParser from 'cookie-parser';
 import express from "express";
