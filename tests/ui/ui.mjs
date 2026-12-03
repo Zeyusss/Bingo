@@ -135,7 +135,11 @@ async function step(browser, name, opts, fn) {
   // generic failure banner like "something went wrong"
   const blank = await page.evaluate(() => {
     const text = (document.body?.innerText || "").trim();
-    const overlay = document.querySelector("nextjs-portal")?.shadowRoot?.textContent || "";
+    // nextjs-portal always exists in dev (it holds the devtools button and its
+    // stylesheet); only an open error dialog means the page broke
+    const portal = document.querySelector("nextjs-portal")?.shadowRoot;
+    const dialog = portal?.querySelector('[data-nextjs-dialog="true"], [role="alertdialog"], dialog[open]');
+    const overlay = dialog?.textContent || "";
     const showOverlay = overlay.replace(/\s+/g, " ").slice(0, 700);
     if (overlay.trim()) return `Next error overlay open: "${showOverlay}"`;
     if (text.length <= 20) return `blank page, body text "${text.slice(0, 80)}", overlay "${showOverlay}"`;
