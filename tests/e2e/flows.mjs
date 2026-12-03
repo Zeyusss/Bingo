@@ -622,6 +622,39 @@ await check("odd input stays 4xx: unicode, huge strings, empty bodies", async ()
   expect(longName.status < 500, `huge reason returned ${longName.status}`);
 });
 
+await check("chat websocket: bad token refused, a chat message reaches the seller", async () => {
+  const WebSocket = require("ws");
+  const WS = GATEWAY.replace("8080", "6006").replace("http", "ws") + "/";
+  const connect = (cookie) => new Promise((resolve, reject) => {
+    const w = new WebSocket(WS, { headers: { cookie } });
+    w.msgs = [];
+    w.on("message", (m) => { try { w.msgs.push(JSON.parse(m.toString())); } catch {} });
+    w.on("open", () => resolve(w));
+    w.on("close", (code) => resolve({ closed: code }));
+    w.on("error", () => resolve({ closed: -1 }));
+    setTimeout(() => resolve({ closed: 0 }), 10000);
+  });
+  const bad = await connect("access_token=forged-token");
+  expect(bad.closed === 4001, `forged token close code ${bad.closed}`);
+
+  const convo = await call("POST", "/chatting/api/create-user-conversationGroup", { jar: userJar, body: { sellerId: state.sellerId } });
+  const convoId = convo.json?.conversation?.id || convo.json?.conversationGroup?.id || convo.json?.id;
+  expect(convoId, `no conversation id in ${JSON.stringify(convo.json).slice(0, 150)}`);
+  const sellerWs = await connect(sellerJar.header());
+  expect(!sellerWs.closed, `seller ws closed ${sellerWs.closed}`);
+  const userWs = await connect(userJar.header());
+  expect(!userWs.closed, `user ws closed ${userWs.closed}`);
+  const body = `hello ${run}`;
+  userWs.send(JSON.stringify({ type: "NEW_MESSAGE", fromUserId: state.userId, toUserId: state.sellerId, messageBody: body, conversationId: convoId, senderType: "user" }));
+  let got = null;
+  for (let i = 0; i < 20 && !got; i++) {
+    got = sellerWs.msgs.find((m) => m.type === "NEW_MESSAGE" && m.payload?.content === body);
+    if (!got) await sleep(500);
+  }
+  expect(got, "the seller never received the chat message");
+  userWs.terminate(); sellerWs.terminate();
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
