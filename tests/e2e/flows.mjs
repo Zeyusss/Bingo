@@ -997,6 +997,17 @@ await check("shop listings filter by country without erroring and hide deleted s
   await prisma.shops.update({ where: { id: state.shopId }, data: { isDeleted: false } });
 });
 
+await check("parallel discount code creates leave one code", async () => {
+  const body = { public_name: `Race ${run}`, discountType: "percentage", discountValue: 10, discountCode: `RACE-${run}` };
+  const both = await Promise.all([
+    call("POST", "/product/api/create-discount-code", { jar: sellerJar, body }),
+    call("POST", "/product/api/create-discount-code", { jar: sellerJar, body }),
+  ]);
+  expect(both.every((r) => [201, 400].includes(r.status)), `parallel discount creates got ${both.map((r) => r.status)}`);
+  const count = await prisma.discount_codes.count({ where: { discountCode: `RACE-${run}` } });
+  expect(count === 1, `discount codes with the raced code: ${count}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
