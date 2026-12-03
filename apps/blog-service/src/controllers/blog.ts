@@ -478,7 +478,6 @@ export const getAllPublishedBlogs = async (
           select: {
             id: true,
             name: true,
-            email: true,
             shop: {
               select: {
                 avatar: {
@@ -541,7 +540,6 @@ const blogDetailInclude = {
     select: {
       id: true,
       name: true,
-      email: true,
       shop: {
         select: {
           avatar: {

@@ -45,6 +45,30 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
       });
     }
 
+    // A person can be logged in on several apps at once, and the apps share
+    // the browser's cookies. The first valid token stays the primary identity;
+    // the other roles' accounts load alongside so the role guards (isSeller,
+    // isUser, isAdmin) can switch to the identity their route needs instead of
+    // always acting as the first cookie in the list.
+    const otherPayloads: { id: string; role: "user" | "admin" | "seller" }[] = [];
+    for (const token of candidates) {
+      try {
+        const payload = jwt.verify(token, secret) as {
+          id: string;
+          role: "user" | "admin" | "seller";
+        };
+        if (
+          payload?.id &&
+          payload?.role &&
+          !(payload.id === decoded.id && payload.role === decoded.role)
+        ) {
+          otherPayloads.push(payload);
+        }
+      } catch {
+        // invalid extra token, ignored
+      }
+    }
+
     let account;
     if (decoded.role === "user" || decoded.role === "admin") {
       account = await prisma.users.findUnique({
@@ -104,6 +128,30 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
         message:
           "Account deletion date has passed. Your account is no longer accessible.",
       });
+    }
+
+    for (const payload of otherPayloads) {
+      const other =
+        payload.role === "seller"
+          ? await prisma.sellers.findUnique({
+              where: { id: payload.id },
+              include: {
+                shop: {
+                  include: { avatar: { select: { id: true, url: true } } },
+                },
+              },
+            })
+          : await prisma.users.findUnique({
+              where: { id: payload.id },
+              include: { avatar: { select: { id: true, url: true } } },
+            });
+      // An account that is gone, blocked, deleted or demoted does not get an identity.
+      if (!other || other.isBlocked || other.isDeleted) continue;
+      if (other.deletedAt && new Date() > new Date(other.deletedAt)) continue;
+      if (payload.role === "admin" && (other as any).role !== "admin") continue;
+      if (payload.role === "seller") req.seller = req.seller ?? other;
+      else if (payload.role === "admin") req.admin = other;
+      else req.user = req.user ?? other;
     }
 
     req.role = decoded.role;

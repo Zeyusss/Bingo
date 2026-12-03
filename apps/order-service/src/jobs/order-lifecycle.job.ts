@@ -1,5 +1,6 @@
 import cron from 'node-cron';
 import prisma from '@packages/libs/prisma';
+import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 
@@ -64,6 +65,13 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
       try {
         if (!order.user?.email) continue;
 
+        // The opt-out recorded for cart reminders covers recovery emails too.
+        const optOut = await prisma.abandoned_carts.findUnique({
+          where: { userId: order.userId },
+          select: { emailOptOut: true },
+        });
+        if (optOut?.emailOptOut) continue;
+
         // Fetch product details for email (title + image)
         const productIds = order.items.map((i) => i.productId);
         const products = await prisma.products.findMany({
@@ -83,7 +91,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
         });
 
         const cartUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/cart`;
-        const unsubscribeUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/unsubscribe?userId=${order.userId}`;
+        const unsubscribeUrl = unsubscribeUrlFor(order.userId);
 
         await sendEmail(
           order.user.email,
