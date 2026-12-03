@@ -799,6 +799,14 @@ await check("a slider upload that is not an image is refused before ImageKit", a
   expectStatus(r, [400], "non-image slider upload");
 });
 
+await check("deleting a missing notification answers 404, not a 500", async () => {
+  const missing = "0123456789abcdef01234567";
+  const asUser = await call("DELETE", `/admin/api/user-notifications/${missing}`, { jar: userJar });
+  expectStatus(asUser, [404], "user delete missing notification");
+  const asAdmin = await call("DELETE", `/admin/api/notifications/${missing}`, { jar: adminJar });
+  expectStatus(asAdmin, [404], "admin delete missing notification");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
