@@ -89,7 +89,17 @@ export const createOrder = async (
       // them. Both are read here and claimed together.
       const orders = await prisma.orders.findMany({
         where: { sessionId, status: { in: ["pending_payment", "abandoned"] } },
-        include: { items: true },
+        include: {
+          items: true,
+          // A seller blocked or deleted between checkout start and payment
+          // must not end up with a paid order nobody can fulfil.
+          shop: {
+            select: {
+              sellerId: true,
+              sellers: { select: { isBlocked: true, isDeleted: true } },
+            },
+          },
+        },
       });
 
       if (orders.length === 0) {
@@ -197,6 +207,87 @@ export const createOrder = async (
           await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
           return res.status(200).json({ received: true });
         }
+      }
+
+      // The seller took the order, then an admin blocked or deleted them. The
+      // buyer's money is already taken, so the order cannot simply complete:
+      // refund it and say sorry, which is the call Zeyad made.
+      const unavailableShopOrders = orders.filter(
+        (order: any) => order.shop?.sellers?.isBlocked || order.shop?.sellers?.isDeleted,
+      );
+      if (unavailableShopOrders.length > 0) {
+        let refunded = false;
+        try {
+          const { processRefund } = require("../../utils/processRefund");
+          const result = await processRefund({
+            id: `seller-unavailable-${sessionId}`,
+            paymentMethod: "Credit Card",
+            paymentIntentId: paymentIntent.id,
+            total: 0,
+          });
+          refunded = result?.refunded === true;
+        } catch (refundError: any) {
+          logger.error(
+            `Seller-unavailable refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
+          );
+        }
+
+        const amount = orders.reduce(
+          (sum: number, order: any) => sum + Number(order.total ?? 0),
+          0,
+        );
+        await prisma.orders.updateMany({
+          where: { sessionId, status: { in: ["pending_payment", "abandoned"] } },
+          data: {
+            status: "Cancelled",
+            refundStatus: refunded ? "refunded" : "pending",
+            paymentIntentId: paymentIntent.id,
+          },
+        });
+
+        try {
+          await tellBuyerAboutTheRefund({
+            userId,
+            productId: "",
+            orderIds: orders.map((order: any) => order.id),
+            amount,
+            refunded,
+            template: "order-cancelled-seller-unavailable",
+            subject: refunded
+              ? "Your Bingo order was cancelled and refunded"
+              : "Your Bingo order was cancelled, refund is on the way",
+            reason: "seller-unavailable",
+          });
+        } catch (notifyError) {
+          logger.error(
+            `Could not tell user ${userId} that session ${sessionId} was cancelled with an unavailable seller: ${(notifyError as Error)?.message}`
+          );
+        }
+
+        try {
+          const adminUser = await prisma.users.findFirst({
+            where: { role: "admin" },
+            select: { id: true },
+          });
+          if (adminUser) {
+            await prisma.notifications.create({
+              data: {
+                title: "Paid order cancelled: seller unavailable",
+                message: `Checkout session ${sessionId} was paid (${paymentIntent.id}) but its seller is blocked or deleted. ${orders.length} order(s) worth ${amount.toFixed(2)} EGP were cancelled and ${refunded ? "refunded" : "queued for refund"}.`,
+                creatorId: adminUser.id,
+                receiverId: adminUser.id,
+                redirect_link: `/dashboard/orders`,
+              },
+            });
+          }
+        } catch (notifyError) {
+          logger.error(
+            `Could not notify an admin about the unavailable-seller cancellation for ${sessionId}: ${(notifyError as Error)?.message}`
+          );
+        }
+
+        await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+        return res.status(200).json({ received: true });
       }
 
       const user = await prisma.users.findUnique({ where: { id: userId } });
