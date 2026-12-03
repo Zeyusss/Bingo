@@ -70,6 +70,11 @@ export const promoteSellerToAdmin = async (
 ) => {
   try {
     const { sellerId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid seller id format" });
+    }
     const seller = await prisma.sellers.findUnique({ where: { id: sellerId } });
     if (!seller) {
       return res
