@@ -430,6 +430,8 @@ await check("two cancels at once end in one cancel, stock back once, no 5xx", as
 });
 
 await check("seller creates a product through the API, missing images refused", async () => {
+  // creating products needs a verified seller; set the state a passed review would set
+  await prisma.sellers.update({ where: { id: state.sellerId }, data: { isVerified: true } });
   const noImg = await call("POST", "/product/api/create-product", { jar: sellerJar, body: {
     title: `Api Vase ${run}`, short_description: "made by api", detailed_description: "created in e2e",
     slug: `api-vase-${run}`, tags: "e2e,api", category: "home", subCategory: "decor",
@@ -450,17 +452,33 @@ await check("seller creates a product through the API, missing images refused", 
 });
 
 await check("review needs a purchase and allows one per user", async () => {
-  // the COD order earlier is Pending; a delivered COD order ends up Paid
-  await prisma.orders.updateMany({ where: { userId: state.userId, status: "Pending" }, data: { status: "Paid" } });
-  const ok = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 5, reviews: "Great mug" } });
+  // a paid order on a spare shop, so the shop-deletion checks on the main shop are untouched
+  const reviewSeller = await prisma.sellers.create({ data: { name: "Review Seller", email: `review-${run}@bingo.test`, phone_number: "201000000099", country: "EG", password: "x" } });
+  const reviewShop = await prisma.shops.create({ data: { name: `Review Shop ${run}`, address: "5 Test St", category: [], socialLinks: [], sellerId: reviewSeller.id } });
+  const bought = await prisma.products.create({
+    data: {
+      title: `Bought Lamp ${run}`, slug: `bought-lamp-${run}`, category: "home", subCategory: "lighting",
+      short_description: "short", detailed_description: "long", stock: 3, regular_price: 60, sale_price: 60,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: reviewShop.id,
+    },
+  });
+  await prisma.orders.create({
+    data: {
+      shopId: reviewShop.id, userId: state.userId, products: [bought.id], total: 60,
+      status: "Paid", shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: bought.id, quantity: 1, price: 60, selectedOptions: {} }] },
+    },
+  });
+  const ok = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: bought.id, rating: 5, reviews: "Great lamp" } });
   expectStatus(ok, [200, 201], "create-review");
-  const dup = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 4, reviews: "Again" } });
+  const dup = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: bought.id, rating: 4, reviews: "Again" } });
   expect(dup.status === 400, `duplicate review: ${dup.status}`);
   const notBought = await prisma.products.create({
     data: {
       title: `Not Bought ${run}`, slug: `not-bought-${run}`, category: "home", subCategory: "kitchen",
       short_description: "short", detailed_description: "long", stock: 3, regular_price: 50, sale_price: 50,
-      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: state.shopId,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: reviewShop.id,
     },
   });
   const noBuy = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: notBought.id, rating: 5, reviews: "Never bought it" } });
