@@ -12,9 +12,16 @@ export const getAllProducts = async (
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
     const skip = (page - 1) * limit;
     const showDeleted = req.query.showDeleted === "true";
+    // an unwritten optional date is absent on Mongo, not null
+    const noDates = {
+      AND: [
+        { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
+        { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
+      ],
+    };
     const where = showDeleted
-      ? { isDeleted: true, starting_date: null }
-      : { isDeleted: false, starting_date: null };
+      ? { isDeleted: true, ...noDates }
+      : { isDeleted: false, ...noDates };
 
     const [products, totalProducts] = await Promise.all([
       prisma.products.findMany({

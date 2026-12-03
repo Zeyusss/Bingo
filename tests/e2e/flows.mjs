@@ -972,6 +972,18 @@ await check("trending products answers a text search, and a new product shows in
   expect(JSON.stringify(listing.json).includes(state.productA.id), "the API-created product is missing from get-all-products");
 });
 
+await check("shop and admin product listings show a product without event dates", async () => {
+  const shopListing = await call("GET", `/seller/api/get-seller-products/${state.shopId}`);
+  expect(shopListing.status === 200, `seller products got ${shopListing.status}`);
+  expect(JSON.stringify(shopListing.json).includes(state.productA.id), "product missing from the public shop listing");
+  const adminListing = await call("GET", "/admin/api/get-all-products?limit=100", { jar: adminJar });
+  expect(adminListing.status === 200, `admin products got ${adminListing.status}`);
+  expect(JSON.stringify(adminListing.json).includes(state.productA.id), "product missing from the admin catalog");
+  const events = await call("GET", "/product/api/get-all-events?limit=100");
+  expect(events.status === 200, `events listing got ${events.status}`);
+  expect(!JSON.stringify(events.json).includes(state.productA.id), "a product without dates leaked into the events listing");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
