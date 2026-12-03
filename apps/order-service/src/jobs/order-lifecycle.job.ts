@@ -287,16 +287,30 @@ const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () => {
             data: { deliveryConfirmReminderSentAt: new Date() },
           });
           if (claimedReminder(stamped)) {
-            await prisma.notifications.create({
-              data: {
-                title: 'Did your order arrive?',
-                message: `Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will be marked as received automatically.`,
-                creatorId: order.userId,
-                receiverId: order.userId,
-                redirect_link: `/order/${order.id}`,
-              },
-            });
-            logger.info(`[order-lifecycle] Sent receipt reminder for COD order ${order.id}.`);
+            try {
+              await prisma.notifications.create({
+                data: {
+                  title: 'Did your order arrive?',
+                  message: `Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will be marked as received automatically.`,
+                  creatorId: order.userId,
+                  receiverId: order.userId,
+                  redirect_link: `/order/${order.id}`,
+                },
+              });
+              logger.info(`[order-lifecycle] Sent receipt reminder for COD order ${order.id}.`);
+            } catch (notifyError) {
+              // The stamp is only there to stop a second reminder; if the
+              // notification never landed, put it back so the next run tries
+              // again. Otherwise the buyer is auto-confirmed at day 7 without
+              // ever being asked.
+              await prisma.orders
+                .updateMany({
+                  where: { id: order.id, status: 'Pending' },
+                  data: { deliveryConfirmReminderSentAt: null },
+                })
+                .catch(() => {});
+              logger.error(`[order-lifecycle] Receipt reminder for COD order ${order.id} failed; will retry next run: ${notifyError}`);
+            }
           }
         }
       } catch (orderError) {
