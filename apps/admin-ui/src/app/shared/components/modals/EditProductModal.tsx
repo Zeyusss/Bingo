@@ -47,7 +47,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
   useEffect(() => {
     const fetchCategories = async () => {
       try {
-        const response = await fetch('http://localhost:6002/api/get-categories');
+        const response = await fetch(`${process.env.NEXT_PUBLIC_SERVER_URI}/product/api/get-categories`);
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status}`);
         }
