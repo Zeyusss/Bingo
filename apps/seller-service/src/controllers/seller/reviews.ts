@@ -23,16 +23,26 @@ export const createShopReview = async (
       );
     }
 
+    if (typeof shopId !== "string" || !/^[0-9a-fA-F]{24}$/.test(shopId)) {
+      return next(new ValidationError("Invalid shop id"));
+    }
+
+    const ratingValue = typeof rating === "number" ? rating : parseFloat(rating);
+    if (!Number.isFinite(ratingValue) || ratingValue < 1 || ratingValue > 5) {
+      return next(new ValidationError("Rating must be a number between 1 and 5."));
+    }
+
     const shop = await prisma.shops.findUnique({
       where: { id: shopId },
-      select: { sellerId: true },
+      select: { sellerId: true, sellers: { select: { email: true } } },
     });
 
     if (!shop) {
       return next(new ValidationError("Shop not found."));
     }
 
-    if (shop.sellerId === req.user.id) {
+    // sellers and users live in different tables, so compare the people by email
+    if (shop.sellers?.email && shop.sellers.email === req.user.email) {
       return next(new ValidationError("You cannot review your own shop."));
     }
 
@@ -64,7 +74,7 @@ export const createShopReview = async (
       data: {
         userId: req.user.id,
         shopsId: shopId,
-        rating: parseFloat(rating),
+        rating: ratingValue,
         reviews,
       },
       include: {
@@ -77,6 +87,23 @@ export const createShopReview = async (
         },
       },
     });
+
+    // Two requests can pass the already-reviewed check together and both
+    // create a review; keep the older one so the pair converges on a single
+    // review before the average below is computed.
+    const twin = await prisma.shopReviws.findFirst({
+      where: { userId: req.user.id, shopsId: shopId, id: { not: review.id } },
+      orderBy: { createdAt: "asc" },
+    });
+    if (
+      twin &&
+      (twin.createdAt < review.createdAt ||
+        (twin.createdAt.getTime() === review.createdAt.getTime() &&
+          twin.id < review.id))
+    ) {
+      await prisma.shopReviws.delete({ where: { id: review.id } });
+      return next(new ValidationError("You have already reviewed this shop."));
+    }
 
     const agg = await prisma.shopReviws.aggregate({
       where: { shopsId: shopId },
@@ -162,6 +189,10 @@ export const deleteShopReview = async (
 
     if (!reviewId) {
       return next(new ValidationError("Review ID is required!"));
+    }
+
+    if (typeof reviewId !== "string" || !/^[0-9a-fA-F]{24}$/.test(reviewId)) {
+      return next(new ValidationError("Invalid review id"));
     }
 
     if (!req.user?.id) {
