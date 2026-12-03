@@ -1,6 +1,7 @@
 // Load environment variables
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
+import { plainBodyFields } from "@packages/middleware/plain-body-fields";
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
@@ -33,6 +34,7 @@ mountHealthRoutes(app, "auth-service", { database: true, redis: true });
 app.use(createLoggingMiddleware('auth-service'));
 
 app.use(checkInternalToken);
+app.use(plainBodyFields);
 
 app.get('/', (req, res) => {
     res.send({ 'message': 'Hello API'});
