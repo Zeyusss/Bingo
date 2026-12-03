@@ -867,6 +867,21 @@ await check("admin user routes answer 400 or 404 instead of 500 for bad ids and 
   expectStatus(badBlock, [400], "block with a non-boolean flag");
 });
 
+await check("admin seller and slider routes answer 400 or 404 instead of 500 for bad input", async () => {
+  const badId = "not-a-real-id";
+  const missingId = "64a1b2c3d4e5f60718293a4b";
+  const badPut = await call("PUT", `/admin/api/sellers/${badId}`, { jar: adminJar, body: { name: "x" } });
+  const badRestore = await call("PATCH", `/admin/api/sellers/${badId}/restore`, { jar: adminJar });
+  expect(badPut.status === 400 && badRestore.status === 400, `bad seller ids got ${badPut.status},${badRestore.status}`);
+  const missingPut = await call("PUT", `/admin/api/sellers/${missingId}`, { jar: adminJar, body: { name: "x" } });
+  const missingRestore = await call("PATCH", `/admin/api/sellers/${missingId}/restore`, { jar: adminJar });
+  expect(missingPut.status === 404 && missingRestore.status === 404, `unknown seller ids got ${missingPut.status},${missingRestore.status}`);
+  const badDate = await call("POST", "/admin/api/sliders", { jar: adminJar, body: { title: "t", imageUrl: "https://example.com/a.webp", startDate: "not-a-date" } });
+  expectStatus(badDate, [400], "slider with an unreadable startDate");
+  const missingSlider = await call("PUT", `/admin/api/sliders/${missingId}`, { jar: adminJar, body: { title: "t", imageUrl: "https://example.com/a.webp" } });
+  expectStatus(missingSlider, [400], "updating a slider that does not exist");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
