@@ -214,23 +214,13 @@ describe("confirmCashOnDelivery", () => {
   });
 
   it("refuses to take stock that is not there", async () => {
-    mockedPrisma.products.findMany.mockResolvedValue([{ id: "product-1", stock: 1, title: "Mug" }]);
+    // Neither the reservation conversion nor the direct fallback finds enough.
+    mockedPrisma.products.updateMany.mockResolvedValue({ count: 0 });
 
     const { res } = await call(makeReq());
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(mockedPrisma.orders.updateMany).not.toHaveBeenCalled();
-    expect(mockedPrisma.products.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("checks stock with one batched query", async () => {
-    await call(makeReq());
-
-    expect(mockedPrisma.products.findMany).toHaveBeenCalledWith({
-      where: { id: { in: ["product-1"] } },
-      select: { id: true, stock: true, title: true },
-    });
-    expect(mockedPrisma.products.findUnique).not.toHaveBeenCalled();
+    expect(mockedRedis.del).not.toHaveBeenCalled();
   });
 
   it("answers 409 when the stock runs out during the transaction", async () => {
@@ -267,8 +257,8 @@ describe("confirmCashOnDelivery", () => {
       data: { status: "Pending", paymentMethod: "Cash on Delivery" },
     });
     expect(mockedPrisma.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", stock: { gte: 2 } },
-      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
+      where: { id: "product-1", reservedStock: { gte: 2 } },
+      data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:session-1");
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session-user:user-1");

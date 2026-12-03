@@ -114,8 +114,8 @@ describe("payment_intent.succeeded webhook", () => {
       data: { status: "Paid", paymentIntentId: "pi_1" },
     });
     expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", stock: { gte: 2 } },
-      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
+      where: { id: "product-1", reservedStock: { gte: 2 } },
+      data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
     expect(db.cart_items.deleteMany).toHaveBeenCalledWith({
       where: { userId: "user-1", productId: { in: ["product-1"] } },
