@@ -25,6 +25,9 @@ if (anyErr?.code === "P2023") {
 if (anyErr?.code === "P2025") {
     return res.status(404).json({ status: 'error', message: 'Not found.' });
 }
+if (anyErr?.code === "P2002") {
+    return res.status(409).json({ status: 'error', message: 'Already exists.' });
+}
 if (bodyStatus >= 400 && bodyStatus < 500) {
     return res.status(bodyStatus).json({ status: 'error', message: 'Bad request.' });
 }
