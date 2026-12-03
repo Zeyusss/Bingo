@@ -1,6 +1,6 @@
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
-import { handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant } from "../../utils/auth.helper";
+import { validatePasswordStrength, handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 
@@ -33,11 +33,10 @@ export const userResetPassword = async (
     if (!email || !newPassword) {
       return next(new ValidationError("Email and new password are required"));
     }
-    if (newPassword.length < 8) {
-      return next(
-        new ValidationError("Password must be at least 8 characters long"),
-      );
+    if (typeof email !== "string") {
+      return next(new ValidationError("Invalid email"));
     }
+    validatePasswordStrength(newPassword);
 
     if (!(await isPasswordResetAllowed("user", email))) {
       return res.status(403).json({
@@ -106,11 +105,10 @@ export const sellerResetPassword = async (
     if (!email || !newPassword) {
       return next(new ValidationError("Email and new password are required"));
     }
-    if (newPassword.length < 8) {
-      return next(
-        new ValidationError("Password must be at least 8 characters long"),
-      );
+    if (typeof email !== "string") {
+      return next(new ValidationError("Invalid email"));
     }
+    validatePasswordStrength(newPassword);
 
     if (!(await isPasswordResetAllowed("seller", email))) {
       return res.status(403).json({
@@ -167,11 +165,7 @@ export const updateUserPassword = async (
       return next(new ValidationError("New passwords do not match"));
     }
 
-    if (newPassword.length < 8) {
-      return next(
-        new ValidationError("Password must be at least 8 characters long"),
-      );
-    }
+    validatePasswordStrength(newPassword);
 
     if (currentPassword === newPassword) {
       return next(
