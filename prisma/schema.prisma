@@ -96,8 +96,6 @@ model shops {
   analytics     shopAnalytics?
   isDeleted     Boolean?       @default(false)
   deletedAt     DateTime?
-
-  @@index([slug])
 }
 
 enum VerificationStatus {
