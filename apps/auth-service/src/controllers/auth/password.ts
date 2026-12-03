@@ -1,6 +1,6 @@
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
-import { validatePasswordStrength, handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant } from "../../utils/auth.helper";
+import { validatePasswordStrength, handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant, sendPasswordChangedEmail } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import { revokeAllRefreshTokens } from "../../utils/refresh-tokens";
 import bcrypt from "bcryptjs";
@@ -69,6 +69,7 @@ export const userResetPassword = async (
     });
     // the old password may be in someone else's hands: end every session
     await revokeAllRefreshTokens("user", user.id);
+    await sendPasswordChangedEmail(user.email, user.name, "user");
 
     return res.status(200).json({
       status: "success",
@@ -142,6 +143,7 @@ export const sellerResetPassword = async (
     });
     // the old password may be in someone else's hands: end every session
     await revokeAllRefreshTokens("seller", seller.id);
+    await sendPasswordChangedEmail(seller.email, seller.name, "seller");
 
     return res.status(200).json({
       status: "success",
@@ -204,6 +206,7 @@ export const updateUserPassword = async (
     // end every session, the caller's included; access tokens live at most
     // 15 more minutes (stateless JWT), then everyone logs in again
     await revokeAllRefreshTokens("user", userId);
+    await sendPasswordChangedEmail(user.email, user.name, "user");
 
     res.status(200).json({ message: "password updated successfully" });
   } catch (error) {
