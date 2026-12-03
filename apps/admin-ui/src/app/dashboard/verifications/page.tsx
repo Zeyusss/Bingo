@@ -1,4 +1,5 @@
 "use client";
+import toast from "react-hot-toast";
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -100,6 +101,9 @@ const VerificationManagementPage = () => {
       setSelectedVerification(null);
       setReviewAction("");
       setReviewNotes("");
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not save the review");
     },
   });
 
