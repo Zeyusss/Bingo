@@ -28,7 +28,23 @@ const useLocationTracking = ()=> {
             return;
         }
 
-        fetch("http://ip-api.com/json/").then((res)=> res.json()).then((data)=>{
+        // https lookup (ip-api.com's free plan is http only, which browsers block on https pages).
+        // ipwho.is first, ipapi.co as a fallback; both are free without a key.
+        const lookup = async () => {
+            try {
+                const res = await fetch("https://ipwho.is/");
+                const data = await res.json();
+                if (data?.success && data?.country && data?.city) {
+                    return { status: 'success', country: data.country, city: data.city };
+                }
+            } catch {}
+            const res = await fetch("https://ipapi.co/json/");
+            const data = await res.json();
+            return data?.country_name && data?.city
+                ? { status: 'success', country: data.country_name, city: data.city }
+                : { status: 'fail' };
+        };
+        lookup().then((data)=>{
             if (data?.status === 'success' && data?.country && data?.city) {
                 const newLocation = {
                     country : data.country,
