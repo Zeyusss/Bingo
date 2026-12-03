@@ -1,4 +1,5 @@
 "use client";
+import toast from "react-hot-toast";
 import React, { useMemo, useState } from "react";
 import {
   useReactTable,
@@ -105,6 +106,9 @@ const AllProducts = () => {
       setShowDeleteModal(false);
       setSelectedProduct(null);
     },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not delete the product");
+    },
   });
 
   const restoreMutation = useMutation({
@@ -113,6 +117,9 @@ const AllProducts = () => {
       queryClient.invalidateQueries({ queryKey: ["shop-products"] });
       setShowDeleteModal(false);
       setSelectedProduct(null);
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not restore the product");
     },
   });
 
@@ -128,6 +135,9 @@ const AllProducts = () => {
       queryClient.invalidateQueries({ queryKey: ["shop-products"] });
       setShowEditModal(false);
       setSelectedProduct(null);
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the product");
     },
   });
 

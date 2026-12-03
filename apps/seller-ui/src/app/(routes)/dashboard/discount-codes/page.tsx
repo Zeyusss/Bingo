@@ -54,7 +54,10 @@ const Page = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["shop-discounts"] });
       setShowDeleteModal(false);
-    }
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not delete the discount code");
+    },
   });
 
   const handleDeleteClick = (discount: any) => {
