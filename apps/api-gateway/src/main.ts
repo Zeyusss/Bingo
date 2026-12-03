@@ -195,6 +195,12 @@ app.use("/", generalLimiter, proxy(services.auth, makeProxyOptions())); // gener
 
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ status: 'error', message: 'Invalid request body.' });
+  }
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ status: 'error', message: 'Request body is too large.' });
+  }
   console.error('[api-gateway] Unhandled error:', err);
   res.status(500).json({ status: 'error', message: 'Internal gateway error' });
 });
