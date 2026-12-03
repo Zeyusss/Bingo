@@ -77,10 +77,54 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
       if (order && order.items.length > 0) {
         await releaseReservation(order.items, `order ${orderId} abandoned`);
       }
+      // Its payment intent must die with the order: an abandoned checkout
+      // whose intent stays open can still be paid later, which is a charge
+      // with no live order behind it. Intents already past the point of
+      // cancelling throw; the webhook owns those.
+      if (order?.paymentIntentId) {
+        try {
+          await stripe.paymentIntents.cancel(order.paymentIntentId);
+        } catch (cancelError) {
+          logger.warn(
+            `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
+          );
+        }
+      }
     }
 
     if (abandonedCount > 0) {
       logger.info(`[order-lifecycle] Marked ${abandonedCount} orders as abandoned`);
+    }
+
+    // Sweep: an order abandoned in an earlier run whose intent cancel failed
+    // keeps a payable Stripe intent forever otherwise. Cancel whatever is
+    // still open, and clear the reference once the intent is dead so this
+    // list converges instead of re-reading the same orders every run.
+    const staleIntentOrders = await prisma.orders.findMany({
+      where: { status: 'abandoned', paymentIntentId: { not: null } },
+      select: { id: true, paymentIntentId: true },
+      take: 50,
+    });
+    for (const stale of staleIntentOrders) {
+      if (!stale.paymentIntentId) continue;
+      try {
+        const intent = await stripe.paymentIntents.retrieve(stale.paymentIntentId);
+        if (LIVE_INTENT_STATUSES.has(intent.status)) {
+          // Money is moving or moved; the webhook owns this order and will
+          // reopen it. Leave the reference for refunds and reconciliation.
+          continue;
+        }
+        if (intent.status !== 'canceled') {
+          await stripe.paymentIntents.cancel(stale.paymentIntentId);
+          logger.info(`[order-lifecycle] Cancelled lingering payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}`);
+        }
+        await prisma.orders.updateMany({
+          where: { id: stale.id, status: 'abandoned' },
+          data: { paymentIntentId: null },
+        });
+      } catch (sweepError) {
+        logger.warn(`[order-lifecycle] Could not settle payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}; next run retries: ${sweepError}`);
+      }
     }
   } catch (error) {
     logger.error(`[order-lifecycle] markAbandonedJob failed: ${error}`);
