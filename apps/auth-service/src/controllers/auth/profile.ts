@@ -3,6 +3,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
+import { imagekit } from "@packages/libs/imagekit";
 import { logger } from "./shared";
 
 // An avatar must be an image this app uploaded: a string URL under the ImageKit
@@ -65,13 +66,6 @@ export const uploadUserImage = async (
 
     await requestLogger.info("User image upload attempt started", {
       metadata: { fileName, folder, userId: req.user?.id },
-    });
-
-    const ImageKit = require("imagekit");
-    const imagekit = new ImageKit({
-      publicKey: process.env.IMAGEKIT_PUBLIC_KEY,
-      privateKey: process.env.IMAGEKIT_SECRET_KEY,
-      urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT,
     });
 
     const uploadResponse = await imagekit.upload({
