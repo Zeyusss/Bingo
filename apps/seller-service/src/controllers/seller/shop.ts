@@ -25,6 +25,9 @@ export const deleteShop = async (
     let deletedAt: Date;
     if (deletionDate) {
       deletedAt = new Date(deletionDate);
+      if (isNaN(deletedAt.getTime())) {
+        return next(new ValidationError("Deletion date is not a valid date"));
+      }
       const now = new Date();
       if (deletedAt <= now) {
         return next(new ValidationError("Deletion date must be in the future"));
@@ -112,8 +115,18 @@ export const restoreShop = async (
           deletedAt: null, 
         },
       }),
+      // Only bring back the products the shop deletion itself took down.
+      // Products the seller deleted on their own carry a deletedAt date and
+      // stay deleted.
       prisma.products.updateMany({
-        where: { shopId: seller.shop.id, isDeleted: true },
+        where: {
+          shopId: seller.shop.id,
+          isDeleted: true,
+          // The shop deletion leaves deletedAt unset; products the seller
+          // deleted on their own carry a date and stay deleted. null alone
+          // misses documents where the field was never written.
+          OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+        },
         data: { isDeleted: false },
       }),
     ]);
