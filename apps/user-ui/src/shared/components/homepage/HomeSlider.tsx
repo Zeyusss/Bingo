@@ -58,7 +58,7 @@ const CustomSlider = ({ products }: { products: any[] }) => {
   useEffect(() => {
     const fetchSliders = async () => {
       try {
-        const response = await fetch('http://localhost:3001/admin/api/sliders/active');
+        const response = await fetch(`${process.env.NEXT_PUBLIC_SERVER_URL}/admin/api/sliders/active`);
         const data = await response.json();
         if (data.success && data.data.length > 0) {
           setAdminSliders(data.data);
