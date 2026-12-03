@@ -783,6 +783,17 @@ await check("a blog upload that is not an image is refused before ImageKit", asy
   expectStatus(r, [400], "non-image blog upload");
 });
 
+await check("two parallel conversation requests leave the pair with one chat", async () => {
+  const s2 = await prisma.sellers.create({ data: { name: `Chat Seller ${run}`, email: `chat-seller-${run}@bingo.test`, phone_number: "01000000000", country: "EG", password: "x" } });
+  const both = await Promise.all([
+    call("POST", "/chatting/api/create-user-conversationGroup", { jar: userJar, body: { sellerId: s2.id } }),
+    call("POST", "/chatting/api/create-user-conversationGroup", { jar: userJar, body: { sellerId: s2.id } }),
+  ]);
+  expect(both.every((r) => r.status < 300), `parallel conversation creates got ${both.map((r) => r.status)}`);
+  const groups = await prisma.conversationGroup.count({ where: { isGroup: false, participantIds: { hasEvery: [state.userId, s2.id] } } });
+  expect(groups === 1, `conversation groups for the pair: ${groups}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
