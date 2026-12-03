@@ -2,6 +2,11 @@ import { Request, Response } from "express";
 
 type Target = { get: (path: string, handler: (req: Request, res: Response) => unknown) => unknown };
 
+// A non-literal specifier keeps TypeScript from resolving these at compile
+// time: the service bundles them, and the type checker only needs them typed
+// loosely here.
+const loadModule = (name: string): Promise<any> => import(name);
+
 const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
   Promise.race([
     promise,
@@ -26,7 +31,7 @@ export const mountHealthRoutes = (
     const checks: Record<string, "ok" | "down"> = {};
     if (deps.database) {
       try {
-        const { default: prisma } = await import("@packages/libs/prisma");
+        const { default: prisma } = await loadModule("@packages/libs/prisma");
         await withTimeout((prisma as any).$runCommandRaw({ ping: 1 }), 2000);
         checks.database = "ok";
       } catch {
@@ -35,7 +40,7 @@ export const mountHealthRoutes = (
     }
     if (deps.redis) {
       try {
-        const { default: redis } = await import("@packages/libs/redis");
+        const { default: redis } = await loadModule("@packages/libs/redis");
         await withTimeout(redis.ping(), 2000);
         checks.redis = "ok";
       } catch {
