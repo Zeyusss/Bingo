@@ -90,11 +90,14 @@ const CartPage = () => {
           const currentQuantity = item.quantity ?? 1;
           const stock = item.stock ?? 0;
           
+          // Stop at stock when it is known. When stock is not recorded the
+          // button stays enabled (the server checks stock at checkout); the
+          // quantity used to drop to 0 here.
           if (stock > 0 && currentQuantity >= stock) {
             return item;
           }
-          
-          return { ...item, quantity: Math.min(currentQuantity + 1, stock) };
+
+          return { ...item, quantity: currentQuantity + 1 };
         }
         return item;
       }),
