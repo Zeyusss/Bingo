@@ -101,6 +101,10 @@ export const updateSlider = async (
 ) => {
   try {
     const { sliderId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(sliderId)) {
+      return next(new ValidationError("Invalid slider id format"));
+    }
+
     const {
       title,
       description,
@@ -160,6 +164,10 @@ export const deleteSlider = async (
 ) => {
   try {
     const { sliderId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(sliderId)) {
+      return next(new ValidationError("Invalid slider id format"));
+    }
+
 
     const slider = await prisma.sliders.findUnique({
       where: { id: sliderId },
