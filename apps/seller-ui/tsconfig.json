@@ -29,6 +29,9 @@
       "apps/*": [
         "../../apps/*"
       ],
+      "@packages/*": [
+        "../../packages/*"
+      ],
       "packages/*": [
         "../../packages/*"
       ]
@@ -39,7 +42,7 @@
   },
   "include": [
     "../../apps/seller-ui/.next/types/**/*.ts",
-    "../../packages/**/*.tsx",
+    "../../packages/**/*",
     "../../dist/apps/seller-ui/.next/types/**/*.ts",
     
     "next-env.d.ts",
