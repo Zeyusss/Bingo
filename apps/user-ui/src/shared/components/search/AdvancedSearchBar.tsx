@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Search, Mic, X, Clock, TrendingUp, Filter } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { debounce } from "lodash";
+import debounce from "lodash/debounce";
 import axiosInstance from "../../../utils/axiosInstance";
 import SearchFiltersModal from "./SearchFiltersModal";
 
