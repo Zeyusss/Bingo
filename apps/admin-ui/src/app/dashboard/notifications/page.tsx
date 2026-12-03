@@ -1,4 +1,5 @@
 "use client";
+import toast from "react-hot-toast";
 import React, { useState } from "react";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
@@ -63,6 +64,9 @@ const NotificationsPage = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
     },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
+    },
   });
 
   const markAllAsReadMutation = useMutation({
@@ -71,6 +75,9 @@ const NotificationsPage = () => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
     },
   });
 
@@ -81,6 +88,9 @@ const NotificationsPage = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
     },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
+    },
   });
 
   const deleteAllReadMutation = useMutation({
@@ -89,6 +99,9 @@ const NotificationsPage = () => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
     },
   });
 
