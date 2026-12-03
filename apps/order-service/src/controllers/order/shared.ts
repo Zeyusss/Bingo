@@ -25,49 +25,143 @@ export class OutOfStockError extends Error {
 // Everything that happens once an order is accepted (paid by card, or placed as
 // cash on delivery): update the orders, take stock, record analytics, send the
 // confirmation email and the notifications.
-// Payment captured but the stock is gone: hand the money straight back. The
-// refund call is idempotent per checkout session, so a repeated webhook does
-// not refund twice. A failure stays in the logs for manual settling.
+// Payment captured but the stock is gone: hand the money straight back and
+// tell the buyer. The refund call is idempotent per checkout session, so a
+// repeated webhook does not refund twice, and the buyer is told only by the
+// run that actually closes the orders.
 export const handlePaidOrderOutOfStock = async (details: {
   productId: string;
   sessionId: string;
   paymentReference: string;
   userId: string;
 }) => {
+  const { processRefund } = require("../../utils/processRefund");
+
+  // What was owed, read before the orders are closed.
+  const cancelled = await prisma.orders
+    .findMany({
+      where: { sessionId: details.sessionId, status: "pending_payment" },
+      select: { id: true, total: true },
+    })
+    .catch(() => [] as Array<{ id: string; total: number }>);
+  const amount = cancelled.reduce(
+    (sum, order) => sum + Number(order.total ?? 0),
+    0,
+  );
+
+  let refunded = false;
   try {
-    const { processRefund } = require("../../utils/processRefund");
     const result = await processRefund({
       id: `out-of-stock-${details.sessionId}`,
       paymentMethod: "Credit Card",
       paymentIntentId: details.paymentReference,
       total: 0,
     });
-    // Durable record: the buyer's orders close as cancelled-refunded instead
-    // of hanging in pending_payment forever.
-    await prisma.orders.updateMany({
-      where: { sessionId: details.sessionId, status: "pending_payment" },
-      data: {
-        status: "Cancelled",
-        refundStatus: "refunded",
-        paymentIntentId: details.paymentReference,
-      },
-    });
+    refunded = result?.refunded === true;
     logger.info(
       `Payment captured but out of stock, refund issued: product ${details.productId}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
     );
   } catch (error: any) {
-    // Still leave a durable trace: the refund is owed and findable.
-    await prisma.orders
-      .updateMany({
-        where: { sessionId: details.sessionId, status: "pending_payment" },
-        data: {
-          refundStatus: "pending",
-          paymentIntentId: details.paymentReference,
-        },
-      })
-      .catch(() => {});
     logger.error(
       `Payment captured but out of stock and the refund failed: product ${details.productId}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. Settle by hand. ${error?.message}`,
+    );
+  }
+
+  // Durable record either way: the orders close as cancelled, and an unrefunded
+  // one keeps refundStatus "pending", which the refund reconciliation job picks
+  // up and escalates to an admin if it never settles.
+  const closed = await prisma.orders.updateMany({
+    where: { sessionId: details.sessionId, status: "pending_payment" },
+    data: {
+      status: "Cancelled",
+      refundStatus: refunded ? "refunded" : "pending",
+      paymentIntentId: details.paymentReference,
+    },
+  });
+
+  // A repeated webhook finds nothing left to close, so it does not write a
+  // second notification or send a second email.
+  if (closed.count === 0) return;
+
+  await tellBuyerAboutTheRefund({
+    userId: details.userId,
+    productId: details.productId,
+    orderIds: cancelled.map((order) => order.id),
+    amount,
+    refunded,
+  });
+};
+
+// The buyer paid and is getting their money back, so they have to hear it from
+// us: an in-app notification they see when they next open Bingo, and an email
+// with the amount and what happens next.
+const tellBuyerAboutTheRefund = async (details: {
+  userId: string;
+  productId: string;
+  orderIds: string[];
+  amount: number;
+  refunded: boolean;
+}) => {
+  let productTitle = "One of the items in your order";
+  try {
+    const product = await prisma.products.findUnique({
+      where: { id: details.productId },
+      select: { title: true },
+    });
+    if (product?.title) productTitle = product.title;
+  } catch {
+    // The title is a nicety; the refund message still makes sense without it.
+  }
+
+  try {
+    await prisma.notifications.create({
+      data: {
+        title: details.refunded
+          ? "Your order was cancelled and refunded"
+          : "Your order was cancelled, refund on the way",
+        message: details.refunded
+          ? `${productTitle} sold out after you paid, so we cancelled the order and refunded ${details.amount} EGP. Card refunds usually arrive within 5 to 10 business days.`
+          : `${productTitle} sold out after you paid, so we cancelled the order. The ${details.amount} EGP refund is being processed and we will confirm when it settles.`,
+        creatorId: details.userId,
+        receiverId: details.userId,
+        redirect_link: details.orderIds[0]
+          ? `/order/${details.orderIds[0]}`
+          : "/orders",
+      },
+    });
+  } catch (error) {
+    logger.error(
+      `Could not notify user ${details.userId} that session ${details.orderIds.join(",")} was refunded: ${error}`,
+    );
+  }
+
+  try {
+    const buyer = await prisma.users.findUnique({
+      where: { id: details.userId },
+      select: { name: true, email: true },
+    });
+    if (!buyer?.email) return;
+
+    await sendEmail(
+      buyer.email,
+      details.refunded
+        ? "Your Bingo order was cancelled and refunded"
+        : "Your Bingo order was cancelled, refund on the way",
+      "order-out-of-stock-refund",
+      {
+        name: buyer.name || "there",
+        product: productTitle,
+        orderIds: details.orderIds,
+        amount: details.amount.toFixed(2),
+        refunded: details.refunded,
+        refundLine: details.refunded
+          ? "Refunded to your card"
+          : "Being processed",
+      },
+    );
+  } catch (error) {
+    logger.error(
+      `Could not email user ${details.userId} about the out-of-stock refund: ${error}`,
     );
   }
 };
