@@ -229,7 +229,6 @@ export const getFilteredProducts = async (
         total,
         page: parsedPage,
         totalPages,
-        ...(truncated ? { truncated: true, truncatedTo: RATED_SHOPS_CAP } : {}),
       },
     });
   } catch (error) {
@@ -661,11 +660,12 @@ export const getFilteredShops = async (
     const totalPages = Math.ceil(total / parsedLimit);
 
     res.json({
-      shops: shopsWithRatings,
+      shops: pageShops,
       pagination: {
         total,
         page: parsedPage,
         totalPages,
+        ...(truncated ? { truncated: true, truncatedTo: RATED_SHOPS_CAP } : {}),
       },
     });
   } catch (error) {
