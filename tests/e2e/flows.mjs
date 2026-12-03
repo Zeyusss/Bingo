@@ -625,14 +625,17 @@ await check("odd input stays 4xx: unicode, huge strings, empty bodies", async ()
 await check("chat websocket: bad token refused, a chat message reaches the seller", async () => {
   const WebSocket = require("ws");
   const WS = GATEWAY.replace("8080", "6006").replace("http", "ws") + "/";
-  const connect = (cookie) => new Promise((resolve, reject) => {
+  const connect = (cookie) => new Promise((resolve) => {
     const w = new WebSocket(WS, { headers: { cookie } });
     w.msgs = [];
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
     w.on("message", (m) => { try { w.msgs.push(JSON.parse(m.toString())); } catch {} });
-    w.on("open", () => resolve(w));
-    w.on("close", (code) => resolve({ closed: code }));
-    w.on("error", () => resolve({ closed: -1 }));
-    setTimeout(() => resolve({ closed: 0 }), 10000);
+    // a rejected socket is closed by the server right after the upgrade, so wait a moment after open
+    w.on("open", () => setTimeout(() => done(w), 1500));
+    w.on("close", (code) => done({ closed: code }));
+    w.on("error", () => done({ closed: -1 }));
+    setTimeout(() => done({ closed: 0 }), 12000);
   });
   const bad = await connect("access_token=forged-token");
   expect(bad.closed === 4001, `forged token close code ${bad.closed}`);
