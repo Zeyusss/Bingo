@@ -422,7 +422,12 @@ export const completeOrders = async (
       }))
     );
 
-    const orderTrackingUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/order/${orderId}`;
+    const userUiUrl = process.env.USER_UI_URL || 'http://localhost:3000';
+    const orderTrackingUrl = `${userUiUrl}/order/${orderId}`;
+    // A cart from several shops becomes one order per shop. The email used to
+    // name only the first one, so the buyer never saw the rest.
+    const orderIds = orders.map((order) => order.id);
+    const trackingLinks = orderIds.map((id) => ({ id, url: `${userUiUrl}/order/${id}` }));
 
     // sendEmail swallows delivery failures and answers false; a paid buyer
     // whose confirmation never left must not vanish silently.
@@ -443,6 +448,8 @@ export const completeOrders = async (
         total,
         orderItems: orderItemsForEmail,
         orderTrackingUrl,
+        orderIds,
+        trackingLinks,
       }
     );
     if (!confirmationSent) {
