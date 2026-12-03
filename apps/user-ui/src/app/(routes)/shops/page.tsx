@@ -25,6 +25,7 @@ const PageContent = () => {
   const [page, setPage] = useState(parseInt(searchParams.get("page") || "1"));
   const [shops, setShops] = useState<any[]>([]);
   const [totalPages, setTotalPages] = useState(1);
+  const [truncatedTo, setTruncatedTo] = useState<number | null>(null);
   const [shopSearch, setShopSearch] = useState("");
   const [debouncedShopSearch, setDebouncedShopSearch] = useState("");
   const [isFilterSidebarOpen, setIsFilterSidebarOpen] = useState(false);
@@ -77,6 +78,7 @@ const PageContent = () => {
       );
       setShops(res.data.shops);
       setTotalPages(res.data.pagination.totalPages);
+      setTruncatedTo(res.data.pagination.truncated ? res.data.pagination.truncatedTo : null);
     } catch (error) {
       console.error("Failed to fetch filtered shops", error);
     } finally {
@@ -281,6 +283,11 @@ const PageContent = () => {
                     <ShopCard key={shop.id} shop={shop} />
                   ))}
                 </ProductListAnimator>
+              )}
+              {truncatedTo && (
+                <p className="text-xs text-gray-500 text-center mb-3">
+                  Showing up to {truncatedTo} shops that match the rating filter - adjust the filters to narrow the list.
+                </p>
               )}
               {totalPages > 1 && (
                 <div className="flex justify-center mt-8 gap-2">
