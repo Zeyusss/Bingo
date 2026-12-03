@@ -1,6 +1,7 @@
 import { omitPassword } from "../../utils/omit-password";
+import { logger } from "./shared";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
-import { AuthError, ValidationError } from "@packages/error-handler/index";
+import { AuthError, ConflictError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
@@ -97,6 +98,14 @@ export const createShop = async (
     if (!name || !bio || !address || !opening_hours || !category || !sellerId) {
       return next(new ValidationError("All fields are required"));
     }
+
+    const existingShop = await prisma.shops.findUnique({
+      where: { sellerId },
+      select: { id: true },
+    });
+    if (existingShop) {
+      return next(new ConflictError("This seller already has a shop"));
+    }
     const categoryArray = Array.isArray(category) ? category : [category];
     const shopData: any = {
       name,
@@ -115,12 +124,17 @@ export const createShop = async (
     const shop = await prisma.shops.create({
       data: shopData,
     });
-    await sendEmail(
-      req.seller.email,
-      "Shop Created - Next Steps",
-      "shop-created-mail",
-      { name: req.seller.name, shopName: shop.name },
-    );
+    // The shop already exists at this point, so a mail problem must not fail the request.
+    try {
+      await sendEmail(
+        req.seller.email,
+        "Shop Created - Next Steps",
+        "shop-created-mail",
+        { name: req.seller.name, shopName: shop.name },
+      );
+    } catch (mailError) {
+      logger.error(`Shop created but the welcome mail to ${req.seller.email} failed: ${(mailError as Error)?.message}`);
+    }
     return res.status(201).json({
       status: "success",
       message: "Shop created successfully",
