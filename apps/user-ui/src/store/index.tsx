@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import * as cartApi from '../services/cartApi';
 import * as wishlistApi from '../services/wishlistApi';
+import { trackEvent } from "../utils/trackEvent";
 
 type Product = {
   id: string;
@@ -135,10 +136,7 @@ export const useStore = create<Store>()(
            
             if (location && deviceInfo) {
 
-              fetch("/api/track", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+              trackEvent({
                   userId: user?.id,
                   productId: product?.id,
                   shopId: product?.shopId,
@@ -146,8 +144,7 @@ export const useStore = create<Store>()(
                   country: location?.country || "Unknown",
                   city: location?.city || "Unknown",
                   device: deviceInfo || "Unknown Device",
-                }),
-              }).catch(error => {
+                }).catch(error => {
                 console.warn('Analytics tracking failed (non-critical):', error);
               });
             }
@@ -207,10 +204,7 @@ export const useStore = create<Store>()(
         
             if (location && deviceInfo && removeProduct) {
 
-              fetch("/api/track", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+              trackEvent({
                   userId: user?.id,
                   productId: removeProduct?.id,
                   shopId: removeProduct?.shopId,
@@ -218,8 +212,7 @@ export const useStore = create<Store>()(
                   country: location?.country || "Unknown",
                   city: location?.city || "Unknown",
                   device: deviceInfo || "Unknown Device",
-                }),
-              }).catch(error => {
+                }).catch(error => {
                 console.warn('Analytics tracking failed (non-critical):', error);
               });
             }
@@ -239,10 +232,7 @@ export const useStore = create<Store>()(
 
 
           if (location && deviceInfo && removeProduct) {
-            fetch("/api/track", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
+            trackEvent({
                 userId: user?.id,
                 productId: removeProduct?.id,
                 shopId: removeProduct?.shopId,
@@ -250,8 +240,7 @@ export const useStore = create<Store>()(
                 country: location?.country || "Unknown",
                 city: location?.city || "Unknown",
                 device: deviceInfo || "Unknown Device",
-              }),
-            }).catch(error => {
+              }).catch(error => {
               console.warn('Analytics tracking failed (non-critical):', error);
             });
           }
@@ -278,10 +267,7 @@ export const useStore = create<Store>()(
 
             if (location && deviceInfo) {
 
-              fetch("/api/track", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+              trackEvent({
                   userId: user?.id,
                   productId: product?.id,
                   shopId: product?.shopId,
@@ -289,8 +275,7 @@ export const useStore = create<Store>()(
                   country: location?.country || "Unknown",
                   city: location?.city || "Unknown",
                   device: deviceInfo || "Unknown Device",
-                }),
-              }).catch(error => {
+                }).catch(error => {
                 console.warn('Analytics tracking failed (non-critical):', error);
               });
             }
@@ -309,10 +294,7 @@ export const useStore = create<Store>()(
 
 
           if (location && deviceInfo) {
-            fetch("/api/track", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
+            trackEvent({
                 userId: user?.id,
                 productId: product?.id,
                 shopId: product?.shopId,
@@ -320,8 +302,7 @@ export const useStore = create<Store>()(
                 country: location?.country || "Unknown",
                 city: location?.city || "Unknown",
                 device: deviceInfo || "Unknown Device",
-              }),
-            }).catch(error => {
+              }).catch(error => {
               console.warn('Analytics tracking failed (non-critical):', error);
             });
           }
@@ -346,10 +327,7 @@ export const useStore = create<Store>()(
            
             if (location && deviceInfo && removeProduct) {
 
-              fetch("/api/track", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+              trackEvent({
                   userId: user?.id,
                   productId: removeProduct?.id,
                   shopId: removeProduct?.shopId,
@@ -357,8 +335,7 @@ export const useStore = create<Store>()(
                   country: location?.country || "Unknown",
                   city: location?.city || "Unknown",
                   device: deviceInfo || "Unknown Device",
-                }),
-              }).catch(error => {
+                }).catch(error => {
                 console.warn('Analytics tracking failed (non-critical):', error);
               });
             }
@@ -378,10 +355,7 @@ export const useStore = create<Store>()(
 
         
           if (location && deviceInfo && removeProduct) {
-            fetch("/api/track", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
+            trackEvent({
                 userId: user?.id,
                 productId: removeProduct?.id,
                 shopId: removeProduct?.shopId,
@@ -389,8 +363,7 @@ export const useStore = create<Store>()(
                 country: location?.country || "Unknown",
                 city: location?.city || "Unknown",
                 device: deviceInfo || "Unknown Device",
-              }),
-            }).catch(error => {
+              }).catch(error => {
               console.warn('Analytics tracking failed (non-critical):', error);
             });
           }
@@ -435,10 +408,7 @@ export const useStore = create<Store>()(
 
         //send analytics event via API
         if (user?.id && location && deviceInfo) {
-          fetch("/api/track", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
+          trackEvent({
               userId: user?.id,
               productId: id,
               shopId: get().cart.find((item) => item.id === id)?.shopId,
@@ -446,8 +416,7 @@ export const useStore = create<Store>()(
               country: location?.country || "Unknown",
               city: location?.city || "Unknown",
               device: deviceInfo || "Unknown Device",
-            }),
-          });
+            });
         }
       },
       closeLoginPrompt: () => {

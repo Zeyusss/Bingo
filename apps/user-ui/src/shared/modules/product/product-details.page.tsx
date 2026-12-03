@@ -26,6 +26,7 @@ import { useComparisonStore } from "../../../store/comparisonStore";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import { useRouter } from "next/navigation";
 import ProductReviews from "./ProductReviews";
+import { trackEvent } from "../../../utils/trackEvent";
 
 const ProductDetails = ({ productDetails }: { productDetails: any }) => {
   const { user} = useUser();
@@ -83,10 +84,7 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
     if (!productDetails?.id) return;
     if (!location || !deviceInfo) return;
 
-    fetch("/api/track", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    trackEvent({
         userId: user.id,
         productId: productDetails.id,
         shopId: productDetails?.Shop?.id,
@@ -94,8 +92,7 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
         country: location?.country || "Unknown",
         city: location?.city || "Unknown",
         device: deviceInfo || "Unknown Device",
-      }),
-    }).catch((err) => {
+      }).catch((err) => {
       console.warn("Analytics tracking (product_view) failed:", err);
     });
   }, [user?.id, productDetails?.id, productDetails?.Shop?.id, location, deviceInfo]);
