@@ -17,19 +17,20 @@ type Props = InputProps | TextareaProps;
 const Input = forwardRef<HTMLInputElement | HTMLTextAreaElement,Props> (
 ({
         label,type="text",className, ...props} ,ref) => {
+        const id = React.useId();
         return (
         <div className="w-full">
             {label && (
-                <label className="block font-semibold text-gray-600 mb-1">
+                <label htmlFor={id} className="block font-semibold text-gray-600 mb-1">
                 {label}
                 </label>
             )}
             {type === "textarea" ? (
-                <textarea  ref={ref as React.Ref<HTMLTextAreaElement>} className={`w-full border outline-none border-gray-700 bg-transparent p-2 rounded-md text-black ${className}`} 
+                <textarea id={id} ref={ref as React.Ref<HTMLTextAreaElement>} className={`w-full border outline-none border-gray-700 bg-transparent p-2 rounded-md text-black ${className}`} 
                 {...(props as TextareaProps)}
                 />
             ):(
-                <input type={type} ref={ref as React.Ref<HTMLInputElement>}
+                <input id={id} type={type} ref={ref as React.Ref<HTMLInputElement>}
                 className={`w-full border outline-none border-gray-700 bg-transparent p-2 rounded-md text-black ${className}`}
                 {...(props as InputProps)}
                 />
