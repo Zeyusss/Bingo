@@ -23,7 +23,7 @@ import ProductListAnimator from "../../components/animations/ProductListAnimator
 import useLocationTracking from "apps/user-ui/src/hooks/useLocationTracking";
 import useDeviceTracking from "apps/user-ui/src/hooks/useDeviceTracking";
 import useUser from "apps/user-ui/src/hooks/useUser";
-import { sendKafkaEvent } from "apps/user-ui/src/actions/track-user";
+import { trackEvent } from "apps/user-ui/src/utils/trackEvent";
 
 const TABS = ["Products", "Offers", "Reviews"];
 
@@ -215,7 +215,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
   useEffect(() => {
     if (!isLoading) {
       if (!location || !deviceInfo || !user?.id) return;
-      sendKafkaEvent({
+      trackEvent({
         userId: user?.id,
         shopId: shop?.id,
         action: "shop_visit",
