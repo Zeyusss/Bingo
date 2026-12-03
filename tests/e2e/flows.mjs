@@ -771,6 +771,11 @@ await check("two parallel likes on one blog end in one like, and unlikes stay cl
   expect(afterCount === 0, `like count after parallel unlikes is ${afterCount}`);
 });
 
+await check("blog comment report with a bad id answers 400, not a 500", async () => {
+  const r = await call("POST", "/blogs/comments/not-a-real-id/report", { jar: userJar, body: { reason: "spam" } });
+  expect([400, 404].includes(r.status), `bad comment id on report returned ${r.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
