@@ -399,6 +399,20 @@ await check("cash on delivery places the order and takes stock once", async () =
   expect(p2.stock === 3, `stock after second confirm is ${p2.stock}`);
 });
 
+await check("two confirms of one session end in one order, stock taken once, no 5xx", async () => {
+  const { sessionId } = await makeOrder(state.productA, 1);
+  const [x, y] = await Promise.all([
+    call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId } }),
+    call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId } }),
+  ]);
+  const statuses = [x.status, y.status].sort();
+  expect(statuses[0] < 500 && statuses[1] < 500, `confirm race gave ${statuses}`);
+  const wins = [x, y].filter((r) => r.status === 201).length;
+  expect(wins === 1, `${wins} confirms succeeded (${statuses})`);
+  const p = await prisma.products.findUnique({ where: { id: state.productA.id } });
+  expect(p.stock === 2, `stock after confirm race is ${p.stock}, expected 2`);
+});
+
 await check("two cancels at once end in one cancel, stock back once, no 5xx", async () => {
   const { sessionId, order } = await makeOrder(state.productA, 1);
   const c = await call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId } });
@@ -412,7 +426,7 @@ await check("two cancels at once end in one cancel, stock back once, no 5xx", as
   const wins = [x, y].filter((r) => r.status === 200).length;
   expect(wins === 1, `${wins} cancels succeeded (${statuses})`);
   const p = await prisma.products.findUnique({ where: { id: state.productA.id } });
-  expect(p.stock === 3, `stock after cancel race is ${p.stock}, expected 3`);
+  expect(p.stock === 2, `stock after cancel race is ${p.stock}, expected 2`);
 });
 
 await check("two parallel orders for the last item: one wins, stock never goes below 0", async () => {

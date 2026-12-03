@@ -52,8 +52,17 @@ export const completeOrders = async (
   const email = user.email;
 
     // One transaction: claim each order and take its stock, or change nothing.
-    const orders = await prisma.$transaction(async (tx) => {
-      const done: Array<any> = [];
+    // Parallel confirms of the same cart can collide in Mongo with a write
+    // conflict. That race is transient, so retry: the loser then finds the
+    // order already claimed and leaves with nothing, which the caller turns
+    // into a 409 instead of a 500.
+    const isWriteConflict = (e: any) =>
+      e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
+    let orders: Array<any> = [];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        orders = await prisma.$transaction(async (tx) => {
+        const done: Array<any> = [];
 
       for (const order of candidateOrders) {
         // Only an order that is still waiting for payment can be claimed, so a
@@ -85,8 +94,14 @@ export const completeOrders = async (
         done.push(order);
       }
 
-      return done;
-    });
+        return done;
+        });
+        break;
+      } catch (e) {
+        if (e instanceof OutOfStockError) throw e;
+        if (!isWriteConflict(e) || attempt === 2) throw e;
+      }
+    }
 
     if (orders.length === 0) return [];
 
