@@ -693,6 +693,20 @@ await check("malformed ids get a 400, not a 500, on the admin verification, slid
   }
 });
 
+
+await check("malformed ids get a 400, not a 500, on the review routes", async () => {
+  const bad = "not-an-id";
+  const calls = [
+    ["GET", `/product/api/get-user-review/${bad}`, undefined],
+    ["POST", "/product/api/create-review", { productId: bad, rating: 5, reviews: "nice" }],
+    ["DELETE", "/product/api/delete-review", { reviewId: bad }],
+  ];
+  for (const [m, u, body] of calls) {
+    const r = await call(m, u, body === undefined ? { jar: userJar } : { jar: userJar, body });
+    expect(r.status === 400, `${m} ${u} returned ${r.status}`);
+  }
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
