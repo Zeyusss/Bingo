@@ -21,7 +21,7 @@ export default function Page() {
   return (
     <div>
       <div className="w-[100%]">
-        <img src="./assets/policy2-612x612.jpg" className="w-[100%] h-[500px]"/>
+        <img src="/assets/policy2-612x612.jpg" alt="Bingo policies" className="w-[100%] h-[500px]"/>
         {/* <div className="bg-[url('/assets/policy2-612x612.jpg')] bg-cover bg-center w-[100%] h-[400px] rounded-lg shadow-lg mb-8 flex flex-col items-start justify-center gap-10"></div> */}
       </div>
     <div className="max-w-6xl mx-auto px-6 py-12">
