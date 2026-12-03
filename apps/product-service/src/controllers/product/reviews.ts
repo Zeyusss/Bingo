@@ -117,6 +117,13 @@ export const createProductReview = async (
       return next(new ValidationError("Invalid product id format"));
     }
 
+    if (typeof reviews !== "string" || !reviews.trim()) {
+      return next(new ValidationError("Review text is required!"));
+    }
+    if (reviews.length > 2000) {
+      return next(new ValidationError("Review is too long (2000 characters max)."));
+    }
+
     const parsedRating = parseFloat(rating);
     if (isNaN(parsedRating) || parsedRating < 1 || parsedRating > 5) {
       return next(new ValidationError("Rating must be between 1 and 5."));
@@ -183,7 +190,7 @@ export const createProductReview = async (
           userId: req.user.id,
           productsId: productId,
           rating: parsedRating,
-          reviews,
+          reviews: reviews.trim(),
         },
         include: {
           user: {
