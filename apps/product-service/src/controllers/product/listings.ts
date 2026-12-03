@@ -19,6 +19,7 @@ export const getAllProducts = async (
     // which would hide every non-event product from the main listing.
     const baseFilter = {
       isDeleted: false,
+      status: "Active",
       AND: [
         { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
         { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
@@ -103,6 +104,7 @@ export const getAllEvents = async (
         { starting_date: { not: null } },
         { ending_date: { not: null } },
         { isDeleted: { not: true } },
+        { status: "Active" },
       ],
     };
 
@@ -175,6 +177,7 @@ export const getFilteredProducts = async (
         lte: parsedPriceRange[1],
       },
       isDeleted: false,
+      status: "Active",
     };
     if (categories && (categories as string[]).length > 0) {
       const categoryArray = Array.isArray(categories)
@@ -259,6 +262,7 @@ export const getFilteredEvents = async (
 
     const filters: Record<string, any> = {
       isDeleted: { not: true },
+      status: "Active",
       sale_price: {
         gte: parsedPriceRange[0],
         lte: parsedPriceRange[1],
@@ -352,6 +356,7 @@ export const getTodaysDeals = async (
 
     const baseQuery: any = {
       isDeleted: false,
+      status: "Active",
     };
 
     if (categories && (categories as string[]).length > 0) {
@@ -524,6 +529,11 @@ export const getFilteredShops = async (
     } = req.query;
     if (typeof category === "string") category = category.split(",");
     if (typeof country === "string") country = country.split(",");
+    // qs can build nested objects out of crafted query keys; prisma only takes strings
+    if (Array.isArray(category))
+      category = category.filter((c) => typeof c === "string");
+    if (Array.isArray(country))
+      country = country.filter((c) => typeof c === "string");
 
     const parsedPage = Math.max(1, Math.floor(Number(page)) || 1);
     const parsedLimit = Math.max(1, Math.min(Number(limit) || 12, 100));
