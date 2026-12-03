@@ -15,6 +15,9 @@ const logger = createLogger('order-service');
 // in stock-reservation.ts) by stamping checkoutExpiresAt.
 const ABANDONMENT_THRESHOLD_MS = RESERVATION_MS;
 const RECOVERY_EMAIL_DELAY_MS = 60 * 60 * 1000;  // 1 hour after abandonment
+// The product service's cart reminder enforces 24 hours between emails to the
+// same buyer; this job honours the same window so the two never stack.
+const CART_EMAIL_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const CLEANUP_AGE_DAYS = 30;
 
 // ─── Job 1: Mark stale pending_payment orders as abandoned ───────────────────
@@ -183,12 +186,32 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
           }
         }
 
-        // The opt-out recorded for cart reminders covers recovery emails too.
-        const optOut = await prisma.abandoned_carts.findUnique({
+        // The opt-out recorded for cart reminders covers recovery emails too,
+        // and so does their cooldown. Two systems email the same buyer about
+        // the same cart: this job, an hour after the order is abandoned, and
+        // the product service's daily cart reminder. Each kept its own "sent"
+        // marker, so both sent and the buyer got the same reminder twice.
+        const cartRecord = await prisma.abandoned_carts.findUnique({
           where: { userId: order.userId },
-          select: { emailOptOut: true },
+          select: { emailOptOut: true, emailSentAt: true },
         });
-        if (optOut?.emailOptOut) continue;
+        if (cartRecord?.emailOptOut) continue;
+        if (
+          cartRecord?.emailSentAt &&
+          Date.now() - cartRecord.emailSentAt.getTime() < CART_EMAIL_COOLDOWN_MS
+        ) {
+          // The cart reminder already went out recently; this one would be the
+          // second email about one cart. Mark it handled so the job stops
+          // looking at it, without claiming an email we did not send.
+          await prisma.orders
+            .updateMany({
+              where: { id: order.id, recoveryEmailSentAt: null },
+              data: { recoveryEmailSentAt: new Date() },
+            })
+            .catch(() => {});
+          logger.info(`[order-lifecycle] Skipped recovery email for order ${order.id}: the cart reminder already went out.`);
+          continue;
+        }
 
         // Fetch product details for email (title + image)
         const productIds = order.items.map((i) => i.productId);
@@ -235,6 +258,18 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
           where: { id: order.id },
           data: { recoveryEmailSentAt: new Date() },
         });
+
+        // Tell the cart reminder's own marker too, so it does not send the
+        // same email a few hours later.
+        await prisma.abandoned_carts
+          .upsert({
+            where: { userId: order.userId },
+            update: { emailSentAt: new Date(), emailCount: { increment: 1 } },
+            create: { userId: order.userId, emailSentAt: new Date(), emailCount: 1 },
+          })
+          .catch((markError: any) =>
+            logger.error(`[order-lifecycle] Could not stamp the cart reminder marker for order ${order.id}: ${markError}`),
+          );
 
         logger.info(`[order-lifecycle] Recovery email sent for order ${order.id} to ${order.user.email}`);
       } catch (orderError) {
