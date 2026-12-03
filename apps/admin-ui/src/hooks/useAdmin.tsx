@@ -15,7 +15,13 @@ const fetchAdmin = async ()=> {
         const response = await axiosInstance.get("/api/logged-in-admin");
         return response.data.user
     } catch (error: any) {
-        console.error('Admin fetch failed:', error.response?.status || error.message);
+        // A 400/401 here just means nobody is logged in - expected on public
+        // pages, and in dev console.error opens the Next.js overlay over the
+        // page. Keep the log for real failures only.
+        const status = error?.response?.status;
+        if (status !== 400 && status !== 401) {
+            console.error('Admin fetch failed:', status || error.message);
+        }
         throw error;
     }
 }
