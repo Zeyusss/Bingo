@@ -432,20 +432,34 @@ export const updateDeliveryStatus = async (
       return next(new NotFoundError("Order not found!"));
     }
 
+    // A cancelled order stays cancelled (it may already be refunded).
+    if (
+      existingOrder.status === "Cancelled" ||
+      existingOrder.deliveryStatus === "Cancelled"
+    ) {
+      return next(new ValidationError("This order was cancelled."));
+    }
+
     // A cash on delivery order counts as paid once it has been delivered.
     const isCodDelivered =
       deliveryStatus === "Delivered" &&
       existingOrder.paymentMethod === "Cash on Delivery" &&
       existingOrder.status === "Pending";
 
-    const updatedOrder = await prisma.orders.update({
-      where: { id: orderId },
+    // Only write when the status is still what we just read, so a cancel that
+    // lands in between is not overwritten.
+    const claimed = await prisma.orders.updateMany({
+      where: { id: orderId, status: existingOrder.status },
       data: {
         deliveryStatus,
         ...(isCodDelivered ? { status: "Paid" } : {}),
         updatedAt: new Date(),
       },
     });
+    if (claimed.count === 0) {
+      return sendApiError(res, 409, "The order changed. Reload and try again.");
+    }
+    const updatedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
 
     return res.status(200).json({
       success: true,
