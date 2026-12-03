@@ -189,7 +189,7 @@ const CustomSlider = ({ products }: { products: any[] }) => {
             const rawDescription = product?.short_description || product?.description || "Discover this amazing handmade product crafted with care and attention to detail.";
             const productDescription = rawDescription.length > 120 ? rawDescription.substring(0, 120) + "..." : rawDescription;
             const category = product?.category || "category";
-            const price = product?.sale_price ? `$${product.sale_price}` : "$N/A";
+            const price = product?.sale_price ? `${product.sale_price} EGP` : "N/A";
             const productSlug = product?.slug || product?._id;
 
             return (
