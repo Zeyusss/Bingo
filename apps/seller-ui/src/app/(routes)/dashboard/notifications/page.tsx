@@ -1,5 +1,6 @@
 "use client";
 
+import toast from "react-hot-toast";
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -75,6 +76,9 @@ export default function SellerNotificationsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
     },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
+    },
   });
 
   
@@ -84,6 +88,9 @@ export default function SellerNotificationsPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
     },
   });
 
@@ -95,6 +102,9 @@ export default function SellerNotificationsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
     },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
+    },
   });
 
   const deleteAllReadMutation = useMutation({
@@ -104,6 +114,9 @@ export default function SellerNotificationsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
       queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Could not update the notification");
     },
   });
 
