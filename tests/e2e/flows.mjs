@@ -926,6 +926,26 @@ await check("two parallel follows on the auth route leave a single follow", asyn
   const left = await prisma.followers.count({ where: { userId: state.userId, shopId: spare.id } });
   expect(left === 0, `auth follow rows left: ${left}`);
 });
+await check("product update refuses bad prices and dates with a 400, and parallel slug creates leave one product", async () => {
+  await prisma.sellers.update({ where: { id: state.sellerId }, data: { isVerified: true } });
+  const badPrice = await call("PUT", `/product/api/update-product/${state.productA.id}`, { jar: sellerJar, body: { regular_price: "abc" } });
+  expectStatus(badPrice, [400], "update with a non-numeric price");
+  const badDate = await call("PUT", `/product/api/update-product/${state.productA.id}`, { jar: sellerJar, body: { starting_date: "not-a-date" } });
+  expectStatus(badDate, [400], "update with an unreadable date");
+  const slug = `race-${run}`;
+  const body = {
+    title: `Race ${run}`, short_description: "s", detailed_description: "d", slug,
+    tags: ["race"], category: "Electronics", subCategory: "Phones", stock: 5, regular_price: 10,
+    images: [{ fileId: `race-${run}`, file_url: "https://example.com/race.webp" }],
+  };
+  const both = await Promise.all([
+    call("POST", "/product/api/create-product", { jar: sellerJar, body }),
+    call("POST", "/product/api/create-product", { jar: sellerJar, body }),
+  ]);
+  expect(both.every((r) => [200, 400].includes(r.status)), `parallel slug creates got ${both.map((r) => r.status)}`);
+  const count = await prisma.products.count({ where: { slug } });
+  expect(count === 1, `products with the raced slug: ${count}`);
+});
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
