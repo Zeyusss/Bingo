@@ -240,6 +240,9 @@ export const markUserNotificationAsRead = async (
 ) => {
   try {
     const { id } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+      return next(new ValidationError("Invalid notification ID format"));
+    }
 
     await prisma.notifications.update({
       where: {
@@ -268,6 +271,9 @@ export const deleteUserNotification = async (
 ) => {
   try {
     const { id } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+      return next(new ValidationError("Invalid notification ID format"));
+    }
 
     await prisma.notifications.delete({
       where: {
