@@ -8,6 +8,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ status: 'ok' });
   } catch (error) {
     console.error('Error in analytics API:', error);
-    return NextResponse.json({ status: 'error', error: error?.toString() }, { status: 500 });
+    return NextResponse.json({ status: 'error' }, { status: 500 });
   }
 } 
