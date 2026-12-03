@@ -385,16 +385,23 @@ export const getTodaysDeals = async (
     }
 
     if (search && typeof search === "string" && search.trim()) {
+      const term = search.trim().slice(0, 200);
       baseQuery.OR = [
         {
           title: {
-            contains: search.trim(),
+            contains: term,
             mode: "insensitive",
           },
         },
         {
-          description: {
-            contains: search.trim(),
+          short_description: {
+            contains: term,
+            mode: "insensitive",
+          },
+        },
+        {
+          detailed_description: {
+            contains: term,
             mode: "insensitive",
           },
         },
