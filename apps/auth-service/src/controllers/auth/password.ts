@@ -2,6 +2,7 @@ import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { validatePasswordStrength, handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
+import { revokeAllRefreshTokens } from "../../utils/refresh-tokens";
 import bcrypt from "bcryptjs";
 
 // user forget password
@@ -66,6 +67,8 @@ export const userResetPassword = async (
       where: { email },
       data: { password: hashedPassword },
     });
+    // the old password may be in someone else's hands: end every session
+    await revokeAllRefreshTokens("user", user.id);
 
     return res.status(200).json({
       status: "success",
@@ -137,6 +140,8 @@ export const sellerResetPassword = async (
       where: { email },
       data: { password: hashedPassword },
     });
+    // the old password may be in someone else's hands: end every session
+    await revokeAllRefreshTokens("seller", seller.id);
 
     return res.status(200).json({
       status: "success",
@@ -196,6 +201,8 @@ export const updateUserPassword = async (
       where: { id: userId },
       data: { password: hashedPassword },
     });
+    // end every other session; the caller logs in again with the new password
+    await revokeAllRefreshTokens("user", userId);
 
     res.status(200).json({ message: "password updated successfully" });
   } catch (error) {
