@@ -110,13 +110,18 @@ export const confirmCashOnDelivery = async (
       return sendApiError(res, 404, "No pending order found for this session.");
     }
 
-    // make sure there is enough stock before we take it
+    // make sure there is enough stock before we take it (one batched read)
+    const stockIds = [
+      ...new Set(orders.flatMap((order) => order.items.map((item) => item.productId))),
+    ];
+    const stockRows = await prisma.products.findMany({
+      where: { id: { in: stockIds } },
+      select: { id: true, stock: true, title: true },
+    });
+    const stockById = new Map(stockRows.map((p) => [p.id, p]));
     for (const order of orders) {
       for (const item of order.items) {
-        const product = await prisma.products.findUnique({
-          where: { id: item.productId },
-          select: { stock: true, title: true },
-        });
+        const product = stockById.get(item.productId);
         if (!product || product.stock < item.quantity) {
           return sendApiError(
             res,
