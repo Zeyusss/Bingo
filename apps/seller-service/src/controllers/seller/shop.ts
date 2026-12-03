@@ -4,6 +4,22 @@ import prisma from "@packages/libs/prisma";
 import { isValidSlug } from "@packages/utils/slug";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 
+// An order the shop still has to deliver: paid, or cash on delivery that is still
+// pending, and not yet delivered or cancelled. Unpaid checkout sessions do not count.
+export const findOpenShopOrder = (shopId: string) =>
+  prisma.orders.findFirst({
+    where: {
+      shopId,
+      status: { in: ["Paid", "Pending"] },
+      OR: [
+        { deliveryStatus: null },
+        { deliveryStatus: { isSet: false } },
+        { deliveryStatus: { notIn: ["Delivered", "Cancelled"] } },
+      ],
+    },
+    select: { id: true },
+  });
+
 export const deleteShop = async (
   req: any,
   res: Response,
@@ -21,6 +37,16 @@ export const deleteShop = async (
       return next(new NotFoundError("Seller or Shop not found"));
     }
 
+
+    // Open orders must be delivered or cancelled first, so no buyer is left waiting.
+    const openOrder = await findOpenShopOrder(seller.shop.id);
+    if (openOrder) {
+      return next(
+        new ValidationError(
+          "This shop still has open orders. Deliver or cancel them before deleting the shop."
+        )
+      );
+    }
 
     let deletedAt: Date;
     if (deletionDate) {
@@ -58,7 +84,7 @@ export const deleteShop = async (
 
     const deletionDateString = deletedAt.toLocaleDateString();
     return res.status(200).json({
-      message: `Shop and seller marked for deletion. They will be permanently removed from the system on ${deletionDateString}.`,
+      message: `Shop and seller are scheduled for deletion on ${deletionDateString}. Nothing is erased: you can restore them until that date.`,
       deletionDate: deletedAt.toISOString(),
     });
   } catch (error) {
