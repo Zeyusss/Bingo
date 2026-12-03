@@ -5,7 +5,7 @@ A **production-minded, full-stack handmade marketplace**: three **Next.js 16** a
 [![CI](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Nx](https://img.shields.io/badge/monorepo-Nx-143055?logo=nx&logoColor=white)](https://nx.dev)
-[![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js&logoColor=white)](https://nextjs.org)
+[![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js&logoColor=white)](https://nextjs.org)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black)](https://react.dev)
 [![Prisma](https://img.shields.io/badge/Prisma-MongoDB-2D3748?logo=prisma&logoColor=white)](https://www.prisma.io)
 [![Express](https://img.shields.io/badge/API-Express-000000?logo=express&logoColor=white)](https://expressjs.com)
@@ -73,7 +73,7 @@ Capabilities reflected in **routes, services, and schema** (not marketing copy):
 **Nx (21.x) + npm workspaces**  
 Chosen to coordinate **many deployable units** (three Next apps + nine+ Node services + e2e projects) with a **single TypeScript base config**, path aliases (`@packages/*`), and **affected** CI (`nx affected -t lint test build`).
 
-**Next.js ~15.2 + React 19**  
+**Next.js 16 + React 19**  
 App Router–style layouts under `apps/*/src/app`, server/client components as appropriate, and **Tailwind CSS** for rapid UI work across storefront and dashboards.
 
 **Express microservices**  
@@ -266,7 +266,7 @@ Examples: `NEXT_PUBLIC_SERVER_URL`, `NEXT_PUBLIC_SERVER_URI`, `NEXT_PUBLIC_STRIP
 ## 10. Testing & CI
 
 - **Local**: `npx nx run-many -t test` or project-scoped `npx nx test <project>`.  
-- **CI**: On `master` and PRs, [`npm ci --legacy-peer-deps`](.github/workflows/ci.yml) then **`npx nx affected -t lint test build`**.
+- **CI**: On `master` and PRs, [`npm ci --legacy-peer-deps`](.github/workflows/ci.yml), then the shared **unit suite** (`npm run test:unit`), then **`npx nx affected -t lint build test`**.  
 
 ---
 
@@ -275,7 +275,6 @@ Examples: `NEXT_PUBLIC_SERVER_URL`, `NEXT_PUBLIC_SERVER_URI`, `NEXT_PUBLIC_STRIP
 Grounded suggestions from repository shape—not a roadmap promise:
 
 - **Align admin-service default upstream URLs** (`ORDER_SERVICE_URL` / `USER_SERVICE_URL` defaults in `apps/admin-service/src/utils/dashboardData.ts`) with **actual** local gateway/service ports to reduce “works on my machine” friction.  
-- **Externalize Kafka broker configuration** (currently hardcoded broker host in `packages/libs/kafka/index.ts`) so environments don’t require code changes.  
 - **Normalize public env names** (`NEXT_PUBLIC_USE_UI_LINK` vs `NEXT_PUBLIC_USER_UI_LINK`, `NEXT_PUBLIC_SERVER_URL` vs `NEXT_PUBLIC_SERVER_URI`) behind a single config module per app.  
 - **Expand automated tests** beyond current Jest layout (e2e coverage, contract tests for gateway routing).  
 - **Optional**: root `docker-compose` for one-command local infra (MongoDB, Redis, etc.)—not present today.

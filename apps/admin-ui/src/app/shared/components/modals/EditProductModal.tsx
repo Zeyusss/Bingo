@@ -131,12 +131,8 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
   };
 
   const handleSave = () => {
-    console.log('EditProductModal handleSave called with form data:', editFormData); 
     if (validateForm()) {
-      console.log('Form validation passed, calling onSave'); 
       onSave();
-    } else {
-      console.log('Form validation failed, errors:', errors); 
     }
   };
 
