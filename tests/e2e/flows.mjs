@@ -833,6 +833,18 @@ await check("two parallel reviews of one product leave a single review", async (
   expect(count === 1, `review count is ${count}`);
 });
 
+await check("two parallel follows of one shop leave a single follow", async () => {
+  const both = await Promise.all([
+    call("POST", "/seller/api/follow-shop", { jar: userJar, body: { shopId: state.shopId } }),
+    call("POST", "/seller/api/follow-shop", { jar: userJar, body: { shopId: state.shopId } }),
+  ]);
+  expect(both.every((r) => [200, 201].includes(r.status)), `parallel follows got ${both.map((r) => r.status)}`);
+  const count = await prisma.followers.count({ where: { userId: state.userId, shopId: state.shopId } });
+  expect(count === 1, `follow count is ${count}`);
+  const ghost = await call("POST", "/seller/api/follow-shop", { jar: userJar, body: { shopId: "64a1b2c3d4e5f60718293a4b" } });
+  expectStatus(ghost, [404], "following a shop that does not exist");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
