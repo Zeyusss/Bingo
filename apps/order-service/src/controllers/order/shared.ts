@@ -34,13 +34,20 @@ export const handlePaidOrderOutOfStock = async (details: {
   sessionId: string;
   paymentReference: string;
   userId: string;
+  // The webhook reaches this from two places: a session still pending, and a
+  // session the lifecycle cron had already abandoned but Stripe charged
+  // anyway. Looking only for pending_payment in the abandoned case found
+  // nothing, so the money went back with no order closed, no refundStatus and
+  // no word to the buyer.
+  statuses?: string[];
 }) => {
   const { processRefund } = require("../../utils/processRefund");
+  const statuses = details.statuses?.length ? details.statuses : ["pending_payment"];
 
   // What was owed, read before the orders are closed.
   const cancelled = await prisma.orders
     .findMany({
-      where: { sessionId: details.sessionId, status: "pending_payment" },
+      where: { sessionId: details.sessionId, status: { in: statuses } },
       select: { id: true, total: true },
     })
     .catch(() => [] as Array<{ id: string; total: number }>);
@@ -71,7 +78,7 @@ export const handlePaidOrderOutOfStock = async (details: {
   // one keeps refundStatus "pending", which the refund reconciliation job picks
   // up and escalates to an admin if it never settles.
   const closed = await prisma.orders.updateMany({
-    where: { sessionId: details.sessionId, status: "pending_payment" },
+    where: { sessionId: details.sessionId, status: { in: statuses } },
     data: {
       status: "Cancelled",
       refundStatus: refunded ? "refunded" : "pending",

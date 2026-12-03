@@ -117,6 +117,9 @@ export const createOrder = async (
                 sessionId,
                 paymentReference: paymentIntent.id,
                 userId,
+                // These orders were reopened from "abandoned"; a lookup for
+                // pending_payment would find nothing here.
+                statuses: ["abandoned"],
               });
               await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
               return res.status(200).json({ received: true });
