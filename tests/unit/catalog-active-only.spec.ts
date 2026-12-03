@@ -1,0 +1,79 @@
+// Public catalog endpoints must never return Draft or Pending products.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    products: { findMany: jest.fn(), count: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    shops: { findMany: jest.fn(), count: jest.fn() },
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import {
+  getAllProducts,
+  getAllEvents,
+  getFilteredProducts,
+  getFilteredEvents,
+  getTodaysDeals,
+  getFilteredShops,
+} from "../../apps/product-service/src/controllers/product/listings";
+import { getTrendingProducts } from "../../apps/product-service/src/controllers/product/home";
+
+const db = prisma as any;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+const next = jest.fn();
+const call = (fn: any, query: any = {}) =>
+  fn({ query } as any, makeRes(), next);
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.products.findMany.mockResolvedValue([]);
+  db.products.count.mockResolvedValue(0);
+  db.order_items.findMany.mockResolvedValue([]);
+  db.shops.findMany.mockResolvedValue([]);
+  db.shops.count.mockResolvedValue(0);
+});
+
+const whereUsed = () => db.products.findMany.mock.calls[0][0].where;
+
+it("getAllProducts only lists Active products", async () => {
+  await call(getAllProducts);
+  expect(whereUsed().status).toBe("Active");
+});
+
+it("getAllEvents only lists Active products", async () => {
+  await call(getAllEvents);
+  expect(whereUsed().AND).toContainEqual({ status: "Active" });
+});
+
+it("getFilteredProducts only lists Active products", async () => {
+  await call(getFilteredProducts);
+  expect(whereUsed().status).toBe("Active");
+});
+
+it("getFilteredEvents only lists Active products", async () => {
+  await call(getFilteredEvents);
+  expect(whereUsed().status).toBe("Active");
+});
+
+it("getTodaysDeals only lists Active products", async () => {
+  await call(getTodaysDeals);
+  expect(whereUsed().status).toBe("Active");
+});
+
+it("getTrendingProducts forces Active and ignores a status query value", async () => {
+  await call(getTrendingProducts, { status: "Draft,Pending" });
+  expect(whereUsed().status).toBe("Active");
+});
+
+it("getFilteredShops drops non-string filter values", async () => {
+  await call(getFilteredShops, { category: ["Pottery", { evil: 1 }] });
+  const where = db.shops.findMany.mock.calls[0][0].where;
+  expect(where.category.hasSome).toEqual(["Pottery"]);
+});
