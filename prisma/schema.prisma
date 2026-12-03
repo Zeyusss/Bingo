@@ -305,6 +305,8 @@ model orders {
   shop                    shops         @relation(fields: [shopId], references: [id])
   isDeleted               Boolean       @default(false)
   deletedAt               DateTime?
+  // Set when an order is cancelled: pending, refunded or manual (nothing to refund automatically).
+  refundStatus            String?
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])

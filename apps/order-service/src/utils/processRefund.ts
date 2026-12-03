@@ -38,9 +38,12 @@ export const processRefund = async (order: {
     };
   }
 
-  await stripe.refunds.create({
-    payment_intent: order.paymentIntentId,
-  });
+  // The idempotency key makes a repeated call for the same order return the
+  // same refund instead of issuing a second one.
+  await stripe.refunds.create(
+    { payment_intent: order.paymentIntentId },
+    { idempotencyKey: `order-refund-${order.id}` },
+  );
 
   return { refunded: true, message: "Stripe refund issued successfully." };
 };
