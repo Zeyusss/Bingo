@@ -31,15 +31,29 @@ export const createDiscountCodes = async (
       );
     }
 
-    const discount_code = await prisma.discount_codes.create({
-      data: {
-        public_name,
-        discountType,
-        discountValue,
-        discountCode,
-        sellerId: req.seller.id,
-      },
-    });
+    let discount_code;
+    try {
+      discount_code = await prisma.discount_codes.create({
+        data: {
+          public_name,
+          discountType,
+          discountValue,
+          discountCode,
+          sellerId: req.seller.id,
+        },
+      });
+    } catch (error: any) {
+      // Two parallel creates can both pass the check above; the unique
+      // constraint lets one through, and the other lands here.
+      if (error?.code === "P2002") {
+        return next(
+          new ValidationError(
+            "Discount code already available please use a different code!",
+          ),
+        );
+      }
+      throw error;
+    }
     res.status(201).json({
       success: true,
       discount_code,
