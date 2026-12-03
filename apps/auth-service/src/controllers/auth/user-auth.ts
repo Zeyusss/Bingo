@@ -108,6 +108,7 @@ export const verifyUserRegistrationOtp = async (
         ),
       );
     }
+    validateRegistrationData(req.body, "user");
     const user = await prisma.users.findUnique({
       where: { email },
     });
