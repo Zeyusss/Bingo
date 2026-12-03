@@ -1,4 +1,5 @@
 import cron from 'node-cron';
+import { acquireCronLock } from '@packages/libs/cron-lock';
 import { processAbandonedCarts } from '../services/abandoned-cart.service';
 import prisma from '@packages/libs/prisma';
 import { recordJobRun } from '@packages/libs/job-runs';
@@ -40,6 +41,7 @@ const cronAuditLog = (jobName: string, action: string, details: any, success: bo
 // ===== JOB 1: DAILY EMAIL REMINDERS =====
 // Runs daily at 10:00 AM UTC to send reminder emails for recently abandoned carts
 const dailyReminderJob = cron.schedule('0 10 * * *', async () => {
+  if (!(await acquireCronLock('cart-daily-reminder', 23 * 60 * 60 * 1000))) return;
   const startTime = Date.now();
   const jobId = `daily_${Date.now()}`;
   
@@ -76,6 +78,7 @@ const dailyReminderJob = cron.schedule('0 10 * * *', async () => {
 // ===== JOB 2: FOLLOW-UP EMAIL REMINDERS =====
 // Runs every 3 days at 2:00 PM UTC for follow-up emails
 const followUpReminderJob = cron.schedule('0 14 */3 * *', async () => {
+  if (!(await acquireCronLock('cart-followup-reminder', 71 * 60 * 60 * 1000))) return;
   const startTime = Date.now();
   const jobId = `followup_${Date.now()}`;
   
@@ -112,6 +115,7 @@ const followUpReminderJob = cron.schedule('0 14 */3 * *', async () => {
 // ===== JOB 3: WEEKLY CLEANUP (7+ DAYS OLD) =====
 // Runs every Sunday at 3:00 AM UTC to delete carts abandoned for more than 7 days
 const weeklyCleanupJob = cron.schedule('0 3 * * 0', async () => {
+  if (!(await acquireCronLock('cart-weekly-cleanup', 6 * 24 * 60 * 60 * 1000))) return;
   const startTime = Date.now();
   const jobId = `weekly_cleanup_${Date.now()}`;
   const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -193,6 +197,7 @@ const weeklyCleanupJob = cron.schedule('0 3 * * 0', async () => {
 // ===== JOB 4: MONTHLY DEEP CLEANUP (30+ DAYS OLD) =====
 // Runs on the 1st of every month at 4:00 AM UTC to delete any remaining carts older than 30 days
 const monthlyDeepCleanupJob = cron.schedule('0 4 1 * *', async () => {
+  if (!(await acquireCronLock('cart-monthly-cleanup', 27 * 24 * 60 * 60 * 1000))) return;
   const startTime = Date.now();
   const jobId = `monthly_cleanup_${Date.now()}`;
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
@@ -213,10 +218,12 @@ const monthlyDeepCleanupJob = cron.schedule('0 4 1 * *', async () => {
       }
     });
     
-    // Clean up orphaned cart items
+    // Clean up orphaned cart items. The cutoff is the last ACTIVITY, not
+    // creation: an old cart the buyer still touches is live, and deleting
+    // it by createdAt wiped exactly those carts.
     const cartItemsDeleteResult = await prisma.cart_items.deleteMany({
       where: {
-        createdAt: {
+        updatedAt: {
           lt: thirtyDaysAgo
         }
       }

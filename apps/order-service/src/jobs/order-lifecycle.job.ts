@@ -5,6 +5,7 @@ import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 import { stripe } from '../controllers/order/shared';
 import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
+import { acquireCronLock } from '@packages/libs/cron-lock';
 
 const logger = createLogger('order-service');
 
@@ -24,6 +25,7 @@ const LIVE_INTENT_STATUSES = new Set(['succeeded', 'processing', 'requires_captu
 
 const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
   try {
+    if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return;
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
 
     const candidates = await prisma.orders.findMany({
@@ -91,6 +93,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
 // Fetches product details for the email template, sends the email, marks sentAt.
 const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
   try {
+    if (!(await acquireCronLock('order-recovery-emails', 25 * 60 * 1000))) return;
     const cutoff = new Date(Date.now() - RECOVERY_EMAIL_DELAY_MS);
 
     const abandonedOrders = await prisma.orders.findMany({
@@ -203,6 +206,7 @@ const RECEIPT_AUTO_CONFIRM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () => {
   try {
+    if (!(await acquireCronLock('order-confirm-delivered', 50 * 60 * 1000))) return;
     const candidates = await prisma.orders.findMany({
       where: {
         paymentMethod: 'Cash on Delivery',
@@ -276,6 +280,7 @@ const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 
 const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
   try {
+    if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return;
     const checkAfter = new Date(Date.now() - REFUND_CHECK_DELAY_MS);
 
     const pendingRefunds = await prisma.orders.findMany({
@@ -362,6 +367,7 @@ const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
 // to prevent DB bloat, while preserving the data for analytics via isDeleted flag.
 const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', async () => {
   try {
+    if (!(await acquireCronLock('order-cleanup-abandoned', 23 * 60 * 60 * 1000))) return;
     const cutoff = new Date(Date.now() - CLEANUP_AGE_DAYS * 24 * 60 * 60 * 1000);
 
     const result = await prisma.orders.updateMany({
