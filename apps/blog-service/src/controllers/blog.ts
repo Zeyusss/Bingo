@@ -321,8 +321,12 @@ export const updateComment = async (
     const { content } = req.body;
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
-    if (!content) throw new BadRequestError("Content is required");
-
+    if (typeof content !== "string" || !content.trim()) {
+      throw new BadRequestError("Content is required");
+    }
+    if (content.length > MAX_COMMENT_LENGTH) {
+      throw new BadRequestError(`Comment is too long (max ${MAX_COMMENT_LENGTH} characters)`);
+    }
 
     const comment = await prisma.blogComment.findFirst({
       where: {
@@ -754,6 +758,7 @@ export const reportComment = async (
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
     if (!reason) throw new BadRequestError("Reason is required");
+    if (!OBJECT_ID.test(commentId)) throw new BadRequestError("Invalid commentId format");
 
     const comment = await prisma.blogComment.findUnique({
       where: { id: commentId, isDeleted: false },
@@ -768,14 +773,23 @@ export const reportComment = async (
       throw new BadRequestError("You have already reported this comment");
     }
 
-    const report = await prisma.blogCommentReport.create({
-      data: {
-        commentId,
-        reporterId: userId,
-        reason,
-        description,
-      },
-    });
+    let report;
+    try {
+      report = await prisma.blogCommentReport.create({
+        data: {
+          commentId,
+          reporterId: userId,
+          reason,
+          description,
+        },
+      });
+    } catch (error: any) {
+      // A parallel request from the same user got there first.
+      if (error?.code === "P2002") {
+        throw new BadRequestError("You have already reported this comment");
+      }
+      throw error;
+    }
 
     await req.logger?.logUserAction("Reported comment", userId, {
       commentId,
