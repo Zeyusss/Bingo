@@ -948,10 +948,17 @@ await check("product update refuses bad prices and dates with a 400, and paralle
 });
 
 await check("today's deals answers a text search instead of erroring", async () => {
-  const r = await call("GET", `/product/api/get-todays-deals?search=${state.productA.title.split(" ")[0]}`);
+  const deal = await prisma.products.create({
+    data: {
+      title: `Dealmarker ${run}`, slug: `dealmarker-${run}`, category: "home", subCategory: "kitchen",
+      short_description: "short", detailed_description: "long", stock: 3, regular_price: 100, sale_price: 80,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: state.shopId,
+    },
+  });
+  const r = await call("GET", "/product/api/get-todays-deals?search=Dealmarker");
   expect(r.status === 200, `deals search got ${r.status}`);
-  expect(JSON.stringify(r.json).includes(state.productA.id), "the discounted product is missing from the search results");});
-// ---------- summary ----------
+  expect(JSON.stringify(r.json).includes(deal.id), "the discounted product is missing from the search results");
+});// ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
   ...(fs.existsSync("e2e-results.md") ? [] : ["| Flow | Result |", "| --- | --- |"]),
