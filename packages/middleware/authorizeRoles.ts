@@ -28,6 +28,15 @@ export const isVerifiedSeller = (
   next();
 };
 
+// Buyer routes act on a user account. A seller token carries no user record,
+// so without this guard those routes crash with a 500 instead of a clean 403.
+export const hasUserAccount = (req: any, res: Response, next: NextFunction) => {
+  if (!req.user) {
+    return next(new ForbiddenError("Access Denied ! A user account is required."));
+  }
+  next();
+};
+
 export const isUser = (req: any, res: Response, next: NextFunction) => {
   if (req.role !== "user") {
     return next(new AuthError("Access Denied ! You are not a user."));

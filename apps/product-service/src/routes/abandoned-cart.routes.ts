@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
-import { isAdmin } from "@packages/middleware/authorizeRoles";
+import { hasUserAccount, isAdmin } from "@packages/middleware/authorizeRoles";
 import {
   trackAbandonedCartController,
   getAllAbandonedCarts,
@@ -17,7 +17,7 @@ import {
 const router = Router();
 
 // Tracks the logged in user's cart (used by the storefront)
-router.post('/track', isAuthenticated, trackAbandonedCartController);
+router.post('/track', isAuthenticated, hasUserAccount, trackAbandonedCartController);
 
 // Admin endpoints (protected)
 router.get('/all', isAuthenticated, isAdmin, getAllAbandonedCarts);
@@ -34,7 +34,7 @@ router.post('/admin/force-trigger/:userId', isAuthenticated, isAdmin, adminForce
 router.post('/test-processing', isAuthenticated, isAdmin, testAbandonedCartProcessing);
 
 // Logged in user, own account only
-router.put('/opt-out', isAuthenticated, optOutOfCartEmailsController);
-router.delete('/remove', isAuthenticated, removeAbandonedCartController);
+router.put('/opt-out', isAuthenticated, hasUserAccount, optOutOfCartEmailsController);
+router.delete('/remove', isAuthenticated, hasUserAccount, removeAbandonedCartController);
 
 export default router;
