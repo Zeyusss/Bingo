@@ -584,34 +584,44 @@ export const getFilteredShops = async (
         break;
     }
 
-    const [allShops, total] = await Promise.all([
+    // The rating is an average over the shop's reviews, which MongoDB cannot
+    // filter or sort through Prisma. With a minRating the database cannot
+    // paginate either: filtering AFTER skip/take used to return empty pages
+    // while matching shops sat past the cut. So a minRating fetch widens to
+    // the full (capped) candidate set, filters, and slices; without one the
+    // database paginates as before.
+    const include = {
+      sellers: { select: { id: true } },
+      followers: true,
+      reviews: {
+        select: {
+          rating: true,
+        },
+      },
+      avatar: {
+        select: {
+          id: true,
+          url: true,
+        },
+      },
+      _count: {
+        select: {
+          products: true,
+        },
+      },
+    } as const;
+
+    const RATED_SHOPS_CAP = 1000;
+    const filteringByRating = parsedMinRating > 0;
+
+    const [allShops, dbTotal] = await Promise.all([
       prisma.shops.findMany({
         where: filters,
-        include: {
-          sellers: { select: { id: true } },
-          followers: true,
-          reviews: {
-            select: {
-              rating: true,
-            },
-          },
-          avatar: {
-            select: {
-              id: true,
-              url: true,
-            },
-          },
-          _count: {
-            select: {
-              products: true,
-            },
-          },
-        },
-        skip,
-        take: parsedLimit,
+        include,
+        ...(filteringByRating ? { take: RATED_SHOPS_CAP } : { skip, take: parsedLimit }),
         orderBy,
       }),
-      prisma.shops.count({ where: filters }),
+      filteringByRating ? Promise.resolve(0) : prisma.shops.count({ where: filters }),
     ]);
 
     const shopsWithRatings = allShops
@@ -634,19 +644,28 @@ export const getFilteredShops = async (
       })
       .filter((shop) => {
         return (
-          parsedMinRating === 0 ||
+          !filteringByRating ||
           (shop.rating && shop.rating >= parsedMinRating)
         );
       });
 
+    const pageShops = filteringByRating
+      ? shopsWithRatings.slice(skip, skip + parsedLimit)
+      : shopsWithRatings;
+    const total = filteringByRating ? shopsWithRatings.length : dbTotal;
+    // The rated fetch is capped: past it there may be more shops the rating
+    // filter never saw. Surface the cap instead of a quiet shortlist.
+    const truncated = filteringByRating && allShops.length >= RATED_SHOPS_CAP;
+
     const totalPages = Math.ceil(total / parsedLimit);
 
     res.json({
-      shops: shopsWithRatings,
+      shops: pageShops,
       pagination: {
         total,
         page: parsedPage,
         totalPages,
+        ...(truncated ? { truncated: true, truncatedTo: RATED_SHOPS_CAP } : {}),
       },
     });
   } catch (error) {
