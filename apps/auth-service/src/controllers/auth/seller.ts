@@ -28,6 +28,13 @@ export const registerSeller = async (
     if (existingSeller) {
       return next(new ValidationError("Seller already exists with this email"));
     }
+    const phoneInUse = await prisma.sellers.findFirst({
+      where: { phone_number: req.body.phone_number },
+      select: { id: true },
+    });
+    if (phoneInUse) {
+      return next(new ValidationError("A seller already uses this phone number"));
+    }
     await checkOtpRestrictions(email);
     await trackOtpRequests(email);
     await sendOtp(email, name, "seller-activation-mail");
@@ -60,6 +67,13 @@ export const verifySeller = async (
     });
     if (existingSeller) {
       return next(new ValidationError("Seller already exists with this email"));
+    }
+    const phoneInUse = await prisma.sellers.findFirst({
+      where: { phone_number },
+      select: { id: true },
+    });
+    if (phoneInUse) {
+      return next(new ValidationError("A seller already uses this phone number"));
     }
     await verifyOtp(email, otp);
     const hashedPassword = await bcrypt.hash(password, 10);
