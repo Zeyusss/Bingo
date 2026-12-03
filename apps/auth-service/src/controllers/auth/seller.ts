@@ -29,8 +29,11 @@ export const registerSeller = async (
     if (existingSeller) {
       return next(new ValidationError("Seller already exists with this email"));
     }
+    // Compare the same canonical digit-only form verifySeller stores, or a
+    // formatted duplicate slips past this check.
+    const normalizedPhone = String(req.body.phone_number ?? "").replace(/[^0-9]/g, "");
     const phoneInUse = await prisma.sellers.findFirst({
-      where: { phone_number: req.body.phone_number },
+      where: { phone_number: { in: [req.body.phone_number, normalizedPhone] } },
       select: { id: true },
     });
     if (phoneInUse) {

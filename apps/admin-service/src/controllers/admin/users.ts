@@ -296,16 +296,40 @@ export const promoteUserToSeller = async (
         message: "phone_number and country are required to promote to seller",
       });
     }
-    const seller = await prisma.sellers.create({
-      omit: { password: true },
-      data: {
-        name: user.name,
-        email: user.email,
-        phone_number,
-        country,
-        password: user.password,
-      },
+    // Store and compare the same canonical digit-only form registration uses,
+    // or a formatted duplicate slips past and the unique constraint 500s.
+    const normalizedPhone = String(phone_number).replace(/[^0-9]/g, "");
+    const phoneInUse = await prisma.sellers.findFirst({
+      where: { phone_number: { in: [phone_number, normalizedPhone] } },
+      select: { id: true },
     });
+    if (phoneInUse) {
+      return res.status(409).json({
+        success: false,
+        message: "A seller already uses this phone number",
+      });
+    }
+    let seller;
+    try {
+      seller = await prisma.sellers.create({
+        omit: { password: true },
+        data: {
+          name: user.name,
+          email: user.email,
+          phone_number: normalizedPhone,
+          country,
+          password: user.password,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2002") {
+        return res.status(409).json({
+          success: false,
+          message: "A seller already uses this phone number",
+        });
+      }
+      throw error;
+    }
     await prisma.users.update({
       where: { id: userId },
       data: { isDeleted: true },
