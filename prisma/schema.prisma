@@ -214,6 +214,7 @@ model products {
   updatedAt             DateTime      @updatedAt
   shopId                String        @db.ObjectId
   Shop                  shops         @relation(fields: [shopId], references: [id])
+  orderItems            order_items[]
   totalSales            Int           @default(0)
   cartItems             cart_items[]
   wishlistItems         wishlist_items[]
@@ -275,6 +276,7 @@ model order_items {
   selectedOptions Json?
   personalizationData Json?
   order           orders   @relation(fields: [orderId], references: [id])
+  product         products @relation(fields: [productId], references: [id], onDelete: Restrict)
   createdAt       DateTime @default(now())
 
   @@index([orderId])

@@ -6,10 +6,14 @@ cron.schedule("0 * * * *", async () => {
     const started = Date.now();
     try {
         const now = new Date();
+        // Products that appear in any order stay soft-deleted for good: the
+        // order_items relation is Restrict, and those rows are the order's
+        // product record. Only products nobody ever ordered are hard-deleted.
         const result = await prisma.products.deleteMany({
             where: {
                 isDeleted: true,
                 deletedAt: { lte: now },
+                orderItems: { none: {} },
             },
         });
         await recordJobRun("product_deletion_cleanup", {
