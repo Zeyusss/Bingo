@@ -241,6 +241,97 @@ export const createOrder = async (
       return res.status(200).json({ received: true });
     }
 
+    // A chargeback used to be acknowledged and forgotten: no order was
+    // marked, no seller was told, and the shipping guard only looks at
+    // refundStatus, so the goods went out while the money was pulled back.
+    // Stripe's own event is the only warning we get.
+    if (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") {
+      const dispute = event.data.object as Stripe.Dispute;
+      const intentId =
+        typeof dispute.payment_intent === "string"
+          ? dispute.payment_intent
+          : dispute.payment_intent?.id;
+
+      if (!intentId) {
+        logger.error(
+          `Stripe ${event.type} ${dispute.id} carries no payment_intent; no order could be matched. Needs reconciliation.`
+        );
+        await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+        return res.status(200).json({ received: true });
+      }
+
+      const disputedOrders = await prisma.orders.findMany({
+        where: { paymentIntentId: intentId, isDeleted: false },
+        select: {
+          id: true,
+          total: true,
+          status: true,
+          refundStatus: true,
+          shop: { select: { sellerId: true } },
+        },
+      });
+
+      if (disputedOrders.length === 0) {
+        logger.error(
+          `Stripe ${event.type} ${dispute.id} is for payment ${intentId}, which matches no order. Money is being pulled back with nothing to act on - needs reconciliation.`
+        );
+        await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+        return res.status(200).json({ received: true });
+      }
+
+      const won = event.type === "charge.dispute.closed" && dispute.status === "won";
+      const lost = event.type === "charge.dispute.closed" && dispute.status !== "won";
+
+      // "disputed" is a refundStatus the shipping guard already refuses to
+      // ship on, so the goods stop moving without a new column. A won dispute
+      // hands the money back, and only the orders this marked are cleared.
+      const changed = await prisma.orders.updateMany({
+        where: won
+          ? { paymentIntentId: intentId, refundStatus: "disputed" }
+          : { paymentIntentId: intentId },
+        data: { refundStatus: won ? null : "disputed", updatedAt: new Date() },
+      });
+
+      const total = disputedOrders.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
+      const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : "Chargeback opened";
+      const detail = won
+        ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
+        : lost
+          ? `The dispute on payment ${intentId} was lost and the money is gone. ${changed.count} order(s) stay blocked from shipping; settle the rest by hand.`
+          : `The buyer's bank opened a chargeback on payment ${intentId} (${dispute.reason ?? "no reason given"}, ${(dispute.amount / 100).toFixed(2)} ${String(dispute.currency ?? "").toUpperCase()}). ${changed.count} order(s) worth ${total.toFixed(2)} EGP are blocked from shipping until it is resolved.`;
+
+      logger.warning(`[stripe] ${headline}: ${detail}`);
+
+      try {
+        const sellerIds = [
+          ...new Set(disputedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
+        ] as string[];
+        const adminUser = await prisma.users.findFirst({
+          where: { role: "admin" },
+          select: { id: true },
+        });
+        const receivers = [...sellerIds, ...(adminUser ? [adminUser.id] : [])];
+        for (const receiverId of receivers) {
+          await prisma.notifications.create({
+            data: {
+              title: headline,
+              message: detail,
+              creatorId: adminUser?.id ?? receiverId,
+              receiverId,
+              redirect_link: `/dashboard/orders`,
+            },
+          });
+        }
+      } catch (notifyError) {
+        logger.error(
+          `Could not notify about ${headline} on payment ${intentId}: ${(notifyError as Error)?.message}`
+        );
+      }
+
+      await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+      return res.status(200).json({ received: true });
+    }
+
     return res.status(200).json({ received: true });
   } catch (error) {
 
