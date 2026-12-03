@@ -133,7 +133,7 @@ export const createProductReview = async (
       select: {
         shopId: true,
         Shop: {
-          select: { sellerId: true },
+          select: { sellerId: true, sellers: { select: { email: true } } },
         },
       },
     });
@@ -142,7 +142,8 @@ export const createProductReview = async (
       return next(new ValidationError("Product not found."));
     }
 
-    if (product.Shop.sellerId === req.user.id) {
+    // sellers and users live in different tables, so compare the people by email
+    if (product.Shop?.sellers?.email && product.Shop.sellers.email === req.user.email) {
       return next(new ValidationError("You cannot review your own product."));
     }
 
@@ -192,6 +193,25 @@ export const createProductReview = async (
         },
       },
     });
+
+    // Two requests can pass the already-reviewed check together and both
+    // create a review; keep the older one so the pair converges on a single
+    // review before the rating is recomputed.
+    const twin = await prisma.productReviews.findFirst({
+      where: { userId: req.user.id, productsId: productId, id: { not: review.id } },
+      orderBy: { createdAt: "asc" },
+    });
+    if (
+      twin &&
+      (twin.createdAt < review.createdAt ||
+        (twin.createdAt.getTime() === review.createdAt.getTime() &&
+          twin.id < review.id))
+    ) {
+      await prisma.productReviews.delete({ where: { id: review.id } });
+      return next(
+        new ValidationError("You have already reviewed this product."),
+      );
+    }
 
     await recalculateProductRating(prisma, productId);
 
