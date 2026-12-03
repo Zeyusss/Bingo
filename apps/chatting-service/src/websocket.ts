@@ -3,7 +3,12 @@ import { Server as HttpServer } from "http";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
-import { incrementUnseenCount } from "@packages/libs/redis/message.redis";
+import {
+  clearUnseenCount,
+  getUnseenCount,
+  incrementUnseenCount,
+  unseenMessageKey,
+} from "@packages/libs/redis/message.redis";
 import { WebSocketServer, WebSocket } from "ws";
 
 const producer = kafka.producer();
@@ -20,7 +25,6 @@ const hasOpenSocket = (key: string) =>
   Array.from(connectedUsers.get(key) ?? []).some(
     (socket) => socket.readyState === WebSocket.OPEN,
   );
-const unseenCounts: Map<string, number> = new Map();
 
 type IncomingMessage = {
   type?: string;
@@ -157,13 +161,10 @@ export async function createWebSocketServer(server: HttpServer) {
           if (!conversation) return;
           if (!conversation.participantIds.includes(rawUserId)) return;
 
-          const seenKey = `${registeredUserId}_${data.conversationId}`;
-          unseenCounts.set(seenKey, 0);
-
-          // Also clear from Redis permanently
+          // The badge lives in Redis only, so clearing it here is the whole
+          // job: the next push reads the same store every tab reads from.
           const receiverType = isSeller ? "seller" : "user";
-          const redisKey = `unseen:${receiverType}_${data.conversationId}`;
-          await redis.del(redisKey);
+          await clearUnseenCount(receiverType, data.conversationId);
 
           return;
         }
@@ -217,9 +218,17 @@ export async function createWebSocketServer(server: HttpServer) {
         const senderKey =
           senderType === "user" ? `user_${rawUserId}` : `seller_${rawUserId}`;
 
-        const unseenKey = `${receiverKey}_${conversationId}`;
-        const prevCount = unseenCounts.get(unseenKey) || 0;
-        unseenCounts.set(unseenKey, prevCount + 1);
+        // Count the message in Redis before anyone is told about it. The
+        // consumer counts the same message again under the same member key,
+        // which is a no-op, so the number the receiver sees is the number the
+        // conversation list will show.
+        const receiverType = senderType === "user" ? "seller" : "user";
+        await incrementUnseenCount(
+          receiverType,
+          conversationId,
+          unseenMessageKey(senderType, rawUserId, messagePayload.createdAt),
+        );
+        const unseenCount = await getUnseenCount(receiverType, conversationId);
 
         if (hasOpenSocket(receiverKey)) {
           sendToUser(receiverKey, messageEvent);
@@ -229,7 +238,7 @@ export async function createWebSocketServer(server: HttpServer) {
               type: "UNSEEN_COUNT_UPDATE",
               payload: {
                 conversationId,
-                count: prevCount + 1,
+                count: unseenCount,
               },
             }),
           );
@@ -259,7 +268,11 @@ export async function createWebSocketServer(server: HttpServer) {
               },
             });
             const receiverType = senderType === "user" ? "seller" : "user";
-            await incrementUnseenCount(receiverType, conversationId);
+            await incrementUnseenCount(
+              receiverType,
+              conversationId,
+              unseenMessageKey(senderType, rawUserId, messagePayload.createdAt),
+            );
           } catch (persistError) {
             console.error("Failed to save chat message without kafka:", persistError);
           }

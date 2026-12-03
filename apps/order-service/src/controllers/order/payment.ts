@@ -279,13 +279,52 @@ export const createPaymentSession = async (
         // The buyer changed the cart or address: the replaced session gives
         // its reserved stock back and its payment intent is cancelled, so a
         // half-finished old checkout can neither hold stock nor still charge.
-        await releaseReservation(
-          (session.cart ?? []).map((item: any) => ({
-            productId: item.id,
-            quantity: item.quantity,
-          })),
-          `session ${existingSessionId} replaced`,
-        );
+        //
+        // Its pending_payment orders have to be closed here too. Left in
+        // pending_payment, the abandonment cron would find them past the
+        // reservation window and release the same stock a second time - and
+        // that second release lands on whatever reservation exists by then,
+        // which is this buyer's new session or another buyer's checkout.
+        const replacedOrders = await prisma.orders.findMany({
+          where: { sessionId: existingSessionId, status: "pending_payment" },
+          select: {
+            id: true,
+            items: { select: { productId: true, quantity: true } },
+          },
+        });
+        let releasedLines = 0;
+        for (const replaced of replacedOrders) {
+          // Claim the transition, so the cron and this path can never both
+          // release the same order's reservation.
+          const claimed = await prisma.orders.updateMany({
+            where: { id: replaced.id, status: "pending_payment" },
+            data: {
+              status: "abandoned",
+              updatedAt: new Date(),
+              // The buyer did not walk away, they changed their cart and are
+              // still checking out: no "you left something behind" email for
+              // a cart they already replaced.
+              recoveryEmailSentAt: new Date(),
+            },
+          });
+          if (claimed.count !== 1) continue;
+          releasedLines += replaced.items.length;
+          await releaseReservation(
+            replaced.items,
+            `session ${existingSessionId} replaced`,
+          );
+        }
+        if (releasedLines === 0) {
+          // No pending order to close (an older session, or one whose orders
+          // were already settled): release what the session itself holds.
+          await releaseReservation(
+            (session.cart ?? []).map((item: any) => ({
+              productId: item.id,
+              quantity: item.quantity,
+            })),
+            `session ${existingSessionId} replaced`,
+          );
+        }
         if (session.paymentIntentId) {
           try {
             await stripe.paymentIntents.cancel(session.paymentIntentId);
