@@ -152,6 +152,8 @@ model discount_codes {
   discountValue Float
   discountCode  String   @unique
   sellerId      String   @db.ObjectId
+  // Optional. Codes created before this field existed have none and never expire.
+  expiresAt     DateTime?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
