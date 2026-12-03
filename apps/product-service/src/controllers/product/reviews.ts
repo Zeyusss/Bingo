@@ -9,8 +9,8 @@ export const getProductReviews = async (
   next: NextFunction,
 ) => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 10;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
     const skip = (page - 1) * limit;
 
     if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {

@@ -10,8 +10,8 @@ export const getSellerNotifications = async (
 ) => {
   try {
     const sellerId = req.seller.id;
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 10;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
     const status = req.query.status as string;
     const search = req.query.search as string;
 
