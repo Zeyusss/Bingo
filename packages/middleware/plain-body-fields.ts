@@ -12,13 +12,15 @@ export const plainBodyFields = (req: Request, res: Response, next: NextFunction)
     for (const key of TEXT_FIELDS) {
       const v = body[key];
       if (v !== undefined && v !== null && (typeof v !== "string" || v.length > MAX_TEXT)) {
-        return res.status(400).json({ status: "error", message: `Invalid ${key}.` });
+        res.status(400).json({ status: "error", message: `Invalid ${key}.` });
+        return;
       }
     }
     for (const key of TEXT_OR_NUMBER_FIELDS) {
       const v = body[key];
       if (v !== undefined && v !== null && ((typeof v !== "string" && typeof v !== "number") || String(v).length > MAX_TEXT)) {
-        return res.status(400).json({ status: "error", message: `Invalid ${key}.` });
+        res.status(400).json({ status: "error", message: `Invalid ${key}.` });
+        return;
       }
     }
   }
