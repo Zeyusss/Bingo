@@ -753,6 +753,24 @@ await check("a seller cannot delete another shop's product image", async () => {
   expect(r.status === 403, `deleting another shop's image returned ${r.status}`);
 });
 
+await check("two parallel likes on one blog end in one like, and unlikes stay clean", async () => {
+  const blog = await prisma.blog.create({ data: { title: `Race ${run}`, content: "body", authorId: state.sellerId, status: "Accepted" } });
+  const likes = await Promise.all([
+    call("POST", `/blogs/${blog.id}/likes`, { jar: userJar }),
+    call("POST", `/blogs/${blog.id}/likes`, { jar: userJar }),
+  ]);
+  expect(likes.every((r) => r.status < 300), `parallel likes got ${likes.map((r) => r.status)}`);
+  const likeCount = await prisma.blogLike.count({ where: { blogId: blog.id, userId: state.userId } });
+  expect(likeCount === 1, `like count after parallel likes is ${likeCount}`);
+  const unlikes = await Promise.all([
+    call("POST", `/blogs/${blog.id}/likes`, { jar: userJar }),
+    call("POST", `/blogs/${blog.id}/likes`, { jar: userJar }),
+  ]);
+  expect(unlikes.every((r) => r.status < 300), `parallel unlikes got ${unlikes.map((r) => r.status)}`);
+  const afterCount = await prisma.blogLike.count({ where: { blogId: blog.id, userId: state.userId } });
+  expect(afterCount === 0, `like count after parallel unlikes is ${afterCount}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
