@@ -257,7 +257,7 @@ const page = () => {
               -${order.discountAmount.toFixed(2)}(
               {order.couponCode?.discountType === "percentage"
                 ? `${order.couponCode.discountValue}`
-                : `$${order.couponCode.discountValue}`}{" "}
+                : `${order.couponCode.discountValue} EGP`}{" "}
               off )
             </span>
           </p>

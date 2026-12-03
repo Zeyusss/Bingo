@@ -182,7 +182,7 @@ const ComparePage: React.FC = () => {
 
     switch (attribute.type) {
       case 'price':
-        displayValue = `$${value}`;
+        displayValue = `${value} EGP`;
         break;
       case 'rating':
         displayValue = (
