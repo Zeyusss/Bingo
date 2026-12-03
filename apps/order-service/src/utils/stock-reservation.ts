@@ -13,6 +13,30 @@ export const RESERVATION_MINUTES =
   Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 10;
 export const RESERVATION_MS = RESERVATION_MINUTES * 60 * 1000;
 
+// A buyer who is still on the checkout page keeps their hold alive: each read
+// slides the window forward. The cap stops a parked tab from holding stock for
+// as long as it stays open, so the hold is generous but bounded.
+const parsedMax = Number(
+  process.env.STOCK_RESERVATION_MAX_MINUTES ?? RESERVATION_MINUTES * 3,
+);
+export const MAX_CHECKOUT_MINUTES =
+  Number.isFinite(parsedMax) && parsedMax >= RESERVATION_MINUTES
+    ? Math.floor(parsedMax)
+    : RESERVATION_MINUTES * 3;
+export const MAX_CHECKOUT_MS = MAX_CHECKOUT_MINUTES * 60 * 1000;
+
+/**
+ * How much longer a checkout may hold stock. Starts as a full reservation
+ * window, shrinks as the cap approaches, and reaches zero at the cap.
+ */
+export const remainingCheckoutMs = (
+  startedAtMs: number,
+  nowMs: number,
+): number => {
+  const untilCap = startedAtMs + MAX_CHECKOUT_MS - nowMs;
+  return Math.max(0, Math.min(RESERVATION_MS, untilCap));
+};
+
 export interface ReservationLine {
   id: string;
   quantity: number;

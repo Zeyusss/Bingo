@@ -34,7 +34,7 @@ jest.mock("../../apps/order-service/src/utils/resolve-cart-pricing", () => {
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), expire: jest.fn() },
 }));
 
 jest.mock("@packages/libs/prisma", () => ({
