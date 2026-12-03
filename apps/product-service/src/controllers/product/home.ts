@@ -10,17 +10,25 @@ export const topShops = async (
   next: NextFunction,
 ) => {
   try {
+    // Only money that actually arrived counts as a sale.
     const salesAgg = await prisma.orders.groupBy({
       by: ["shopId"],
       _sum: { total: true },
       orderBy: { _sum: { total: "desc" } },
       take: 10,
-      where: { shopId: { not: undefined } },
+      where: {
+        shopId: { not: undefined },
+        status: { in: ["Paid", "completed", "delivered", "shipped"] },
+      },
     });
     const topShopIds = salesAgg.map((s) => s.shopId as string);
     const shops = await prisma.shops.findMany({
       where: {
         id: { in: topShopIds },
+        // soft-deleted shops stay out of the public listing
+        AND: [
+          { OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] },
+        ],
       },
       select: {
         id: true,
