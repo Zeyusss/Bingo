@@ -4,7 +4,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
-import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock } from "./shared";
+import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 
 // create order
 export const createOrder = async (
@@ -81,56 +81,18 @@ export const createOrder = async (
         return res.status(200).json({ received: true });
       }
 
+      // A paid session can hold a pending_payment order and, in the same
+      // cart, one the lifecycle cron already abandoned: a multi-shop cart is
+      // several orders on one session, and the cron closes them sweep by
+      // sweep. Reading only the pending half completed part of what the buyer
+      // paid for and left the rest stranded, with no refund and no word to
+      // them. Both are read here and claimed together.
       const orders = await prisma.orders.findMany({
-        where: { sessionId, status: "pending_payment" },
+        where: { sessionId, status: { in: ["pending_payment", "abandoned"] } },
         include: { items: true },
       });
 
       if (orders.length === 0) {
-        // The lifecycle cron abandons unpaid checkouts after an hour; a
-        // payment that succeeds anyway reopens and completes those orders
-        // instead of leaving a charged buyer with an "abandoned" order.
-        const abandonedOrders = await prisma.orders.findMany({
-          where: { sessionId, status: "abandoned" },
-          include: { items: true },
-        });
-        if (abandonedOrders.length > 0) {
-          const abandonedUser = await prisma.users.findUnique({
-            where: { id: userId },
-          });
-          if (!abandonedUser) {
-            logger.error(`User ${userId} not found while reopening abandoned orders for paid session ${sessionId}; answering 500 so Stripe retries.`);
-            return res.status(500).json({ received: false });
-          }
-          try {
-            await completeOrders(
-              abandonedOrders,
-              abandonedUser,
-              { status: "Paid", paymentIntentId: paymentIntent.id },
-              "Credit Card",
-              ["abandoned"],
-            );
-          } catch (error) {
-            if (error instanceof OutOfStockError) {
-              await handlePaidOrderOutOfStock({
-                productId: error.productId,
-                sessionId,
-                paymentReference: paymentIntent.id,
-                userId,
-                // These orders were reopened from "abandoned"; a lookup for
-                // pending_payment would find nothing here.
-                statuses: ["abandoned"],
-              });
-              await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
-              return res.status(200).json({ received: true });
-            }
-            throw error;
-          }
-          logger.info(`Reopened and completed ${abandonedOrders.length} abandoned order(s) for paid session ${sessionId} (paymentIntent ${paymentIntent.id}).`);
-          await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
-          return res.status(200).json({ received: true });
-        }
-
         // Already-completed orders are a duplicate delivery: acknowledge. No
         // orders at all means the state is broken (or the webhook beat the
         // order creation): answering 200 would mark the event processed and
@@ -180,6 +142,63 @@ export const createOrder = async (
         return res.status(500).json({ received: false });
       }
 
+      // A success on a session the buyer has already replaced is a late 3DS
+      // confirmation from a checkout they walked away from: their new session
+      // is the live one. Completing this one would leave both carts Paid and
+      // the buyer charged twice, so the money goes back and nothing is
+      // completed.
+      const abandonedOrders = orders.filter((order: any) => order.status === "abandoned");
+      if (abandonedOrders.length > 0) {
+        const activeSessionId = await redis.get(`payment-session-user:${userId}`);
+        if (activeSessionId && activeSessionId !== sessionId) {
+          logger.error(
+            `Payment ${paymentIntent.id} succeeded for replaced session ${sessionId}; the buyer is now checking out in ${activeSessionId}. Refunding instead of completing both carts.`
+          );
+          let refunded = false;
+          try {
+            const { processRefund } = require("../../utils/processRefund");
+            const result = await processRefund({
+              id: `replaced-session-${sessionId}`,
+              paymentMethod: "Credit Card",
+              paymentIntentId: paymentIntent.id,
+              total: 0,
+            });
+            refunded = result?.refunded === true;
+          } catch (refundError: any) {
+            logger.error(
+              `Replaced-session refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
+            );
+          }
+          const amount = abandonedOrders.reduce(
+            (sum: number, order: any) => sum + Number(order.total ?? 0),
+            0,
+          );
+          await prisma.orders.updateMany({
+            where: { sessionId, status: "abandoned" },
+            data: {
+              status: "Cancelled",
+              refundStatus: refunded ? "refunded" : "pending",
+              paymentIntentId: paymentIntent.id,
+            },
+          });
+          try {
+            await tellBuyerAboutTheRefund({
+              userId,
+              productId: "",
+              orderIds: abandonedOrders.map((order: any) => order.id),
+              amount,
+              refunded,
+            });
+          } catch (notifyError) {
+            logger.error(
+              `Could not tell user ${userId} about the replaced-session refund for ${sessionId}: ${(notifyError as Error)?.message}`
+            );
+          }
+          await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+          return res.status(200).json({ received: true });
+        }
+      }
+
       const user = await prisma.users.findUnique({ where: { id: userId } });
       if (!user) {
         // Same reasoning: retry instead of dropping a paid order.
@@ -193,6 +212,7 @@ export const createOrder = async (
           user,
           { status: "Paid", paymentIntentId: paymentIntent.id },
           "Credit Card",
+          ["pending_payment", "abandoned"],
         );
       } catch (error) {
         if (error instanceof OutOfStockError) {
@@ -203,6 +223,9 @@ export const createOrder = async (
             sessionId,
             paymentReference: paymentIntent.id,
             userId,
+            // completeOrders rolled back, so every order of the session is
+            // still in the status it was read in - pending or abandoned.
+            statuses: ["pending_payment", "abandoned"],
           });
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
           return res.status(200).json({ received: true });
