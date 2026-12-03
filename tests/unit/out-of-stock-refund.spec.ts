@@ -1,0 +1,90 @@
+// The webhook reaches the out-of-stock refund from two places: a session still
+// pending payment, and one the lifecycle cron had already abandoned but Stripe
+// charged anyway. Looking only for pending_payment in the abandoned case found
+// nothing to close, so no refundStatus was written and the buyer never heard.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    products: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn() },
+    notifications: { create: jest.fn() },
+  },
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+const processRefund = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => processRefund(...a),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { sendEmail } from "@packages/mail";
+import { handlePaidOrderOutOfStock } from "../../apps/order-service/src/controllers/order/shared";
+
+const db = prisma as any;
+const mail = sendEmail as any;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([{ id: "o1", total: 120 }, { id: "o2", total: 80 }]);
+  db.orders.updateMany.mockResolvedValue({ count: 2 });
+  db.products.findUnique.mockResolvedValue({ title: "Blue kettle" });
+  db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
+  processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
+});
+
+const details = {
+  productId: "p1",
+  sessionId: "session-1",
+  paymentReference: "pi_1",
+  userId: "user-1",
+};
+
+describe("handlePaidOrderOutOfStock", () => {
+  it("closes abandoned orders, not just pending ones", async () => {
+    await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+
+    expect(db.orders.findMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", status: { in: ["abandoned"] } },
+      select: { id: true, total: true },
+    });
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", status: { in: ["abandoned"] } },
+      data: {
+        status: "Cancelled",
+        refundStatus: "refunded",
+        paymentIntentId: "pi_1",
+      },
+    });
+  });
+
+  it("tells the buyer, with the amount that was owed", async () => {
+    await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+
+    expect(db.notifications.create).toHaveBeenCalled();
+    expect(db.notifications.create.mock.calls[0][0].data.message).toContain("200");
+    expect(mail).toHaveBeenCalled();
+    expect(mail.mock.calls[0][2]).toBe("order-out-of-stock-refund");
+    expect(mail.mock.calls[0][3].amount).toBe("200.00");
+  });
+
+  it("keeps a failed refund on record as pending", async () => {
+    processRefund.mockRejectedValue(new Error("stripe down"));
+
+    await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+
+    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+  });
+
+  it("still defaults to pending_payment for the normal path", async () => {
+    await handlePaidOrderOutOfStock(details);
+
+    expect(db.orders.updateMany.mock.calls[0][0].where.status).toEqual({
+      in: ["pending_payment"],
+    });
+  });
+});
