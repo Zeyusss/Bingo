@@ -84,6 +84,11 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
         .json({ message: "Forbidden ! User/Seller not found." });
     }
 
+    // An admin token only counts while the account is still an admin (a demoted admin loses access at once).
+    if (decoded.role === "admin" && (account as any).role !== "admin") {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
     if (account.isBlocked) {
       return res.status(403).json({ message: "Forbidden" });
     }
