@@ -1,3 +1,4 @@
+import { checkProductUpdate } from "../../utils/check-product-update";
 import { AuthError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sanitizeRichHtml } from "@packages/libs/validation/sanitizeHtml";
@@ -290,6 +291,11 @@ export const updateProduct = async (
           "Product not found or you don't have permission to update it",
         ),
       );
+    }
+
+    const updateError = checkProductUpdate(req.body, existingProduct);
+    if (updateError) {
+      return next(new ValidationError(updateError));
     }
 
     const updatedProduct = await prisma.products.update({
