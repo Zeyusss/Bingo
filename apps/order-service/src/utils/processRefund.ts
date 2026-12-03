@@ -47,3 +47,30 @@ export const processRefund = async (order: {
 
   return { refunded: true, message: "Stripe refund issued successfully." };
 };
+
+/**
+ * Recovery check for a refund call whose answer was lost (for example a
+ * timeout): the provider may already have the refund even though the call
+ * threw. True = refund exists, false = definitely none, null = could not tell.
+ */
+export const refundAlreadyIssued = async (order: {
+  paymentMethod: string | null;
+  paymentIntentId: string | null;
+}): Promise<boolean | null> => {
+  const method = order.paymentMethod?.toLowerCase() ?? "";
+  if (method === "cod" || method === "cash_on_delivery" || method === "cash on delivery") {
+    return false;
+  }
+  if (method === "paymob" || !order.paymentIntentId) {
+    return null;
+  }
+  try {
+    const refunds = await stripe.refunds.list({
+      payment_intent: order.paymentIntentId,
+      limit: 1,
+    });
+    return refunds.data.length > 0;
+  } catch {
+    return null;
+  }
+};
