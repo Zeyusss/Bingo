@@ -124,3 +124,43 @@ export function serializeCartForSessionCompare(cart: ResolvedCartLine[]): string
       .sort((a, b) => a.id.localeCompare(b.id)),
   );
 }
+
+export class PriceChangedError extends Error {
+  constructor() {
+    super(
+      "Prices changed since checkout started. Review the cart and check out again.",
+    );
+    this.name = "PriceChangedError";
+  }
+}
+
+/** Total the way createPaymentSession computes it from a subtotal + coupon. */
+export function sessionTotalFromSubtotal(
+  subtotal: number,
+  coupon: { discountAmount?: number } | null,
+): number {
+  return coupon
+    ? Math.max(
+        0,
+        Math.round((subtotal - Number(coupon.discountAmount ?? 0)) * 100) / 100,
+      )
+    : subtotal;
+}
+
+/**
+ * Re-resolve the session cart against current DB prices and stock, and throw
+ * PriceChangedError when the fresh total no longer matches the frozen session
+ * total. A seller price edit between checkout start and payment must never
+ * silently bill (or place) the order at the stale total.
+ */
+export async function revalidateSessionTotal(session: {
+  cart: CartLineInput[];
+  totalAmount: number;
+  coupon?: { discountAmount?: number } | null;
+}): Promise<void> {
+  const { subtotal } = await resolveCartFromDb(session.cart);
+  const freshTotal = sessionTotalFromSubtotal(subtotal, session.coupon ?? null);
+  if (Math.abs(freshTotal - Number(session.totalAmount)) > 0.01) {
+    throw new PriceChangedError();
+  }
+}
