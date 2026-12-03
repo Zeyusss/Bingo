@@ -133,7 +133,7 @@ export const createProductReview = async (
       select: {
         shopId: true,
         Shop: {
-          select: { sellerId: true },
+          select: { sellerId: true, sellers: { select: { email: true } } },
         },
       },
     });
@@ -142,7 +142,8 @@ export const createProductReview = async (
       return next(new ValidationError("Product not found."));
     }
 
-    if (product.Shop.sellerId === req.user.id) {
+    // sellers and users live in different tables, so compare the people by email
+    if (product.Shop?.sellers?.email && product.Shop.sellers.email === req.user.email) {
       return next(new ValidationError("You cannot review your own product."));
     }
 
@@ -175,23 +176,35 @@ export const createProductReview = async (
       );
     }
 
-    const review = await prisma.productReviews.create({
-      data: {
-        userId: req.user.id,
-        productsId: productId,
-        rating: parsedRating,
-        reviews,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            avatar: true,
+    let review;
+    try {
+      review = await prisma.productReviews.create({
+        data: {
+          userId: req.user.id,
+          productsId: productId,
+          rating: parsedRating,
+          reviews,
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              avatar: true,
+            },
           },
         },
-      },
-    });
+      });
+    } catch (error: any) {
+      // Two requests can pass the already-reviewed check together; the unique
+      // constraint lets only one through, and the other lands here.
+      if (error?.code === "P2002") {
+        return next(
+          new ValidationError("You have already reviewed this product."),
+        );
+      }
+      throw error;
+    }
 
     await recalculateProductRating(prisma, productId);
 

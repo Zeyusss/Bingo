@@ -821,6 +821,18 @@ await check("a bad date filter on seller events answers 400, not a 500", async (
   expectStatus(r, [400], "events with bad dateFrom");
 });
 
+await check("two parallel reviews of one product leave a single review", async () => {
+  const paid = await prisma.orders.findFirst({ where: { userId: state.userId, shopId: state.shopId } });
+  await prisma.orders.update({ where: { id: paid.id }, data: { status: "Paid" } });
+  const both = await Promise.all([
+    call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 5, reviews: "great" } }),
+    call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 4, reviews: "good" } }),
+  ]);
+  expect(both.every((r) => [201, 400].includes(r.status)), `parallel reviews got ${both.map((r) => r.status)}`);
+  const count = await prisma.productReviews.count({ where: { userId: state.userId, productsId: state.productA.id } });
+  expect(count === 1, `review count is ${count}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
