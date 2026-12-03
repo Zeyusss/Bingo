@@ -658,18 +658,6 @@ await check("chat websocket: bad token refused, a chat message reaches the selle
   userWs.terminate(); sellerWs.terminate();
 });
 
-// ---------- summary ----------
-const failed = results.filter((r) => !r.ok);
-const lines = [
-  ...(fs.existsSync("e2e-results.md") ? [] : ["| Flow | Result |", "| --- | --- |"]),
-  ...results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`),
-];
-console.log("\n" + lines.join("\n"));
-fs.appendFileSync("e2e-results.md", lines.join("\n") + "\n");
-if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
-await prisma.$disconnect();
-redis.disconnect();
-process.exit(failed.length ? 1 : 0);
 
 await check("malformed ids get a 400, not a 500, on the cart, wishlist and address routes", async () => {
   const bad = "not-an-id";
@@ -686,6 +674,10 @@ await check("malformed ids get a 400, not a 500, on the cart, wishlist and addre
   ];
   for (const [m, u, body] of calls) {
     const r = await call(m, u, body === undefined ? { jar: userJar } : { jar: userJar, body });
+    expect(r.status === 400, `${m} ${u} returned ${r.status}`);
+  }
+});
+
 await check("malformed ids get a 400, not a 500, on the admin verification, slider and promote routes", async () => {
   const bad = "not-an-id";
   const calls = [
@@ -697,7 +689,19 @@ await check("malformed ids get a 400, not a 500, on the admin verification, slid
   ];
   for (const [m, u, body] of calls) {
     const r = await call(m, u, body === undefined ? { jar: adminJar } : { jar: adminJar, body });
-a252384 (Reject malformed ids with 400 on the admin verification, slider and promote routes)
     expect(r.status === 400, `${m} ${u} returned ${r.status}`);
   }
 });
+
+// ---------- summary ----------
+const failed = results.filter((r) => !r.ok);
+const lines = [
+  ...(fs.existsSync("e2e-results.md") ? [] : ["| Flow | Result |", "| --- | --- |"]),
+  ...results.map((r) => `| ${r.name} | ${r.ok ? "pass" : "FAIL: " + String(r.why).replace(/\|/g, "/")} |`),
+];
+console.log("\n" + lines.join("\n"));
+fs.appendFileSync("e2e-results.md", lines.join("\n") + "\n");
+if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+await prisma.$disconnect();
+redis.disconnect();
+process.exit(failed.length ? 1 : 0);
