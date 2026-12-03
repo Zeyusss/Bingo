@@ -25,6 +25,14 @@ export const uploadProductImage = async (
       fileName: `product-${Date.now()}.webp`,
       folder: "/products",
     });
+    // Record the upload so only the shop that uploaded it can delete it.
+    await prisma.images.create({
+      data: {
+        file_id: response.fileId,
+        url: response.url,
+        shopId: (req as any).seller?.shop?.id ?? null,
+      },
+    });
     res.status(201).json({
       file_url: response.url,
       fileId: response.fileId,
@@ -49,27 +57,29 @@ export const deleteProductImage = async (
       return res.status(400).json({ status: "error", message: "fileId is required" });
     }
 
-    const image = await prisma.images.findFirst({
+    const images = await prisma.images.findMany({
       where: { file_id: fileId },
       include: { products: { select: { shopId: true } } },
     });
 
-    // A saved image belongs to the product's shop. An orphan upload row belongs to
-    // the shop that uploaded it. No row at all means a fresh upload the form is
-    // removing before the product was ever saved: file ids come only from the
-    // upload response, so only the uploader knows them.
-    if (image) {
-      const ownerShopId = image.products?.shopId ?? image.shopId;
-      if (ownerShopId !== shopId) {
-        return res.status(403).json({ status: "error", message: "Forbidden" });
-      }
+    // Every upload is recorded (see uploadProductImage), so a file id with no
+    // row is not something this shop can delete. A saved image belongs to the
+    // product's shop; an upload not attached to a product yet belongs to the
+    // shop that uploaded it.
+    if (images.length === 0) {
+      return res.status(404).json({ status: "error", message: "Image not found" });
+    }
+
+    const owned = images.some(
+      (image) => (image.products?.shopId ?? image.shopId) === shopId,
+    );
+    if (!owned) {
+      return res.status(403).json({ status: "error", message: "Forbidden" });
     }
 
     const response = await imagekit.deleteFile(fileId);
 
-    if (image) {
-      await prisma.images.delete({ where: { id: image.id } });
-    }
+    await prisma.images.deleteMany({ where: { file_id: fileId } });
 
     res.status(200).json({
       success: true,

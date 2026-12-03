@@ -49,7 +49,11 @@ export const createShopReview = async (
     }
 
     // sellers and users live in different tables, so compare the people by email
-    if (shop.sellers?.email && shop.sellers.email === req.user.email) {
+    if (
+      shop.sellers?.email &&
+      req.user.email &&
+      shop.sellers.email.toLowerCase() === String(req.user.email).toLowerCase()
+    ) {
       return next(new ValidationError("You cannot review your own shop."));
     }
 

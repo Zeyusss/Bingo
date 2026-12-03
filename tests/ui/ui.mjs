@@ -95,7 +95,7 @@ async function seed() {
   const v = await api("/api/verify-seller", { ...seller, otp });
   if (![200, 201].includes(v.status)) throw new Error(`verify-seller ${v.status} ${v.text.slice(0, 150)}`);
   const s = await prisma.sellers.findUnique({ where: { email: seller.email } });
-  const shop = await prisma.shops.create({ data: { name: `Shop ${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: s.id } });
+  const shop = await prisma.shops.create({ data: { name: `Shop ${run}`, slug: `shop-${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: s.id } });
   await prisma.sellers.update({ where: { id: s.id }, data: { isVerified: true, verificationStatus: "Approved" } });
   const mk = (suffix, stock) =>
     prisma.products.create({

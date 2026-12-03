@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { isValidUnsubscribeToken } from '@packages/utils/unsubscribe-token';
 import prisma from '@packages/libs/prisma';
 import { 
   getAbandonedCarts, 
@@ -633,6 +634,28 @@ export const testAbandonedCartProcessing = async (req: Request, res: Response) =
 
 
 // A logged in user stops cart reminder emails for their own account.
+// One-click unsubscribe from an email link (no login): the link carries a
+// signed token, see packages/utils/unsubscribe-token.ts.
+export const unsubscribeByLinkController = async (req: any, res: Response) => {
+  const userId = String(req.query.userId || "");
+  const token = String(req.query.token || "");
+  const done = (message: string) =>
+    res
+      .status(200)
+      .type("html")
+      .send(`<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:3rem"><p>${message}</p></body></html>`);
+  try {
+    if (!/^[0-9a-fA-F]{24}$/.test(userId) || !isValidUnsubscribeToken(userId, token)) {
+      return done("This unsubscribe link is invalid or has expired.");
+    }
+    await optOutOfCartEmails(userId);
+    return done("You are unsubscribed from cart reminder emails.");
+  } catch (error) {
+    console.error('unsubscribe-by-link error:', error);
+    return done("Something went wrong. Please try again later.");
+  }
+};
+
 export const optOutOfCartEmailsController = async (req: any, res: Response) => {
   try {
     await optOutOfCartEmails(req.user.id);
