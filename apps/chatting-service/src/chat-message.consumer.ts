@@ -58,29 +58,37 @@ async function flushBufferToDb() {
     }
     if(toInsert.length === 0) return;
 
+    const prismaPayload = toInsert.map((msg)=>({
+        conversationId:msg.conversationId,
+        senderId : msg.senderId,
+        senderType : msg.senderType,
+        content : msg.content,
+        createdAt : new Date(msg.createdAt),
+    }));
+
     try {
-        const prismaPayload = toInsert.map((msg)=>({
-            conversationId:msg.conversationId,
-            senderId : msg.senderId,
-            senderType : msg.senderType,
-            content : msg.content,
-            createdAt : new Date(msg.createdAt),
-        }));
-        
         await prisma.message.createMany({
             data:prismaPayload,
         });
-
-        for (const msg of prismaPayload){
-            const receiverType = msg.senderType === "user" ? "seller" : "user";
-            await incrementUnseenCount(receiverType,msg.conversationId);
-        }
-        console.log(`Flushed ${prismaPayload.length} messages to DB and Redis.`)
     } catch (error) {
+        // Nothing was written, so the batch can safely be tried again.
         console.error("Error inserting messages to DB:",error);
         buffer.unshift(...toInsert);
         if(!flushTimer){
             flushTimer = setTimeout(flushBufferToDb,BATCH_INTERVAL_MS);
         }
+        return;
     }
+
+    // The messages are saved now. Unseen counters are best effort: a failed
+    // increment must not put the batch back, or the messages get inserted twice.
+    for (const msg of prismaPayload){
+        const receiverType = msg.senderType === "user" ? "seller" : "user";
+        try {
+            await incrementUnseenCount(receiverType,msg.conversationId);
+        } catch (error) {
+            console.error("Failed to update unseen count:",error);
+        }
+    }
+    console.log(`Flushed ${prismaPayload.length} messages to DB.`)
 }
