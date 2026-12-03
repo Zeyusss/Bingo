@@ -964,6 +964,14 @@ await check("remove-event refuses a malformed product id with a 400", async () =
   const r = await call("DELETE", "/seller/api/remove-event/not-a-real-id", { jar: sellerJar, body: { productId: "not-a-real-id" } });
   expectStatus(r, [400], "remove-event with a malformed product id");
 });
+await check("trending products answers a text search, and a new product shows in the shop listing", async () => {
+  const trend = await call("GET", `/product/api/get-trending-products?search=Trendprobe${run}`);
+  expect(trend.status === 200, `trending search got ${trend.status}: ${JSON.stringify(trend.json).slice(0, 120)}`);
+  const listing = await call("GET", "/product/api/get-all-products?limit=100");
+  expect(listing.status === 200, `all-products got ${listing.status}`);
+  expect(JSON.stringify(listing.json).includes(state.productA.id), "the API-created product is missing from get-all-products");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
