@@ -275,22 +275,38 @@ export const getAbandonedCartStats = async (hoursThreshold = 24) => {
     const emailsSent = emailStats._sum.emailCount || 0;
     const totalCarts = abandonedCarts.length;
      
-    const cartsWithEmails = await prisma.abandoned_carts.count({
-      where: {
-        emailCount: {
-          gt: 0
+    // Recovered = a reminded user who placed a paid order after the last reminder.
+    const remindedCarts = await prisma.abandoned_carts.findMany({
+      where: { emailCount: { gt: 0 }, emailSentAt: { not: null } },
+      select: { userId: true, emailSentAt: true },
+    });
+    let recoveredCarts = 0;
+    if (remindedCarts.length > 0) {
+      const paidOrders = await prisma.orders.findMany({
+        where: {
+          userId: { in: remindedCarts.map((cart) => cart.userId) },
+          status: "Paid",
+        },
+        select: { userId: true, createdAt: true },
+      });
+      const latestPaidByUser = new Map<string, number>();
+      for (const order of paidOrders) {
+        const time = order.createdAt.getTime();
+        if (time > (latestPaidByUser.get(order.userId) ?? 0)) {
+          latestPaidByUser.set(order.userId, time);
         }
       }
-    });
-    
+      recoveredCarts = remindedCarts.filter(
+        (cart) =>
+          (latestPaidByUser.get(cart.userId) ?? 0) > cart.emailSentAt!.getTime(),
+      ).length;
+    }
 
-    const estimatedRecoveredCarts = Math.round(cartsWithEmails * 0.3);
-    
     let recoveryRate;
-    if (totalCarts === 0) {
-      recoveryRate = "N/A"; 
+    if (remindedCarts.length === 0) {
+      recoveryRate = "N/A";
     } else {
-      const rate = Math.round((estimatedRecoveredCarts / totalCarts) * 100);
+      const rate = Math.round((recoveredCarts / remindedCarts.length) * 100);
       recoveryRate = `${rate}%`;
     }
 

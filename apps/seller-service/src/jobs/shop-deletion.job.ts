@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { recordJobRun } from "@packages/libs/job-runs";
 import cron from "node-cron";
 
 
@@ -7,6 +8,7 @@ console.log("Shop deletion service: SOFT DELETE ONLY mode - No permanent deletio
 
 
 cron.schedule("0 * * * *", async () => {
+    const started = Date.now();
     try {
         const now = new Date();
         console.log("Checking for shops whose deletion time has passed...");
@@ -80,9 +82,21 @@ cron.schedule("0 * * * *", async () => {
         });
         
         console.log(`Monitoring: ${softDeletedShops} shops soft-deleted, ${softDeletedSellers} sellers blocked (all data retained)`);
-        
-    } catch (error) {
+
+        await recordJobRun("shop_deletion_processing", {
+            status: "Success",
+            startedAt: new Date(started).toISOString(),
+            durationMs: Date.now() - started,
+            details: { processed: shopsToProcess.length },
+        });
+    } catch (error: any) {
         console.error("Error in seller blocking job:", error);
+        await recordJobRun("shop_deletion_processing", {
+            status: "Failed",
+            startedAt: new Date(started).toISOString(),
+            durationMs: Date.now() - started,
+            error: error?.message || "Job failed",
+        });
     }
 });
 
