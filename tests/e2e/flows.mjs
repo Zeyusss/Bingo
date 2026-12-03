@@ -958,6 +958,9 @@ await check("a shop restore keeps the products the seller deleted on their own",
   });
   const badDate = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: { deletionDate: "not-a-date" } });
   expectStatus(badDate, [400], "shop delete with an unreadable date");
+  // earlier COD checks leave pending orders on this shop, and the shop cannot be
+  // deleted while it has open orders
+  await prisma.orders.updateMany({ where: { shopId: state.shopId, status: { in: ["Paid", "Pending"] } }, data: { status: "Cancelled" } });
   const schedule = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: {} });
   expectStatus(schedule, [200], "schedule shop deletion");
   const during = await prisma.products.findUnique({ where: { id: state.productA.id } });
