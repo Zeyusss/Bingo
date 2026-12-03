@@ -244,9 +244,10 @@ export async function createWebSocketServer(server: HttpServer) {
           console.log(`Echoed message to sender ${senderKey}`);
         }
 
-        if (!kafkaEnabled) {
-          // No broker: save the message directly or it would live only in the
-          // sockets and be gone for anyone who was offline.
+        // With no broker - or a broker that dies mid-session - the message is
+        // saved directly. Otherwise it would live only in the sockets and be
+        // gone for anyone who was offline.
+        const persistDirectly = async () => {
           try {
             await prisma.message.create({
               data: {
@@ -262,18 +263,27 @@ export async function createWebSocketServer(server: HttpServer) {
           } catch (persistError) {
             console.error("Failed to save chat message without kafka:", persistError);
           }
+        };
+
+        if (!kafkaEnabled) {
+          await persistDirectly();
           return;
         }
-        await producer.send({
-          topic: "chat.new_message",
-          messages: [
-            {
-              key: conversationId,
-              value: JSON.stringify(messagePayload),
-            },
-          ],
-        });
-        console.log(`message queued to kafka: ${conversationId}`);
+        try {
+          await producer.send({
+            topic: "chat.new_message",
+            messages: [
+              {
+                key: conversationId,
+                value: JSON.stringify(messagePayload),
+              },
+            ],
+          });
+          console.log(`message queued to kafka: ${conversationId}`);
+        } catch (sendError) {
+          console.error("Kafka publish failed; saving the chat message directly:", sendError);
+          await persistDirectly();
+        }
       } catch (error) {
         console.error("Error processing WebSocket message :", error);
       }
