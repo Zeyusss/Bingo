@@ -145,7 +145,8 @@ async function main() {
 
     let order = null;
     for (let i = 0; i < 20 && !order; i++) {
-      order = await prisma.orders.findFirst({ where: { userId: data.customer.id } });
+      // the order exists as pending_payment once checkout opens, wait for the one the click creates
+      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, paymentMethod: { not: null } } });
       if (!order) await sleep(1000);
     }
     expect(order, `no order after clicking pay cash on delivery, page is ${p.url()}`);
@@ -172,8 +173,8 @@ async function main() {
     await p.getByPlaceholder("product-title-slug").fill(slugValue);
     const catSelect = p.locator("select").filter({ has: p.locator("option", { hasText: "Select Category" }) });
     await catSelect.waitFor({ timeout: 20000 });
-    await catSelect.selectOption("home");
-    await p.locator("select").filter({ has: p.locator("option", { hasText: "Select Subcategory" }) }).selectOption("kitchen");
+    await catSelect.selectOption({ index: 1 });
+    await p.locator("select").filter({ has: p.locator("option", { hasText: "Select Subcategory" }) }).selectOption({ index: 1 });
     const editor = p.locator('[contenteditable="true"]').first();
     await editor.click();
     await p.keyboard.insertText(`<b>x</b> ${words(110)}`);
