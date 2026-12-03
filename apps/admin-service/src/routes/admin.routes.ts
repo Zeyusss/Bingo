@@ -217,18 +217,6 @@ router.get(
   getPendingVerifications,
 );
 router.get(
-  "/verifications/:sellerId",
-  isAuthenticated,
-  isAdmin,
-  getVerificationDetails,
-);
-router.post(
-  "/verifications/:sellerId/review",
-  isAuthenticated,
-  isAdmin,
-  reviewVerification,
-);
-router.get(
   "/verifications/stats",
   isAuthenticated,
   isAdmin,
@@ -239,6 +227,18 @@ router.get(
   isAuthenticated,
   isAdmin,
   getVerificationHistory,
+);
+router.get(
+  "/verifications/:sellerId",
+  isAuthenticated,
+  isAdmin,
+  getVerificationDetails,
+);
+router.post(
+  "/verifications/:sellerId/review",
+  isAuthenticated,
+  isAdmin,
+  reviewVerification,
 );
 
 // Slider Management Routes
