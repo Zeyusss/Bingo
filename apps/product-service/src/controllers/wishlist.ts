@@ -2,6 +2,10 @@ import { Request, Response } from 'express';
 import prisma from '@packages/libs/prisma';
 
 // Get user's wishlist items
+// A product that was deleted or is no longer active cannot be bought, so it does not belong in a wishlist.
+export const isListedProduct = (product: any) =>
+  !!product && product.isDeleted !== true && product.status === 'Active';
+
 export const getWishlistItems = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
@@ -26,7 +30,7 @@ export const getWishlistItems = async (req: Request, res: Response) => {
       orderBy: { createdAt: 'desc' }
     });
 
-    const transformedItems = wishlistItems.map(item => ({
+    const transformedItems = wishlistItems.filter(item => isListedProduct(item.product)).map(item => ({
       id: item.product.id,
       title: item.product.title,
       price: item.product.sale_price || item.product.regular_price,
@@ -85,7 +89,7 @@ export const addToWishlist = async (req: Request, res: Response) => {
       where: { id: productId }
     });
 
-    if (!product) {
+    if (!isListedProduct(product)) {
       return res.status(404).json({
         success: false,
         message: 'Product not found'
