@@ -332,6 +332,102 @@ export const createOrder = async (
       return res.status(200).json({ received: true });
     }
 
+    // Money that never reached the seller, and a seller whose payouts stopped
+    // working, were both invisible: transfer and payout events were acked and
+    // dropped, and nothing re-read the seller's account after onboarding. We
+    // keep no ledger (that is a separate product decision), so the honest
+    // record is a notification the people who can act on it will see.
+    // Stripe's own type union does not list every event this account can
+    // receive, so the name is compared as a plain string.
+    const eventType = String(event.type);
+    if (eventType === "transfer.failed" || eventType === "payout.failed") {
+      const failed = event.data.object as any;
+      const amount = Number(failed.amount ?? 0) / 100;
+      const currency = String(failed.currency ?? "").toUpperCase();
+      const destination =
+        typeof failed.destination === "string" ? failed.destination : failed.destination?.id;
+      logger.error(
+        `${eventType} ${failed.id}: ${amount.toFixed(2)} ${currency} did not reach ${destination ?? "its destination"}. ${failed.failure_message ?? failed.failure_code ?? ""}`
+      );
+      try {
+        const adminUser = await prisma.users.findFirst({
+          where: { role: "admin" },
+          select: { id: true },
+        });
+        if (adminUser) {
+          await prisma.notifications.create({
+            data: {
+              title: eventType === "payout.failed" ? "Seller payout failed" : "Seller transfer failed",
+              message: `${amount.toFixed(2)} ${currency} did not reach the seller's account (${destination ?? "unknown destination"}). ${failed.failure_message ?? failed.failure_code ?? "No reason given by Stripe."} Pay the seller by hand and check their Stripe account.`,
+              creatorId: adminUser.id,
+              receiverId: adminUser.id,
+              redirect_link: `/dashboard/payments`,
+            },
+          });
+        }
+      } catch (notifyError) {
+        logger.error(
+          `Could not flag ${eventType} ${failed.id}: ${(notifyError as Error)?.message}`
+        );
+      }
+      await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+      return res.status(200).json({ received: true });
+    }
+
+    if (eventType === "account.updated") {
+      const account = event.data.object as any;
+      const canSell = account.charges_enabled === true && account.payouts_enabled === true;
+      if (!canSell) {
+        // Stripe sends account.updated for every profile tweak; only a real
+        // loss of the ability to sell is worth a message, and only once a
+        // week per account so a stuck account cannot spam the seller.
+        const noticeKey = `stripe-account-disabled:${account.id}`;
+        const alreadySent = await redis.get(noticeKey);
+        if (!alreadySent) {
+          const seller = await prisma.sellers.findFirst({
+            where: { stripeId: account.id },
+            select: { id: true, email: true },
+          });
+          try {
+            if (seller) {
+              await prisma.notifications.create({
+                data: {
+                  title: "Your payouts are paused",
+                  message:
+                    "Stripe needs more information before your account can take payments or pay out. Your shop stays visible, but card orders cannot be placed until this is fixed.",
+                  creatorId: seller.id,
+                  receiverId: seller.id,
+                  redirect_link: `/dashboard/settings`,
+                },
+              });
+            }
+            const adminUser = await prisma.users.findFirst({
+              where: { role: "admin" },
+              select: { id: true },
+            });
+            if (adminUser) {
+              await prisma.notifications.create({
+                data: {
+                  title: "Seller account restricted",
+                  message: `Stripe account ${account.id}${seller ? ` (seller ${seller.email})` : ""} can no longer take payments or pay out. Card checkout for their shop will fail until they fix it.`,
+                  creatorId: adminUser.id,
+                  receiverId: adminUser.id,
+                  redirect_link: `/dashboard/sellers`,
+                },
+              });
+            }
+          } catch (notifyError) {
+            logger.error(
+              `Could not notify about restricted Stripe account ${account.id}: ${(notifyError as Error)?.message}`
+            );
+          }
+          await redis.set(noticeKey, "1", 'EX', 7 * 24 * 3600);
+        }
+      }
+      await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+      return res.status(200).json({ received: true });
+    }
+
     return res.status(200).json({ received: true });
   } catch (error) {
 
