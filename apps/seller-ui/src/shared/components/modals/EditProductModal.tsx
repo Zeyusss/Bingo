@@ -316,6 +316,9 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                         <AlertCircle className="h-3 w-3 mr-1" />{errors.stock}
                       </p>
                     )}
+                    <p className="text-xs text-gray-500 mt-1">
+                      Units held by open checkouts are not shown here. Your change is applied on top of the current available stock, so a sale that lands while you edit is not overwritten.
+                    </p>
                   </div>
                   
                   <div>
