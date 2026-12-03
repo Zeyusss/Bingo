@@ -51,8 +51,23 @@ const connectProducer = async () => {
 export async function createWebSocketServer(server: HttpServer) {
   const wss = new WebSocketServer({ server });
   void connectProducer();
+  // Browsers send Origin on cross-site WebSocket handshakes; with cookies
+  // doing the auth, a page on another site could otherwise open the socket
+  // as the victim. Same rule as the gateway: an Origin we do not know is
+  // refused, no Origin (non-browser clients) passes.
+  const allowedOrigins = new Set(
+    (process.env.CORS_ORIGINS || "http://localhost:3000")
+      .split(",")
+      .map((o) => o.trim()),
+  );
   wss.on("connection", async (ws: WebSocket, request) => {
     console.log("New Websocket connection");
+
+    const origin = request.headers.origin;
+    if (origin && !allowedOrigins.has(origin)) {
+      ws.close(4003, "Forbidden origin");
+      return;
+    }
 
     let decoded;
     try {

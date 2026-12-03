@@ -3,6 +3,7 @@ import { NotFoundError, AuthError, ValidationError } from "@packages/error-handl
 import { imagekit } from "@packages/libs/imagekit";
 import prisma from "@packages/libs/prisma";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
+import { isOwnImageUrl } from "@packages/libs/validation/own-image-url";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 
 // upload image
@@ -67,6 +68,18 @@ export const updateProfilePictures = async (
       return next(new ValidationError("Missing required fields!"));
     }
 
+    // The URL must be an image this app uploaded to our own ImageKit account,
+    // with its file id: storing any address verbatim lets a seller point
+    // their shop at someone else's picture (or any host on the internet).
+    if (
+      !isOwnImageUrl(imageUrl) ||
+      typeof fileId !== "string" ||
+      fileId.length === 0 ||
+      fileId.length > 200
+    ) {
+      return next(new ValidationError("Invalid image."));
+    }
+
     if (!req.seller?.id) {
       return next(new AuthError("Only sellers can update profile picture."));
     }
@@ -78,6 +91,21 @@ export const updateProfilePictures = async (
 
     if (!shop) {
       return next(new NotFoundError("Shop not found"));
+    }
+
+    // A file id already recorded against a different shop is not this
+    // seller's to use.
+    const existingImage = await prisma.images.findFirst({
+      where: { file_id: fileId },
+      select: { shopId: true, userId: true, productsId: true },
+    });
+    if (
+      existingImage &&
+      (existingImage.shopId !== shop.id ||
+        existingImage.userId ||
+        existingImage.productsId)
+    ) {
+      return next(new ValidationError("Invalid image."));
     }
 
     if (editType === "cover") {
