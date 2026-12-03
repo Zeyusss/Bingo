@@ -250,7 +250,7 @@ await check("a token without an id (old format) is refused", async () => {
 
 await check("logout makes the refresh token stop working", async () => {
   const saved = userJar.c.refresh_token;
-  const out = await call("GET", "/api/logout-user", { jar: userJar });
+  const out = await call("POST", "/api/logout-user", { jar: userJar });
   expectStatus(out, [200], "logout");
   const j = new Jar();
   j.c.refresh_token = saved;

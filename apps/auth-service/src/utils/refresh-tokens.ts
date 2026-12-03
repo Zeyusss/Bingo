@@ -5,11 +5,6 @@ import redis from "@packages/libs/redis";
 export type AuthRole = "user" | "seller" | "admin";
 
 const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
-// An old token keeps working this long after it is rotated, so two tabs
-// refreshing at the same moment do not log the user out. Every use of a
-// rotated token is logged: outside the benign parallel-refresh case it is
-// the sign of a stolen token minting fresh sessions.
-const ROTATION_GRACE_SECONDS = 10;
 
 const keyFor = (role: string, id: string, jti: string) =>
   `refresh:${role}:${id}:${jti}`;
@@ -40,9 +35,15 @@ export const verifyRefreshToken = async (
     const live = await redis.get(keyFor(payload.role, payload.id, payload.jti));
     if (!live) return null;
     if (live === "rotated") {
+      // A retired token came back. Outside a parallel-refresh race that means
+      // the token was stolen, so kill every session of the account: the
+      // attacker loses the chain it was minting and the real user just logs
+      // in again. The race itself costs one re-login - accepted tradeoff.
       console.warn(
-        `Security: rotated refresh token presented again for ${payload.role} ${payload.id}; allowed only inside the ${ROTATION_GRACE_SECONDS}s grace.`,
+        `Security: rotated refresh token presented again for ${payload.role} ${payload.id}; revoking all of its sessions.`,
       );
+      await revokeAllRefreshTokens(payload.role, payload.id);
+      return null;
     }
     return payload as RefreshPayload;
   } catch {
@@ -50,12 +51,14 @@ export const verifyRefreshToken = async (
   }
 };
 
-// Called after a new token has been issued in its place.
+// Called after a new token has been issued in its place. The old id stays
+// marked for the rest of its natural life so a later replay is detected as
+// reuse (and revokes the family) instead of passing as an unknown token.
 export const retireRefreshToken = async (payload: RefreshPayload) => {
   const key = keyFor(payload.role, payload.id, payload.jti);
   const ttl = await redis.ttl(key);
   if (ttl > 0) {
-    await redis.set(key, "rotated", "EX", Math.min(ttl, ROTATION_GRACE_SECONDS));
+    await redis.set(key, "rotated", "EX", ttl);
   }
 };
 

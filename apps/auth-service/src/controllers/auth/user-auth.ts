@@ -47,18 +47,24 @@ export const userRegistration = async (
       },
     );
 
+    // Throttle first, and answer the same way whether or not the email is
+    // already registered: a different answer here is an account-enumeration
+    // oracle. When the email exists we just skip sending the OTP.
+    await checkOtpRestrictions(email);
+    await trackOtpRequests(email);
+
     if (existingUser) {
       await requestLogger.warning(
-        "User registration failed: Email already exists",
+        "User registration for an email that already has an account; OTP skipped",
         {
           metadata: { email, reason: "duplicate_email" },
         },
       );
-      return next(new ValidationError("User already exists with this email"));
+      return res.status(200).json({
+        status: "success",
+        message: "OTP sent to your email. Please check your inbox.",
+      });
     }
-
-    await checkOtpRestrictions(email);
-    await trackOtpRequests(email);
 
     const otpStartTime = Date.now();
     await sendOtp(email, name, "user-activation-mail");
@@ -109,6 +115,9 @@ export const verifyUserRegistrationOtp = async (
       );
     }
     validateRegistrationData(req.body, "user");
+    // Prove the inbox first; only someone who read the OTP learns whether the
+    // email already has an account.
+    await verifyOtp(email, otp);
     const user = await prisma.users.findUnique({
       where: { email },
     });
@@ -116,7 +125,6 @@ export const verifyUserRegistrationOtp = async (
       return next(new ValidationError("User already exists with this email"));
     }
 
-    await verifyOtp(email, otp);
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const newUser = await prisma.users.create({
@@ -295,19 +303,20 @@ export const refreshToken = async (
   next: NextFunction,
 ) => {
   try {
-    const bearerToken = req.headers.authorization?.split(" ")[1];
     const wantedRole = ["user", "seller", "admin"].includes(req.body?.role)
       ? (req.body.role as "user" | "seller" | "admin")
       : null;
-    // When the app says which role it is refreshing, only that cookie counts.
+    // Cookies only: a refresh token in an Authorization header tends to come
+    // from a client that also stores it in JS-readable storage, which is
+    // exactly where it must not live. When the app says which role it is
+    // refreshing, only that cookie counts.
     const refreshCandidates = (
       wantedRole
-        ? [req.cookies[REFRESH_COOKIE_BY_ROLE[wantedRole]], bearerToken]
+        ? [req.cookies[REFRESH_COOKIE_BY_ROLE[wantedRole]]]
         : [
             req.cookies["admin_refresh_token"],
             req.cookies["refresh_token"],
             req.cookies["seller_refresh_token"],
-            bearerToken,
           ]
     ).filter((value): value is string => Boolean(value));
 
@@ -363,6 +372,15 @@ export const refreshToken = async (
       return next(new AuthError("Forbidden ! User/Seller not found"));
     }
 
+    // The token's role claim is stale the moment an admin is demoted; the
+    // database is the authority on what this account is right now.
+    const effectiveRole: "user" | "seller" | "admin" =
+      decoded.role === "seller"
+        ? "seller"
+        : (account as { role?: string }).role === "admin"
+          ? "admin"
+          : "user";
+
     if (account.isBlocked || account.isDeleted) {
       return res.status(401).json({
         message:
@@ -372,30 +390,27 @@ export const refreshToken = async (
     }
 
     const newAccessToken = jwt.sign(
-      { id: decoded.id, role: decoded.role },
+      { id: decoded.id, role: effectiveRole },
       process.env.ACCESS_TOKEN_SECRET as string,
       { expiresIn: "15m" },
     );
 
     // Rotate: a new token with a new id, the old one is retired.
-    const newRefreshToken = await issueRefreshToken(
-      decoded.id,
-      decoded.role as "user" | "seller" | "admin",
-    );
+    const newRefreshToken = await issueRefreshToken(decoded.id, effectiveRole);
     await retireRefreshToken(decoded);
 
-    if (decoded.role === "user") {
+    if (effectiveRole === "user") {
       setCookie(res, "access_token", newAccessToken);
       setCookie(res, "refresh_token", newRefreshToken);
-    } else if (decoded.role === "seller") {
+    } else if (effectiveRole === "seller") {
       setCookie(res, "seller_access_token", newAccessToken);
       setCookie(res, "seller_refresh_token", newRefreshToken);
-    } else if (decoded.role === "admin") {
+    } else {
       setCookie(res, "admin_access_token", newAccessToken);
       setCookie(res, "admin_refresh_token", newRefreshToken);
     }
 
-    req.role = decoded.role;
+    req.role = effectiveRole;
     return res.status(201).json({ success: true });
   } catch (error) {
     return next(error);

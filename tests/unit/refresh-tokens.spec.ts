@@ -1,17 +1,27 @@
-const store = new Map<string, number>();
+const store = new Map<string, { value: string; ttl: number }>();
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
-    set: jest.fn(async (key: string, _v: string, _ex: string, ttl: number) => {
-      store.set(key, ttl);
+    set: jest.fn(async (key: string, value: string, _ex: string, ttl: number) => {
+      store.set(key, { value, ttl });
       return "OK";
     }),
-    get: jest.fn(async (key: string) => (store.has(key) ? "1" : null)),
-    del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
-    ttl: jest.fn(async (key: string) => store.get(key) ?? -2),
+    get: jest.fn(async (key: string) => store.get(key)?.value ?? null),
+    del: jest.fn(async (...keys: string[]) => {
+      let n = 0;
+      for (const key of keys) n += store.delete(key) ? 1 : 0;
+      return n;
+    }),
+    ttl: jest.fn(async (key: string) => store.get(key)?.ttl ?? -2),
+    scan: jest.fn(async (_cursor: string, _m: string, pattern: string) => {
+      const prefix = pattern.replace(/\*$/, "");
+      const keys = [...store.keys()].filter((k) => k.startsWith(prefix));
+      return ["0", keys];
+    }),
     expire: jest.fn(async (key: string, ttl: number) => {
-      if (store.has(key)) store.set(key, ttl);
+      const entry = store.get(key);
+      if (entry) store.set(key, { ...entry, ttl });
       return 1;
     }),
   },
@@ -41,7 +51,7 @@ describe("refresh tokens", () => {
     const payload = jwt.decode(token) as any;
     expect(payload).toMatchObject({ id: "u1", role: "user" });
     expect(payload.jti).toBeTruthy();
-    expect(store.get(`refresh:user:u1:${payload.jti}`)).toBe(7 * 24 * 60 * 60);
+    expect(store.get(`refresh:user:u1:${payload.jti}`)?.ttl).toBe(7 * 24 * 60 * 60);
     expect(await verifyRefreshToken(token)).toMatchObject({ id: "u1" });
   });
 
@@ -68,14 +78,27 @@ describe("refresh tokens", () => {
     expect(await verifyRefreshToken(b)).toBeNull();
   });
 
-  it("rotation keeps the old token alive only for a short grace time", async () => {
+  it("presenting a rotated token revokes every session of the account", async () => {
     const token = await issueRefreshToken("u1", "user");
+    const otherDevice = await issueRefreshToken("u1", "user");
     const payload = await verifyRefreshToken(token);
     await retireRefreshToken(payload!);
-    // marked rotated and left only a short grace to live
-    expect(store.get(`refresh:user:u1:${payload!.jti}`)).toBe(10);
-    // still verifies inside the grace (a second tab refreshing at once)
-    expect(await verifyRefreshToken(token)).not.toBeNull();
+    // the old id stays marked for the rest of its natural life
+    expect(store.get(`refresh:user:u1:${payload!.jti}`)).toEqual({
+      value: "rotated",
+      ttl: 7 * 24 * 60 * 60,
+    });
+    // reuse is detected: the whole family dies, including other devices
+    expect(await verifyRefreshToken(token)).toBeNull();
+    expect(await verifyRefreshToken(otherDevice)).toBeNull();
+  });
+
+  it("a fresh token still verifies after another one rotated", async () => {
+    const oldToken = await issueRefreshToken("u2", "user");
+    const payload = await verifyRefreshToken(oldToken);
+    const newToken = await issueRefreshToken("u2", "user");
+    await retireRefreshToken(payload!);
+    expect(await verifyRefreshToken(newToken)).toMatchObject({ id: "u2" });
   });
 
   it("revoking garbage does not throw", async () => {

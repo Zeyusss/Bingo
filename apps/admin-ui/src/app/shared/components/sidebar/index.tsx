@@ -50,7 +50,7 @@ const SidebarWrapper = () => {
       setLoggingOut(true);
       setAdminLoggingOut(true);
       
-      await axiosInstance.get("/api/logout-user");
+      await axiosInstance.post("/api/logout-user");
       queryClient.removeQueries({ queryKey: ["admin"] });
       queryClient.clear();
       toast.success("Logged out successfully!");

@@ -26,7 +26,7 @@ const ClientRestrictionWrapper = ({
 
       setTimeout(() => {
         axiosInstance
-          .get("/api/logout-user", { withCredentials: true })
+          .post("/api/logout-user", {}, { withCredentials: true })
           .catch(() => {})
           .finally(() => {
             router.replace("/login");

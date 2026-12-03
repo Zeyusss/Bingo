@@ -36,6 +36,22 @@ app.use(
   })
 );
 
+// CSRF backstop next to the SameSite=Lax cookies: a state-changing request
+// that carries an Origin header must come from one of our own sites. API
+// clients (curl, scripts, server-to-server) send no Origin and are unaffected;
+// browsers always send one on cross-site POSTs, where a forgery dies here.
+const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const allowedOrigins = new Set(corsOrigins.map((o) => o.trim()));
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = req.headers.origin;
+  if (STATE_CHANGING.has(req.method) && origin && !allowedOrigins.has(origin)) {
+    return res
+      .status(403)
+      .json({ status: "error", message: "Unsupported request origin." });
+  }
+  next();
+});
+
 app.use(morgan("dev"));
 app.use(express.json({ limit: "5mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
