@@ -1,3 +1,4 @@
+import { checkShopFields } from "@packages/libs/validation/shop-fields";
 import { omitPassword } from "../../utils/omit-password";
 import { logger } from "./shared";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
@@ -113,6 +114,8 @@ export const createShop = async (
     if (!name || !bio || !address || !opening_hours || !category || !sellerId) {
       return next(new ValidationError("All fields are required"));
     }
+    const shopFieldError = checkShopFields(req.body);
+    if (shopFieldError) return next(new ValidationError(shopFieldError));
 
     const existingShop = await prisma.shops.findUnique({
       where: { sellerId },
