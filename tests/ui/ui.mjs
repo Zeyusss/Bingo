@@ -24,19 +24,18 @@ let ipCounter = 100;
 const freshIp = () => `10.30.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 
 // Issues the run always produces and nobody can act on: dev-only devtools noise,
-// anonymous-session probes, the dummy image host, SPA aborts and the sweep tripping
-// the rate limiter. They are reported but never fail the job; anything else does.
+// anonymous-session probes, the dummy image host and SPA aborts. They are
+// reported but never fail the job; anything else does.
 const NOISE = [
   /Incorrect locale information provided/,
   /tanstack.*query-devtools/,
   /http 401 GET [^ ]*\/api\/(logged-in-user|shipping-addresses)/,
   /http 400 POST [^ ]*\/api\/refresh-token/,
-  /ik\.imagekit\.io\//,
+  /ik\.imagekit\.io\/dummy\//,
   /net::ERR_ABORTED/,
-  /http 429 /,
   // the console line is the same request the "http NNN METHOD url" line already
   // records with its URL; that line is where the precise rules above apply
-  /console: Failed to load resource: the server responded with a status of (400|401|404|429)/,
+  /console: Failed to load resource: the server responded with a status of (400|401|404)/,
   // known broken background/asset references, reported, styling decisions
   /\/assets\/blog\/bg-blog\.webp/,
   /\/wood-texture\.jpg/,
@@ -45,8 +44,6 @@ const NOISE = [
   /http 401 GET [^ ]*\/api\/(logged-in-seller|logged-in-admin)/,
   /console: Token refresh failed: Request failed with status code 400/,
   /console: Admin fetch failed: 400/,
-  // the app logging a 429 the sweep itself caused
-  /status code 429/,
   // CI has a dummy Stripe key, so creating a payment intent answers 400 by design
   /http 400 POST [^ ]*\/order\/api\/create-payment-intent/,
   /console: AxiosError: Request failed with status code 400/,
@@ -130,12 +127,22 @@ async function step(browser, name, opts, fn) {
   let error = null;
   try { await fn(page); } catch (e) { error = String(e.message || e).split("\n")[0].slice(0, 300); }
   await page.waitForTimeout(500);
-  // a blank page: record what the page and the Next overlay say
+  // page-level breakage a console listener does not see: a blank page, the Next
+  // error overlay (open on an unhandled error even when the page has text), or a
+  // generic failure banner like "something went wrong"
   const blank = await page.evaluate(() => {
     const text = (document.body?.innerText || "").trim();
-    if (text.length > 20) return null;
-    const overlay = document.querySelector("nextjs-portal")?.shadowRoot?.textContent || "";
-    return `blank page, body text "${text.slice(0, 80)}", overlay "${overlay.replace(/\s+/g, " ").slice(0, 700)}"`;
+    // nextjs-portal always exists in dev (it holds the devtools button and its
+    // stylesheet); only an open error dialog means the page broke
+    const portal = document.querySelector("nextjs-portal")?.shadowRoot;
+    const dialog = portal?.querySelector('[data-nextjs-dialog="true"], [role="alertdialog"], dialog[open]');
+    const overlay = dialog?.textContent || "";
+    const showOverlay = overlay.replace(/\s+/g, " ").slice(0, 700);
+    if (overlay.trim()) return `Next error overlay open: "${showOverlay}"`;
+    if (text.length <= 20) return `blank page, body text "${text.slice(0, 80)}", overlay "${showOverlay}"`;
+    if (/something went wrong|application error|client-side exception|internal server error/i.test(text))
+      return `error banner on page: "${text.slice(0, 200)}"`;
+    return null;
   }).catch(() => null);
   if (blank) issues.push(blank);
   const file = `${String(++shot).padStart(2, "0")}-${slug(name)}.png`;
