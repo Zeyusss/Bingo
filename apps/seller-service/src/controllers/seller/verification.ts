@@ -71,6 +71,27 @@ export const uploadVerificationDocument = async (
       });
     }
 
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      select: { verificationStatus: true },
+    });
+    if (!seller) {
+      return next(new NotFoundError("Seller not found"));
+    }
+
+    // ID documents can only change while a verification is being put
+    // together. Swapping them mid-review or after approval bypasses review.
+    if (
+      seller.verificationStatus !== "None" &&
+      seller.verificationStatus !== "RequiresResubmission"
+    ) {
+      return next(
+        new ValidationError(
+          "Documents can only be changed before submission or after a resubmission request"
+        )
+      );
+    }
+
     const uploadResponse = await imagekit.upload({
       file: imageData,
       fileName: `verification_${documentType}_${sellerId}_${Date.now()}`,
