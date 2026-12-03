@@ -1,6 +1,15 @@
 import cron from 'node-cron';
 import { processAbandonedCarts } from '../services/abandoned-cart.service';
 import prisma from '@packages/libs/prisma';
+import { recordJobRun } from '@packages/libs/job-runs';
+
+// audit-log job names -> ids shown on the admin cron dashboard
+const CRON_JOB_IDS: Record<string, string> = {
+  daily_reminder: 'abandoned_cart_daily_reminder',
+  followup_reminder: 'abandoned_cart_followup_reminder',
+  weekly_cleanup: 'abandoned_cart_weekly_cleanup',
+  monthly_deep_cleanup: 'abandoned_cart_monthly_cleanup',
+};
 
 // Audit logging helper for cron jobs
 const cronAuditLog = (jobName: string, action: string, details: any, success: boolean, error?: string) => {
@@ -14,6 +23,18 @@ const cronAuditLog = (jobName: string, action: string, details: any, success: bo
     service: 'abandoned-cart-cron'
   };
   console.log(`CRON_AUDIT: ${JSON.stringify(logEntry)}`);
+
+  const dashboardId = CRON_JOB_IDS[jobName];
+  if (dashboardId && (action === 'completed' || action === 'failed')) {
+    const durationMs = Number(details?.processingTimeMs) || 0;
+    void recordJobRun(dashboardId, {
+      status: action === 'completed' ? 'Success' : 'Failed',
+      startedAt: new Date(Date.now() - durationMs).toISOString(),
+      durationMs,
+      ...(error ? { error } : {}),
+      details: { ...details },
+    });
+  }
 };
 
 // ===== JOB 1: DAILY EMAIL REMINDERS =====
