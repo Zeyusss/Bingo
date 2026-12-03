@@ -26,16 +26,19 @@ export const getCartItems = async (req: Request, res: Response) => {
       orderBy: { createdAt: 'desc' }
     });
 
-    // A deleted or deactivated product leaves the cart: showing it would let
-    // the buyer check out something the seller no longer sells. Drop the rows
-    // too so the cart self-heals.
-    const staleIds = cartItems
-      .filter(item => item.product.isDeleted || item.product.status !== 'Active')
+    // A deleted or deactivated product leaves the cart response: showing it
+    // would let the buyer check out something the seller no longer sells.
+    // Only a deleted product's row is dropped, though - a product the seller
+    // merely deactivated may come back, and the buyer's cart entry with it.
+    const deletedIds = cartItems
+      .filter(item => item.product.isDeleted)
       .map(item => item.id);
-    if (staleIds.length > 0) {
-      await prisma.cart_items.deleteMany({ where: { id: { in: staleIds } } });
+    if (deletedIds.length > 0) {
+      await prisma.cart_items.deleteMany({ where: { id: { in: deletedIds } } });
     }
-    const liveItems = cartItems.filter(item => !staleIds.includes(item.id));
+    const liveItems = cartItems.filter(
+      item => !item.product.isDeleted && item.product.status === 'Active'
+    );
 
     const transformedItems = liveItems.map(item => ({
       id: item.product.id,
