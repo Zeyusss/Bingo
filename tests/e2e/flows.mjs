@@ -909,8 +909,8 @@ await check("a shop restore keeps the products the seller deleted on their own",
   expect(b.isDeleted === true, "the seller's own delete was resurrected by the shop restore");});
 
 await check("two parallel follows on the auth route leave a single follow", async () => {
-  const shop = await prisma.shops.findUnique({ where: { id: state.shopId }, select: { sellerId: true } });
-  const spare = await prisma.shops.create({ data: { name: `Follow Shop ${run}`, address: "4 Test St", category: [], socialLinks: [], sellerId: shop.sellerId } });
+  const spareSeller = await prisma.sellers.create({ data: { name: "Follow Seller", email: `follow-${run}@bingo.test`, phone_number: "201000000098", country: "EG", password: "x" } });
+  const spare = await prisma.shops.create({ data: { name: `Follow Shop ${run}`, address: "4 Test St", category: [], socialLinks: [], sellerId: spareSeller.id } });
   const both = await Promise.all([
     call("POST", "/api/follow-shop", { jar: userJar, body: { shopId: spare.id } }),
     call("POST", "/api/follow-shop", { jar: userJar, body: { shopId: spare.id } }),
