@@ -232,8 +232,18 @@ const PaymentsPage = () => {
               </TableRow>
             ) : (
               filteredOrders.map((order: any) => {
-                const sellerShare = order.total * 0.9;
-                const adminFee = order.total * 0.1;
+                // Cash on delivery takes no platform fee: the seller collected
+                // the whole amount in cash, so a 10% fee here would invent
+                // money that was never taken. Card orders pay the 10% the
+                // payment intent charged, computed in minor units so the
+                // number matches Stripe instead of drifting on floats.
+                const isCashOnDelivery = /cash on delivery|cod/i.test(
+                  order.paymentMethod ?? ""
+                );
+                const adminFee = isCashOnDelivery
+                  ? 0
+                  : Math.floor(order.total * 100 * 0.1) / 100;
+                const sellerShare = order.total - adminFee;
                 return (
                   <TableRow key={order.id}>
                     <TableCell className="text-center">
@@ -253,12 +263,14 @@ const PaymentsPage = () => {
                     </TableCell>
                     <TableCell className="text-center">
                       <span className="text-green-600 font-semibold">
-                        ${sellerShare.toFixed(2)}
+                        {sellerShare.toFixed(2)} EGP
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
                       <span className="text-purple-600 font-semibold">
-                        ${adminFee.toFixed(2)}
+                        {isCashOnDelivery
+                          ? "None (cash)"
+                          : `${adminFee.toFixed(2)} EGP`}
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
