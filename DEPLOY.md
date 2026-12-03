@@ -1,0 +1,55 @@
+# Deploy checklist
+
+Run through this before each release. Nothing here is automated by CI.
+
+## 1. Environment
+
+Copy `.env.example` and fill every value that has no default. Required in production:
+
+- `DATABASE_URL`, `REDIS_DATABASE_URL`
+- `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET`, `INTERNAL_SERVICE_TOKEN` (long random values, different from each other)
+- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLIC_KEY`
+- `IMAGEKIT_*`, `SMTP_*`
+- `KAFKA_API_KEY`, `KAFKA_API_SECRET` (and `KAFKA_BROKERS` if not the default)
+- `CORS_ORIGINS`: the real UI origins, comma separated
+- `NEXT_PUBLIC_*` URLs for the apps (these are baked in at build time, so rebuild after changing them)
+
+Optional:
+
+- `TRUST_PROXY`: hop count, address list, or `false`. Default trusts private and loopback peers only. Set it to match your load balancer so rate limits see the real client address.
+- `ENABLE_COD`: set `false` to turn cash on delivery off.
+- `COOKIE_SECURE`, `COOKIE_SAME_SITE`: cookie flags when UIs and API sit on different sites.
+
+## 2. Database
+
+After pulling, run:
+
+    npx prisma generate
+    npx prisma db push
+
+Recent schema changes that need this: `discountCodes.expiresAt`, `orders.refundStatus`, and a unique index on `sellers.phone_number`.
+
+Before the push, check for duplicate seller phone numbers. The unique index fails to build if two sellers share one. Fix the duplicates first.
+
+## 3. Build
+
+Next.js 16 across all three apps. Build each:
+
+    npx nx build user-ui
+    npx nx build seller-ui
+    npx nx build admin-ui
+
+Run `npm ci` (not `npm install`) so the lockfile is respected.
+
+## 4. Checks
+
+    npm run test:unit
+    npx nx run-many -t lint build
+
+The e2e and UI browser workflows run on pull requests that touch `tests/e2e/**` or `tests/ui/**`.
+
+## 5. After release
+
+- Admin dashboard: database, disk and Kafka status show real values.
+- Place a cash-on-delivery order, then cancel it. Order status and `refundStatus` update once.
+- Stripe webhook endpoint receives events (Stripe dashboard, recent deliveries).
