@@ -428,6 +428,16 @@ await check("a demoted admin loses admin access right away", async () => {
   expect(after.status === 403 || after.status === 401, `demoted admin got ${after.status}`);
 });
 
+await check("a broken coupon request never gives a 5xx", async () => {
+  const cart = [{ id: state.productA.id, quantity: 1, selectedOptions: {} }];
+  const objectCode = await call("PUT", "/order/api/verify-coupon", { jar: userJar, body: { couponCode: { $ne: null }, cart } });
+  expect(objectCode.status < 500, `object couponCode returned ${objectCode.status}`);
+  const longCode = await call("PUT", "/order/api/verify-coupon", { jar: userJar, body: { couponCode: "x".repeat(5000), cart } });
+  expect(longCode.status < 500, `oversized couponCode returned ${longCode.status}`);
+  const objectCart = await call("PUT", "/order/api/verify-coupon", { jar: userJar, body: { couponCode: "SALE10", cart: { id: "x" } } });
+  expect(objectCart.status < 500, `object cart returned ${objectCart.status}`);
+});
+
 await check("an order cannot use someone else's delivery address, and a new address starts a new session", async () => {
   const other = await prisma.users.create({ data: { name: "Other", email: `other-${run}@bingo.test`, phone: "201000000003", password: "x", role: "user" } });
   const theirs = await prisma.address.create({ data: { userId: other.id, label: "Home", name: "Other", phone: "201012345670", street: "9 Secret St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });

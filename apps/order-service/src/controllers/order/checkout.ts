@@ -167,7 +167,7 @@ export const verifyCouponCode = async (
   try {
     const { couponCode, cart } = req.body;
 
-    if (!couponCode || !cart || cart.length === 0) {
+    if (!couponCode || !Array.isArray(cart) || cart.length === 0) {
       return next(new ValidationError("Coupon code and cart are required!"));
     }
 
