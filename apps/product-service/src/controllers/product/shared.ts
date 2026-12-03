@@ -5,3 +5,33 @@ export const DEFAULT_PROFILE_IMAGE =
 
 export const DEFAULT_COVER_IMAGE =
   "https://ik.imagekit.io/w7lwh7wre/cover-handmade.webp?updatedAt=175424311149";
+
+// The availability filter the UI sends ("In Stock"/"Out of Stock"), plus the
+// older snake_case values. Both selected means no stock filter.
+export const stockFilterFromQuery = (
+  status: unknown,
+): Record<string, any> | null => {
+  const values = (Array.isArray(status) ? status : [status])
+    .flatMap((v) => (typeof v === "string" ? v.split(",") : []))
+    .map((v) => v.trim().toLowerCase().replace(/\s+/g, "_"));
+  const wantsIn = values.includes("in_stock");
+  const wantsOut = values.includes("out_of_stock");
+  if (wantsIn && wantsOut) return null;
+  if (wantsIn) return { stock: { gt: 0 } };
+  if (wantsOut) return { stock: { lte: 0 } };
+  return null;
+};
+
+// The price a buyer pays is the sale price, or the regular price when the
+// product has no sale price. Both kinds must match the filter.
+export const priceRangeFilter = (min: number, max: number) => ({
+  OR: [
+    { sale_price: { gte: min, lte: max } },
+    {
+      AND: [
+        { OR: [{ sale_price: null }, { sale_price: { isSet: false } }] },
+        { regular_price: { gte: min, lte: max } },
+      ],
+    },
+  ],
+});
