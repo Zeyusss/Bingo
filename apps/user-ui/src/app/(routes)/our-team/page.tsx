@@ -85,7 +85,7 @@ export default function page() {
 <div>
  <section className="relative w-full h-[400px]">
   <img
-    src="./assets/w-our-team-top-opt.jpg"
+    src="/assets/w-our-team-top-opt.jpg"
     alt="Our Team"
     className="w-full h-full object-cover"
   />
