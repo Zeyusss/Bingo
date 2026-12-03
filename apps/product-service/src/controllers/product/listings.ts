@@ -2,6 +2,7 @@ import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
 import { priceRangeFilter, stockFilterFromQuery } from "./shared";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 // get All Products
 export const getAllProducts = async (
@@ -390,22 +391,23 @@ export const getTodaysDeals = async (
 
     if (search && typeof search === "string" && search.trim()) {
       const term = search.trim().slice(0, 200);
+      const termRx = escapeRegex(term);
       baseQuery.OR = [
         {
           title: {
-            contains: term,
+            contains: termRx,
             mode: "insensitive",
           },
         },
         {
           short_description: {
-            contains: term,
+            contains: termRx,
             mode: "insensitive",
           },
         },
         {
           detailed_description: {
-            contains: term,
+            contains: termRx,
             mode: "insensitive",
           },
         },

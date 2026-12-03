@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
 import { sendEmail } from "@packages/mail";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 // Get pending verifications
 export const getPendingVerifications = async (
@@ -330,9 +331,10 @@ export const getVerificationHistory = async (
     }
 
     if (search) {
+      const searchRx = escapeRegex(String(search));
       whereClause.OR = [
-        { name: { contains: search as string, mode: "insensitive" } },
-        { email: { contains: search as string, mode: "insensitive" } },
+        { name: { contains: searchRx, mode: "insensitive" } },
+        { email: { contains: searchRx, mode: "insensitive" } },
       ];
     }
 

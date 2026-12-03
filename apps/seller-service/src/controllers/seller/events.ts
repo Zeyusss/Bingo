@@ -3,6 +3,7 @@ import { AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { createEventSchema, updateEventSchema } from "../../schemas/event.schemas";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 // get seller events (public preview)
 export const getSellerEvents = async (
@@ -37,22 +38,23 @@ const dateFrom = req.query.dateFrom as string;
 
 
     if (search) {
+      const searchRx = escapeRegex(String(Array.isArray(search) ? search[0] : search));
       whereClause.OR = [
         {
           title: {
-            contains: search,
+            contains: searchRx,
             mode: 'insensitive',
           },
         },
         {
           short_description: {
-            contains: search,
+            contains: searchRx,
             mode: 'insensitive',
           },
         },
         {
           detailed_description: {
-            contains: search,
+            contains: searchRx,
             mode: 'insensitive',
           },
         },

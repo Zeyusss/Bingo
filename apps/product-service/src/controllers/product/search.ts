@@ -1,6 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { calculateSimilarity, expandQueryWithSynonyms } from "./search-helpers";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 // search Products
 export const searchProducts = async (
@@ -289,7 +290,9 @@ export const getSearchSuggestions = async (
       });
     }
 
-    const searchQuery = q.trim().toLowerCase();
+    // Escaped for the Prisma filters below: on MongoDB `contains` and
+    // `startsWith` become unescaped regexes (prisma/prisma#18803).
+    const searchQuery = escapeRegex(q.trim().toLowerCase());
 
     if (searchQuery.length > 100) {
       return res.status(400).json({
