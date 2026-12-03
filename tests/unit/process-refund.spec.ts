@@ -10,10 +10,21 @@ beforeEach(() => {
   list.mockReset();
 });
 
-it("sends an idempotency key derived from the order id", async () => {
+it("refunds the order's share, reverses the seller's transfer and returns the platform fee", async () => {
   const result = await processRefund({ id: "order-1", paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 10 });
   expect(result.refunded).toBe(true);
-  expect(create).toHaveBeenCalledWith({ payment_intent: "pi_1", amount: 1000 }, { idempotencyKey: "order-refund-order-1" });
+  // Without reverse_transfer and refund_application_fee the seller keeps their
+  // share of a sale that was undone, and the platform keeps its fee.
+  expect(create).toHaveBeenCalledWith(
+    {
+      payment_intent: "pi_1",
+      amount: 1000,
+      reverse_transfer: true,
+      refund_application_fee: true,
+      metadata: { orderId: "order-1" },
+    },
+    { idempotencyKey: "order-refund-order-1" },
+  );
 });
 
 it("does not call the provider for cash on delivery or a missing payment intent", async () => {
@@ -25,11 +36,40 @@ it("does not call the provider for cash on delivery or a missing payment intent"
 describe("refundAlreadyIssued", () => {
   const order = { id: "order-9", paymentMethod: "Credit Card", paymentIntentId: "pi_9" };
 
-  it("is true when a refund succeeded or is pending", async () => {
-    list.mockResolvedValue({ data: [{ id: "re_1", status: "succeeded" }] });
+  it("is true when this order's refund succeeded or is pending", async () => {
+    list.mockResolvedValue({ data: [{ id: "re_1", status: "succeeded", metadata: { orderId: "order-9" } }] });
     expect(await refundAlreadyIssued(order)).toBe(true);
-    list.mockResolvedValue({ data: [{ id: "re_1", status: "pending" }] });
+    list.mockResolvedValue({ data: [{ id: "re_1", status: "pending", metadata: { orderId: "order-9" } }] });
     expect(await refundAlreadyIssued(order)).toBe(true);
+  });
+
+  it("does not treat another order's refund on the same intent as this order's", async () => {
+    // Legacy orders share one PaymentIntent: order A's refund must not make
+    // order B look refunded. B is repaired for its own share only.
+    list.mockResolvedValue({
+      data: [{ id: "re_other", status: "succeeded", amount: 5000, metadata: { orderId: "order-other" } }],
+    });
+
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(true);
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ payment_intent: "pi_9", amount: 1000 }),
+      expect.anything(),
+    );
+  });
+
+  it("attributes a refund with no metadata by its exact amount", async () => {
+    list.mockResolvedValue({ data: [{ id: "re_legacy", status: "succeeded", amount: 1000 }] });
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+
+    // A different amount is not this order's money, so this order still gets
+    // refunded for its own share.
+    list.mockResolvedValue({ data: [{ id: "re_legacy", status: "succeeded", amount: 5000 }] });
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(true);
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ amount: 1000 }),
+      expect.anything(),
+    );
   });
 
   it("is false when the provider has no refund at all", async () => {
@@ -38,19 +78,32 @@ describe("refundAlreadyIssued", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("retries with a fresh key when every refund on record failed", async () => {
+  it("retries with a fresh key, scoped to the order's share, when every attempt failed", async () => {
     list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
-    expect(await refundAlreadyIssued(order)).toBe(true);
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(true);
+    // The whole intent is never refunded here: other orders may share it.
     expect(create).toHaveBeenCalledWith(
-      { payment_intent: "pi_9" },
+      {
+        payment_intent: "pi_9",
+        amount: 2500,
+        reverse_transfer: true,
+        refund_application_fee: true,
+        metadata: { orderId: "order-9" },
+      },
       { idempotencyKey: "order-refund-repair-order-9-1" },
     );
+  });
+
+  it("refuses to guess when the order's share is unknown", async () => {
+    list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
+    expect(await refundAlreadyIssued(order)).toBe(null);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("is null when the retry also fails or the provider cannot be asked", async () => {
     list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
     create.mockRejectedValueOnce(new Error("still down"));
-    expect(await refundAlreadyIssued(order)).toBe(null);
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(null);
     list.mockRejectedValueOnce(new Error("provider down"));
     expect(await refundAlreadyIssued(order)).toBe(null);
   });
