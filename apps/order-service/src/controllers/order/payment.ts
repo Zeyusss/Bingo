@@ -54,6 +54,18 @@ export const createPaymentIntent = async (
       );
     }
 
+    // One PaymentIntent pays one destination account. Charging the whole cart
+    // to the first seller while the webhook marks every shop's order paid
+    // would hand that seller the other sellers' money, so multi-shop carts
+    // cannot pay by card until checkout splits the payment per shop.
+    if (session.sellers.length > 1) {
+      return sendApiError(
+        res,
+        400,
+        "Card payment is available when all items come from one shop. Please pay cash on delivery or check out each shop separately."
+      );
+    }
+
     const expectedTotal = session.totalAmount;
     if (
       typeof amount !== "number" ||
