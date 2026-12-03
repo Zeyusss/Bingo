@@ -165,7 +165,6 @@ export const getTrendingProducts = async (
       categories,
       colors,
       sizes,
-      status,
       priceRange,
       page = "1",
       limit = "12",
@@ -238,10 +237,10 @@ export const getTrendingProducts = async (
       filterConditions.sizes = { hasSome: sizeArray };
     }
 
-    if (status) {
-      const statusArray = (status as string).split(",").map((s) => s.trim());
-      filterConditions.status = { in: statusArray };
-    }
+    // Only live products belong in the public catalog. The "status" query
+    // value is the UI availability filter, not the product status enum, so it
+    // must never reach the status field.
+    filterConditions.status = "Active";
 
     if (search) {
       const term = (search as string).slice(0, 200);

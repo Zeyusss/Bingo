@@ -21,7 +21,7 @@ export const getRecommendedProducts = async (
 
     if (!userAnalytics) {
       const fallback = await prisma.products.findMany({
-        where: { isDeleted: false },
+        where: { isDeleted: false, status: "Active" },
         include: { images: true, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
@@ -47,7 +47,7 @@ export const getRecommendedProducts = async (
 
     if (hoursDiff < 3 && recommendations.length > 0) {
       const cached = await prisma.products.findMany({
-        where: { id: { in: recommendations }, isDeleted: false },
+        where: { id: { in: recommendations }, isDeleted: false, status: "Active" },
         include: { images: true, Shop: true },
       });
       return res.status(200).json({ success: true, recommendations: cached });
@@ -55,7 +55,7 @@ export const getRecommendedProducts = async (
 
     if (actions.length < 10) {
       const fallback = await prisma.products.findMany({
-        where: { isDeleted: false },
+        where: { isDeleted: false, status: "Active" },
         include: { images: true, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
@@ -64,13 +64,14 @@ export const getRecommendedProducts = async (
     }
 
     const allProducts = await prisma.products.findMany({
-      where: { isDeleted: false },
+      where: { isDeleted: false, status: "Active" },
       select: {
         id: true,
         shopId: true,
         category: true,
         ratings: true,
         isDeleted: true,
+        status: true,
       },
       // only the newest products are scored, so a big catalog does not load whole on every request
       orderBy: { createdAt: "desc" },
@@ -80,7 +81,7 @@ export const getRecommendedProducts = async (
     const recommendedIds = await recommendProducts(userId, allProducts);
 
     const recommended = await prisma.products.findMany({
-      where: { id: { in: recommendedIds }, isDeleted: false },
+      where: { id: { in: recommendedIds }, isDeleted: false, status: "Active" },
       include: { images: true, Shop: true },
     });
 

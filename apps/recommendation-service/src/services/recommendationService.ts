@@ -58,7 +58,10 @@ export const recommendProducts = async (
   }
 
   const candidates = allProducts.filter(
-    (p) => !interactedProductIds.has(p.id) && p.isDeleted !== true
+    (p) =>
+      !interactedProductIds.has(p.id) &&
+      p.isDeleted !== true &&
+      p.status === "Active"
   );
 
   const scored = candidates.map((product) => {
