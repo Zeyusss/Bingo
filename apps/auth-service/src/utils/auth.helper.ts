@@ -8,6 +8,30 @@ import prisma from "@packages/libs/prisma";
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const phoneRegex = /^[+]?[1-9][\d]{0,15}$/;
 
+// One password rule for sign up, reset and change: a string of 8 to 128
+// characters with an uppercase letter, a lowercase letter and a number.
+// (The cap also keeps a huge body from being fed to bcrypt.)
+export const validatePasswordStrength = (password: unknown): void => {
+  if (typeof password !== "string") {
+    throw new ValidationError("Password must be text");
+  }
+  if (password.length < 8) {
+    throw new ValidationError("Password must be at least 8 characters long");
+  }
+  if (password.length > 128) {
+    throw new ValidationError("Password must be at most 128 characters long");
+  }
+  if (!/[A-Z]/.test(password)) {
+    throw new ValidationError("Password must contain at least one uppercase letter");
+  }
+  if (!/[a-z]/.test(password)) {
+    throw new ValidationError("Password must contain at least one lowercase letter");
+  }
+  if (!/[0-9]/.test(password)) {
+    throw new ValidationError("Password must contain at least one number");
+  }
+};
+
 export const validateRegistrationData = (
   data: any,
   userType: "user" | "seller",
@@ -27,25 +51,7 @@ export const validateRegistrationData = (
     throw new ValidationError("Invalid email format");
   }
 
-  if (password.length < 8) {
-    throw new ValidationError("Password must be at least 8 characters long");
-  }
-
-  if (!/[A-Z]/.test(password)) {
-    throw new ValidationError(
-      "Password must contain at least one uppercase letter",
-    );
-  }
-
-  if (!/[a-z]/.test(password)) {
-    throw new ValidationError(
-      "Password must contain at least one lowercase letter",
-    );
-  }
-
-  if (!/[0-9]/.test(password)) {
-    throw new ValidationError("Password must contain at least one number");
-  }
+  validatePasswordStrength(password);
 
   if (userType === "user" && phone && !phoneRegex.test(phone)) {
     throw new ValidationError("Invalid phone number format");
