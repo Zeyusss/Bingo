@@ -186,7 +186,7 @@ export const verifyCouponCode = async (
     );
 
     try {
-      const validated = await resolveCouponFromDb(couponCode, resolvedCart);
+      const validated = await resolveCouponFromDb(couponCode, resolvedCart, req.user?.id);
       return res.status(200).json({
         valid: true,
         discount: validated.discount,

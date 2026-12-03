@@ -25,8 +25,8 @@ export const registerSeller = async (
     const { email, name } = req.body;
     // Throttle first, and answer the same way whether or not the account
     // already exists: a different answer here is an enumeration oracle.
-    await checkOtpRestrictions(email);
-    await trackOtpRequests(email);
+    await checkOtpRestrictions(email, "register", req.ip);
+    await trackOtpRequests(email, "register", req.ip);
 
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
