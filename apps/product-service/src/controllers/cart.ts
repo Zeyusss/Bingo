@@ -54,11 +54,21 @@ export const getCartItems = async (req: Request, res: Response) => {
   }
 };
 
+// A quantity is a whole number. "1" counts, "abc", 1.5, null and huge values do not.
+// (A string used to be glued onto the old quantity, "1" + "1" = "11".)
+export const parseQuantity = (value: unknown, max = 1000): number | null => {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const n = Number(value);
+  return Number.isInteger(n) && Math.abs(n) <= max ? n : null;
+};
+
 // Add item to cart
 export const addToCart = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
-    const { productId, quantity = 1 } = req.body;
+    const { productId } = req.body;
+    const quantity = parseQuantity(req.body.quantity === undefined ? 1 : req.body.quantity);
     
     if (!userId) {
       return res.status(401).json({
@@ -73,10 +83,16 @@ export const addToCart = async (req: Request, res: Response) => {
         message: 'Product ID is required'
       });
     }
-    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+    if (typeof productId !== 'string' || !/^[0-9a-fA-F]{24}$/.test(productId)) {
       return res.status(400).json({
         success: false,
         message: 'Invalid productId format'
+      });
+    }
+    if (quantity === null || quantity < 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Quantity must be a whole number of 1 or more'
       });
     }
 
@@ -85,7 +101,7 @@ export const addToCart = async (req: Request, res: Response) => {
       where: { id: productId }
     });
 
-    if (!product) {
+    if (!product || product.isDeleted === true || product.status !== 'Active') {
       return res.status(404).json({
         success: false,
         message: 'Product not found'
@@ -182,7 +198,8 @@ export const addToCart = async (req: Request, res: Response) => {
 export const updateCartItemQuantity = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
-    const { productId, quantity } = req.body;
+    const { productId } = req.body;
+    const quantity = parseQuantity(req.body.quantity);
     
     if (!userId) {
       return res.status(401).json({
@@ -191,13 +208,19 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       });
     }
 
-    if (!productId || quantity === undefined) {
+    if (!productId || req.body.quantity === undefined) {
       return res.status(400).json({
         success: false,
         message: 'Product ID and quantity are required'
       });
     }
-    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+    if (quantity === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'Quantity must be a whole number'
+      });
+    }
+    if (typeof productId !== 'string' || !/^[0-9a-fA-F]{24}$/.test(productId)) {
       return res.status(400).json({
         success: false,
         message: 'Invalid productId format'
