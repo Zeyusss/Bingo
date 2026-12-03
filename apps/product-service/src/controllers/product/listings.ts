@@ -51,9 +51,7 @@ export const getAllProducts = async (
           },
         },
         where: baseFilter,
-        orderBy: {
-          totalSales: "desc",
-        },
+        orderBy,
       }),
       prisma.products.count({ where: baseFilter }),
       prisma.products.findMany({
