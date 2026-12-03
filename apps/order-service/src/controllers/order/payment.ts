@@ -7,7 +7,7 @@ import redis from "@packages/libs/redis";
 import { ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 
-import { resolveCartFromDb, serializeCartForSessionCompare } from "../../utils/resolve-cart-pricing";
+import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { AuthenticatedRequest, stripe } from "./shared";
 
@@ -87,6 +87,18 @@ export const createPaymentIntent = async (
         400,
         "Card payment is available when all items come from one shop. Please pay cash on delivery or check out each shop separately."
       );
+    }
+
+    // Re-resolve prices before charging anything: the session froze prices at
+    // checkout start, and a seller edit since then must not bill the stale
+    // total. The buyer restarts checkout at the new prices instead.
+    try {
+      await revalidateSessionTotal(session);
+    } catch (error) {
+      if (error instanceof PriceChangedError) {
+        return sendApiError(res, 409, error.message);
+      }
+      throw error;
     }
 
     const expectedTotal = session.totalAmount;
@@ -287,12 +299,7 @@ export const createPaymentSession = async (
       sellerId: shop.sellerId,
       stripeAccountId: shop?.sellers?.stripeId,
     }));
-    const totalAmount = validatedCoupon
-      ? Math.max(
-          0,
-          Math.round((subtotal - validatedCoupon.discountAmount) * 100) / 100,
-        )
-      : subtotal;
+    const totalAmount = sessionTotalFromSubtotal(subtotal, validatedCoupon);
     const sessionId = crypto.randomUUID();
     const sessionData = {
       userId,
