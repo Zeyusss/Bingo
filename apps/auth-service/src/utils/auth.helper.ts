@@ -119,7 +119,12 @@ const sameCode = (a: string, b: string) => {
   return crypto.timingSafeEqual(hash(a), hash(b));
 };
 
-export const verifyUserRegistrationOtp = async (email: string, otp: string) => {
+export const verifyUserRegistrationOtp = async (
+  email: string,
+  otp: string,
+  scope = "default",
+  ip = "",
+) => {
   const cachedOtp = await redis.get(`otp:${email}`);
   if (!cachedOtp) {
     throw new ValidationError("Invalid or expired OTP");
@@ -134,7 +139,9 @@ export const verifyUserRegistrationOtp = async (email: string, otp: string) => {
 
   if (!sameCode(cachedOtp, String(otp ?? ""))) {
     if (attempts >= MAX_OTP_ATTEMPTS) {
-      await redis.set(`otp_lock:${email}`, "locked", "EX", 1800);
+      // Lock the SAME scoped key checkOtpRestrictions reads, so requesting a
+      // fresh code is blocked for 30 minutes after three wrong guesses.
+      await redis.set(otpKey("lock", scope, email, ip), "locked", "EX", 1800);
       await redis.del(`otp:${email}`);
       throw new ValidationError(
         "You have exceeded the maximum number of OTP attempts. Please try again after 30 minutes.",
@@ -157,6 +164,8 @@ export const sendOtp = async (
   email: string,
   name: string,
   template: string,
+  scope = "default",
+  ip = "",
 ) => {
   const otp = crypto.randomInt(100000, 1000000).toString();
   const sent = await sendEmail(email, "Your OTP Code", template, { otp, name });
@@ -166,7 +175,8 @@ export const sendOtp = async (
     );
   }
   await redis.set(`otp:${email}`, otp, "EX", 300);
-  await redis.set(`otp_cooldown:${email}`, "true", "EX", 60);
+  // Same scoped key checkOtpRestrictions reads, or the resend cooldown is dead.
+  await redis.set(otpKey("cooldown", scope, email, ip), "true", "EX", 60);
 };
 
 export const handleForgetPassword = async (
@@ -198,6 +208,8 @@ export const handleForgetPassword = async (
       userType === "user"
         ? "forgot-password-user-mail"
         : "forgot-password-seller-mail",
+      "password-reset",
+      req.ip,
     );
     res.status(200).json({
       status: "success",
@@ -250,7 +262,7 @@ export const verifyForgetPasswordOtp = async (
     if (!email || !otp) {
       throw new ValidationError("Email and OTP are required");
     }
-    await verifyUserRegistrationOtp(email, otp);
+    await verifyUserRegistrationOtp(email, otp, "password-reset", req.ip);
     await grantPasswordReset(userType, email);
     res.status(200).json({
       status: "success",

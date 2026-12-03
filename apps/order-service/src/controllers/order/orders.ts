@@ -926,6 +926,19 @@ export const cancelOrder = async (
             data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
           });
         }
+        // Give the coupon use back too: a cancelled order must not burn the
+        // buyer's one-time code forever.
+        if (order.couponCode) {
+          const removed = await tx.coupon_redemptions.deleteMany({
+            where: { orderId: order.id, userId: order.userId },
+          });
+          if (removed.count > 0) {
+            await tx.discount_codes.updateMany({
+              where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
+              data: { usedCount: { decrement: removed.count } },
+            });
+          }
+        }
         return true;
       });
     // Two cancels at the same time can collide in Mongo with a write conflict.

@@ -3,6 +3,7 @@ import cors from "cors";
 import proxy from "express-http-proxy";
 import morgan from "morgan";
 import rateLimit from "express-rate-limit";
+import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
 import { v4 as uuidv4 } from 'uuid';
@@ -110,10 +111,13 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 // sliding window rate limiting
-const createRateLimiter = (windowMs: number, max: number, message: string) => {
+const createRateLimiter = (name: string, windowMs: number, max: number, message: string) => {
   return rateLimit({
     windowMs,
     max,
+    // One counter for all replicas; the default in-memory store would give
+    // every replica its own full limit.
+    store: new RedisRateLimitStore(name),
     message: { 
       error: message,
       retryAfter: Math.ceil(windowMs / 1000),
@@ -153,6 +157,7 @@ const limitFromEnv = (name: string, dflt: number) => {
 };
 
 const generalLimiter = createRateLimiter(
+  "general",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_GENERAL_MAX", 100),
   'Too many requests. Please wait a moment before trying again.'
@@ -161,6 +166,7 @@ const generalLimiter = createRateLimiter(
 
 
 const apiLimiter = createRateLimiter(
+  "api",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_API_MAX", 200),
   'API rate limit exceeded. Please reduce request frequency.'
@@ -168,6 +174,7 @@ const apiLimiter = createRateLimiter(
 
 
 const dashboardLimiter = createRateLimiter(
+  "dashboard",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_DASHBOARD_MAX", 500),
   'Dashboard rate limit exceeded. Reducing polling frequency temporarily.'
@@ -175,6 +182,7 @@ const dashboardLimiter = createRateLimiter(
 
 
 const monitoringLimiter = createRateLimiter(
+  "monitoring",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_MONITORING_MAX", 1000),
   'Monitoring rate limit exceeded. Please contact system administrator.'
@@ -184,6 +192,7 @@ const monitoringLimiter = createRateLimiter(
 // minutes per open tab, but it mints sessions, so it gets its own tighter
 // limit instead of the shared API one.
 const refreshLimiter = createRateLimiter(
+  "refresh",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_REFRESH_MAX", 30),
   'Too many session refreshes. Please wait a moment before trying again.'
@@ -192,7 +201,12 @@ const refreshLimiter = createRateLimiter(
 const authLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: limitFromEnv("RATE_LIMIT_AUTH_MAX", 5),
-  keyGenerator: (req: Request) => req.ip || req.socket.remoteAddress || 'anonymous',
+  store: new RedisRateLimitStore("auth"),
+  // One shared bucket for login, registration, OTP verify and password reset
+  // meant a busy shared IP (an office, a campus NAT) locked ITSELF out of all
+  // of them. Each sensitive path gets its own bucket now.
+  keyGenerator: (req: Request) =>
+    `${req.ip || req.socket.remoteAddress || 'anonymous'}:${req.path}`,
   handler: (req: Request, res: Response) => {
     res.status(429).json({
       status: 'error',
