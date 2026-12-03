@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
+import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 
 // Get all sliders
 export const getAllSliders = async (
@@ -252,6 +253,10 @@ export const uploadSliderImage = async (
 
     if (!file) {
       return next(new ValidationError("No image file provided"));
+    }
+
+    if (!isValidImageBase64(file)) {
+      return next(new ValidationError("The file is not a valid image."));
     }
 
     if (
