@@ -176,41 +176,34 @@ export const createProductReview = async (
       );
     }
 
-    const review = await prisma.productReviews.create({
-      data: {
-        userId: req.user.id,
-        productsId: productId,
-        rating: parsedRating,
-        reviews,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            avatar: true,
+    let review;
+    try {
+      review = await prisma.productReviews.create({
+        data: {
+          userId: req.user.id,
+          productsId: productId,
+          rating: parsedRating,
+          reviews,
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              avatar: true,
+            },
           },
         },
-      },
-    });
-
-    // Two requests can pass the already-reviewed check together and both
-    // create a review; keep the older one so the pair converges on a single
-    // review before the rating is recomputed.
-    const twin = await prisma.productReviews.findFirst({
-      where: { userId: req.user.id, productsId: productId, id: { not: review.id } },
-      orderBy: { createdAt: "asc" },
-    });
-    if (
-      twin &&
-      (twin.createdAt < review.createdAt ||
-        (twin.createdAt.getTime() === review.createdAt.getTime() &&
-          twin.id < review.id))
-    ) {
-      await prisma.productReviews.delete({ where: { id: review.id } });
-      return next(
-        new ValidationError("You have already reviewed this product."),
-      );
+      });
+    } catch (error: any) {
+      // Two requests can pass the already-reviewed check together; the unique
+      // constraint lets only one through, and the other lands here.
+      if (error?.code === "P2002") {
+        return next(
+          new ValidationError("You have already reviewed this product."),
+        );
+      }
+      throw error;
     }
 
     await recalculateProductRating(prisma, productId);
