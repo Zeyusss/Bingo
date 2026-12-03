@@ -27,7 +27,7 @@ export const followShop = async (
       where: { id: shopId },
     });
 
-    if (!shop) {
+    if (!shop || shop.isDeleted) {
       return res.status(404).json({ message: "Shop not found" });
     }
 

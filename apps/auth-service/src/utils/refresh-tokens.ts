@@ -6,8 +6,10 @@ export type AuthRole = "user" | "seller" | "admin";
 
 const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
 // An old token keeps working this long after it is rotated, so two tabs
-// refreshing at the same moment do not log the user out.
-const ROTATION_GRACE_SECONDS = 30;
+// refreshing at the same moment do not log the user out. Every use of a
+// rotated token is logged: outside the benign parallel-refresh case it is
+// the sign of a stolen token minting fresh sessions.
+const ROTATION_GRACE_SECONDS = 10;
 
 const keyFor = (role: string, id: string, jti: string) =>
   `refresh:${role}:${id}:${jti}`;
@@ -37,6 +39,11 @@ export const verifyRefreshToken = async (
     if (!payload?.id || !payload?.role || !payload?.jti) return null;
     const live = await redis.get(keyFor(payload.role, payload.id, payload.jti));
     if (!live) return null;
+    if (live === "rotated") {
+      console.warn(
+        `Security: rotated refresh token presented again for ${payload.role} ${payload.id}; allowed only inside the ${ROTATION_GRACE_SECONDS}s grace.`,
+      );
+    }
     return payload as RefreshPayload;
   } catch {
     return null;
@@ -47,8 +54,8 @@ export const verifyRefreshToken = async (
 export const retireRefreshToken = async (payload: RefreshPayload) => {
   const key = keyFor(payload.role, payload.id, payload.jti);
   const ttl = await redis.ttl(key);
-  if (ttl > ROTATION_GRACE_SECONDS) {
-    await redis.expire(key, ROTATION_GRACE_SECONDS);
+  if (ttl > 0) {
+    await redis.set(key, "rotated", "EX", Math.min(ttl, ROTATION_GRACE_SECONDS));
   }
 };
 

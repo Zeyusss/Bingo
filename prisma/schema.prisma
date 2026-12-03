@@ -264,6 +264,9 @@ model order_items {
   personalizationData Json?
   order           orders   @relation(fields: [orderId], references: [id])
   createdAt       DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId])
 }
 
 model notifications {
@@ -336,6 +339,8 @@ model address {
   country   String
   isDefault Boolean     @default(true)
   createdAt DateTime    @default(now())
+
+  @@index([userId])
 }
 
 model uniqueShopVisitors {
