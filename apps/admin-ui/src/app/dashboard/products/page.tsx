@@ -227,7 +227,7 @@ const ProductsPage = () => {
   const updateProductMutation = useMutation({
     mutationFn: async (data: any) => {
       const response = await axiosInstance.put(
-        `http://localhost:6002/api/update-product/${selectedProduct?.id}`,
+        `/product/api/update-product/${selectedProduct?.id}`,
         {
           ...data,
           tags: data.tags
