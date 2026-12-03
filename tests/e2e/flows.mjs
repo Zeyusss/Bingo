@@ -453,7 +453,7 @@ await check("seller creates a product through the API, missing images refused", 
 
 await check("review needs a purchase and allows one per user", async () => {
   // a paid order on a spare shop, so the shop-deletion checks on the main shop are untouched
-  const reviewSeller = await prisma.sellers.create({ data: { name: "Review Seller", email: `review-${run}@bingo.test`, phone_number: "201000000099", country: "EG", password: "x" } });
+  const reviewSeller = await prisma.sellers.create({ data: { name: "Review Seller", email: `review-${run}@bingo.test`, phone_number: "201000000096", country: "EG", password: "x" } });
   const reviewShop = await prisma.shops.create({ data: { name: `Review Shop ${run}`, address: "5 Test St", category: [], socialLinks: [], sellerId: reviewSeller.id } });
   const bought = await prisma.products.create({
     data: {
@@ -881,6 +881,7 @@ await check("a bad date filter on seller events answers 400, not a 500", async (
 
 await check("two parallel reviews of one product leave a single review", async () => {
   const paid = await prisma.orders.findFirst({ where: { userId: state.userId, shopId: state.shopId } });
+  const beforeStatus = paid.status;
   await prisma.orders.update({ where: { id: paid.id }, data: { status: "Paid" } });
   const both = await Promise.all([
     call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 5, reviews: "great" } }),
@@ -889,6 +890,8 @@ await check("two parallel reviews of one product leave a single review", async (
   expect(both.every((r) => [201, 400].includes(r.status)), `parallel reviews got ${both.map((r) => r.status)}`);
   const count = await prisma.productReviews.count({ where: { userId: state.userId, productsId: state.productA.id } });
   expect(count === 1, `review count is ${count}`);
+  // leave the order as it was, a paid order would block the shop-deletion check below
+  await prisma.orders.update({ where: { id: paid.id }, data: { status: beforeStatus } });
 });
 
 await check("two parallel follows of one shop leave a single follow", async () => {
