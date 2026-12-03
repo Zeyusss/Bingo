@@ -816,6 +816,11 @@ await check("shop review with a bad shop id or a bad rating answers 400, not a 5
   expectStatus(nanRating, [400], "review with text rating");
 });
 
+await check("a bad date filter on seller events answers 400, not a 500", async () => {
+  const r = await call("GET", `/seller/api/get-seller-events/${state.shopId}?dateFrom=not-a-date`);
+  expectStatus(r, [400], "events with bad dateFrom");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
