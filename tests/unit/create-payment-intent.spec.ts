@@ -10,7 +10,9 @@ jest.mock("stripe", () => {
       })),
     };
     paymentIntents = {
-      create: jest.fn().mockResolvedValue({ client_secret: "secret_123" }),
+      create: jest.fn().mockResolvedValue({ id: "pi_1", client_secret: "secret_123" }),
+      retrieve: jest.fn(),
+      update: jest.fn(),
     };
     constructor() {
       // the controller builds one client at import time; keep it for assertions
@@ -180,13 +182,76 @@ describe("createPaymentIntent", () => {
     const { res } = await call(validBody);
 
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
-    expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalledWith({
+    expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalledWith(
+      {
+        amount: 20000,
+        currency: "EGP",
+        payment_method_types: ["card"],
+        application_fee_amount: 2000,
+        transfer_data: { destination: "acct_1" },
+        metadata: { sessionId: "session-1", userId: "user-1" },
+      },
+      { idempotencyKey: "pi-session-1-20000" },
+    );
+    // the session remembers the intent so retries and the webhook can match it
+    expect(mockedRedis.set).toHaveBeenCalledWith(
+      "payment-session:session-1",
+      expect.stringContaining('"paymentIntentId":"pi_1"'),
+      "KEEPTTL",
+    );
+  });
+
+  it("reuses the session's open intent instead of minting a second one", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_payment_method",
       amount: 20000,
-      currency: "EGP",
-      payment_method_types: ["card"],
-      application_fee_amount: 2000,
-      transfer_data: { destination: "acct_1" },
-      metadata: { sessionId: "session-1", userId: "user-1" },
+      client_secret: "secret_existing",
     });
+
+    const { res } = await call(validBody);
+
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_existing" });
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
+  });
+
+  it("updates the amount when the cart total changed on the same intent", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 15000,
+      client_secret: "secret_existing",
+    });
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.update).toHaveBeenCalledWith(
+      "pi_existing",
+      { amount: 20000, application_fee_amount: 2000 },
+    );
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_existing" });
+  });
+
+  it("mints a fresh intent when the stored one can no longer be paid", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_canceled" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_canceled",
+      status: "canceled",
+    });
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
 });
