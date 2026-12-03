@@ -42,6 +42,45 @@ export const createOrder = async (
       const sessionId = paymentIntent.metadata.sessionId;
       const userId = paymentIntent.metadata.userId;
 
+      // Prisma drops an undefined value from a where clause, so a missing
+      // sessionId would turn the queries below into "every pending order" and
+      // one stray intent would complete the whole platform: stock taken,
+      // coupons burnt, buyers emailed. A missing userId cannot be fixed by
+      // retrying either - a 500 would just have Stripe redeliver for days.
+      // So neither is allowed to reach a query: the payment is flagged for
+      // reconciliation and acknowledged.
+      if (!sessionId || !userId) {
+        const missing = [!sessionId && "sessionId", !userId && "userId"]
+          .filter(Boolean)
+          .join(" and ");
+        logger.error(
+          `payment_intent.succeeded ${paymentIntent.id} carries no ${missing} in its metadata; no orders were touched. Money taken with no order - needs reconciliation.`
+        );
+        try {
+          const adminUser = await prisma.users.findFirst({
+            where: { role: "admin" },
+            select: { id: true },
+          });
+          if (adminUser) {
+            await prisma.notifications.create({
+              data: {
+                title: "Paid intent with no checkout session",
+                message: `Payment ${paymentIntent.id} succeeded but its metadata has no ${missing}, so no order could be matched to it. Refund or resolve manually.`,
+                creatorId: adminUser.id,
+                receiverId: adminUser.id,
+                redirect_link: `/dashboard/orders`,
+              },
+            });
+          }
+        } catch (notifyError) {
+          logger.error(
+            `Failed to flag paid intent ${paymentIntent.id} with missing ${missing}: ${(notifyError as Error)?.message}`
+          );
+        }
+        await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+        return res.status(200).json({ received: true });
+      }
+
       const orders = await prisma.orders.findMany({
         where: { sessionId, status: "pending_payment" },
         include: { items: true },
