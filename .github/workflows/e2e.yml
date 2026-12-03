@@ -90,6 +90,10 @@ jobs:
           main=0; node tests/e2e/flows.mjs main || main=$?
           [ $early -eq 0 ] && [ $main -eq 0 ]
 
+      - name: QA probe
+        if: always()
+        run: node tests/e2e/qa.mjs 2>&1 | tee /tmp/e2e/qa-output.txt
+
       - name: Service logs
         if: always()
         run: |
@@ -102,3 +106,4 @@ jobs:
           path: |
             /tmp/e2e/*.log
             e2e-results.md
+            qa-results.md
