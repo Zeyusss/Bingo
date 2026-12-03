@@ -221,7 +221,7 @@ const AllProducts = () => {
           return (
             <div className="flex justify-center">
               <a
-                href={`${process.env.NEXT_PUBLIC_USE_UI_LINK}/product/${row.original.slug}`}
+                href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${row.original.slug}`}
                 className="text-blue-400 hover:underline"
               >
                 {truncatedTitle}
