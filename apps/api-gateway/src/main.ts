@@ -101,37 +101,44 @@ const createRateLimiter = (windowMs: number, max: number, message: string) => {
 };
 
 
+// Defaults are the production limits; environments (CI, staging) override
+// them with RATE_LIMIT_*_MAX instead of the code masking their 429s.
+const limitFromEnv = (name: string, dflt: number) => {
+  const v = parseInt(process.env[name] || "", 10);
+  return Number.isFinite(v) && v > 0 ? v : dflt;
+};
+
 const generalLimiter = createRateLimiter(
-  60 * 1000, 
-  100, 
+  60 * 1000,
+  limitFromEnv("RATE_LIMIT_GENERAL_MAX", 100),
   'Too many requests. Please wait a moment before trying again.'
 );
 
 
 
 const apiLimiter = createRateLimiter(
-  60 * 1000, 
-  200,
+  60 * 1000,
+  limitFromEnv("RATE_LIMIT_API_MAX", 200),
   'API rate limit exceeded. Please reduce request frequency.'
 );
 
 
 const dashboardLimiter = createRateLimiter(
   60 * 1000,
-  500, 
+  limitFromEnv("RATE_LIMIT_DASHBOARD_MAX", 500),
   'Dashboard rate limit exceeded. Reducing polling frequency temporarily.'
 );
 
 
 const monitoringLimiter = createRateLimiter(
-  60 * 1000, 
-  1000, 
+  60 * 1000,
+  limitFromEnv("RATE_LIMIT_MONITORING_MAX", 1000),
   'Monitoring rate limit exceeded. Please contact system administrator.'
 );
 
 const authLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 5,
+  max: limitFromEnv("RATE_LIMIT_AUTH_MAX", 5),
   keyGenerator: (req: Request) => req.ip || req.socket.remoteAddress || 'anonymous',
   handler: (req: Request, res: Response) => {
     res.status(429).json({

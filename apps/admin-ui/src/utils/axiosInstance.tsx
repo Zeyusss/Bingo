@@ -120,7 +120,13 @@ axiosInstance.interceptors.response.use(
         onRefreshSuccess();
         return axiosInstance(originalRequest);
       } catch (refreshError: any) {
-        console.error('Token refresh failed:', refreshError.message);
+        // A 400/401 here just means there is no session to refresh (a
+        // logged-out visitor) - expected, not an error. In dev, console.error
+        // opens the Next.js overlay over the page, so keep it to real failures.
+        const refreshStatus = refreshError?.response?.status;
+        if (refreshStatus !== 400 && refreshStatus !== 401) {
+          console.error('Token refresh failed:', refreshError.message);
+        }
         isRefreshing = false;
         refreshSubscribers = [];
         handleLogout();

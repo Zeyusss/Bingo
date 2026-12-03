@@ -117,8 +117,15 @@ export const popularSearchesRateLimiter = createRateLimiter({
 });
 
 /** Applies to all product-service HTTP traffic (direct :6002 access). */
+// Default is the production limit; environments (CI, staging) override with
+// RATE_LIMIT_PRODUCT_SERVICE_MAX instead of the tests masking their 429s.
+const maxFromEnv = (() => {
+  const v = parseInt(process.env.RATE_LIMIT_PRODUCT_SERVICE_MAX || "", 10);
+  return Number.isFinite(v) && v > 0 ? v : 200;
+})();
+
 export const globalRateLimiter = createRateLimiter({
   windowMs: 60 * 1000,
-  maxRequests: 200,
+  maxRequests: maxFromEnv,
   message: 'Too many requests. Please try again later.',
 });
