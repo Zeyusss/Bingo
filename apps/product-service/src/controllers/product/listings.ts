@@ -14,10 +14,15 @@ export const getAllProducts = async (
     const skip = (page - 1) * limit;
     const type = req.query.type;
 
+    // On Mongo an optional date that was never written is absent, not null,
+    // and a plain null filter matches nothing (same lesson as the shop restore),
+    // which would hide every non-event product from the main listing.
     const baseFilter = {
       isDeleted: false,
-      starting_date: null,
-      ending_date: null,
+      AND: [
+        { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
+        { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
+      ],
     };
 
     const orderBy: Prisma.productsOrderByWithRelationInput =
