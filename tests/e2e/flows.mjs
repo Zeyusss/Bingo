@@ -882,6 +882,13 @@ await check("admin seller and slider routes answer 400 or 404 instead of 500 for
   expectStatus(missingSlider, [400], "updating a slider that does not exist");
 });
 
+await check("changing a password to fewer than 8 characters is refused", async () => {
+  const short = await call("POST", "/api/change-password", { jar: userJar, body: { currentPassword: PASSWORD, newPassword: "short1", confirmPassword: "short1" } });
+  expectStatus(short, [400], "short new password");
+  const reset = await call("POST", "/api/reset-password-user", { jar: userJar, body: { email: user.email, newPassword: "short1" } });
+  expect(reset.status === 400 || reset.status === 403, `reset with a short password got ${reset.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [

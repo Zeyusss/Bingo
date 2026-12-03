@@ -33,6 +33,11 @@ export const userResetPassword = async (
     if (!email || !newPassword) {
       return next(new ValidationError("Email and new password are required"));
     }
+    if (newPassword.length < 8) {
+      return next(
+        new ValidationError("Password must be at least 8 characters long"),
+      );
+    }
 
     if (!(await isPasswordResetAllowed("user", email))) {
       return res.status(403).json({
@@ -101,6 +106,11 @@ export const sellerResetPassword = async (
     if (!email || !newPassword) {
       return next(new ValidationError("Email and new password are required"));
     }
+    if (newPassword.length < 8) {
+      return next(
+        new ValidationError("Password must be at least 8 characters long"),
+      );
+    }
 
     if (!(await isPasswordResetAllowed("seller", email))) {
       return res.status(403).json({
@@ -155,6 +165,12 @@ export const updateUserPassword = async (
 
     if (newPassword !== confirmPassword) {
       return next(new ValidationError("New passwords do not match"));
+    }
+
+    if (newPassword.length < 8) {
+      return next(
+        new ValidationError("Password must be at least 8 characters long"),
+      );
     }
 
     if (currentPassword === newPassword) {
