@@ -121,6 +121,7 @@ model sellers {
   idFrontImage            String?
   idBackImage             String?
   personalImage           String?
+  contractSignedImage     String?
   termsAccepted           Boolean             @default(false)
   termsAcceptedAt         DateTime?
   verificationSubmittedAt DateTime?

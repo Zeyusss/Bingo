@@ -92,6 +92,7 @@ export const getVerificationDetails = async (
         idFrontImage: true,
         idBackImage: true,
         personalImage: true,
+        contractSignedImage: true,
         termsAccepted: true,
         termsAcceptedAt: true,
         verificationSubmittedAt: true,
