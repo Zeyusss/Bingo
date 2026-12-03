@@ -940,7 +940,7 @@ await check("admin seller and slider routes answer 400 or 404 instead of 500 for
   const badDate = await call("POST", "/admin/api/sliders", { jar: adminJar, body: { title: "t", imageUrl: "https://example.com/a.webp", startDate: "not-a-date" } });
   expectStatus(badDate, [400], "slider with an unreadable startDate");
   const missingSlider = await call("PUT", `/admin/api/sliders/${missingId}`, { jar: adminJar, body: { title: "t", imageUrl: "https://example.com/a.webp" } });
-  expectStatus(missingSlider, [400], "updating a slider that does not exist");
+  expectStatus(missingSlider, [404], "updating a slider that does not exist");
 });
 
 await check("changing a password to fewer than 8 characters is refused", async () => {
