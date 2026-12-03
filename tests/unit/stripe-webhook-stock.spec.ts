@@ -18,6 +18,7 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn(),
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     products: { findMany: jest.fn(), updateMany: jest.fn() },
+    cart_items: { deleteMany: jest.fn() },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
     shops: { findMany: jest.fn() },
@@ -115,6 +116,9 @@ describe("payment_intent.succeeded webhook", () => {
     expect(db.products.updateMany).toHaveBeenCalledWith({
       where: { id: "product-1", stock: { gte: 2 } },
       data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
+    });
+    expect(db.cart_items.deleteMany).toHaveBeenCalledWith({
+      where: { userId: "user-1", productId: { in: ["product-1"] } },
     });
     expect(sendEmail).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
