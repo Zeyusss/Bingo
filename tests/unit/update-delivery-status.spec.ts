@@ -62,6 +62,22 @@ describe("updateDeliveryStatus", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it("refuses to ship an unpaid card order", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "pending_payment", paymentMethod: "Credit Card", deliveryStatus: "Ordered" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/not been paid/) }));
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("lets a paid card order ship", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it("claims the write while the order is still in the state it read", async () => {
     db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered" });
     const res = makeRes();

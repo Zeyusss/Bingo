@@ -525,6 +525,21 @@ export const updateDeliveryStatus = async (
       return next(new ValidationError("This order was cancelled."));
     }
 
+    // Unpaid goods never ship. A card order is Paid the moment the webhook
+    // completes it; a seller who could ship a pending_payment order would end
+    // up with a Paid+Delivered order for goods never sent once the webhook
+    // landed. Cash on delivery is the exception: it is Pending BY DESIGN
+    // until the buyer pays at the door and confirms receipt.
+    if (
+      deliveryStatus !== "Ordered" &&
+      existingOrder.paymentMethod !== "Cash on Delivery" &&
+      existingOrder.status !== "Paid"
+    ) {
+      return next(
+        new ValidationError("This order has not been paid yet. It cannot be shipped until payment is confirmed."),
+      );
+    }
+
     // Delivery is a one-way street: each step follows the last, never
     // backwards and never a repeat. Regressing Delivered to Ordered used to
     // re-open cancellation on goods already out the door.
