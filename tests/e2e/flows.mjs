@@ -794,6 +794,11 @@ await check("two parallel conversation requests leave the pair with one chat", a
   expect(groups === 1, `conversation groups for the pair: ${groups}`);
 });
 
+await check("a slider upload that is not an image is refused before ImageKit", async () => {
+  const r = await call("POST", "/admin/api/sliders/upload-image", { jar: adminJar, body: { file: "aGVsbG8gd29ybGQ=", fileName: "notes.txt", folder: "/sliders" } });
+  expectStatus(r, [400], "non-image slider upload");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
