@@ -36,6 +36,8 @@ interface SearchResponse {
     totalResults: number;
     hasNext: boolean;
     hasPrev: boolean;
+    truncated?: boolean;
+    truncatedTo?: number;
   };
   filters: any;
 }
@@ -55,7 +57,7 @@ const SearchPage: React.FC = () => {
   const router = useRouter();
   
   const [results, setResults] = useState<SearchResult[]>([]);
-  const [pagination, setPagination] = useState({
+  const [pagination, setPagination] = useState<SearchResponse["pagination"]>({
     currentPage: 1,
     totalPages: 1,
     totalResults: 0,
@@ -186,6 +188,11 @@ const SearchPage: React.FC = () => {
               </h1>
               <p className="text-gray-600">
                 {loading ? 'Searching...' : `${pagination.totalResults} products found`}
+                {!loading && pagination.truncated && (
+                  <span className="block text-xs text-gray-500">
+                    Showing the best {pagination.truncatedTo} matches - narrow the search for more precise results.
+                  </span>
+                )}
               </p>
             </div>
 

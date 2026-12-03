@@ -122,37 +122,81 @@ export const searchAdvanced = async (
       };
     }
 
-    const products = await prisma.products.findMany({
-      where: whereClause,
-      include: {
-        Shop: {
-          select: {
-            id: true,
-            name: true,
-            avatar: {
-              select: {
-                url: true,
-              },
+    const include = {
+      Shop: {
+        select: {
+          id: true,
+          name: true,
+          avatar: {
+            select: {
+              url: true,
             },
           },
         },
-        images: {
-          select: {
-            url: true,
-          },
-          take: 5,
-        },
       },
-      skip,
-      take: limitNum,
-    });
+      images: {
+        select: {
+          url: true,
+        },
+        take: 5,
+      },
+    } as const;
 
-    let scoredProducts = products;
-    if (searchQuery.trim()) {
+    // Sorting and pagination used to fight each other: the database returned
+    // page N in whatever order it liked, and the sort then ranked only those
+    // few rows. A text query narrowed it further to an empty page. Two honest
+    // modes instead:
+    //  - No text query: the database sorts and paginates (orderBy + skip/take),
+    //    so page 2 of "price_low" really is the next-cheapest products.
+    //  - Text query: the database narrows to plausible matches (a capped set),
+    //    relevance scoring ranks them, and pagination slices the ranked list.
+    const hasTextQuery = searchQuery.trim().length > 0;
+
+    const sortProducts = (list: any[]) => {
+      switch (sortBy) {
+        case "price_low":
+          return list.sort((a, b) => (a.sale_price || 0) - (b.sale_price || 0));
+        case "price_high":
+          return list.sort((a, b) => (b.sale_price || 0) - (a.sale_price || 0));
+        case "newest":
+          return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        case "popular":
+          return list.sort((a, b) => (b.totalSales || 0) - (a.totalSales || 0));
+        case "rating":
+          return list.sort((a, b) => (b.ratings || 0) - (a.ratings || 0));
+        default:
+          return list;
+      }
+    };
+
+    let cleanProducts: any[];
+    let totalCount: number;
+
+    if (hasTextQuery) {
+      const queryRx = escapeRegex(searchQuery.trim());
+      whereClause.AND = [
+        ...(whereClause.AND || []),
+        {
+          OR: [
+            { title: { contains: queryRx, mode: "insensitive" } },
+            { category: { contains: queryRx, mode: "insensitive" } },
+            { tags: { has: searchQuery.trim().toLowerCase() } },
+          ],
+        },
+      ];
+
+      // Beyond this many matches the ranking loses its tail; the alternative
+      // (scoring in the database) does not exist on MongoDB through Prisma.
+      const TEXT_MATCH_CAP = 500;
+      const matches = await prisma.products.findMany({
+        where: whereClause,
+        include,
+        take: TEXT_MATCH_CAP,
+      });
+
       const expandedTerms = expandQueryWithSynonyms(searchQuery);
-
-      scoredProducts = products
-        .map((product) => {
+      let scored = matches
+        .map((product: any) => {
           let score = 0;
 
           const titleSimilarity = calculateSimilarity(
@@ -168,7 +212,7 @@ export const searchAdvanced = async (
             if (product.category?.toLowerCase().includes(term)) {
               score += 15;
             }
-            if (product.tags?.some((tag) => tag.toLowerCase().includes(term))) {
+            if (product.tags?.some((tag: string) => tag.toLowerCase().includes(term))) {
               score += 10;
             }
           });
@@ -178,48 +222,40 @@ export const searchAdvanced = async (
 
           return { ...product, relevanceScore: score };
         })
-        .filter((product) => product.relevanceScore > 0);
+        .filter((product: any) => product.relevanceScore > 0);
+
+      if (sortBy === "relevance") {
+        scored.sort((a: any, b: any) => b.relevanceScore - a.relevanceScore);
+      } else {
+        scored = sortProducts(scored);
+      }
+
+      totalCount = scored.length;
+      cleanProducts = scored
+        .slice(skip, skip + limitNum)
+        .map(({ relevanceScore, ...product }: any) => product);
+      // The candidate set was capped: past it there may be more matches the
+      // ranking never saw. Say so instead of presenting a quiet shortlist.
+      if (matches.length >= TEXT_MATCH_CAP) {
+        (res.locals as any).searchTruncated = true;
+      }
+    } else {
+      const orderBy =
+        sortBy === "price_low" ? { sale_price: "asc" as const }
+        : sortBy === "price_high" ? { sale_price: "desc" as const }
+        : sortBy === "popular" ? { totalSales: "desc" as const }
+        : sortBy === "rating" ? { ratings: "desc" as const }
+        : { createdAt: "desc" as const };
+
+      const [products, count] = await Promise.all([
+        prisma.products.findMany({ where: whereClause, include, orderBy, skip, take: limitNum }),
+        prisma.products.count({ where: whereClause }),
+      ]);
+      totalCount = count;
+      cleanProducts = products;
     }
 
-    switch (sortBy) {
-      case "price_low":
-        scoredProducts.sort(
-          (a, b) => (a.sale_price || 0) - (b.sale_price || 0),
-        );
-        break;
-      case "price_high":
-        scoredProducts.sort(
-          (a, b) => (b.sale_price || 0) - (a.sale_price || 0),
-        );
-        break;
-      case "newest":
-        scoredProducts.sort(
-          (a, b) =>
-            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-        );
-        break;
-      case "popular":
-        scoredProducts.sort(
-          (a, b) => (b.totalSales || 0) - (a.totalSales || 0),
-        );
-        break;
-      case "rating":
-        scoredProducts.sort((a, b) => (b.ratings || 0) - (a.ratings || 0));
-        break;
-      default:
-        if (searchQuery.trim()) {
-          scoredProducts.sort(
-            (a, b) => (b as any).relevanceScore - (a as any).relevanceScore,
-          );
-        }
-    }
-
-    const totalCount = await prisma.products.count({ where: whereClause });
     const totalPages = Math.ceil(totalCount / limitNum);
-
-    const cleanProducts = scoredProducts.map(
-      ({ relevanceScore, ...product }: any) => product,
-    );
 
     res.status(200).json({
       success: true,
@@ -230,6 +266,9 @@ export const searchAdvanced = async (
         totalResults: totalCount,
         hasNext: pageNum < totalPages,
         hasPrev: pageNum > 1,
+        ...(res.locals.searchTruncated
+          ? { truncated: true, truncatedTo: 500 }
+          : {}),
       },
       filters: {
         query: searchQuery,
