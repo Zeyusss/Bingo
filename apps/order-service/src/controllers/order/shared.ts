@@ -159,6 +159,22 @@ export const completeOrders = async (
         done.push(order);
       }
 
+        // Bought items leave the cart in the same transaction, so a completed
+        // checkout never leaves the products it just bought sitting in the
+        // buyer's cart.
+        const boughtProductIds = [
+          ...new Set(
+            done.flatMap((order) =>
+              (order.items ?? []).map((item: any) => item.productId as string),
+            ),
+          ),
+        ];
+        if (boughtProductIds.length > 0) {
+          await tx.cart_items.deleteMany({
+            where: { userId, productId: { in: boughtProductIds } },
+          });
+        }
+
         return done;
         });
         break;

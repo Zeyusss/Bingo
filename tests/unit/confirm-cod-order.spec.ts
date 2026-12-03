@@ -8,6 +8,17 @@ jest.mock("stripe", () => {
   };
 }, { virtual: true });
 
+
+jest.mock("../../apps/order-service/src/utils/resolve-cart-pricing", () => {
+  const actual = jest.requireActual(
+    "../../apps/order-service/src/utils/resolve-cart-pricing",
+  );
+  return {
+    ...actual,
+    revalidateSessionTotal: jest.fn().mockResolvedValue(undefined),
+  };
+});
+
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
@@ -24,6 +35,7 @@ jest.mock("@packages/libs/prisma", () => ({
       update: jest.fn(),
       updateMany: jest.fn(),
     },
+    cart_items: { deleteMany: jest.fn() },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: {
       findUnique: jest.fn(),
@@ -50,6 +62,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import redis from "@packages/libs/redis";
+import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import prisma from "@packages/libs/prisma";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order";
 
@@ -187,6 +200,17 @@ describe("confirmCashOnDelivery", () => {
 
     expect(res.status).toHaveBeenCalledWith(404);
     expect(mockedPrisma.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when prices changed since the session started", async () => {
+    (revalidateSessionTotal as jest.Mock).mockRejectedValueOnce(new PriceChangedError());
+
+    const { res, next } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+    expect(mockedPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockedRedis.del).not.toHaveBeenCalled();
   });
 
   it("refuses to take stock that is not there", async () => {

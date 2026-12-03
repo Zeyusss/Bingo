@@ -4,7 +4,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
-import { resolveCartFromDb } from "../../utils/resolve-cart-pricing";
+import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { completeOrders, OutOfStockError } from "./shared";
 
@@ -130,6 +130,17 @@ export const confirmCashOnDelivery = async (
           );
         }
       }
+    }
+
+    // Re-resolve prices before placing: a seller price edit since the session
+    // started must not silently place the order at the old total.
+    try {
+      await revalidateSessionTotal(session);
+    } catch (error) {
+      if (error instanceof PriceChangedError) {
+        return sendApiError(res, 409, error.message);
+      }
+      throw error;
     }
 
     let completed;
