@@ -415,6 +415,12 @@ const VerificationManagementPage = () => {
                           title: "Personal Photo",
                           image: verificationDetails.verification.personalImage,
                         },
+                        {
+                          title: "Signed Contract",
+                          image:
+                            verificationDetails.verification
+                              .contractSignedImage,
+                        },
                       ].map((doc, index) => (
                         <div
                           key={index}
