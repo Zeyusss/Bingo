@@ -20,9 +20,17 @@ export async function resolveCouponFromDb(
   couponCode: string,
   resolvedCart: ResolvedCartLine[],
 ): Promise<ValidatedCoupon> {
+  // The code is plain text from the request body. An object, array or huge
+  // string is never a real coupon, so refuse it before it reaches the query.
+  if (typeof couponCode !== "string") {
+    throw new ValidationError("Coupon code isn't valid!");
+  }
   const code = couponCode.trim();
   if (!code) {
     throw new ValidationError("Coupon code is required.");
+  }
+  if (code.length > 100) {
+    throw new ValidationError("Coupon code isn't valid!");
   }
 
   const discount = await prisma.discount_codes.findUnique({
