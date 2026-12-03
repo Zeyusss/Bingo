@@ -5,6 +5,15 @@ import prisma from "@packages/libs/prisma";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { logger } from "./shared";
 
+// An avatar must be an image this app uploaded: a string URL under the ImageKit
+// endpoint (when one is configured), never an arbitrary address.
+export function isOwnImageUrl(url: unknown, endpoint = process.env.IMAGEKIT_URL_ENDPOINT): boolean {
+  if (typeof url !== "string" || url.length > 2000) return false;
+  if (!endpoint) return true;
+  const base = endpoint.replace(/\/+$/, "");
+  return url === base || url.startsWith(base + "/");
+}
+
 // Upload image to ImageKit
 export const uploadUserImage = async (
   req: any,
@@ -201,6 +210,9 @@ export const updateUserProfilePicture = async (
     if (!imageUrl || !fileId) {
       throw new ValidationError("Image URL and file ID are required");
     }
+    if (!isOwnImageUrl(imageUrl) || typeof fileId !== "string" || fileId.length > 200) {
+      throw new ValidationError("Invalid image.");
+    }
 
     await requestLogger.info("User profile picture update started", {
       metadata: { userId, imageUrl, fileId },
@@ -380,6 +392,12 @@ export const updateUserProfile = async (
 
     if (!name || !phone) {
       return res.status(400).json({ message: "Name and phone are required" });
+    }
+    if (typeof name !== "string" || typeof phone !== "string") {
+      return res.status(400).json({ message: "Name and phone must be text" });
+    }
+    if (name.trim().length === 0 || name.length > 100) {
+      return res.status(400).json({ message: "Name must be 1 to 100 characters" });
     }
 
     const phoneRegex = /^[+]?[1-9][\d]{0,15}$/;

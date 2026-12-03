@@ -27,7 +27,7 @@ After pulling, run:
     npx prisma generate
     npx prisma db push
 
-Recent schema changes that need this: `discountCodes.expiresAt`, `orders.refundStatus`, and a unique index on `sellers.phone_number`.
+Recent schema changes that need this: `discountCodes.expiresAt`, `orders.refundStatus`, `address.state`, and a unique index on `sellers.phone_number`.
 
 Before the push, check for duplicate seller phone numbers. The unique index fails to build if two sellers share one. Fix the duplicates first.
 
