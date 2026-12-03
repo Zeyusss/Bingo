@@ -1,3 +1,6 @@
+jest.mock("@packages/libs/imagekit", () => ({
+  imagekit: { upload: jest.fn() },
+}));
 // Avatar URLs must live under the configured ImageKit endpoint.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 jest.mock("../../apps/auth-service/src/controllers/auth/shared", () => ({ logger: {} }));
