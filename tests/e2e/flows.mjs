@@ -415,6 +415,19 @@ await check("two parallel orders for the last item: one wins, stock never goes b
   expect(lo.status === "pending_payment", `losing order status ${lo.status}`);
 });
 
+await check("a demoted admin loses admin access right away", async () => {
+  const email = `demoted-${run}@bingo.test`;
+  const u = await prisma.users.create({ data: { name: "Demoted", email, phone: "201000000002", password: await bcrypt.hash(PASSWORD, 10), role: "admin" } });
+  const jar = new Jar();
+  const l = await call("POST", "/api/login-admin", { jar, body: { email, password: PASSWORD } });
+  expectStatus(l, [200], "login-admin");
+  const before = await call("GET", "/admin/api/get-all-users", { jar });
+  expectStatus(before, [200], "admin route as admin");
+  await prisma.users.update({ where: { id: u.id }, data: { role: "user" } });
+  const after = await call("GET", "/admin/api/get-all-users", { jar });
+  expect(after.status === 403 || after.status === 401, `demoted admin got ${after.status}`);
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
