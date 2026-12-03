@@ -16,6 +16,6 @@ it("refuses other hosts, look-alikes and non-strings", () => {
   expect(isOwnImageUrl(`${ep}.evil.example/a.png`, ep)).toBe(false);
   expect(isOwnImageUrl({ x: 1 }, ep)).toBe(false);
 });
-it("accepts any string when no endpoint is configured", () => {
-  expect(isOwnImageUrl("https://x/a.png", "")).toBe(true);
+it("refuses everything when no endpoint is configured (fail closed)", () => {
+  expect(isOwnImageUrl("https://x/a.png", "")).toBe(false);
 });

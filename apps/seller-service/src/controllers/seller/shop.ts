@@ -59,6 +59,12 @@ export const deleteShop = async (
       if (deletedAt <= now) {
         return next(new ValidationError("Deletion date must be in the future"));
       }
+      // The grace period is 28 days; a later date would keep the shop in limbo longer.
+      const latest = new Date(now);
+      latest.setDate(latest.getDate() + 28);
+      if (deletedAt > latest) {
+        return next(new ValidationError("Deletion date must be within 28 days"));
+      }
     } else {
       deletedAt = new Date();
       deletedAt.setDate(deletedAt.getDate() + 28);
@@ -74,6 +80,9 @@ export const deleteShop = async (
       prisma.shops.update({
         where: { id: seller.shop.id },
         data: {
+          // both flags: storefront listings filter on isDeleted, the restore
+          // window reads deletedAt
+          isDeleted: true,
           deletedAt,
         },
       }),
