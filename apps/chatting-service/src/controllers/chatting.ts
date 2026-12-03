@@ -5,9 +5,9 @@ import {
   ValidationError,
 } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
-import redis from "@packages/libs/redis";
 import {
   clearUnseenCount,
+  isOnlineKey,
   getUnseenCount,
 } from "@packages/libs/redis/message.redis";
 import { NextFunction, Response } from "express";
@@ -143,7 +143,7 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
     const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
 
     const onlineChecks = await Promise.all(
-      allParticipants.map((p) => p.sellerId ? redis.get(`online:seller:${p.sellerId}`) : Promise.resolve(null))
+      allParticipants.map((p) => p.sellerId ? isOnlineKey(`online:seller:${p.sellerId}`) : Promise.resolve(false))
     );
     const onlineMap = new Map(allParticipants.map((p, i) => [p.sellerId, !!onlineChecks[i]]));
 
@@ -212,7 +212,7 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
     const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
 
     const onlineChecks = await Promise.all(
-      allParticipants.map((p) => p.userId ? redis.get(`online:user:${p.userId}`) : Promise.resolve(null))
+      allParticipants.map((p) => p.userId ? isOnlineKey(`online:user:${p.userId}`) : Promise.resolve(false))
     );
     const onlineMap = new Map(allParticipants.map((p, i) => [p.userId, !!onlineChecks[i]]));
 
@@ -305,9 +305,7 @@ export const fetchMessages = async (
         },
       });
 
-      const redisKey = `online:seller:${sellerParticipant.sellerId}`;
-      const redisResult = await redis.get(redisKey);
-      isOnline = !!redisResult;
+      isOnline = await isOnlineKey(`online:seller:${sellerParticipant.sellerId}`);
     }
     const messages = await prisma.message.findMany({
       where: { conversationId },
@@ -388,9 +386,7 @@ export const fetchSellerMessages = async (
         },
       });
 
-      const redisKey = `online:user:${userParticipant.userId}`;
-      const redisResult = await redis.get(redisKey);
-      isOnline = !!redisResult;
+      isOnline = await isOnlineKey(`online:user:${userParticipant.userId}`);
     }
     const messages = await prisma.message.findMany({
       where: { conversationId },
