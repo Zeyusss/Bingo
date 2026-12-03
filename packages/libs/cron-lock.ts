@@ -17,7 +17,7 @@ export async function acquireCronLock(
     const got = await redis.set(`cron-lock:${name}`, "1", "PX", ttlMs, "NX");
     return got === "OK";
   } catch (error) {
-    logger.warn(
+    logger.warning(
       `cron lock '${name}' could not be taken (${error}); running anyway`,
     );
     return true;
