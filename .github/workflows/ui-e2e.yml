@@ -97,7 +97,11 @@ jobs:
           npm install --no-save --legacy-peer-deps playwright@1.49.1
           npx playwright install --with-deps chromium
 
+      - name: Run browser click flows (fails the job when a flow breaks)
+        run: node tests/ui/click-flows.mjs
+
       - name: Run browser checks
+        if: always()
         run: node tests/ui/ui.mjs
 
       - name: Service logs
