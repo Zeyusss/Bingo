@@ -85,8 +85,13 @@ export async function createWebSocketServer(server: HttpServer) {
       ? `online:seller:${rawUserId}`
       : `online:user:${rawUserId}`;
     void (async () => {
-      await redis.set(redisKey, "1");
-      await redis.expire(redisKey, 300);
+      try {
+        await redis.set(redisKey, "1");
+        await redis.expire(redisKey, 300);
+      } catch (error) {
+        // Presence is best effort: without Redis everyone shows offline.
+        console.error("Failed to mark socket online:", error);
+      }
 
       const statusMessage = JSON.stringify({
         type: isSeller ? "SELLER_ONLINE_STATUS" : "USER_ONLINE_STATUS",
@@ -250,7 +255,12 @@ export async function createWebSocketServer(server: HttpServer) {
       }
       connectedUsers.delete(registeredUserId);
       console.log(`Disconnected user ${registeredUserId}`);
-      await redis.del(redisKey);
+      try {
+        await redis.del(redisKey);
+      } catch (error) {
+        // The key expires on its own; the last-seen update below still matters.
+        console.error("Failed to clear online status:", error);
+      }
 
       if (decoded.role === "seller") {
         await prisma.participant.updateMany({
