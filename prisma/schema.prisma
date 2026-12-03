@@ -318,6 +318,11 @@ model orders {
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
   recoveryEmailSentAt     DateTime?
+  deliveredAt             DateTime?
+  deliveryConfirmedAt     DateTime?
+  deliveryConfirmReminderSentAt DateTime?
+  deliveryDisputedAt      DateTime?
+  deliveryDisputeNote     String?
   items                   order_items[]
   shop                    shops         @relation(fields: [shopId], references: [id])
   isDeleted               Boolean       @default(false)
