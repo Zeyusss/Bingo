@@ -2,6 +2,7 @@ import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE, stockFilterFromQuery } from "./shared";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 // top shops
 export const topShops = async (
@@ -258,10 +259,11 @@ export const getTrendingProducts = async (
 
     if (search) {
       const term = String(Array.isArray(search) ? search[0] : search).slice(0, 200);
+      const termRx = escapeRegex(term);
       filterConditions.OR = [
-        { title: { contains: term, mode: "insensitive" } },
-        { short_description: { contains: term, mode: "insensitive" } },
-        { detailed_description: { contains: term, mode: "insensitive" } },
+        { title: { contains: termRx, mode: "insensitive" } },
+        { short_description: { contains: termRx, mode: "insensitive" } },
+        { detailed_description: { contains: termRx, mode: "insensitive" } },
         { tags: { hasSome: [term.toLowerCase()] } },
       ];
     }

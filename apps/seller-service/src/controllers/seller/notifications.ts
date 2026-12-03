@@ -1,6 +1,7 @@
 import { NextFunction, Response } from "express";
 import { NotFoundError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 // Get all notifications for seller with pagination and filtering
 export const getSellerNotifications = async (
@@ -27,9 +28,10 @@ export const getSellerNotifications = async (
     }
 
     if (search) {
+      const searchRx = escapeRegex(String(Array.isArray(search) ? search[0] : search));
       whereClause.OR = [
-        { title: { contains: search, mode: "insensitive" } },
-        { message: { contains: search, mode: "insensitive" } },
+        { title: { contains: searchRx, mode: "insensitive" } },
+        { message: { contains: searchRx, mode: "insensitive" } },
       ];
     }
 

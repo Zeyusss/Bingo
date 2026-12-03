@@ -6,6 +6,7 @@ import { sendZodValidationError } from "@packages/libs/validation/zodValidation"
 import { NextFunction, Request, Response } from "express";
 import { createProductSchema } from "../../schemas/product.schemas";
 import { Prisma } from "@prisma/client";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 //create product
 export const createProduct = async (
@@ -472,11 +473,12 @@ export const getShopProducts = async (
     };
 
     if (search) {
+      const searchRx = escapeRegex(String(Array.isArray(search) ? search[0] : search));
       const searchConditions: any[] = [
-        { title: { contains: search, mode: "insensitive" } },
-        { short_description: { contains: search, mode: "insensitive" } },
-        { detailed_description: { contains: search, mode: "insensitive" } },
-        { category: { contains: search, mode: "insensitive" } },
+        { title: { contains: searchRx, mode: "insensitive" } },
+        { short_description: { contains: searchRx, mode: "insensitive" } },
+        { detailed_description: { contains: searchRx, mode: "insensitive" } },
+        { category: { contains: searchRx, mode: "insensitive" } },
         { tags: { has: search } },
         { brand: { contains: search, mode: "insensitive" } },
       ];
