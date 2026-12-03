@@ -200,8 +200,11 @@ Each app and package has its own README.
 git clone https://github.com/Zeyusss/Bingo.git
 cd Bingo
 npm ci --legacy-peer-deps
+cp .env.example .env   # then fill in the values (see section 9)
 npx prisma generate
 ```
+
+MongoDB and Redis must be reachable through `DATABASE_URL` / `REDIS_DATABASE_URL`. Kafka is optional: leave `KAFKA_API_KEY` empty or set `KAFKA_ENABLED=false` to run without it. Every service also needs the same `INTERNAL_SERVICE_TOKEN` value, and the gateway refuses to start without it.
 
 ### Run services
 
@@ -232,6 +235,21 @@ npx nx build user-ui
 An [`apps/auth-service/Dockerfile`](apps/auth-service/Dockerfile) exists; there is **no** root `docker-compose` in this repo.
 
 ---
+
+### API overview
+
+All calls go through the gateway (`http://localhost:8080` locally) and every non-health route requires the `x-internal-service-token` header, which the gateway adds for you. Interactive Swagger UIs live on the auth and product services at `/api-docs`.
+
+| Prefix | Service | Routes | Main surface |
+|--------|---------|--------|--------------|
+| `/api` (default) | auth | 35 | registration, OTP, login/refresh/logout, profile, addresses, seller onboarding |
+| `/product/api` | product | 57 | catalog, search, cart, wishlist, reviews, uploads, abandoned carts |
+| `/seller/api` | seller | 39 | shop management, verification, events, followers |
+| `/order/api` | order | 14 | checkout session, payment intent, COD confirm, orders, delivery status, cancel/refund |
+| `/admin/api` | admin | 59 | users, sellers, verifications, products, notifications, sliders, dashboard |
+| `/blogs` | blog | 18 | public blog reads, seller authoring, admin review, comments and likes |
+| `/chatting` | chatting | 5 | conversations and messages (plus WebSocket) |
+| `/recommendation` | recommendation | 1 | personalized recommendations from recorded activity |
 
 ## 9. Environment configuration
 
