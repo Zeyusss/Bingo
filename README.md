@@ -252,7 +252,6 @@ An [`apps/auth-service/Dockerfile`](apps/auth-service/Dockerfile) exists; there 
 | `KAFKA_API_KEY` / `KAFKA_API_SECRET` | Kafka SASL |
 | `KAFKA_BROKERS`, `KAFKA_CLIENT_ID`, `KAFKA_ENABLED` | Optional. Broker list, client id (default `kafka-service`), `false` turns Kafka off |
 | `FRONTEND_URL`, `USER_UI_URL` | Links inside emails |
-| `ORDER_SERVICE_URL`, `USER_SERVICE_URL` | Admin-service dashboard HTTP clients (defaults in code may not match your local ports—configure explicitly) |
 | `NEXT_PUBLIC_SERVER_URL` | Also read in **order-service** abandoned-cart email templates |
 
 **Not every entrypoint calls `dotenv` on the repo-root file**—`api-gateway`, `kafka-service`, and `recommendation-service` rely on **`process.env` from the shell** unless your runner injects a file. `chatting-service` uses `dotenv.config()` without a custom path (cwd-dependent). Services like **auth**, **product**, **order**, **seller**, **admin**, **blog**, and **logger** resolve **`../../../.env`** from `apps/<name>/src`.
@@ -274,7 +273,6 @@ Examples: `NEXT_PUBLIC_SERVER_URL`, `NEXT_PUBLIC_SERVER_URI`, `NEXT_PUBLIC_STRIP
 
 Grounded suggestions from repository shape—not a roadmap promise:
 
-- **Align admin-service default upstream URLs** (`ORDER_SERVICE_URL` / `USER_SERVICE_URL` defaults in `apps/admin-service/src/utils/dashboardData.ts`) with **actual** local gateway/service ports to reduce “works on my machine” friction.  
 - **Normalize public env names** (`NEXT_PUBLIC_USE_UI_LINK` vs `NEXT_PUBLIC_USER_UI_LINK`, `NEXT_PUBLIC_SERVER_URL` vs `NEXT_PUBLIC_SERVER_URI`) behind a single config module per app.  
 - **Expand automated tests** beyond current Jest layout (e2e coverage, contract tests for gateway routing).  
 - **Optional**: root `docker-compose` for one-command local infra (MongoDB, Redis, etc.)—not present today.
