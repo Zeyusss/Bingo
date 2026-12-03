@@ -11,11 +11,15 @@ export function getBase64ImagePayload(file: string): string {
   return dataUrlMatch ? dataUrlMatch[1] : trimmed;
 }
 
+// Base64 is about 4/3 the raw size; this caps uploads at about 5MB of image.
+const MAX_BASE64_LENGTH = 7 * 1024 * 1024;
+
 export function isValidImageBase64(file: string): boolean {
   if (!file || typeof file !== "string") return false;
 
   try {
     const payload = getBase64ImagePayload(file);
+    if (payload.length > MAX_BASE64_LENGTH) return false;
     const buffer = Buffer.from(payload, "base64");
 
     return MAGIC_BYTES.some(({ bytes, offset }) =>
