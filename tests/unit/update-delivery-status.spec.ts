@@ -49,14 +49,15 @@ beforeEach(() => {
 });
 
 describe("updateDeliveryStatus", () => {
-  it("marks a cash on delivery order Paid once Delivered", async () => {
+  it("stamps deliveredAt on Delivered without paying a cash on delivery order", async () => {
     const res = makeRes();
     await updateDeliveryStatus(makeReq() as any, res as any, next);
-    expect(db.orders.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ status: "Paid", deliveryStatus: "Delivered" }),
-      }),
-    );
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    // Receipt is confirmed by the buyer (or auto-confirmed after 7 days); the
+    // seller flipping Delivered must not release the money on its own.
+    expect(data.deliveryStatus).toBe("Delivered");
+    expect(data.deliveredAt).toBeDefined();
+    expect(data.status).toBeUndefined();
     expect(res.status).toHaveBeenCalledWith(200);
     expect(next).not.toHaveBeenCalled();
   });

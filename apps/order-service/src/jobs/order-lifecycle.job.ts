@@ -173,6 +173,78 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
   }
 });
 
+// ─── Job 5: Remind about, then auto-confirm, delivered COD receipts ──────────
+// Runs every hour. A delivered cash-on-delivery order becomes Paid when the
+// buyer confirms receipt; a buyer who never taps anything must not hold the
+// seller's money forever, so the order auto-confirms 7 days after delivery.
+// One reminder goes to the buyer at day 5. An open dispute stops both.
+const RECEIPT_REMINDER_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
+const RECEIPT_AUTO_CONFIRM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () => {
+  try {
+    const candidates = await prisma.orders.findMany({
+      where: {
+        paymentMethod: 'Cash on Delivery',
+        status: 'Pending',
+        deliveryStatus: 'Delivered',
+        deliveredAt: { not: null },
+        deliveryDisputedAt: null,
+      },
+      select: {
+        id: true,
+        userId: true,
+        deliveredAt: true,
+        deliveryConfirmReminderSentAt: true,
+      },
+      take: 100,
+    });
+
+    const now = Date.now();
+    for (const order of candidates) {
+      const deliveredMs = now - order.deliveredAt!.getTime();
+      try {
+        if (deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS) {
+          // Claim while still Pending so a buyer tap cannot double-transition.
+          const claimed = await prisma.orders.updateMany({
+            where: { id: order.id, status: 'Pending' },
+            data: { status: 'Paid', deliveryConfirmedAt: new Date(), updatedAt: new Date() },
+          });
+          if (claimed.count === 1) {
+            logger.info(`[order-lifecycle] Auto-confirmed receipt for COD order ${order.id} 7 days after delivery.`);
+          }
+        } else if (deliveredMs >= RECEIPT_REMINDER_AFTER_MS && !order.deliveryConfirmReminderSentAt) {
+          const stamped = await prisma.orders.updateMany({
+            where: { id: order.id, deliveryConfirmReminderSentAt: null },
+            data: { deliveryConfirmReminderSentAt: new Date() },
+          });
+          if (claimedReminder(stamped)) {
+            await prisma.notifications.create({
+              data: {
+                title: 'Did your order arrive?',
+                message: `Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will be marked as received automatically.`,
+                creatorId: order.userId,
+                receiverId: order.userId,
+                redirect_link: `/order/${order.id}`,
+              },
+            });
+            logger.info(`[order-lifecycle] Sent receipt reminder for COD order ${order.id}.`);
+          }
+        }
+      } catch (orderError) {
+        logger.error(`[order-lifecycle] Failed to process receipt confirmation for order ${order.id}: ${orderError}`);
+      }
+    }
+  } catch (error) {
+    logger.error(`[order-lifecycle] confirmDeliveredReceiptsJob failed: ${error}`);
+  }
+});
+
+// updateMany raced with a buyer action; only the winner notifies.
+function claimedReminder(result: { count: number }) {
+  return result.count === 1;
+}
+
 // ─── Job 4: Reconcile cancelled orders whose refund was never settled ────────
 // Runs every 30 minutes. A cancellation that crashes between the Stripe call
 // and the status write leaves the order Cancelled with refundStatus "pending"

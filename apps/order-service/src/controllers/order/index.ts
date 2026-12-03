@@ -8,6 +8,7 @@ export { createOrder } from "./orders";
 export { getSellerOrders } from "./orders";
 export { getOrderDetails } from "./orders";
 export { updateDeliveryStatus } from "./orders";
+export { confirmDeliveryReceived, disputeDelivery } from "./orders";
 export { getUserOrders } from "./orders";
 export { getRecentOrders } from "./orders";
 export { getAdminOrders } from "./orders";
