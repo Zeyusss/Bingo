@@ -67,7 +67,9 @@ export const createProduct = async (
       );
     }
 
-    const newProduct = await prisma.products.create({
+    let newProduct;
+    try {
+      newProduct = await prisma.products.create({
       data: {
         title,
         short_description,
@@ -104,8 +106,18 @@ export const createProduct = async (
           })),
         },
       },
-      include: { images: true },
-    });
+        include: { images: true },
+      });
+    } catch (error: any) {
+      // Two requests can pass the slug check together; the unique constraint
+      // lets only one through, and the other lands here.
+      if (error?.code === "P2002") {
+        return next(
+          new ValidationError("Slug already exist! Please use a different slug!"),
+        );
+      }
+      throw error;
+    }
     // Send notifications to followers of this shop
     try {
       const followers = await prisma.followers.findMany({
@@ -225,21 +237,33 @@ export const updateProduct = async (
       ending_date,
     } = req.body;
 
-    if (regular_price !== undefined && parseFloat(regular_price) <= 0) {
-      return next(new Error("regular_price must be greater than 0"));
+    if (
+      regular_price !== undefined &&
+      (isNaN(parseFloat(regular_price)) || parseFloat(regular_price) <= 0)
+    ) {
+      return next(new ValidationError("regular_price must be a number greater than 0"));
     }
-    if (sale_price !== undefined && parseFloat(sale_price) <= 0) {
-      return next(new Error("sale_price must be greater than 0"));
+    if (
+      sale_price !== undefined &&
+      (isNaN(parseFloat(sale_price)) || parseFloat(sale_price) <= 0)
+    ) {
+      return next(new ValidationError("sale_price must be a number greater than 0"));
     }
-    if (stock !== undefined && parseInt(stock) < 0) {
-      return next(new Error("stock cannot be negative"));
+    if (stock !== undefined && (isNaN(parseInt(stock)) || parseInt(stock) < 0)) {
+      return next(new ValidationError("stock cannot be negative"));
     }
     if (
       sale_price !== undefined &&
       regular_price !== undefined &&
       parseFloat(sale_price) > parseFloat(regular_price)
     ) {
-      return next(new Error("sale_price cannot exceed regular_price"));
+      return next(new ValidationError("sale_price cannot exceed regular_price"));
+    }
+    if (starting_date && isNaN(new Date(starting_date).getTime())) {
+      return next(new ValidationError("starting_date is not a valid date"));
+    }
+    if (ending_date && isNaN(new Date(ending_date).getTime())) {
+      return next(new ValidationError("ending_date is not a valid date"));
     }
 
     const whereCondition = {
