@@ -38,7 +38,7 @@ export const getAllNotifications = async (
       });
     }
 
-    if (status && status !== "all") {
+    if (typeof status === "string" && status && status !== "all") {
       whereClause.status = status;
     }
 
@@ -136,8 +136,16 @@ export const deleteNotification = async (
       return next(new ValidationError("Invalid notification ID format"));
     }
 
+    // Admins manage admin notifications; users delete their own elsewhere
+    const adminUsers = await prisma.users.findMany({
+      where: { role: "admin" },
+      select: { id: true },
+    });
     const result = await prisma.notifications.deleteMany({
-      where: { id: notificationId },
+      where: {
+        id: notificationId,
+        receiverId: { in: adminUsers.map((admin) => admin.id) },
+      },
     });
     if (result.count === 0) {
       return next(new NotFoundError("Notification not found"));
@@ -192,7 +200,7 @@ export const getUserNotifications = async (
       receiverId: req.user.id,
     };
 
-    if (status && status !== "all") {
+    if (typeof status === "string" && status && status !== "all") {
       whereClause.status = status;
     }
 

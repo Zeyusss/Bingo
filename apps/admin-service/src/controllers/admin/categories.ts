@@ -27,21 +27,26 @@ export const addCategory = async (
 ) => {
   try {
     const { categoryName } = req.body;
-    if (!categoryName || typeof categoryName !== "string") {
-      return sendApiError(res, 400, "categoryName is required");
+    if (
+      typeof categoryName !== "string" ||
+      categoryName.trim().length === 0 ||
+      categoryName.trim().length > 50
+    ) {
+      return sendApiError(res, 400, "categoryName must be 1-50 characters");
     }
+    const name = categoryName.trim();
     const config = await prisma.site_config.findFirst();
     if (!config) return sendApiError(res, 500, "Site config not found");
-    if (config.categories.includes(categoryName)) {
+    if (config.categories.includes(name)) {
       return sendApiError(res, 400, "Category already exists");
     }
     const updated = await prisma.site_config.update({
       where: { id: config.id },
       data: {
-        categories: { set: [...config.categories, categoryName] },
+        categories: { set: [...config.categories, name] },
         subCategories: {
           ...(config.subCategories as Prisma.JsonObject),
-          [categoryName]: [],
+          [name]: [],
         },
       },
     });
@@ -60,11 +65,18 @@ export const addSubcategory = async (
 ) => {
   try {
     const { categoryName, subcategoryName } = req.body;
-    if (!categoryName || !subcategoryName) {
+    if (
+      typeof categoryName !== "string" ||
+      typeof subcategoryName !== "string" ||
+      categoryName.trim().length === 0 ||
+      subcategoryName.trim().length === 0 ||
+      categoryName.trim().length > 50 ||
+      subcategoryName.trim().length > 50
+    ) {
       return sendApiError(
         res,
         400,
-        "categoryName and subcategoryName are required",
+        "categoryName and subcategoryName must be 1-50 characters",
       );
     }
     const config = await prisma.site_config.findFirst();
@@ -75,12 +87,12 @@ export const addSubcategory = async (
     if (!subCategories[categoryName]) {
       return sendApiError(res, 400, "Category does not exist");
     }
-    if (subCategories[categoryName].includes(subcategoryName)) {
+    if (subCategories[categoryName].includes(subcategoryName.trim())) {
       return sendApiError(res, 400, "Subcategory already exists");
     }
     subCategories[categoryName] = [
       ...subCategories[categoryName],
-      subcategoryName,
+      subcategoryName.trim(),
     ];
     const updated = await prisma.site_config.update({
       where: { id: config.id },
@@ -175,12 +187,17 @@ export const reorderCategories = async (
     if (!config) return sendApiError(res, 500, "Site config not found");
 
     const existingCategories = config.categories;
-    const isValid = categories.every((cat: string) =>
-      existingCategories.includes(cat),
-    );
+    const isValid =
+      categories.length === existingCategories.length &&
+      new Set(categories).size === categories.length &&
+      categories.every((cat: string) => existingCategories.includes(cat));
 
     if (!isValid) {
-      return sendApiError(res, 400, "Invalid category names provided");
+      return sendApiError(
+        res,
+        400,
+        "Reordering must list every existing category exactly once",
+      );
     }
 
     const updated = await prisma.site_config.update({
@@ -226,12 +243,17 @@ export const reorderSubcategories = async (
     }
 
     const existingSubcategories = subCategories[categoryName];
-    const isValid = subcategories.every((sub: string) =>
-      existingSubcategories.includes(sub),
-    );
+    const isValid =
+      subcategories.length === existingSubcategories.length &&
+      new Set(subcategories).size === subcategories.length &&
+      subcategories.every((sub: string) => existingSubcategories.includes(sub));
 
     if (!isValid) {
-      return sendApiError(res, 400, "Invalid subcategory names provided");
+      return sendApiError(
+        res,
+        400,
+        "Reordering must list every existing subcategory exactly once",
+      );
     }
 
     subCategories[categoryName] = subcategories;
