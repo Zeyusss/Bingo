@@ -65,16 +65,14 @@ const ContactPage: React.FC = () => {
       };
 
       // Send email to admin
-      const adminResult = await emailjs.send(
+      await emailjs.send(
         'service_v6o3ffk',
         'template_dr5rtwt',
         adminEmailParams
       );
-      
-      console.log('Admin email sent successfully:', adminResult);
 
       // Send confirmation email to user
-      const userResult = await emailjs.send(
+      await emailjs.send(
         'service_v6o3ffk',
         'template_hfzeanw',
         {
@@ -83,8 +81,6 @@ const ContactPage: React.FC = () => {
           to_email: formData.email
         }
       );
-      
-      console.log('User email sent successfully:', userResult);
 
       setIsSubmitting(false);
       setIsSubmitted(true);

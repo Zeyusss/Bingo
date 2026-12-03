@@ -57,7 +57,6 @@ const BlogCard = React.memo(({ blog }: { blog: Blog }) => {
     } else {
       try {
         await navigator.clipboard.writeText(shareUrl);
-        console.log("Link copied to clipboard!");
       } catch (err) {
         console.error("Failed to copy link:", err);
         
