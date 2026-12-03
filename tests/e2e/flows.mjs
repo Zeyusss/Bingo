@@ -807,6 +807,15 @@ await check("deleting a missing notification answers 404, not a 500", async () =
   expectStatus(asAdmin, [404], "admin delete missing notification");
 });
 
+await check("shop review with a bad shop id or a bad rating answers 400, not a 500", async () => {
+  const badId = await call("POST", "/seller/api/create-review", { jar: userJar, body: { shopId: "not-a-real-id", rating: 5, reviews: "nice" } });
+  expectStatus(badId, [400], "review with bad shop id");
+  const badRating = await call("POST", "/seller/api/create-review", { jar: userJar, body: { shopId: state.shopId, rating: 7, reviews: "nice" } });
+  expectStatus(badRating, [400], "review with rating 7");
+  const nanRating = await call("POST", "/seller/api/create-review", { jar: userJar, body: { shopId: state.shopId, rating: "abc", reviews: "nice" } });
+  expectStatus(nanRating, [400], "review with text rating");
+});
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
