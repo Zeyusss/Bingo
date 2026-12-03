@@ -109,6 +109,20 @@ export const createPaymentSession = async (
       return next(new ValidationError("Cart is empty or invalid."));
     }
 
+    // The delivery address must belong to the person ordering.
+    if (selectedAddressId !== undefined && selectedAddressId !== null) {
+      if (typeof selectedAddressId !== "string" || !/^[0-9a-fA-F]{24}$/.test(selectedAddressId)) {
+        return next(new ValidationError("Delivery address not found."));
+      }
+      const ownAddress = await prisma.address.findFirst({
+        where: { id: selectedAddressId, userId },
+        select: { id: true },
+      });
+      if (!ownAddress) {
+        return next(new ValidationError("Delivery address not found."));
+      }
+    }
+
     const { cart: resolvedCart, subtotal } = await resolveCartFromDb(
       cart.map((item: any) => ({
         id: item.id,
@@ -163,6 +177,7 @@ export const createPaymentSession = async (
         const session = JSON.parse(data);
         if (
           session.userId === userId &&
+          (session.shippingAddressId ?? null) === (selectedAddressId ?? null) &&
           serializeCartForSessionCompare(session.cart) === normailizedCart
         ) {
           return res.status(200).json({ sessionId: existingSessionId });
@@ -227,8 +242,8 @@ export const createPaymentSession = async (
     let shippingAddressSnapshot: any = null;
     if (selectedAddressId) {
       try {
-        const addressRecord = await prisma.address.findUnique({
-          where: { id: selectedAddressId },
+        const addressRecord = await prisma.address.findFirst({
+          where: { id: selectedAddressId, userId },
         });
         if (addressRecord) {
           shippingAddressSnapshot = {
