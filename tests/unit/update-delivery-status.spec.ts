@@ -70,6 +70,14 @@ describe("updateDeliveryStatus", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
+  it("refuses to ship a paid card order whose payment was refunded", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered", refundStatus: "refunded" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/refunded|not been paid/) }));
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
   it("lets a paid card order ship", async () => {
     db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered" });
     const res = makeRes();
