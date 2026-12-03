@@ -429,6 +429,62 @@ await check("two cancels at once end in one cancel, stock back once, no 5xx", as
   expect(p.stock === 2, `stock after cancel race is ${p.stock}, expected 2`);
 });
 
+await check("seller creates a product through the API, missing images refused", async () => {
+  // creating products needs a verified seller; set the state a passed review would set
+  await prisma.sellers.update({ where: { id: state.sellerId }, data: { isVerified: true } });
+  const noImg = await call("POST", "/product/api/create-product", { jar: sellerJar, body: {
+    title: `Api Vase ${run}`, short_description: "made by api", detailed_description: "created in e2e",
+    slug: `api-vase-${run}`, tags: "e2e,api", category: "home", subCategory: "decor",
+    stock: 4, regular_price: 250, sale_price: 200, images: [],
+  }});
+  expect(noImg.status === 400, `create-product without images: ${noImg.status}`);
+  const r = await call("POST", "/product/api/create-product", { jar: sellerJar, body: {
+    title: `Api Vase ${run}`, short_description: "made by api", detailed_description: "created in e2e",
+    slug: `api-vase-${run}`, tags: "e2e,api", category: "home", subCategory: "decor",
+    stock: 4, regular_price: 250, sale_price: 200,
+    images: [{ fileId: "e2e-file", file_url: "https://ik.imagekit.io/w7lwh7wre/profile.webp" }],
+  }});
+  expectStatus(r, [200, 201], "create-product");
+  const saved = await prisma.products.findUnique({ where: { slug: `api-vase-${run}` } });
+  expect(saved && saved.shopId === state.shopId && saved.status === "Active", "API product not saved Active under the seller shop");
+  const found = await call("GET", "/product/api/search-advanced?query=vase&page=1&limit=20");
+  expect(JSON.stringify(found.json).includes(saved.id), "API product is not in public search");
+});
+
+await check("review needs a purchase and allows one per user", async () => {
+  // a paid order on a spare shop, so the shop-deletion checks on the main shop are untouched
+  const reviewSeller = await prisma.sellers.create({ data: { name: "Review Seller", email: `review-${run}@bingo.test`, phone_number: "201000000096", country: "EG", password: "x" } });
+  const reviewShop = await prisma.shops.create({ data: { name: `Review Shop ${run}`, address: "5 Test St", category: [], socialLinks: [], sellerId: reviewSeller.id } });
+  const bought = await prisma.products.create({
+    data: {
+      title: `Bought Lamp ${run}`, slug: `bought-lamp-${run}`, category: "home", subCategory: "lighting",
+      short_description: "short", detailed_description: "long", stock: 3, regular_price: 60, sale_price: 60,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: reviewShop.id,
+    },
+  });
+  await prisma.orders.create({
+    data: {
+      shopId: reviewShop.id, userId: state.userId, products: [bought.id], total: 60,
+      status: "Paid", shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: bought.id, quantity: 1, price: 60, selectedOptions: {} }] },
+    },
+  });
+  const ok = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: bought.id, rating: 5, reviews: "Great lamp" } });
+  expectStatus(ok, [200, 201], "create-review");
+  const dup = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: bought.id, rating: 4, reviews: "Again" } });
+  expect(dup.status === 400, `duplicate review: ${dup.status}`);
+  const notBought = await prisma.products.create({
+    data: {
+      title: `Not Bought ${run}`, slug: `not-bought-${run}`, category: "home", subCategory: "kitchen",
+      short_description: "short", detailed_description: "long", stock: 3, regular_price: 50, sale_price: 50,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: reviewShop.id,
+    },
+  });
+  const noBuy = await call("POST", "/product/api/create-review", { jar: userJar, body: { productId: notBought.id, rating: 5, reviews: "Never bought it" } });
+  expect(noBuy.status === 400, `review without purchase: ${noBuy.status}`);
+});
+
 await check("two parallel orders for the last item: one wins, stock never goes below 0", async () => {
   const a = await makeOrder(state.productB, 1);
   const b = await makeOrder(state.productB, 1);
@@ -825,6 +881,7 @@ await check("a bad date filter on seller events answers 400, not a 500", async (
 
 await check("two parallel reviews of one product leave a single review", async () => {
   const paid = await prisma.orders.findFirst({ where: { userId: state.userId, shopId: state.shopId } });
+  const beforeStatus = paid.status;
   await prisma.orders.update({ where: { id: paid.id }, data: { status: "Paid" } });
   const both = await Promise.all([
     call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 5, reviews: "great" } }),
@@ -833,6 +890,8 @@ await check("two parallel reviews of one product leave a single review", async (
   expect(both.every((r) => [201, 400].includes(r.status)), `parallel reviews got ${both.map((r) => r.status)}`);
   const count = await prisma.productReviews.count({ where: { userId: state.userId, productsId: state.productA.id } });
   expect(count === 1, `review count is ${count}`);
+  // leave the order as it was, a paid order would block the shop-deletion check below
+  await prisma.orders.update({ where: { id: paid.id }, data: { status: beforeStatus } });
 });
 
 await check("two parallel follows of one shop leave a single follow", async () => {
@@ -899,6 +958,9 @@ await check("a shop restore keeps the products the seller deleted on their own",
   });
   const badDate = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: { deletionDate: "not-a-date" } });
   expectStatus(badDate, [400], "shop delete with an unreadable date");
+  // earlier COD checks leave pending orders on this shop, and the shop cannot be
+  // deleted while it has open orders
+  await prisma.orders.updateMany({ where: { shopId: state.shopId, status: { in: ["Paid", "Pending"] } }, data: { status: "Cancelled" } });
   const schedule = await call("DELETE", "/seller/api/delete", { jar: sellerJar, body: {} });
   expectStatus(schedule, [200], "schedule shop deletion");
   const during = await prisma.products.findUnique({ where: { id: state.productA.id } });
