@@ -14,6 +14,7 @@ const GATEWAY = "http://localhost:8080";
 const MAIL = "http://localhost:8025";
 const USER_UI = "http://localhost:3000";
 const SELLER_UI = "http://localhost:3001";
+const ADMIN_UI = "http://localhost:3002";
 const OUT = "tests/ui/out";
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -114,6 +115,17 @@ async function seed() {
     data: { name: customer.name, email: customer.email, phone: "201012345679", password: await bcrypt.hash(PASSWORD, 10), role: "user" },
   });
   await prisma.address.create({ data: { userId: data.customer.id, label: "Home", name: "Click User", phone: "201012345679", street: "1 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });
+  data.admin = { email: `click-admin-${run}@bingo.test`, password: PASSWORD };
+  await prisma.users.create({ data: { name: "Click Admin", email: data.admin.email, phone: "201000000021", password: await bcrypt.hash(PASSWORD, 10), role: "admin" } });
+  data.freshUser = { email: `click-fresh-${run}@bingo.test`, password: PASSWORD };
+  await prisma.users.create({ data: { name: "Fresh User", email: data.freshUser.email, phone: "201000000022", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
+  data.product2 = await prisma.products.create({
+    data: {
+      title: `Click Vase ${run}`, slug: `click-vase-${run}`, category: "home", subCategory: "kitchen",
+      short_description: "A plain vase", detailed_description: "A plain vase for tests", stock: 2, regular_price: 50, sale_price: 40,
+      custom_properties: {}, tags: ["vase"], colors: [], sizes: [], discount_codes: [], shopId: data.shop.id,
+    },
+  });
 }
 
 // a 1x1 png, the form converts it to webp in the browser
@@ -123,7 +135,7 @@ const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
 async function main() {
   await seed();
   const browser = await chromium.launch();
-  await warmUp(browser, [`${USER_UI}/login`, `${USER_UI}/product/${data.product.slug}`, `${USER_UI}/cart`, `${USER_UI}/checkout`, `${SELLER_UI}/login`, `${SELLER_UI}/dashboard`, `${SELLER_UI}/dashboard/create-product`]);
+  await warmUp(browser, [`${USER_UI}/login`, `${USER_UI}/product/${data.product.slug}`, `${USER_UI}/product/${data.product2.slug}`, `${USER_UI}/cart`, `${ADMIN_UI}/`, `${USER_UI}/cart`, `${USER_UI}/checkout`, `${SELLER_UI}/login`, `${SELLER_UI}/dashboard`, `${SELLER_UI}/dashboard/create-product`]);
 
   await flow("customer: login, add to cart, order with cash on delivery", browser, async (p) => {
     await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
@@ -191,6 +203,73 @@ async function main() {
     expect(row.shopId === data.shop.id, "the product belongs to another shop");
     expect(row.title === `Form Mug ${run}`, `title is ${row.title}`);
     expect(row.stock === 7, `stock is ${row.stock}`);
+  });
+
+  await flow("customer: double-clicking pay creates one order", browser, async (p) => {
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
+    let inCart = false;
+    for (let i = 0; i < 3 && !inCart; i++) {
+      await open(p, `${USER_UI}/product/${data.product2.slug}`);
+      await p.getByText(/add to cart/i).first().click();
+      await p.waitForTimeout(2000);
+      await open(p, `${USER_UI}/cart`);
+      inCart = await p.getByText(/[1-9]\d* items? in your cart/i).first().isVisible().catch(() => false);
+    }
+    expect(inCart, "the cart is still empty after clicking add to cart");
+    await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 15000 });
+    await p.waitForURL(/checkout/, { timeout: 30000 });
+    const payBtn = p.getByText(/pay cash on delivery/i).first();
+    await payBtn.waitFor({ timeout: 15000 });
+    await payBtn.click({ clickCount: 2, timeout: 15000 }).catch(() => {});
+    await p.waitForTimeout(5000);
+    const orders = await prisma.orders.count({ where: { userId: data.customer.id, paymentMethod: { not: null }, items: { some: { productId: data.product2.id } } } });
+    expect(orders === 1, `double click created ${orders} orders`);
+    const after = await prisma.products.findUnique({ where: { id: data.product2.id } });
+    expect(after.stock === 1, `stock is ${after.stock}, expected 1`);
+  });
+
+  await flow("customer: refresh mid-checkout keeps the order payable", browser, async (p) => {
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
+    let inCart = false;
+    for (let i = 0; i < 3 && !inCart; i++) {
+      await open(p, `${USER_UI}/product/${data.product.slug}`);
+      await p.getByText(/add to cart/i).first().click();
+      await p.waitForTimeout(2000);
+      await open(p, `${USER_UI}/cart`);
+      inCart = await p.getByText(/[1-9]\d* items? in your cart/i).first().isVisible().catch(() => false);
+    }
+    expect(inCart, "the cart is still empty after clicking add to cart");
+    await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 15000 });
+    await p.waitForURL(/checkout/, { timeout: 30000 });
+    await p.reload({ waitUntil: "domcontentloaded" });
+    await p.waitForTimeout(2000);
+    const payBtn = p.getByText(/pay cash on delivery/i).first();
+    await payBtn.waitFor({ timeout: 15000 });
+    await payBtn.click({ timeout: 15000 });
+    let order = null;
+    for (let i = 0; i < 20 && !order; i++) {
+      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, paymentMethod: { not: null }, items: { some: { productId: data.product.id } }, createdAt: { gte: new Date(Date.now() - 180000) } }, orderBy: { createdAt: "desc" } });
+      if (!order) await sleep(1000);
+    }
+    expect(order, "no order after paying from a refreshed checkout");
+  });
+
+  await flow("customer: a fresh account sees an empty cart, not an error", browser, async (p) => {
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", data.freshUser.email, data.freshUser.password);
+    await open(p, `${USER_UI}/cart`);
+    const empty = await p.getByText(/0 items? in your cart/i).first().isVisible().catch(() => false);
+    expect(empty, `empty cart not shown, page is ${p.url()}`);
+  });
+
+  await flow("admin: login opens the dashboard", browser, async (p) => {
+    await open(p, `${ADMIN_UI}/`);
+    await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
+    await p.getByPlaceholder("***********").fill(data.admin.password);
+    await p.locator('button[type="submit"]').first().click();
+    await p.waitForURL(/dashboard/, { timeout: 30000 });
+    await p.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
+    const broken = await p.getByText(/something went wrong|application error/i).first().isVisible().catch(() => false);
+    expect(!broken, "the dashboard shows an error page");
   });
 
   await browser.close();
