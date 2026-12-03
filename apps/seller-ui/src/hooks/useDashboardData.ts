@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-const BASE_URL = process.env.NEXT_PUBLIC_SERVER_URI || "http://localhost:8080";
+const BASE_URL = process.env.NEXT_PUBLIC_SERVER_URL || "http://localhost:8080";
 
 const fetcher = async (url: string) => {
   const response = await fetch(url, {
