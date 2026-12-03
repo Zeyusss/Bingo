@@ -3,6 +3,7 @@ import { Server as HttpServer } from "http";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
+import { incrementUnseenCount } from "@packages/libs/redis/message.redis";
 import { WebSocketServer, WebSocket } from "ws";
 
 const producer = kafka.producer();
@@ -32,7 +33,7 @@ type IncomingMessage = {
 
 const connectProducer = async () => {
   if (!kafkaEnabled) {
-    console.log("kafka is off, chat messages will not be saved");
+    console.log("kafka is off, chat messages are saved directly");
     return;
   }
   for (;;) {
@@ -228,7 +229,26 @@ export async function createWebSocketServer(server: HttpServer) {
           console.log(`Echoed message to sender ${senderKey}`);
         }
 
-        if (!kafkaEnabled) return;
+        if (!kafkaEnabled) {
+          // No broker: save the message directly or it would live only in the
+          // sockets and be gone for anyone who was offline.
+          try {
+            await prisma.message.create({
+              data: {
+                conversationId: messagePayload.conversationId,
+                senderId: messagePayload.senderId,
+                senderType: messagePayload.senderType,
+                content: messagePayload.content,
+                createdAt: new Date(messagePayload.createdAt),
+              },
+            });
+            const receiverType = senderType === "user" ? "seller" : "user";
+            await incrementUnseenCount(receiverType, conversationId);
+          } catch (persistError) {
+            console.error("Failed to save chat message without kafka:", persistError);
+          }
+          return;
+        }
         await producer.send({
           topic: "chat.new_message",
           messages: [

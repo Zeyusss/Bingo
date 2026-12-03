@@ -122,7 +122,20 @@ const weeklyCleanupJob = cron.schedule('0 3 * * 0', async () => {
       cutoffDate: sevenDaysAgo.toISOString() 
     }, true);
     
-    // Efficient MongoDB query to delete old abandoned carts
+    // Find the abandoned carts first: only their owners' cart items may go.
+    // Deleting every cart item not touched for 7 days empties the carts of
+    // people who simply have not shopped this week.
+    const expiredAbandonedCarts = await prisma.abandoned_carts.findMany({
+      where: {
+        emailOptOut: false,
+        createdAt: {
+          lt: sevenDaysAgo
+        }
+      },
+      select: { userId: true }
+    });
+    const abandonedUserIds = expiredAbandonedCarts.map((cart) => cart.userId);
+
     const deleteResult = await prisma.abandoned_carts.deleteMany({
       where: {
         emailOptOut: false,
@@ -131,19 +144,22 @@ const weeklyCleanupJob = cron.schedule('0 3 * * 0', async () => {
         }
       }
     });
-    
-    // Also clean up related cart items older than 7 days
-    const cartItemsDeleteResult = await prisma.cart_items.deleteMany({
-      where: {
-        createdAt: {
-          lt: sevenDaysAgo
-        },
-       
-        updatedAt: {
-          lt: sevenDaysAgo
-        }
-      }
-    });
+
+    // Also clean up those users' cart items older than 7 days
+    const cartItemsDeleteResult = abandonedUserIds.length === 0
+      ? { count: 0 }
+      : await prisma.cart_items.deleteMany({
+          where: {
+            userId: { in: abandonedUserIds },
+            createdAt: {
+              lt: sevenDaysAgo
+            },
+
+            updatedAt: {
+              lt: sevenDaysAgo
+            }
+          }
+        });
     
     const processingTime = Date.now() - startTime;
     

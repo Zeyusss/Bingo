@@ -16,7 +16,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
-    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     products: { findMany: jest.fn(), updateMany: jest.fn() },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
@@ -118,6 +118,35 @@ describe("payment_intent.succeeded webhook", () => {
     });
     expect(sendEmail).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("answers 500 and leaves the event unprocessed when no order exists at all", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.findFirst.mockResolvedValue(null);
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(cache.set).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges a duplicate when the session's orders were already handled", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.findFirst.mockResolvedValue({ id: "order-1" });
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  });
+
+  it("answers 500 and leaves the event unprocessed when the user is gone", async () => {
+    db.users.findUnique.mockResolvedValue(null);
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(cache.set).not.toHaveBeenCalled();
   });
 
   it("changes nothing and sends no email when stock ran out", async () => {
