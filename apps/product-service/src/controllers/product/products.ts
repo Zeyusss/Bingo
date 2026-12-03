@@ -314,43 +314,67 @@ export const updateProduct = async (
       return next(new ValidationError(updateError));
     }
 
-    const updatedProduct = await prisma.products.update({
+    // Stock is applied as a delta, never an absolute write. A buyer's
+    // reservation or completion can land between the seller opening the form
+    // and saving it; an absolute write of the stale form value would
+    // resurrect units that are already reserved or sold. The delta composes
+    // with those atomic moves instead, and the guarded update refuses to
+    // drive available stock below zero (someone reserved units in between).
+    const stockDelta =
+      stock !== undefined ? parseInt(stock) - existingProduct.stock : 0;
+
+    const updateData: any = {
+      title: title || existingProduct.title,
+      detailed_description: detailed_description
+        ? sanitizeRichHtml(detailed_description)
+        : existingProduct.detailed_description,
+      regular_price: regular_price
+        ? parseFloat(regular_price)
+        : existingProduct.regular_price,
+      sale_price: sale_price
+        ? parseFloat(sale_price)
+        : existingProduct.sale_price,
+      category: category || existingProduct.category,
+      subCategory: subCategory || existingProduct.subCategory,
+      tags: tags
+        ? Array.isArray(tags)
+          ? tags
+          : tags.split(",").map((tag: string) => tag.trim())
+        : existingProduct.tags,
+      starting_date:
+        starting_date !== undefined
+          ? starting_date
+            ? new Date(starting_date)
+            : null
+          : existingProduct.starting_date,
+      ending_date:
+        ending_date !== undefined
+          ? ending_date
+            ? new Date(ending_date)
+            : null
+          : existingProduct.ending_date,
+      updatedAt: new Date(),
+    };
+    if (stock !== undefined) {
+      updateData.stock = { increment: stockDelta };
+    }
+
+    const applied = await prisma.products.updateMany({
       where: {
         id: productId,
+        ...(stockDelta < 0 ? { stock: { gte: -stockDelta } } : {}),
       },
-      data: {
-        title: title || existingProduct.title,
-        detailed_description: detailed_description
-          ? sanitizeRichHtml(detailed_description)
-          : existingProduct.detailed_description,
-        regular_price: regular_price
-          ? parseFloat(regular_price)
-          : existingProduct.regular_price,
-        sale_price: sale_price
-          ? parseFloat(sale_price)
-          : existingProduct.sale_price,
-        category: category || existingProduct.category,
-        subCategory: subCategory || existingProduct.subCategory,
-        stock: stock !== undefined ? parseInt(stock) : existingProduct.stock,
-        tags: tags
-          ? Array.isArray(tags)
-            ? tags
-            : tags.split(",").map((tag: string) => tag.trim())
-          : existingProduct.tags,
-        starting_date:
-          starting_date !== undefined
-            ? starting_date
-              ? new Date(starting_date)
-              : null
-            : existingProduct.starting_date,
-        ending_date:
-          ending_date !== undefined
-            ? ending_date
-              ? new Date(ending_date)
-              : null
-            : existingProduct.ending_date,
-        updatedAt: new Date(),
-      },
+      data: updateData,
+    });
+    if (applied.count === 0) {
+      return res.status(409).json({
+        message:
+          "Stock changed while you were editing (units were reserved or sold). Refresh the page and try again.",
+      });
+    }
+
+    const updatedProduct = await prisma.products.findUnique({
+      where: { id: productId },
     });
 
     res.status(200).json({
