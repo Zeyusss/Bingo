@@ -1,3 +1,4 @@
+import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 
@@ -137,6 +138,11 @@ export const updateUser = async (
   try {
     const { userId } = req.params;
     const { name, email, role } = req.body;
+
+    const fieldError = checkNameEmail(req.body);
+    if (fieldError) {
+      return res.status(400).json({ status: "error", message: fieldError });
+    }
 
     if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
       return res
