@@ -323,7 +323,7 @@ export const fetchMessages = async (
       messages,
       seller: {
         id: seller?.id || null,
-        name: seller?.shop?.name || "Unknowm",
+        name: seller?.shop?.name || "Unknown",
         avatar: seller?.shop?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
         isOnline,
         lastSeenAt: sellerParticipant?.lastSeenAt ?? null,
@@ -404,7 +404,7 @@ export const fetchSellerMessages = async (
       messages,
       user: {
         id: user?.id || null,
-        name: user?.name || "Unknowm",
+        name: user?.name || "Unknown",
         avatar: user?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
         isOnline,
         lastSeenAt: userParticipant?.lastSeenAt ?? null,
