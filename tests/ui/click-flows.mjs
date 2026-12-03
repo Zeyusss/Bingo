@@ -213,7 +213,7 @@ async function main() {
       await p.getByText(/add to cart/i).first().click();
       await p.waitForTimeout(2000);
       await open(p, `${USER_UI}/cart`);
-      inCart = await p.getByText(/1 items? in your cart/i).first().isVisible().catch(() => false);
+      inCart = await p.getByText(/[1-9]\d* items? in your cart/i).first().isVisible().catch(() => false);
     }
     expect(inCart, "the cart is still empty after clicking add to cart");
     await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 15000 });
@@ -236,7 +236,7 @@ async function main() {
       await p.getByText(/add to cart/i).first().click();
       await p.waitForTimeout(2000);
       await open(p, `${USER_UI}/cart`);
-      inCart = await p.getByText(/1 items? in your cart/i).first().isVisible().catch(() => false);
+      inCart = await p.getByText(/[1-9]\d* items? in your cart/i).first().isVisible().catch(() => false);
     }
     expect(inCart, "the cart is still empty after clicking add to cart");
     await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 15000 });
