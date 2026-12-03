@@ -66,6 +66,9 @@ export const editUserAddress = async (
 
     if (!userId) return next(new ValidationError("User not authenticated"));
     if (!addressId) return next(new ValidationError("Address ID is required"));
+    if (!/^[0-9a-fA-F]{24}$/.test(addressId)) {
+      return next(new ValidationError("Invalid address ID format"));
+    }
     const address = await prisma.address.findFirst({
       where: { id: addressId, userId },
     });
@@ -110,6 +113,9 @@ export const deleteUserAddress = async (
     const { addressId } = req.params;
     if (!addressId) {
       return next(new ValidationError("Address ID is required"));
+    }
+    if (!/^[0-9a-fA-F]{24}$/.test(addressId)) {
+      return next(new ValidationError("Invalid address ID format"));
     }
     const existingAddress = await prisma.address.findFirst({
       where: {
@@ -170,6 +176,9 @@ export const setDefaultUserAddress = async (
     }
     if (!addressId) {
       return next(new ValidationError("Address ID is required"));
+    }
+    if (!/^[0-9a-fA-F]{24}$/.test(addressId)) {
+      return next(new ValidationError("Invalid address ID format"));
     }
     const address = await prisma.address.findFirst({
       where: { id: addressId, userId },

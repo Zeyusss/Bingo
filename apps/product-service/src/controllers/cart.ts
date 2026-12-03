@@ -73,6 +73,12 @@ export const addToCart = async (req: Request, res: Response) => {
         message: 'Product ID is required'
       });
     }
+    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid productId format'
+      });
+    }
 
 
     const product = await prisma.products.findUnique({
@@ -191,6 +197,12 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
         message: 'Product ID and quantity are required'
       });
     }
+    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid productId format'
+      });
+    }
 
     if (quantity <= 0) {
 
@@ -257,6 +269,13 @@ export const removeFromCart = async (req: Request, res: Response) => {
       return res.status(401).json({
         success: false,
         message: 'User not authenticated'
+      });
+    }
+
+    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid productId format'
       });
     }
 
