@@ -110,7 +110,7 @@ model sellers {
   id           String    @id @default(auto()) @map("_id") @db.ObjectId
   name         String
   email        String    @unique
-  phone_number String
+  phone_number String   @unique
   country      String
   password     String
   stripeId     String?
