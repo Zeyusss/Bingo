@@ -9,16 +9,17 @@ export const searchProducts = async (
   next: NextFunction,
 ) => {
   try {
-    const query = req.query.q as string;
+    const query = req.query.q;
     const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 10, 100));
 
-    if (!query || query.trim().length === 0) {
+    if (typeof query !== "string" || query.trim().length === 0) {
       return res.status(400).json({ message: "Search query is required." });
     }
     const cappedQuery = query.slice(0, 200);
     const products = await prisma.products.findMany({
       where: {
         isDeleted: { not: true },
+        status: "Active",
         OR: [
           {
             title: {
@@ -80,23 +81,33 @@ export const searchAdvanced = async (
       status: "Active",
     };
 
-    if (categories) {
+    if (categories && typeof categories === "string") {
       whereClause.category = categories;
     }
 
     if (minPrice || maxPrice) {
       const min = parseFloat(minPrice as string);
       const max = parseFloat(maxPrice as string);
-      whereClause.sale_price = {};
-      if (minPrice && !Number.isNaN(min)) whereClause.sale_price.gte = min;
-      if (maxPrice && !Number.isNaN(max)) whereClause.sale_price.lte = max;
-      if (Object.keys(whereClause.sale_price).length === 0) {
-        delete whereClause.sale_price;
+      const range: any = {};
+      if (minPrice && !Number.isNaN(min)) range.gte = min;
+      if (maxPrice && !Number.isNaN(max)) range.lte = max;
+      if (Object.keys(range).length > 0) {
+        // The price a buyer pays is the sale price, or the regular price when
+        // the product has no sale price. Both kinds must match the filter.
+        whereClause.OR = [
+          { sale_price: range },
+          {
+            AND: [
+              { OR: [{ sale_price: null }, { sale_price: { isSet: false } }] },
+              { regular_price: range },
+            ],
+          },
+        ];
       }
     }
 
-    if (tags) {
-      const tagArray = (tags as string).split(",").filter(Boolean);
+    if (typeof tags === "string" && tags) {
+      const tagArray = tags.split(",").filter(Boolean);
       if (tagArray.length > 0) {
         whereClause.tags = {
           hasSome: tagArray,
@@ -237,6 +248,30 @@ export const searchAdvanced = async (
 
 const suggestionCache = new Map<string, { data: any; timestamp: number }>();
 const CACHE_TTL = 5 * 60 * 1000;
+export const SUGGESTION_CACHE_MAX = 500;
+
+// Keep the suggestion cache bounded: any visitor can send any query, so without
+// a cap it only ever grew. Expired entries go first, then the oldest.
+export function cacheSuggestion(
+  cache: Map<string, { data: any; timestamp: number }>,
+  key: string,
+  data: any,
+  now = Date.now(),
+  max = SUGGESTION_CACHE_MAX,
+  ttl = CACHE_TTL,
+) {
+  if (cache.size >= max && !cache.has(key)) {
+    for (const [k, v] of cache) {
+      if (now - v.timestamp >= ttl) cache.delete(k);
+    }
+    while (cache.size >= max) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+  cache.set(key, { data, timestamp: now });
+}
 
 // search suggestions
 export const getSearchSuggestions = async (
@@ -271,7 +306,7 @@ export const getSearchSuggestions = async (
       });
     }
 
-    const cacheKey = `suggestions:${searchQuery}:${limit}`;
+    const cacheKey = `suggestions:${searchQuery}:${Math.max(1, Math.min(parseInt(limit as string) || 10, 20))}`;
     const cached = suggestionCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
       return res.status(200).json(cached.data);
@@ -407,10 +442,7 @@ export const getSearchSuggestions = async (
       },
     };
 
-    suggestionCache.set(cacheKey, {
-      data: responseData,
-      timestamp: Date.now(),
-    });
+    cacheSuggestion(suggestionCache, cacheKey, responseData);
 
     res.set({
       "Cache-Control": "public, max-age=300",
