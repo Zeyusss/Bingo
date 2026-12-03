@@ -182,26 +182,26 @@
         
         <div class="order-info">
           <span class="label">Subtotal:</span>
-          <span class="value">$<%= subtotal.toFixed(2) %></span>
+          <span class="value"><%= subtotal.toFixed(2) %> EGP</span>
         </div>
         
         <% if (discountAmount > 0) { %>
         <div class="order-info">
           <span class="label">Discount:</span>
-          <span class="value">-$<%= discountAmount.toFixed(2) %></span>
+          <span class="value">-<%= discountAmount.toFixed(2) %> EGP</span>
         </div>
         <% } %>
         
         <% if (shippingFee > 0) { %>
         <div class="order-info">
           <span class="label">Shipping Fee:</span>
-          <span class="value">$<%= shippingFee.toFixed(2) %></span>
+          <span class="value"><%= shippingFee.toFixed(2) %> EGP</span>
         </div>
         <% } %>
         
         <div class="order-info">
           <span class="label">Total:</span>
-          <span class="value">$<%= total.toFixed(2) %></span>
+          <span class="value"><%= total.toFixed(2) %> EGP</span>
         </div>
       </div>
 
@@ -211,7 +211,7 @@
           <div class="product-title"><%= item.title %></div>
           <div class="product-details">
             <span>Quantity: <%= item.quantity %></span>
-            <span>Price: $<%= item.price.toFixed(2) %></span>
+            <span>Price: <%= item.price.toFixed(2) %> EGP</span>
           </div>
           <% if (item.selectedOptions && Object.keys(item.selectedOptions).length > 0) { %>
             <div style="font-size: 12px; color: #888; margin-top: 8px;">
