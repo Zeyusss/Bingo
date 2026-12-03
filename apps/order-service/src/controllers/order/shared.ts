@@ -72,7 +72,7 @@ export const completeOrders = async (
           data: orderUpdate as Prisma.ordersUpdateManyMutationInput,
         });
         if (claim.count === 0) {
-          logger.warn(`Order ${order.id} was already handled, skipping`);
+          logger.info(`Order ${order.id} was already handled, skipping`);
           continue;
         }
 
