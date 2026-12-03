@@ -219,7 +219,13 @@ export const reviewVerification = async (
       },
     });
 
-    await sendEmail(seller.email, 'Seller Verification Update', 'seller-verification-result-mail', { name: seller.name, status: newStatus, notes: notes || '' });
+    // sendEmail reports a failed send as false instead of throwing, so an
+    // unchecked call is a silent "the seller was never told". The decision is
+    // saved either way; the failure is logged so it can be resent by hand.
+    const notified = await sendEmail(seller.email, 'Seller Verification Update', 'seller-verification-result-mail', { name: seller.name, status: newStatus, notes: notes || '' });
+    if (!notified) {
+      console.error(`Seller ${sellerId} verification was set to ${newStatus} but the result email to ${seller.email} was not sent.`);
+    }
 
     res.status(200).json({
       success: true,

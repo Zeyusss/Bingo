@@ -584,27 +584,32 @@ export const updateDeliveryStatus = async (
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
 
-    // Silence only means something if the buyer was actually told: when a COD
-    // order is marked Delivered, notify the buyer at once so the 7-day
-    // auto-confirm counts down against an informed buyer, not an unaware one.
-    if (
+    // Tell the buyer at every step, whatever they paid with. A card buyer used
+    // to hear nothing after checkout: no packed, no shipped, no delivered.
+    // A COD order marked Delivered also starts the 7-day auto-confirm, so its
+    // message asks for the receipt confirmation that clock is counting on.
+    const confirmReceiptAsk =
       isDelivered &&
       existingOrder.paymentMethod === "Cash on Delivery" &&
-      existingOrder.status === "Pending"
-    ) {
-      try {
-        await prisma.notifications.create({
-          data: {
-            title: "Your order was marked as delivered",
-            message: `Order ${orderId} was marked as delivered. Please confirm you received it, or report a problem - if we do not hear from you, it will be marked as received automatically in 7 days.`,
-            creatorId: req.seller.id,
-            receiverId: existingOrder.userId,
-            redirect_link: `/order/${orderId}`,
-          },
-        });
-      } catch (notifyError) {
-        logger.error(`Delivery notification failed for order ${orderId}: ${(notifyError as Error)?.message}`);
-      }
+      existingOrder.status === "Pending";
+    try {
+      await prisma.notifications.create({
+        data: {
+          title: isDelivered
+            ? "Your order was marked as delivered"
+            : `Your order is now ${deliveryStatus}`,
+          message: confirmReceiptAsk
+            ? `Order ${orderId} was marked as delivered. Please confirm you received it, or report a problem - if we do not hear from you, it will be marked as received automatically in 7 days.`
+            : isDelivered
+              ? `Order ${orderId} was marked as delivered. If something is wrong with it, open the order and report a problem.`
+              : `Order ${orderId} is now ${deliveryStatus}.`,
+          creatorId: req.seller.id,
+          receiverId: existingOrder.userId,
+          redirect_link: `/order/${orderId}`,
+        },
+      });
+    } catch (notifyError) {
+      logger.error(`Delivery notification failed for order ${orderId}: ${(notifyError as Error)?.message}`);
     }
 
     const updatedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
@@ -1046,6 +1051,30 @@ export const cancelOrder = async (
       .catch((e: any) =>
         logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
       );
+
+    // The seller finds out from the buyer's notification, not from us: their
+    // dashboard, their stock and their payout all change without a word.
+    try {
+      const shop = await prisma.shops.findUnique({
+        where: { id: order.shopId },
+        select: { sellerId: true, name: true },
+      });
+      if (shop?.sellerId) {
+        await prisma.notifications.create({
+          data: {
+            title: "Order cancelled by the buyer",
+            message: `Order ${order.id} (${order.total} EGP) was cancelled by the buyer. ${refundResult?.refunded ? "The payment was refunded." : "Its refund is being settled."} The stock is back on the shelf.`,
+            creatorId: req.user.id,
+            receiverId: shop.sellerId,
+            redirect_link: `/dashboard/orders`,
+          },
+        });
+      }
+    } catch (notifyError) {
+      logger.error(
+        `Order ${order.id} was cancelled but the seller was not notified: ${(notifyError as Error)?.message}`,
+      );
+    }
 
     return res.status(200).json({
       success: true,
