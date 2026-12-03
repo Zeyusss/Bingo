@@ -413,15 +413,18 @@ export const getTodaysDeals = async (
       ];
     }
 
+    // Phase 1: only the few fields needed to decide what is on offer and to sort.
+    // Comparing sale_price to regular_price cannot be done by the database, so
+    // the filter runs here, but on small rows instead of full products.
     const allProducts = await prisma.products.findMany({
       where: baseQuery,
-      include: {
-        images: true,
-        Shop: {
-          include: {
-            avatar: true,
-          },
-        },
+      select: {
+        id: true,
+        sale_price: true,
+        regular_price: true,
+        discount_codes: true,
+        createdAt: true,
+        ratings: true,
       },
     });
 
@@ -464,7 +467,28 @@ export const getTodaysDeals = async (
     });
 
     const total = discountedProducts.length;
-    const products = discountedProducts.slice(skip, skip + parsedLimit);
+    const pageIds = discountedProducts
+      .slice(skip, skip + parsedLimit)
+      .map((product) => product.id);
+
+    // Phase 2: full records (images, shop) for the requested page only, in page order.
+    const pageProducts = pageIds.length
+      ? await prisma.products.findMany({
+          where: { id: { in: pageIds } },
+          include: {
+            images: true,
+            Shop: {
+              include: {
+                avatar: true,
+              },
+            },
+          },
+        })
+      : [];
+    const byId = new Map(pageProducts.map((product) => [product.id, product]));
+    const products = pageIds
+      .map((id) => byId.get(id))
+      .filter((product): product is NonNullable<typeof product> => !!product);
 
     const totalPages = Math.ceil(total / parsedLimit);
 
