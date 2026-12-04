@@ -118,7 +118,7 @@ const SellerEvents = () => {
 
   const { data, isLoading } = useQuery({
     queryKey: ['seller-events', queryString, seller?.shop?.id],
-    queryFn: () => fetchEvents(queryString, seller?.shop?.id!),
+    queryFn: () => fetchEvents(queryString, seller?.shop?.id as string),
     enabled: !!seller?.shop?.id,
     staleTime: 1000 * 60 * 5,
   });

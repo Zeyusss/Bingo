@@ -34,6 +34,13 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm run test:unit
 
+      # Fails on ESLint errors only. Warnings stay visible: the summary prints
+      # the count per rule on every run, so growth in any of them is obvious.
+      - name: Lint
+        run: |
+          npx eslint . -f json -o eslint-report.json || true
+          node scripts/lint-summary.mjs eslint-report.json
+
       # `nx build` runs the webpack service builds, which do not type-check the
       # shared packages; a real bug (logger.warn, a wrong Prisma include) has
       # twice reached master green. Every service with a tsconfig.typecheck.json

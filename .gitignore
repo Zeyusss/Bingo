@@ -74,4 +74,4 @@ HANDOFF.md
 # build info
 *.tsbuildinfo
 
-.nx/migrate-runs
+.nx/migrate-runseslint-report.json

@@ -1,0 +1,37 @@
+// Reads an ESLint JSON report, prints the number of errors and warnings per rule,
+// and exits 1 when there is any error. Warnings never fail the step, but their
+// count per rule is printed every run so drift is visible.
+import { readFileSync } from "node:fs";
+
+const file = process.argv[2] ?? "eslint-report.json";
+let report;
+try {
+  report = JSON.parse(readFileSync(file, "utf8"));
+} catch (e) {
+  console.error(`lint: no usable report at ${file} (ESLint crashed?): ${e.message}`);
+  process.exit(1);
+}
+
+const counts = { 2: new Map(), 1: new Map() };
+for (const f of report) {
+  for (const m of f.messages) {
+    const map = counts[m.severity];
+    const rule = m.ruleId ?? "(parse error or directive)";
+    map.set(rule, (map.get(rule) ?? 0) + 1);
+  }
+}
+
+const print = (title, map) => {
+  const total = [...map.values()].reduce((a, b) => a + b, 0);
+  console.log(`\n${title}: ${total}`);
+  for (const [rule, n] of [...map].sort((a, b) => b[1] - a[1])) console.log(`  ${String(n).padStart(5)}  ${rule}`);
+};
+print("Warnings by rule", counts[1]);
+print("Errors by rule", counts[2]);
+
+const errors = [...counts[2].values()].reduce((a, b) => a + b, 0);
+if (errors > 0) {
+  console.error(`\nlint failed: ${errors} error(s)`);
+  process.exit(1);
+}
+console.log("\nlint passed (warnings do not fail the step)");
