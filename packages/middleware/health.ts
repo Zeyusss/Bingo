@@ -21,12 +21,12 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
  * Adds two routes to a service, before the internal token check so a load balancer can call them:
  *   GET /health  the process is up (no dependencies checked)
  *   GET /ready   MongoDB and Redis answer within 2 seconds
- * Pass the clients the service uses; one that is not passed is not checked.
+ * Pass the clients the service uses (required, so a missing argument is a type error); one that is left out is not checked.
  */
 export const mountHealthRoutes = (
   app: Target,
   service: string,
-  deps: { database?: DatabaseClient; redis?: RedisClient } = {},
+  deps: { database?: DatabaseClient; redis?: RedisClient },
 ) => {
   app.get("/health", (_req, res) => {
     res.status(200).json({ status: "ok", service, uptimeSeconds: Math.round(process.uptime()) });

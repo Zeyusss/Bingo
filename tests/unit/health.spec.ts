@@ -53,7 +53,7 @@ describe("/ready", () => {
   });
 
   it("only checks what the service passes", async () => {
-    const { status, body } = await call(mount({})["/ready"]);
+    const { status, body } = await call(mount({} as any)["/ready"]);
     expect(status).toBe(200);
     expect(body.checks).toEqual({});
   });
