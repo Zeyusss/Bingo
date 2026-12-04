@@ -30,6 +30,7 @@ import {
   getSearchSuggestions,
   getPopularSearches,
   getSearchFilters,
+  getPriceCeiling,
   getTrendingProducts,
   getSellerProductCategories,
   adminDeleteProduct,
@@ -157,6 +158,7 @@ router.get("/search-advanced", searchRateLimiter, searchAdvanced);
 router.get("/search-suggestions", suggestionsRateLimiter, getSearchSuggestions);
 router.get("/search-popular", popularSearchesRateLimiter, getPopularSearches);
 router.get("/search-filters", filtersRateLimiter, getSearchFilters);
+router.get("/price-ceiling", cacheProductList(30), getPriceCeiling);
 router.get("/top-shops", cacheProductList(30), topShops);
 router.get("/categories-with-count", cacheProductList(30), getCategoriesWithCount);
 router.get("/colors-with-count", cacheProductList(30), getColorsWithCount);
