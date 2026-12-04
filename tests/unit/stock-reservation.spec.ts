@@ -295,6 +295,26 @@ describe("commitReservation", () => {
     expect(db.products.updateMany).toHaveBeenCalledTimes(1);
   });
 
+  it("commits the row but reports nothing converted when the counter is short", async () => {
+    // The row is sold; the counter had nothing to give up, so the caller takes
+    // the units from available stock and the mismatch is logged.
+    const t = tx();
+    t.stock_reservations.findFirst.mockResolvedValue({ id: "row-a", quantity: 2 });
+    db.products.updateMany.mockResolvedValue({ count: 0 });
+
+    const committed = await commitReservation(t, {
+      sessionId: "session-1",
+      orderId: "order-a",
+      items: [{ productId: "product-a", quantity: 2 }],
+    });
+
+    expect(committed).toEqual([]);
+    expect(t.stock_reservations.updateMany).toHaveBeenCalledWith({
+      where: { id: "row-a", state: "held" },
+      data: { state: "committed", orderId: "order-a" },
+    });
+  });
+
   it("reports nothing committed for a session from before the table existed", async () => {
     const t = tx();
     t.stock_reservations.findFirst.mockResolvedValue(null);
