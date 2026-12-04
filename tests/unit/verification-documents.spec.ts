@@ -11,7 +11,7 @@ jest.mock("@packages/libs/imagekit", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    sellers: { findUnique: jest.fn(), update: jest.fn() },
+    sellers: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   },
 }));
 
@@ -53,7 +53,9 @@ beforeEach(() => {
     contractFileId: null,
   });
   db.sellers.update.mockResolvedValue({});
+  db.sellers.updateMany.mockResolvedValue({ count: 1 });
   mockedImagekit.upload.mockResolvedValue({
+    isPrivateFile: true,
     fileId: "file-new",
     filePath: "/seller_verification/verification_idFront_seller-1_1",
     url: "https://ik.imagekit.io/x/seller_verification/verification_idFront_seller-1_1",
@@ -74,8 +76,8 @@ describe("uploadVerificationDocument", () => {
   it("stores the path and the fileId, never the public URL", async () => {
     await call("idFront");
 
-    expect(db.sellers.update).toHaveBeenCalledWith({
-      where: { id: "seller-1" },
+    expect(db.sellers.updateMany).toHaveBeenCalledWith({
+      where: { id: "seller-1", idFrontFileId: null },
       data: {
         idFrontImage: "/seller_verification/verification_idFront_seller-1_1",
         idFrontFileId: "file-new",
@@ -121,7 +123,7 @@ describe("uploadVerificationDocument", () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(db.sellers.update).toHaveBeenCalled();
+    expect(db.sellers.updateMany).toHaveBeenCalled();
   });
 });
 
@@ -148,5 +150,30 @@ describe("signedVerificationUrl", () => {
   it("returns nothing for an empty field", () => {
     expect(signedVerificationUrl(null)).toBeUndefined();
     expect(signedVerificationUrl(undefined)).toBeUndefined();
+  });
+  it("refuses to store a document that did not land private", async () => {
+    // isPrivateFile is an ImageKit API parameter, not a typed SDK option: if it
+    // is dropped, the file is public and the signed URL still works, so the
+    // upload has to be checked rather than trusted.
+    mockedImagekit.upload.mockResolvedValue({
+      isPrivateFile: false,
+      fileId: "file-public",
+      filePath: "/seller_verification/x",
+      url: "https://ik.imagekit.io/x/seller_verification/x",
+    });
+
+    const { next } = await call("idFront");
+
+    expect(next).toHaveBeenCalled();
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("takes its own file back out when it loses a race for the same document", async () => {
+    db.sellers.updateMany.mockResolvedValue({ count: 0 });
+
+    const { next } = await call("idFront");
+
+    expect(next).toHaveBeenCalled();
+    expect(mockedImagekit.deleteFile).toHaveBeenCalledWith("file-new");
   });
 });

@@ -13,6 +13,7 @@
 // sellers rather than test accounts, stop: deleting costs them a re-upload,
 // and re-uploading privately is a decision for a human.
 
+import { writeFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import ImageKit from "imagekit";
 
@@ -99,33 +100,42 @@ const main = async () => {
 
   const filesByPath = await listFolder();
   let deleted = 0;
-  let missing = 0;
+  const missed = [];
 
   for (const { seller, documents } of affected) {
     const data = {};
+    let cleared = false;
     for (const doc of documents) {
       const path = pathFromUrl(seller[doc.field]);
       const fileId = path ? filesByPath.get(path) : null;
-      if (fileId) {
-        try {
-          await imagekit.deleteFile(fileId);
-          deleted += 1;
-        } catch (error) {
-          console.error(`  could not delete ${fileId} (${seller.id} ${doc.type}): ${error?.message ?? error}`);
-        }
-      } else {
-        missing += 1;
-        console.warn(`  no file found for ${seller.id} ${doc.type}; clearing the row anyway`);
+      if (!fileId) {
+        // A miss usually means the listing did not match (an encoded path, or a
+        // file outside the folder), not that the file is gone. The row is the
+        // only record of the URL, so it is left alone and reported: nulling it
+        // here would leave a public copy of an ID that no later pass can find.
+        missed.push({ sellerId: seller.id, type: doc.type, url: seller[doc.field], reason: "no file in the folder listing" });
+        continue;
       }
-      // Cleared either way: the row must stop pointing at a public file, and
-      // the seller's verification then reads as needing a re-upload.
+      try {
+        await imagekit.deleteFile(fileId);
+        deleted += 1;
+      } catch (error) {
+        missed.push({ sellerId: seller.id, type: doc.type, url: seller[doc.field], reason: `delete failed: ${error?.message ?? error}` });
+        continue;
+      }
       data[doc.field] = null;
       data[doc.fileIdField] = null;
+      cleared = true;
     }
-    await prisma.sellers.update({ where: { id: seller.id }, data });
+    if (cleared) await prisma.sellers.update({ where: { id: seller.id }, data });
   }
 
-  console.log(`\nDeleted ${deleted} file(s); ${missing} row(s) had no file to delete. Rows cleared: ${affected.length}.`);
+  console.log(`\nDeleted ${deleted} file(s). Rows with at least one document cleared: ${affected.length - new Set(missed.map((m) => m.sellerId)).size}.`);
+  if (missed.length) {
+    const report = "purge-public-verification-files.misses.json";
+    writeFileSync(report, JSON.stringify(missed, null, 2));
+    console.warn(`${missed.length} document(s) could not be removed; their rows were left untouched. See ${report} and delete them by hand.`);
+  }
 };
 
 main()

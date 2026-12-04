@@ -129,6 +129,22 @@ export const uploadVerificationDocument = async (
       isPrivateFile: true,
     });
 
+    // isPrivateFile is an ImageKit API parameter, not a typed option in this
+    // SDK: if it is ever dropped or ignored the file stays public, the signed
+    // URL still works and nothing looks wrong. The response says what the file
+    // actually is, so check it before the row points at it. This matters most
+    // for a PDF, which signed URLs do not cover the way they cover images.
+    if (uploadResponse.isPrivateFile !== true) {
+      console.error(
+        `Verification upload for seller ${sellerId} (${documentType}) did not land private; refusing to store it. fileId=${uploadResponse.fileId}`,
+      );
+      return next(
+        new ValidationError(
+          "The document could not be stored safely. Please try again.",
+        ),
+      );
+    }
+
     const fieldByType: Record<string, { path: string; fileId: string }> = {
       idFront: { path: "idFrontImage", fileId: "idFrontFileId" },
       idBack: { path: "idBackImage", fileId: "idBackFileId" },
@@ -138,13 +154,31 @@ export const uploadVerificationDocument = async (
     const fields = fieldByType[documentType];
     const previousFileId = (seller as any)[fields.fileId] as string | null;
 
-    await prisma.sellers.update({
-      where: { id: sellerId },
+    // Conditional on the file this upload replaces still being the current
+    // one: two uploads racing for the same document would otherwise both read
+    // the same previous fileId and only the winner's row would survive, leaving
+    // the loser's private file on the CDN with nothing pointing at it.
+    const updated = await prisma.sellers.updateMany({
+      where: {
+        id: sellerId,
+        [fields.fileId]: previousFileId ?? null,
+      } as any,
       data: {
         [fields.path]: uploadResponse.filePath,
         [fields.fileId]: uploadResponse.fileId,
       } as any,
     });
+
+    if (updated.count !== 1) {
+      // Lost the race: this file is not the one the row points at, so take it
+      // back out rather than leaving an orphan.
+      await deleteVerificationFile(uploadResponse.fileId);
+      return next(
+        new ValidationError(
+          "That document was updated by another request. Please try again.",
+        ),
+      );
+    }
 
     // The document this one replaces stops existing, so a rejected attempt
     // cannot leave an earlier copy of a national ID live on the CDN.

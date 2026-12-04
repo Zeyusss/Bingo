@@ -52,8 +52,15 @@ Otherwise:
 
 That deletes the files and clears the row's document fields, so the seller sees
 "upload this again" and the admin review shows the document as missing rather
-than a broken image. Run it after the schema step and before the release is
-announced.
+than a broken image.
+
+**This is part of this deploy, not a later chore.** Until it runs, a legacy row
+shows no link at all while the public copy is still live, so the screen looks
+clean and the file is not. Run it after the schema step and before the release
+is announced. Anything it could not delete is written to
+purge-public-verification-files.misses.json with the seller id, document type
+and URL; those rows are left untouched so the URL is not lost, and they need
+deleting by hand.
 
 ## 3. Build
 
