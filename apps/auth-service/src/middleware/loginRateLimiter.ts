@@ -15,12 +15,19 @@ const attemptsAllowed = Number.isFinite(loginMax) && loginMax > 0 ? loginMax : 1
 // routes case-insensitively and ignores a trailing slash, so keying on req.path
 // would give "/LOGIN-user" and "/login-user/" a fresh bucket each. The fallback
 // (no matched route) is normalised the same way.
+// Same address resolution the gateway uses. Express leaves req.ip undefined in
+// some proxy setups and in test harnesses, and ipKeyGenerator(undefined) throws
+// inside the limiter - which turns a login or change-password request into a
+// 500 on exactly the routes that must never fail that way.
+const clientAddress = (req: any): string =>
+  ipKeyGenerator(req.ip || req.socket?.remoteAddress || "anonymous");
+
 const perIpAndRoute = (req: any) => {
   const route =
     typeof req.route?.path === "string"
       ? req.route.path
       : String(req.path).toLowerCase().replace(/\/+$/, "");
-  return `${ipKeyGenerator(req.ip)}:${req.method}:${req.baseUrl}${route}`;
+  return `${clientAddress(req)}:${req.method}:${req.baseUrl}${route}`;
 };
 
 /**
@@ -105,7 +112,7 @@ export const changePasswordLimiter = rateLimit({
   // so without req.seller the seller route would fall back to the address and
   // five tries per seller would become five per network.
   keyGenerator: (req: any) =>
-    `change-password:${req.user?.id ?? req.seller?.id ?? ipKeyGenerator(req.ip)}`,
+    `change-password:${req.user?.id ?? req.seller?.id ?? clientAddress(req)}`,
   message: {
     success: false,
     message: "Too many attempts. Please try again after 15 minutes.",
