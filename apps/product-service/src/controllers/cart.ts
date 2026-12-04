@@ -83,6 +83,20 @@ export const parseQuantity = (value: unknown, max = 1000): number | null => {
   return Number.isInteger(n) && Math.abs(n) <= max ? n : null;
 };
 
+// What to tell the caller when a quantity is refused. A whole number above the
+// cap used to be reported as "must be a whole number", which it is.
+export const quantityProblem = (raw: unknown, max = 1000): string | null => {
+  const n = parseQuantity(raw, max);
+  if (n !== null) {
+    return n < 1 ? 'Quantity must be a whole number of 1 or more. To take an item out of the cart, remove it instead.' : null;
+  }
+  const asNumber = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
+  if (Number.isInteger(asNumber) && Math.abs(asNumber) > max) {
+    return `Quantity cannot be more than ${max}`;
+  }
+  return 'Quantity must be a whole number of 1 or more';
+};
+
 // Add item to cart
 export const addToCart = async (req: Request, res: Response) => {
   try {
@@ -112,7 +126,7 @@ export const addToCart = async (req: Request, res: Response) => {
     if (quantity === null || quantity < 1) {
       return res.status(400).json({
         success: false,
-        message: 'Quantity must be a whole number of 1 or more'
+        message: quantityProblem(req.body.quantity === undefined ? 1 : req.body.quantity)
       });
     }
 
@@ -245,10 +259,10 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
         message: 'Product ID and quantity are required'
       });
     }
-    if (quantity === null) {
+    if (quantity === null || quantity < 1) {
       return res.status(400).json({
         success: false,
-        message: 'Quantity must be a whole number'
+        message: quantityProblem(req.body.quantity)
       });
     }
     if (typeof productId !== 'string' || !/^[0-9a-fA-F]{24}$/.test(productId)) {
@@ -258,22 +272,6 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       });
     }
 
-    if (quantity <= 0) {
-
-      await prisma.cart_items.deleteMany({
-        where: {
-          userId,
-          productId
-        }
-      });
-
-      return res.json({
-        success: true,
-        message: 'Item removed from cart'
-      });
-    }
-
- 
     const product = await prisma.products.findUnique({
       where: { id: productId }
     });
