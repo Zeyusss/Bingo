@@ -2,6 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "outDir": "../../dist/packages/middleware",
+    // TypeScript 6 no longer infers rootDir from the input files. This project
+    // imports ../libs and ../error-handler, so its root is packages/ (the common
+    // root TypeScript 5 inferred, which keeps the same output layout).
+    "rootDir": "..",
     "declaration": true
   },
   "include": ["**/*.ts"]
