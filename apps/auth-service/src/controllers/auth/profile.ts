@@ -329,7 +329,7 @@ export const updateUserProfilePicture = async (
     return res.status(200).json({
       success: true,
       message: "Profile picture updated successfully",
-      user: omitPassword(updatedUser),
+      user: updatedUser ? omitPassword(updatedUser) : null,
     });
   } catch (error) {
     await requestLogger.error("User profile picture update failed", {

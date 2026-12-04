@@ -62,7 +62,7 @@ jobs:
       # fails the build instead of passing unchecked.
       - run: |
           set -e
-          UNCHECKED=" admin-service api-gateway auth-service blog-service chatting-service logger-service product-service seller-service "
+          UNCHECKED=" blog-service chatting-service logger-service product-service "
           for dir in apps/*; do
             case "$dir" in *-ui) continue ;; esac
             name=$(basename "$dir")

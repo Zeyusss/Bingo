@@ -60,6 +60,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       .json({ status: "error", message: "Unsupported request origin." });
   }
   next();
+  return;
 });
 
 app.use(morgan("dev"));
@@ -305,7 +306,7 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     return res.status(413).json({ status: 'error', message: 'Request body is too large.' });
   }
   console.error('[api-gateway] Unhandled error:', err);
-  res.status(500).json({ status: 'error', message: 'Internal gateway error' });
+  return res.status(500).json({ status: 'error', message: 'Internal gateway error' });
 });
 
 const port = process.env.PORT || 8080;
