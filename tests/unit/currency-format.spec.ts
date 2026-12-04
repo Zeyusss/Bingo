@@ -16,11 +16,11 @@ describe("formatEgp", () => {
   });
 
   it("never prints NaN or a bare number for a missing total", () => {
-    expect(formatEgp(null)).toBe("0.00 EGP");
-    expect(formatEgp(undefined)).toBe("0.00 EGP");
-    expect(formatEgp(NaN)).toBe("0.00 EGP");
-    expect(formatEgp(Infinity)).toBe("0.00 EGP");
-    expect(formatEgp("not a number")).toBe("0.00 EGP");
+    expect(formatEgp(null)).toBe("\u2014");
+    expect(formatEgp(undefined)).toBe("\u2014");
+    expect(formatEgp(NaN)).toBe("\u2014");
+    expect(formatEgp(Infinity)).toBe("\u2014");
+    expect(formatEgp("not a number")).toBe("\u2014");
   });
 
   it("keeps the currency with the amount", () => {
@@ -36,8 +36,8 @@ describe("formatEgpCompact", () => {
   });
 
   it("handles the same bad input as the full formatter", () => {
-    expect(formatEgpCompact(null)).toBe("0 EGP");
-    expect(formatEgpCompact("nope")).toBe("0 EGP");
+    expect(formatEgpCompact(null)).toBe("\u2014");
+    expect(formatEgpCompact("nope")).toBe("\u2014");
   });
 });
 
