@@ -45,7 +45,7 @@
     "express-rate-limit": "^8.7.5",
     "framer-motion": "^12.23.12",
     "imagekit": "^6.0.0",
-    "ioredis": "^5.6.1",
+    "ioredis": "^6.1.1",
     "jotai": "^2.12.5",
     "jsonwebtoken": "^9.0.3",
     "kafkajs": "^2.2.4",
