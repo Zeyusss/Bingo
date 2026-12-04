@@ -4,6 +4,7 @@ import { calculateSimilarity, expandQueryWithSynonyms } from "./search-helpers";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { CATEGORY_OPTIONS, resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildSearchClause, tokenizeSearch } from "../../utils/product-query";
+import { publicShopFilter } from "./shared";
 
 // search Products
 export const searchProducts = async (
@@ -25,6 +26,7 @@ export const searchProducts = async (
       where: {
         isDeleted: { not: true },
         status: "Active",
+        ...publicShopFilter(),
         AND: buildSearchClause(tokens),
       },
       select: {
@@ -71,6 +73,7 @@ export const searchAdvanced = async (
     const whereClause: any = {
       isDeleted: false,
       status: "Active",
+      ...publicShopFilter(),
     };
 
     // The filter modal sends "clothing"; products store "Clothing & Fashion".

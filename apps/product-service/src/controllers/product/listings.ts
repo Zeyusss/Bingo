@@ -1,8 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
-import { priceRangeFilter, stockFilterFromQuery } from "./shared";
-import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { priceRangeFilter, publicShopFilter, stockFilterFromQuery } from "./shared";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 
@@ -24,6 +23,7 @@ export const getAllProducts = async (
     const baseFilter = {
       isDeleted: false,
       status: "Active",
+      ...publicShopFilter(),
       AND: [
         { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
         { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
@@ -180,6 +180,7 @@ export const getFilteredProducts = async (
       ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
       isDeleted: false,
       status: "Active",
+      ...publicShopFilter(),
     };
     // The filter UI sends slugs ("clothing"); products store the display name
     // ("Clothing & Fashion"). Without the mapping a category filter matched
@@ -277,6 +278,7 @@ export const getFilteredEvents = async (
     const filters: Record<string, any> = {
       isDeleted: { not: true },
       status: "Active",
+      ...publicShopFilter(),
       ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
       starting_date: {
         not: null,
@@ -376,16 +378,12 @@ export const getTodaysDeals = async (
     const baseQuery: any = {
       isDeleted: false,
       status: "Active",
+      ...publicShopFilter(),
     };
 
-    if (categories && (categories as string[]).length > 0) {
-      const categoryArray = Array.isArray(categories)
-        ? categories
-        : String(categories).split(",");
-
-      baseQuery.category = {
-        in: categoryArray,
-      };
+    const dealCategoryValues = resolveCategoryValues(categories);
+    if (dealCategoryValues.length > 0) {
+      baseQuery.category = { in: dealCategoryValues };
     }
 
     if (colors && (colors as string[]).length > 0) {
@@ -406,29 +404,12 @@ export const getTodaysDeals = async (
     const dealsStockFilter = stockFilterFromQuery(status);
     if (dealsStockFilter) Object.assign(baseQuery, dealsStockFilter);
 
-    if (search && typeof search === "string" && search.trim()) {
-      const term = search.trim().slice(0, 200);
-      const termRx = escapeRegex(term);
-      baseQuery.OR = [
-        {
-          title: {
-            contains: termRx,
-            mode: "insensitive",
-          },
-        },
-        {
-          short_description: {
-            contains: termRx,
-            mode: "insensitive",
-          },
-        },
-        {
-          detailed_description: {
-            contains: termRx,
-            mode: "insensitive",
-          },
-        },
-      ];
+    // Every word of the search has to match somewhere, not the phrase as typed.
+    const dealSearchTokens = tokenizeSearch(
+      typeof search === "string" ? search.slice(0, 200) : "",
+    );
+    if (dealSearchTokens.length > 0) {
+      baseQuery.AND = buildSearchClause(dealSearchTokens, { detailedDescription: true });
     }
 
     // Phase 1: only the few fields needed to decide what is on offer and to sort.
