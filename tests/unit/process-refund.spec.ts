@@ -91,14 +91,26 @@ describe("refundAlreadyIssued", () => {
     expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(true);
     expect(create).not.toHaveBeenCalled();
 
-    // A different amount is not this order's money, so this order still gets
-    // refunded for its own share.
+    // A different amount is not this order's money, and nobody can say whose
+    // it is: the order is left for a person instead of being refunded on top
+    // of a refund that may already be its own.
     list.mockResolvedValue({ data: [{ id: "re_legacy", status: "succeeded", amount: 5000 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(true);
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({ amount: 1000 }),
-      expect.anything(),
-    );
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(null);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("issues nothing when a live refund on the intent is not this order's money", async () => {
+    // The live double refund: a 100 EGP order on a 200 EGP charge, an admin
+    // hand-refunding 50 from the dashboard without metadata. Repairing here
+    // refunded another 100 on top of the hand refund.
+    list.mockResolvedValue({ data: [{ id: "re_hand", status: "succeeded", amount: 5000 }] });
+    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe(null);
+    expect(create).not.toHaveBeenCalled();
+
+    // Still in flight counts the same: the money may already be gone.
+    list.mockResolvedValue({ data: [{ id: "re_hand", status: "pending", amount: 5000 }] });
+    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe(null);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("is false when the provider has no refund at all", async () => {
