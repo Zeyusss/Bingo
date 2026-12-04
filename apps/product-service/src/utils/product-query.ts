@@ -22,11 +22,17 @@ export const tokenizeSearch = (query: unknown): string[] => {
 
 // One clause per token, all of which must match, each allowed to match in any
 // of the fields a buyer would expect. An empty token list means "no search".
-export const buildSearchClause = (tokens: string[]): Record<string, any>[] =>
+export const buildSearchClause = (
+  tokens: string[],
+  options: { detailedDescription?: boolean } = {},
+): Record<string, any>[] =>
   tokens.map((token) => ({
     OR: [
       { title: { contains: token, mode: "insensitive" } },
       { short_description: { contains: token, mode: "insensitive" } },
+      ...(options.detailedDescription
+        ? [{ detailed_description: { contains: token, mode: "insensitive" } }]
+        : []),
       { category: { contains: token, mode: "insensitive" } },
       { tags: { has: token } },
     ],
