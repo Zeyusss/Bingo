@@ -1,6 +1,7 @@
 import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { retireSeller } from "./seller-retirement";
 import { ValidationError } from "@packages/error-handler";
 import { auditAdminAction } from "../../utils/admin-audit";
 
@@ -80,6 +81,10 @@ export const blockSeller = async (
       data: {
         isBlocked: !seller.isBlocked,
         blockedAt: !seller.isBlocked ? new Date() : null,
+        // A blocked seller must not keep showing a verified badge: the badge
+        // is the promise we made to buyers. Unblocking does not hand it back -
+        // an admin approves them again through the verification review.
+        ...(seller.isBlocked ? {} : { isVerified: false }),
       },
     });
     await auditAdminAction(
@@ -113,28 +118,11 @@ export const deleteSeller = async (
         .json({ status: "error", message: "Invalid sellerId format" });
     }
 
-    const seller = await prisma.sellers.findUnique({
-      where: { id: sellerId },
-      include: { shop: true },
-    });
+    const seller = await retireSeller(sellerId, { purgeProducts: true });
     if (!seller) {
       return res
         .status(404)
         .json({ success: false, message: "Seller not found" });
-    }
-    await prisma.sellers.update({
-      where: { id: sellerId },
-      data: { isDeleted: true, deletedAt: new Date() },
-    });
-    if (seller.shop) {
-      await prisma.shops.update({
-        where: { id: seller.shop.id },
-        data: { isDeleted: true, deletedAt: new Date() },
-      });
-      await prisma.products.updateMany({
-        where: { shopId: seller.shop.id },
-        data: { isDeleted: true, deletedAt: new Date() },
-      });
     }
     await auditAdminAction(req, "seller.delete", {
       type: "seller",
@@ -245,16 +233,12 @@ export const demoteSellerToUser = async (
         role: "user",
       },
     });
-    await prisma.sellers.update({
-      where: { id: sellerId },
-      data: { isDeleted: true, deletedAt: new Date() },
-    });
+    await retireSeller(sellerId, { purgeProducts: false });
     await auditAdminAction(req, "seller.demote_user", {
       type: "seller",
       id: sellerId,
       label: seller.email,
     });
-
     res
       .status(200)
       .json({ success: true, message: "Seller demoted to user", user });

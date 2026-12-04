@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
+import { retireSeller } from "./seller-retirement";
 import { auditAdminAction } from "../../utils/admin-audit";
 
 //get all admins
@@ -106,10 +107,7 @@ export const promoteSellerToAdmin = async (
         role: "admin",
       },
     });
-    await prisma.sellers.update({
-      where: { id: sellerId },
-      data: { isDeleted: true, deletedAt: new Date() },
-    });
+    await retireSeller(sellerId, { purgeProducts: false });
     await auditAdminAction(req, "seller.promote_admin", {
       type: "seller",
       id: sellerId,
