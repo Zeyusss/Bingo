@@ -3,7 +3,7 @@ import { EventEmitter } from "events";
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { audit_logs: { create: jest.fn() } } }));
 
-import { auditRoute, writeAuditLog } from "../../packages/libs/audit/audit-log";
+import { auditRoute, safeAuditMetadata, writeAuditLog } from "../../packages/libs/audit/audit-log";
 
 const makeDb = () => ({ audit_logs: { create: jest.fn().mockResolvedValue({}) } });
 
@@ -68,5 +68,25 @@ describe("auditRoute", () => {
       { seller, params: { productId: "p1" }, body: {} }, 409, { message: "no" });
     await new Promise((r) => setImmediate(r));
     expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("safeAuditMetadata", () => {
+  it("keeps ids, numbers, booleans, fixed words and field-name lists", () => {
+    expect(
+      safeAuditMetadata({
+        newRole: "admin",
+        newSellerId: "64b7f0f0f0f0f0f0f0f0f0f0",
+        page: 2,
+        flag: true,
+        changedFields: ["name", "role"],
+      }),
+    ).toEqual({ newRole: "admin", newSellerId: "64b7f0f0f0f0f0f0f0f0f0f0", page: 2, flag: true, changedFields: ["name", "role"] });
+  });
+
+  it("drops free text, emails and titles, and lists what was dropped", () => {
+    const out = safeAuditMetadata({ notes: "call me at a@b.com", title: "Blue shirt", reason: "spam", fields: ["a b"] });
+    expect(out).toEqual({ droppedKeys: ["notes", "title", "reason", "fields"] });
+    expect(JSON.stringify(out)).not.toContain("a@b.com");
   });
 });

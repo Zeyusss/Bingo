@@ -95,7 +95,7 @@ router.delete(
   isSeller,
   deleteSellerNotification,
 );
-router.post("/create-event/:id", isAuthenticated, isSeller, auditRoute("event.create", "event", { bodyKey: "product", labelField: "title" }), createEvent);
+router.post("/create-event/:id", isAuthenticated, isSeller, auditRoute("event.create", "event", { bodyKey: "product" }), createEvent);
 router.put("/update-event/:id", isAuthenticated, isSeller, auditRoute("event.update", "event", { idParam: "id" }), updateEvent);
 router.delete("/remove-event/:id", isAuthenticated, isSeller, auditRoute("event.delete", "event", { idParam: "id" }), removeEvent);
 router.post("/follow-shop", isAuthenticated, hasUserAccount, followShop);

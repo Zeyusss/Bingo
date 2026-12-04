@@ -97,7 +97,7 @@ router.post(
   "/create-product",
   isAuthenticated,
   isVerifiedSeller,
-  auditRoute("product.create", "product", { bodyKey: "product", labelField: "title" }),
+  auditRoute("product.create", "product", { bodyKey: "newProduct" }),
   clearProductListCache,
   createProduct
 );

@@ -12,6 +12,34 @@ export type AuditEntry = {
   requestId?: string | null;
 };
 
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
+const NAME = /^[A-Za-z_]{1,40}$/;
+// string values that are fixed vocabulary, never free text
+const ENUM_KEYS = new Set(["newRole", "roleFrom", "roleTo", "reviewType", "decision", "status"]);
+const NAME_LIST_KEYS = new Set(["fields", "changedFields"]);
+
+/**
+ * What an audit row may carry from a caller's metadata, so the collection is
+ * safe to keep for good: booleans, numbers, ids, fixed-vocabulary words and
+ * lists of field names. Free text (notes, titles, emails) is dropped; a dropped
+ * key is listed in `droppedKeys` so a reader can see something was there.
+ */
+export const safeAuditMetadata = (metadata?: Record<string, any> | null) => {
+  const out: Record<string, any> = {};
+  const dropped: string[] = [];
+  for (const [key, value] of Object.entries(metadata ?? {})) {
+    if (value === null || value === undefined) continue;
+    if (typeof value === "boolean" || typeof value === "number") out[key] = value;
+    else if (typeof value === "string" && OBJECT_ID.test(value)) out[key] = value;
+    else if (typeof value === "string" && ENUM_KEYS.has(key) && NAME.test(value)) out[key] = value;
+    else if (Array.isArray(value) && NAME_LIST_KEYS.has(key) && value.every((v) => typeof v === "string" && NAME.test(v)))
+      out[key] = value.slice(0, 40);
+    else dropped.push(key);
+  }
+  if (dropped.length > 0) out.droppedKeys = dropped;
+  return out;
+};
+
 /**
  * Write one audit row. Best effort: the action it describes already happened,
  * so a database hiccup here is logged and swallowed, never turned into a 500.

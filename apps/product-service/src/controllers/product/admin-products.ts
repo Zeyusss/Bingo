@@ -6,7 +6,7 @@ import { NextFunction, Response } from "express";
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sendLog } from "@packages/libs/logs/send-logs";
-import { writeAuditLog } from "@packages/libs/audit/audit-log";
+import { safeAuditMetadata, writeAuditLog } from "@packages/libs/audit/audit-log";
 import {
   applyProductUpdate,
   removeProduct,
@@ -27,8 +27,7 @@ const audit = async (
     action: `product.${action}`,
     targetType: "product",
     targetId: productId,
-    targetLabel: extra.title ?? null,
-    metadata: extra,
+    metadata: safeAuditMetadata(extra),
     requestId: req.requestId,
   });
   return sendLog({
