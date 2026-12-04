@@ -5,6 +5,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     products: { updateMany: jest.fn() },
     stock_reservations: {
+      count: jest.fn(),
       findMany: jest.fn(),
       updateMany: jest.fn(),
     },
@@ -46,6 +47,8 @@ const tx = () => ({
 beforeEach(() => {
   jest.clearAllMocks();
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  // No rows by default: a session from before the table existed.
+  db.stock_reservations.count.mockResolvedValue(0);
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.stock_reservations.updateMany.mockResolvedValue({ count: 1 });
 });
@@ -87,32 +90,50 @@ describe("reserveCartStock", () => {
     await expect(
       reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1"),
     ).rejects.toBeInstanceOf(ValidationError);
-    expect(t.stock_reservations.create).not.toHaveBeenCalled();
+    expect(t.stock_reservations.create).toHaveBeenCalledTimes(1);
   });
 
   it("reserves nothing a second time when the same checkout is retried", async () => {
     const t = tx();
-    t.stock_reservations.findUnique.mockResolvedValue({ state: "held" });
+    // The row is already there, so the insert is the thing that fails.
+    t.stock_reservations.create.mockRejectedValue({ code: "P2002" });
 
     await reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1");
 
     expect(db.products.updateMany).not.toHaveBeenCalled();
-    expect(t.stock_reservations.create).not.toHaveBeenCalled();
   });
 
-  it("treats a duplicate row from a racing request as already held", async () => {
+  it("moves the counter once when two requests race the same session", async () => {
     const t = tx();
-    t.stock_reservations.create.mockRejectedValue({ code: "P2002" });
+    // The first request wins the insert; the second loses it and must stop
+    // before touching the counter.
+    t.stock_reservations.create
+      .mockResolvedValueOnce({ id: "row-1" })
+      .mockRejectedValueOnce({ code: "P2002" });
+
+    await Promise.all([
+      reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1"),
+      reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1"),
+    ]);
+
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws when the counter cannot move, so the transaction drops the row", async () => {
+    const t = tx();
+    db.products.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(
       reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1"),
-    ).resolves.toBeUndefined();
-    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    ).rejects.toBeInstanceOf(ValidationError);
+    // The insert came first; the throw is what takes it back.
+    expect(t.stock_reservations.create).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("releaseReservation", () => {
   it("hands a held row back to the shelf", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
     db.stock_reservations.findMany.mockResolvedValue([
       { id: "row-1", productId: "product-1", quantity: 2 },
     ]);
@@ -135,6 +156,7 @@ describe("releaseReservation", () => {
 
   it("does nothing the second time it is called for the same session", async () => {
     const held = [{ id: "row-1", productId: "product-1", quantity: 2 }];
+    db.stock_reservations.count.mockResolvedValue(1);
     db.stock_reservations.findMany.mockResolvedValue(held);
     // The second call loses the state transition: the row is already released.
     db.stock_reservations.updateMany
@@ -150,6 +172,21 @@ describe("releaseReservation", () => {
     await releaseReservation(details);
 
     expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases nothing when the session's rows are all committed or released", async () => {
+    // The session is tracked by the table but holds nothing: a second release
+    // must not fall through to the aggregate counter.
+    db.stock_reservations.count.mockResolvedValue(2);
+    db.stock_reservations.findMany.mockResolvedValue([]);
+
+    await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "already settled",
+    });
+
+    expect(db.products.updateMany).not.toHaveBeenCalled();
   });
 
   it("falls back to the counter for a session that has no rows", async () => {
@@ -168,6 +205,7 @@ describe("releaseReservation", () => {
   });
 
   it("only looks at the products it was given when a session is narrowed", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
     await releaseReservation({
       sessionId: "session-1",
       items: [{ productId: "product-1", quantity: 2 }],

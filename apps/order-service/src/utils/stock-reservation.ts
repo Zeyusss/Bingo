@@ -54,14 +54,23 @@ export async function reserveCartStock(
   sessionId: string,
 ): Promise<void> {
   for (const line of cart) {
-    // A retry of the same checkout must not reserve twice. The row is the
-    // record of what this session already holds, so it answers before the
-    // product is touched at all.
-    const already = await tx.stock_reservations.findUnique({
-      where: { sessionId_productId: { sessionId, productId: line.id } },
-      select: { state: true },
-    });
-    if (already) continue;
+    // The row is the claim, and it is written first: a retry of the same
+    // checkout, or a second request racing it, loses the unique insert and
+    // stops here. Checking for the row before moving the counter instead
+    // would let both requests move it and only collide on the insert.
+    try {
+      await tx.stock_reservations.create({
+        data: {
+          sessionId,
+          productId: line.id,
+          quantity: line.quantity,
+          state: "held",
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2002") continue; // already held by this session
+      throw error;
+    }
 
     const held = await tx.products.updateMany({
       where: { id: line.id, stock: { gte: line.quantity } },
@@ -70,20 +79,12 @@ export async function reserveCartStock(
         reservedStock: { increment: line.quantity },
       },
     });
+    // Throwing rolls the row back with the rest of the transaction, so a line
+    // that could not be held leaves nothing behind.
     if (held.count === 0) {
       throw new ValidationError(
         "One of the items does not have enough stock left.",
       );
-    }
-
-    try {
-      await tx.stock_reservations.create({
-        data: { sessionId, productId: line.id, quantity: line.quantity, state: "held" },
-      });
-    } catch (error: any) {
-      // Two requests racing the same session: the other one wrote the row, so
-      // this one is already accounted for.
-      if (error?.code !== "P2002") throw error;
     }
   }
 }
@@ -107,7 +108,15 @@ export async function commitReservation(
       where: { sessionId: details.sessionId, productId: item.productId, state: "held" },
       select: { id: true, quantity: true },
     });
-    if (!row) continue; // a reservation from before this table existed
+    if (!row) {
+      // No held row for this line: either the session predates the table, or
+      // its reservation is already spent. The order still completes from
+      // available stock, but that is worth seeing.
+      logger.warning(
+        `No held reservation for product ${item.productId} in session ${details.sessionId} (order ${details.orderId}); completing from available stock.`,
+      );
+      continue;
+    }
 
     const claimed = await tx.stock_reservations.updateMany({
       where: { id: row.id, state: "held" },
@@ -143,18 +152,26 @@ export async function releaseReservation(details: {
   const { sessionId, items, reason } = details;
 
   if (sessionId) {
-    const held = await prisma.stock_reservations.findMany({
-      where: {
-        sessionId,
-        state: "held",
-        ...(items.length > 0
-          ? { productId: { in: items.map((item) => item.productId) } }
-          : {}),
-      },
-      select: { id: true, productId: true, quantity: true },
+    // Any row at all, in any state, means this session is tracked by the
+    // table. Its held rows are then the only thing to release: once they are
+    // all released or committed, a second release must do nothing. Falling
+    // through to the aggregate path here would give back units that are no
+    // longer reserved, straight out of another buyer's hold.
+    const tracked = await prisma.stock_reservations.count({
+      where: { sessionId },
     });
+    if (tracked > 0) {
+      const held = await prisma.stock_reservations.findMany({
+        where: {
+          sessionId,
+          state: "held",
+          ...(items.length > 0
+            ? { productId: { in: items.map((item) => item.productId) } }
+            : {}),
+        },
+        select: { id: true, productId: true, quantity: true },
+      });
 
-    if (held.length > 0) {
       for (const row of held) {
         // Whoever wins this transition owns the release; a second release for
         // the same session finds nothing to claim and touches no stock.
@@ -180,9 +197,10 @@ export async function releaseReservation(details: {
       return;
     }
 
-    // A session created before this table existed has no rows. Its units are
-    // still held in the counter, so they are released the old way and logged
-    // loudly: this path goes away once every live session predates it.
+    // A session created before this table existed has no rows at all. Its
+    // units are still held in the counter, so they are released the old way
+    // and logged loudly: this path goes away once every live session predates
+    // the table.
     logger.warning(
       `No reservation rows for session ${sessionId} (${reason}); releasing ${items.length} line(s) by the aggregate counter.`,
     );
