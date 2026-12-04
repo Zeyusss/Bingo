@@ -11,6 +11,11 @@ describe("admin money display", () => {
     expect(formatEgp("120.456")).toBe("120.46 EGP");
   });
 
+  it("groups the thousands, so a six-figure total is readable", () => {
+    expect(formatEgp(1234567)).toBe("1,234,567.00 EGP");
+    expect(formatEgp(12500.5)).toBe("12,500.50 EGP");
+  });
+
   it("does not print NaN or a bare number for a missing total", () => {
     expect(formatEgp(null)).toBe("0.00 EGP");
     expect(formatEgp(undefined)).toBe("0.00 EGP");

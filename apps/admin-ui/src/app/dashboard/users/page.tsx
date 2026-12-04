@@ -1026,7 +1026,7 @@ const UsersPage = () => {
                         ).toLocaleString()}
                       </div>
                       <div>
-                        <b>Total Shop Sales:</b> ${totalShopSales.toFixed(2)}
+                        <b>Total Shop Sales:</b> {formatEgp(totalShopSales)}
                       </div>
                       <div>
                         <b>Unique Buyers:</b> {Number(uniqueBuyersCount)}

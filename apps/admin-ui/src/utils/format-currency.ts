@@ -3,9 +3,16 @@
 // disagreed with the "EGP" on the payments screen beside it.
 export const CURRENCY = "EGP";
 
+// Two decimals and thousands separators: a six-figure total is read as
+// 1,234,567.00, not as 1234567.00.
+const AMOUNT = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 export const formatEgp = (value: number | string | null | undefined): string => {
   const amount = Number(value ?? 0);
-  return `${(Number.isFinite(amount) ? amount : 0).toFixed(2)} ${CURRENCY}`;
+  return `${AMOUNT.format(Number.isFinite(amount) ? amount : 0)} ${CURRENCY}`;
 };
 
 // The order status colours live here so the orders table and the payments table
