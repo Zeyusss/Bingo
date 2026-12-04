@@ -341,8 +341,8 @@ class RequestManager {
       
       // The retry budget: the caller's own number when it chose one, the
       // default when this failure may be repeated at all, none otherwise. A
-      // POST answered with a 500 is not repeated (the write may have landed);
-      // a POST that never reached the server is.
+      // POST is never repeated by default, whether it was answered with a 500
+      // or lost its response (both may have landed); only a caller can opt in.
       const retryBudget = retryBudgetFor(
         request.options,
         request.config?.method,

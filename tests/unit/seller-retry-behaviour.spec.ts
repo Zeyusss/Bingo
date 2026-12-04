@@ -69,7 +69,7 @@ describe("which failures a request may be repeated after", () => {
     expect(retryBudgetFor({ retries: 0, explicitRetries: true }, "GET", { response: { status: 500 } }, 3)).toBe(0);
   });
 
-  it("gives a POST no budget for an answered failure and a full one for an unsent request", () => {
+  it("gives a POST no default budget, answered or not, and a GET its full one", () => {
     expect(retryBudgetFor({}, "POST", { response: { status: 500 } }, 3)).toBe(0);
     expect(retryBudgetFor({}, "POST", { code: "ERR_NETWORK" }, 3)).toBe(0);
     expect(retryBudgetFor({}, "GET", { response: { status: 503 } }, 3)).toBe(3);
