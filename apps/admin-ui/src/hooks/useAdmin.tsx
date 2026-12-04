@@ -7,6 +7,15 @@ export const setAdminLoggingOut = (value: boolean) => {
   isLoggingOut = value;
 };
 
+// Signed out (400/401 from the logged-in check, 403 for a demoted or blocked
+// admin, or a logout in progress) versus any other failure (network, 5xx),
+// which must not look like being signed out. A retry cannot fix a 403.
+export const isAdminAuthFailure = (error: any): boolean => {
+  if (isLoggingOut) return true;
+  const status = error?.response?.status;
+  return status === 400 || status === 401 || status === 403;
+};
+
 const fetchAdmin = async ()=> {
     if (isLoggingOut) {
         throw new Error('Logout in progress');
@@ -31,6 +40,7 @@ const useAdmin = ()=>{
         data:admin,
         isLoading,
         isError,
+        error,
         refetch
     } = useQuery({
         queryKey: [ "admin"],
@@ -48,7 +58,7 @@ const useAdmin = ()=>{
         placeholderData: null,
     })
 
-    return { admin , isLoading ,isError,refetch};
+    return { admin , isLoading ,isError,error,refetch};
 }
 
 export default useAdmin;

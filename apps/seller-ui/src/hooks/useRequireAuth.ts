@@ -4,13 +4,13 @@ import useSeller from "./useSeller";
 
 const useRequireAuth = () => {
     const router = useRouter();
-    const { seller, isLoading } = useSeller();
+    const { seller, isLoading, isError } = useSeller();
 
     useEffect(() => {
-        if (!isLoading && !seller) {
+        if (!isLoading && !seller && !isError) {
             router.replace("/login");
         }
-    }, [seller, isLoading, router]);
+    }, [seller, isLoading, isError, router]);
 
     return { seller, isLoading };
 };

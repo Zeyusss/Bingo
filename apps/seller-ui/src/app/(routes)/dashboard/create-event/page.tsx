@@ -32,7 +32,7 @@ interface Product {
 const CreateEventPage = () => {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { seller, isLoading: isSellerLoading } = useSeller();
+  const { seller, isLoading: isSellerLoading, isError: isSellerError } = useSeller();
 
   const [formData, setFormData] = useState<CreateEventForm>({
     productId: "",
@@ -47,7 +47,7 @@ const CreateEventPage = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const productsPerPage = 6;
 
-  if (!isSellerLoading && !seller) {
+  if (!isSellerLoading && !seller && !isSellerError) {
     router.push("/login");
     return null;
   }

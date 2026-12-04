@@ -13,8 +13,10 @@ const fetchSeller = async () => {
     });
     return response.data.seller;
   } catch (error: any) {
-    if (error?.response?.status === 401) {
-    
+    // 401: signed out. 403: blocked or deleted account (isAuthenticated). Neither
+    // can succeed on retry, so both mean "go to login" rather than a retry state.
+    const status = error?.response?.status;
+    if (status === 401 || status === 403) {
       return null;
     }
     throw error;

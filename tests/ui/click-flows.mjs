@@ -278,6 +278,65 @@ async function main() {
     expect(!broken, "the dashboard shows an error page");
   });
 
+  // Signed out, and a blocked/demoted account (403), must still land on login: the
+  // retry state is only for failures a retry could fix.
+  await flow("signed out: seller dashboard lands on login, admin dashboard lands on the admin login", browser, async (p) => {
+    await p.goto(`${SELLER_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => /\/login/.test(u.pathname), { timeout: 60000 });
+    await p.goto(`${ADMIN_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => u.pathname === "/", { timeout: 60000 });
+    expect(!(await p.getByRole("button", { name: /try again/i }).first().isVisible().catch(() => false)), "a signed-out admin got a retry button");
+  });
+
+  await flow("a 403 on the session check (blocked seller, demoted admin) goes to login, not a retry", browser, async (p) => {
+    const forbidden = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ message: "forbidden" }) });
+    await p.route("**/api/logged-in-seller*", forbidden);
+    await p.goto(`${SELLER_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => /\/login/.test(u.pathname), { timeout: 60000 });
+    await p.unroute("**/api/logged-in-seller*");
+    await p.route("**/api/logged-in-admin*", forbidden);
+    await p.goto(`${ADMIN_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => u.pathname === "/", { timeout: 60000 });
+  });
+
+  await flow("seller: a failing session check shows a retry, not the login page", browser, async (p) => {
+    await login(p, `${SELLER_UI}/login`, "Enter your email", "Enter your password", seller.email, seller.password);
+    await open(p, `${SELLER_UI}/dashboard`);
+    await p.route("**/api/logged-in-seller*", (route) =>
+      route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) }),
+    );
+    await p.reload({ waitUntil: "domcontentloaded" });
+    const retry = p.getByRole("button", { name: /try again/i }).first();
+    await retry.waitFor({ timeout: 30000 });
+    expect(!/\/login/.test(new URL(p.url()).pathname), `a 500 sent the seller to ${p.url()}`);
+    await p.unroute("**/api/logged-in-seller*");
+    await retry.click();
+    await p.waitForFunction(() => !document.querySelector('[role="alert"]'), null, { timeout: 30000 });
+    expect(!/\/login/.test(new URL(p.url()).pathname), `retry ended on ${p.url()}`);
+  });
+
+  await flow("admin: a failing session check shows a retry, a failing chat list shows an error", browser, async (p) => {
+    await open(p, `${ADMIN_UI}/`);
+    await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
+    await p.getByPlaceholder("***********").fill(data.admin.password);
+    await p.locator('button[type="submit"]').first().click();
+    await p.waitForURL(/dashboard/, { timeout: 90000 });
+    await p.locator("nav").first().waitFor({ state: "visible", timeout: 60000 });
+    await p.route("**/admin/api/chats?*", (route) =>
+      route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) }),
+    );
+    await open(p, `${ADMIN_UI}/dashboard/chats`);
+    await p.getByText(/could not load chats/i).first().waitFor({ timeout: 30000 });
+    expect(!(await p.getByText(/no chats found/i).first().isVisible().catch(() => false)), "a failed chat list says there are no chats");
+    await p.unroute("**/admin/api/chats?*");
+    await p.route("**/api/logged-in-admin*", (route) =>
+      route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) }),
+    );
+    await p.reload({ waitUntil: "domcontentloaded" });
+    await p.getByRole("button", { name: /try again/i }).first().waitFor({ timeout: 30000 });
+    expect(/dashboard/.test(p.url()), `a 500 on the session check sent the admin to ${p.url()}`);
+  });
+
   await browser.close();
   await prisma.$disconnect();
 

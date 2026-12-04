@@ -85,6 +85,13 @@ const ChatsPage = () => {
           <TableBody>
             {list.isLoading ? (
               <TableRow><TableCell colSpan={6} className="text-center py-8">Loading chats...</TableCell></TableRow>
+            ) : list.isError ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-center py-8 text-red-600" role="alert">
+                  Could not load chats.{" "}
+                  <button type="button" className="underline" onClick={() => list.refetch()}>Try again</button>
+                </TableCell>
+              </TableRow>
             ) : chats.length === 0 ? (
               <TableRow><TableCell colSpan={6} className="text-center py-8 text-gray-500">No chats found</TableCell></TableRow>
             ) : (
