@@ -1,0 +1,46 @@
+// Gives old rows the defaults that were added to the schema after they were written.
+//
+// hidden (productReviews, shopReviws) and usedCount (discount_codes) are
+// required fields with a default. A row written before the default existed has
+// the field absent (or null), and Prisma does not match an absent required
+// field in a where. That leaves legacy reviews out of `hidden: { not: true }`
+// and makes the coupon usage counter fail its compare-and-set. This sets the
+// default on those rows only.
+//
+//   node scripts/backfill-legacy-defaults.mjs            # dry run
+//   node scripts/backfill-legacy-defaults.mjs --apply    # writes
+//
+// Raw Mongo is used because Prisma cannot filter on an absent required field.
+// { field: null } matches both an absent field and a null one. Rows that
+// already have a value (true, false, 5, 0) are never touched. Running it twice
+// is safe: the second run finds nothing. Dry run by default: it prints one
+// count per collection and writes nothing. BACK UP THE DATABASE BEFORE --apply.
+
+import { PrismaClient } from "@prisma/client";
+
+const apply = process.argv.includes("--apply");
+const prisma = new PrismaClient();
+
+// shopReviws is the real (misspelled) collection name.
+const targets = [
+  { collection: "productReviews", field: "hidden", value: false },
+  { collection: "shopReviws", field: "hidden", value: false },
+  { collection: "discount_codes", field: "usedCount", value: 0 },
+];
+
+if (apply) console.log("--apply: writing. Make sure the database is backed up.");
+
+for (const { collection, field, value } of targets) {
+  const filter = { [field]: null };
+  const found = await prisma.$runCommandRaw({ count: collection, query: filter });
+  console.log(`${collection}: ${found.n} rows have ${field} absent or null.`);
+  if (apply && found.n > 0) {
+    const res = await prisma.$runCommandRaw({
+      update: collection,
+      updates: [{ q: filter, u: { $set: { [field]: value } }, multi: true }],
+    });
+    console.log(`${collection}: set ${field} to ${JSON.stringify(value)} on ${res.nModified} rows.`);
+  }
+}
+if (!apply) console.log("Dry run. Pass --apply to write.");
+await prisma.$disconnect();
