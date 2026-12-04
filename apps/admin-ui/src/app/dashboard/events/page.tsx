@@ -32,7 +32,7 @@ interface EventsResponse {
   };
 }
 
-const fetchAllEvents = async (page: number = 1, limit: number = 20): Promise<EventsResponse> => {
+const fetchAllEvents = async (page = 1, limit = 20): Promise<EventsResponse> => {
   const res = await axiosInstance.get(`/admin/api/get-all-events?page=${page}&limit=${limit}`);
   return res.data;
 };

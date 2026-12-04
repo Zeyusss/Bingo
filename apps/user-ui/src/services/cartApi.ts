@@ -49,7 +49,7 @@ export const getCartItems = async (): Promise<CartResponse> => {
 };
 
 
-export const addToCart = async (productId: string, quantity: number = 1): Promise<CartActionResponse> => {
+export const addToCart = async (productId: string, quantity = 1): Promise<CartActionResponse> => {
   try {
     const response = await axios.post('/product/api/cart/add', {
       productId,

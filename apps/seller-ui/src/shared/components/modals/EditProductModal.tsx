@@ -315,7 +315,6 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {images.map((image, index) => (
                     <div key={image.fileId} className="border border-gray-200 rounded-md bg-white p-1">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={image.url} alt={`Product image ${index + 1}`} className="w-full h-24 object-cover rounded" />
                       <div className="flex items-center justify-between mt-1 text-xs text-gray-600">
                         <span>{index === 0 ? 'Main' : index + 1}</span>
