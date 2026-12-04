@@ -5,6 +5,7 @@ import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
+import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { registerLiveSender } from "./live-events";
 import {
   clearUnseenCount,
@@ -64,11 +65,7 @@ export async function createWebSocketServer(server: HttpServer) {
   // doing the auth, a page on another site could otherwise open the socket
   // as the victim. Same rule as the gateway: an Origin we do not know is
   // refused, no Origin (non-browser clients) passes.
-  const allowedOrigins = new Set(
-    (process.env.CORS_ORIGINS || "http://localhost:3000")
-      .split(",")
-      .map((o) => o.trim()),
-  );
+  const allowedOrigins = new Set(parseCorsOrigins(process.env.CORS_ORIGINS));
   wss.on("connection", async (ws: WebSocket, request) => {
     console.log("New Websocket connection");
 

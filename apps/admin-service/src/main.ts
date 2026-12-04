@@ -2,6 +2,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { parseCorsOrigins } from '@packages/utils/cors-origins';
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
@@ -15,9 +16,7 @@ import express from 'express';
 import router from './routes/admin.routes';
 import sliderRouter from './routes/slider.routes';
 
-const corsOrigins = (
-  process.env.CORS_ORIGINS || 'http://localhost:3000'
-).split(',');
+const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 
 
 const app = express();
