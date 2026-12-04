@@ -4,14 +4,21 @@ jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
 }));
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    products: { updateMany: jest.fn() },
+    coupon_redemptions: { deleteMany: jest.fn() },
+    discount_codes: { updateMany: jest.fn() },
     notifications: { create: jest.fn() },
     users: { findFirst: jest.fn() },
-  },
-}));
+  };
+  // The cancel path claims the order and restocks in one transaction; the mock
+  // runs the callback against the same client so the calls stay inspectable.
+  client.$transaction = (fn: any) => fn(client);
+  return { __esModule: true, default: client };
+});
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
   logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -58,6 +65,10 @@ const run = async (resolution: any, order: any = disputed) => {
 beforeEach(() => {
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+  db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+  db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("resolveDeliveryDispute", () => {
@@ -99,4 +110,25 @@ describe("resolveDeliveryDispute", () => {
     expect(next).toHaveBeenCalled();
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
+});
+
+it("puts the goods back on sale and returns the coupon when the buyer wins", async () => {
+  await run("cancel-refund", { ...disputed, couponCode: "SAVE10" });
+
+  expect(db.products.updateMany).toHaveBeenCalledWith({
+    where: { id: "p1" },
+    data: { stock: { increment: 2 }, totalSales: { decrement: 2 } },
+  });
+  expect(db.coupon_redemptions.deleteMany).toHaveBeenCalledWith({
+    where: { orderId: "o1", userId: "buyer-1" },
+  });
+  expect(db.discount_codes.updateMany).toHaveBeenCalledWith({
+    where: { discountCode: "SAVE10", usedCount: { gt: 0 } },
+    data: { usedCount: { decrement: 1 } },
+  });
+});
+
+it("does not touch stock when the delivery stood", async () => {
+  await run("delivered");
+  expect(db.products.updateMany).not.toHaveBeenCalled();
 });
