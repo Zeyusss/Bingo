@@ -5,6 +5,12 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 const tx = {
   orders: { updateMany: jest.fn() },
   products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  coupon_redemptions: {
+    findMany: jest.fn().mockResolvedValue([]),
+    deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    create: jest.fn().mockResolvedValue({}),
+  },
+  discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
 };
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -170,6 +176,89 @@ describe("cancelOrder", () => {
       .filter((w: any) => w.stock);
     expect(undoWrites.map((w: any) => w.id)).toEqual(["p1", "p2"]);
     expect(res.json.mock.calls[0][0].message).toMatch(/stays cancelled/i);
+  });
+
+  it("puts the coupon use back when the cancellation is undone", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    // the cancel gave the use back
+    expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
+      where: { discountCode: "SAVE10", usedCount: { gt: 0 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+    // and the undo takes it up again, on the code it came from
+    expect(tx.discount_codes.updateMany).toHaveBeenLastCalledWith({
+      where: { id: "code-1", usedCount: 4 },
+      data: { usedCount: { increment: 1 } },
+    });
+    expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ couponId: "code-1", userId: "user-1", orderId: oid }),
+    });
+  });
+
+  it("leaves the code spent when another order took its last use", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 10, maxUses: 10 });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    // the order still goes back, but the code is not pushed over its own limit
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(tx.coupon_redemptions.create).not.toHaveBeenCalled();
+    expect(tx.discount_codes.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { usedCount: { increment: 1 } } }),
+    );
+  });
+
+  it("does not claim the order was put back when the commit itself fails", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    // The callback runs to the end and then the commit fails: the outcome must
+    // not have been recorded as reverted before the transaction returned.
+    // The claim commits; the undo's commit is the one that fails.
+    db.$transaction
+      .mockImplementationOnce(async (fn: any) => fn(tx))
+      .mockImplementationOnce(async (fn: any) => {
+        await fn(tx);
+        throw new Error("WriteConflict: commit failed");
+      });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(res.json.mock.calls[0][0].message).toMatch(/stays cancelled/i);
+    expect(res.json.mock.calls[0][0].message).not.toMatch(/was not cancelled/i);
+  });
+
+  it("alerts an admin when the undo is blocked, instead of waiting on the retry clock", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    // The claim commits; the undo's commit is the one that fails.
+    db.$transaction
+      .mockImplementationOnce(async (fn: any) => fn(tx))
+      .mockImplementationOnce(async (fn: any) => {
+        await fn(tx);
+        throw new Error("WriteConflict: commit failed");
+      });
+
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: expect.stringMatching(/manual settling/i),
+        message: expect.stringContaining(baseOrder.id),
+      }),
+    });
   });
 
   it("keeps the cancellation when the provider already has the refund despite a lost response", async () => {
