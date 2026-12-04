@@ -39,7 +39,7 @@ class LogConsumerService {
         }
         try {
             await this.connectWithRetry();
-        } catch (error) {
+        } catch {
             console.error('[LogConsumer] Kafka is not reachable, live logs are off until the service restarts');
             return;
         }
@@ -191,7 +191,7 @@ class LogConsumerService {
                 
                 client.send(JSON.stringify(payload));
             }
-        } catch (error) {
+        } catch {
             if (client.readyState !== WebSocket.OPEN) {
                 clients.delete(client);
             }

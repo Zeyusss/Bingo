@@ -94,7 +94,7 @@ const verifyOtpMutation = useMutation({
 
     return response.data;
   },
-  onSuccess: (data) => {
+  onSuccess: () => {
     setLoggedIn(true);
     queryClient.invalidateQueries({ queryKey: ["user"] });
     router.push("/");

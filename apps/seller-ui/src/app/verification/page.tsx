@@ -146,7 +146,7 @@ const VerificationPage = () => {
       window.URL.revokeObjectURL(url);
 
       toast.success("Contract downloaded successfully");
-    } catch (error: any) {
+    } catch {
       toast.error("Failed to download contract");
     }
   };

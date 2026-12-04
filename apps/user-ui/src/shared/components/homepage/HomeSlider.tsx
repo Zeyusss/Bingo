@@ -63,7 +63,7 @@ const CustomSlider = ({ products }: { products: any[] }) => {
         if (data.success && data.data.length > 0) {
           setAdminSliders(data.data);
         }
-      } catch (error) {
+      } catch {
         // Silently fail and use fallback products
       } finally {
         setLoading(false);
@@ -100,7 +100,7 @@ const CustomSlider = ({ products }: { products: any[] }) => {
     slidesToScroll: 1,
     nextArrow: isSingleSlide ? <></> : <NextArrow />, 
     prevArrow: isSingleSlide ? <></> : <PrevArrow />,
-    beforeChange: (_: number, next: number) => {}, 
+    beforeChange: () => {}, 
   };
 
   return (

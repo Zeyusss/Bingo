@@ -657,7 +657,7 @@ await check("chat: a user cannot read another user's conversation, sellers stay 
   const convoId = mine.json?.conversation?.id || mine.json?.conversationGroup?.id || mine.json?.id;
   expect(convoId, `no conversation id in ${JSON.stringify(mine.json).slice(0, 150)}`);
   const otherEmail = `peek-${run}@bingo.test`;
-  const other = await prisma.users.create({ data: { name: "Peek", email: otherEmail, phone: "201000000012", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
+  await prisma.users.create({ data: { name: "Peek", email: otherEmail, phone: "201000000012", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
   const otherJar = new Jar();
   await call("POST", "/api/login-user", { jar: otherJar, body: { email: otherEmail, password: PASSWORD } });
   const peek = await call("GET", `/chatting/api/get-messages/${convoId}`, { jar: otherJar });
@@ -1120,14 +1120,16 @@ await check("backfill-legacy-defaults: absent and null hidden/usedCount become d
   const { execFileSync } = await import("child_process");
   const oid = () => ({ $oid: [...Array(24)].map(() => Math.floor(Math.random() * 16).toString(16)).join("") });
   const productsId = oid();
-  const mk = (extra) => ({ userId: oid(), productsId, rating: 4, ...extra });
+  // required Prisma fields, so the rows read back like real ones
+  const stamps = () => ({ createdAt: { $date: new Date().toISOString() }, updatedAt: { $date: new Date().toISOString() } });
+  const mk = (extra) => ({ userId: oid(), productsId, rating: 4, ...stamps(), ...extra });
   const rows = { absent: mk({}), isNull: mk({ hidden: null }), isFalse: mk({ hidden: false }), isTrue: mk({ hidden: true }) };
   await prisma.$runCommandRaw({ insert: "productReviews", documents: Object.values(rows) });
-  const shopRow = { userId: oid(), shopsId: oid(), rating: 4 };
+  const shopRow = { userId: oid(), shopsId: oid(), rating: 4, ...stamps() };
   await prisma.$runCommandRaw({ insert: "shopReviws", documents: [shopRow] });
-  const couponAbsent = { discountCode: `LEGACY-A-${run}`, usedCount: undefined };
+  const couponAbsent = { discountCode: `LEGACY-A-${run}`, usedCount: undefined, ...stamps() };
   delete couponAbsent.usedCount;
-  const couponSet = { discountCode: `LEGACY-S-${run}`, usedCount: 7 };
+  const couponSet = { discountCode: `LEGACY-S-${run}`, usedCount: 7, ...stamps() };
   await prisma.$runCommandRaw({ insert: "discount_codes", documents: [couponAbsent, couponSet] });
   const idOf = (d) => d.userId.$oid;
   const visible = async () =>

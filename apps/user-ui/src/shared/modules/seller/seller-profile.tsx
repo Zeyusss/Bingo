@@ -30,8 +30,6 @@ const TABS = ["Products", "Offers", "Reviews"];
 const SellerProfile = ({
   shop,
   followersCount,
-  productsCount,
-  eventsCount,
 }: {
   shop: ShopData;
   followersCount: number;

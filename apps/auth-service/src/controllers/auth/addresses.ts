@@ -99,7 +99,7 @@ export const editUserAddress = async (
   try {
     const userId = req.user?.id;
     const addressId = pathParam(req, "addressId");
-    const { label, name, phone, street, city, state, zip, country, isDefault } =
+    const { label, isDefault } =
       req.body;
 
     if (!userId) return next(new ValidationError("User not authenticated"));

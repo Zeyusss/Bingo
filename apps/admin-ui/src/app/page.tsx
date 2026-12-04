@@ -44,7 +44,7 @@ const Page = () => {
       );
       return response.data;
     },
-    onSuccess: (data) => {
+    onSuccess: () => {
       setServerError(null);
       // Manually trigger admin data fetch after successful login
       refetch();

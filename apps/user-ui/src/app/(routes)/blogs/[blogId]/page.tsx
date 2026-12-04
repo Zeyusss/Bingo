@@ -171,7 +171,7 @@ const BlogDetailPage = () => {
       setCopySuccess(true);
       toast.success("Link copied to clipboard!");
       setTimeout(() => setCopySuccess(false), 2000);
-    } catch (err) {
+    } catch {
       toast.error("Failed to copy link");
     }
   };

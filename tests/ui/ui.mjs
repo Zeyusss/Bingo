@@ -113,7 +113,6 @@ let shot = 0;
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50);
 
 async function step(browser, name, opts, fn) {
-  const ctx = opts.ctx;
   const page = opts.page;
   const issues = [];
   const onConsole = (m) => { if (m.type() === "error") issues.push(`console: ${m.text().slice(0, 300)}`); };

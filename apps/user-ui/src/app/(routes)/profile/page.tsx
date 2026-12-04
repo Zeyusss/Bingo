@@ -161,7 +161,7 @@ function ProfileContent() {
   };
 
   const logOutHandler = useCallback(async () => {
-    await axiosInstance.post("/api/logout-user").then((res) => {
+    await axiosInstance.post("/api/logout-user").then(() => {
       queryClient.invalidateQueries({ queryKey: ["user"] });
       const { clearSessionData } = useStore.getState();
       clearSessionData();
@@ -792,7 +792,7 @@ function ProfileContent() {
         isOpen={isProfilePictureModalOpen}
         onClose={() => setIsProfilePictureModalOpen(false)}
         currentAvatar={user?.avatar?.url}
-        onUploadSuccess={(imageUrl: string) => {
+        onUploadSuccess={() => {
           queryClient.invalidateQueries({ queryKey: ['user'] });
           setIsProfilePictureModalOpen(false);
         }}
