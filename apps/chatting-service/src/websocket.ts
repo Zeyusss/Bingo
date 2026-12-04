@@ -5,6 +5,7 @@ import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
+import { registerLiveSender } from "./live-events";
 import {
   clearUnseenCount,
   getUnseenCount,
@@ -22,6 +23,8 @@ const sendToUser = (key: string, payload: string) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(payload);
   });
 };
+
+registerLiveSender(sendToUser);
 
 const hasOpenSocket = (key: string) =>
   Array.from(connectedUsers.get(key) ?? []).some(
