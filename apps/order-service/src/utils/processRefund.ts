@@ -1,8 +1,11 @@
 import Stripe from "stripe";
+import { STRIPE_API_VERSION } from "@packages/libs/stripe/api-version";
 
-// No apiVersion on purpose: the SDK sends the API version it was built for,
-// so an upgrade moves both together instead of leaving a stale pin behind.
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+// Pinned: an SDK bump must not migrate the API under every call site
+// unreviewed. See packages/libs/stripe/api-version.ts.
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
+  apiVersion: STRIPE_API_VERSION,
+});
 
 // Stripe charges in minor units; the app stores floats. One place converts,
 // so a refund is always the same number the charge was.

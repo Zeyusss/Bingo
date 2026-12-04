@@ -1,5 +1,6 @@
 import { Request } from "express";
 import Stripe from "stripe";
+import { STRIPE_API_VERSION } from "@packages/libs/stripe/api-version";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
@@ -11,9 +12,11 @@ export interface AuthenticatedRequest extends Request {
   user?: any;
 }
 
-// No apiVersion on purpose: the SDK sends the API version it was built for,
-// so an upgrade moves both together instead of leaving a stale pin behind.
-export const stripe: Stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+// Pinned: an SDK bump must not migrate the API under every call site
+// unreviewed. See packages/libs/stripe/api-version.ts.
+export const stripe: Stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
+  apiVersion: STRIPE_API_VERSION,
+});
 
 export const logger = createLogger('order-service');
 
