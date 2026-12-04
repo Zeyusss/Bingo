@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { sendLog } from "../libs/logs/send-logs";
-import { deepRedactSensitive } from "../libs/logs/redact-sensitive";
+import { deepRedactSensitive, redactUrl } from "../libs/logs/redact-sensitive";
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -33,7 +33,9 @@ export function createLoggingMiddleware(serviceName: string) {
       userId: req.user?.id,
       metadata: {
         method: req.method,
-        url: req.originalUrl || req.url,
+        url: redactUrl(req.originalUrl || req.url),
+        // Headers are not logged whole. If referer is ever added here it must
+        // go through redactUrl first: a referer can carry a token in its query.
         userAgent: req.headers["user-agent"],
         ip: req.ip || req.connection?.remoteAddress,
       },
@@ -58,7 +60,7 @@ export function createLoggingMiddleware(serviceName: string) {
         userId: req.user?.id,
         metadata: {
           method: req.method,
-          url: req.originalUrl || req.url,
+          url: redactUrl(req.originalUrl || req.url),
           statusCode: res.statusCode,
           duration,
           responseSize: res.get("content-length") || 0,
@@ -76,7 +78,7 @@ export function createLoggingMiddleware(serviceName: string) {
           userId: req.user?.id,
           metadata: {
             method: req.method,
-            url: req.originalUrl || req.url,
+            url: redactUrl(req.originalUrl || req.url),
             duration,
             threshold: 2000,
           },
@@ -111,10 +113,10 @@ export function createErrorLoggingMiddleware(serviceName: string) {
         stack: error.stack,
         statusCode: error.statusCode || 500,
         method: req.method,
-        url: req.originalUrl || req.url,
+        url: redactUrl(req.originalUrl || req.url),
         requestBody: deepRedactSensitive(req.body),
-        query: req.query,
-        params: req.params,
+        query: deepRedactSensitive(req.query),
+        params: deepRedactSensitive(req.params),
       },
     }).catch((err) => console.error("Failed to send error log:", err));
 
@@ -129,7 +131,7 @@ export function createErrorLoggingMiddleware(serviceName: string) {
           severity: "high",
           errorType: error.name,
           method: req.method,
-          url: req.originalUrl || req.url,
+          url: redactUrl(req.originalUrl || req.url),
         },
       }).catch((err) => console.error("Failed to send security log:", err));
     }
