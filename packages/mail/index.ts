@@ -6,6 +6,20 @@ import path from "path";
 
 dotenv.config();
 
+// Without SMTP credentials every send fails, and sendEmail only reports that
+// as `false`, so a deploy that forgot them looks healthy until the first buyer
+// misses an email. Say so once, loudly, when the service starts. Not a crash:
+// local development and tests run without credentials on purpose.
+export const missingMailSettings = (env: NodeJS.ProcessEnv = process.env): string[] =>
+  ["SMTP_USER", "SMTP_PASS"].filter((name) => !env[name]);
+
+const missing = missingMailSettings();
+if (missing.length > 0) {
+  console.error(
+    `[mail] ${missing.join(" and ")} not set: emails (order receipts, password resets, cart reminders) will fail to send until it is.`
+  );
+}
+
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
   port: Number(process.env.SMTP_PORT) || 587,
