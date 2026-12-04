@@ -101,9 +101,13 @@ export const auditRoute =
         (targetType === "seller" ? req.seller?.id : undefined) ??
         null;
       const label = options.labelField ? obj?.[options.labelField] : undefined;
+      // Field names, under the same rule safeAuditMetadata uses for its lists:
+      // a JSON key is free text a caller writes, so a key that is not a plain
+      // name (or is long enough to be a paragraph) is dropped rather than kept
+      // in the audit collection for good.
       const sent =
         req.body && typeof req.body === "object" && !Array.isArray(req.body)
-          ? Object.keys(req.body).slice(0, 40)
+          ? Object.keys(req.body).filter((key) => NAME.test(key)).slice(0, 40)
           : [];
       void writeAuditLog(
         {
