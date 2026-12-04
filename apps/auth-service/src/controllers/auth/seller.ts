@@ -18,6 +18,10 @@ import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { generateUniqueSlug } from "@packages/utils/slug";
 import { stripe } from "./shared";
+import {
+  buildOnboardingUrls,
+  summarizeStripeAccount,
+} from "../../utils/stripe-connect-status";
 
 // register a new seller
 export const registerSeller = async (
@@ -302,10 +306,13 @@ export const createStripeConnectLink = async (
       });
     }
 
+    const { refreshUrl, returnUrl } = buildOnboardingUrls(
+      process.env.SELLER_ONBOARDING_URL,
+    );
     const accountLink = await stripe.accountLinks.create({
       account: accountId,
-      refresh_url: `${process.env.SELLER_ONBOARDING_URL || "http://localhost:3000"}/success`,
-      return_url: `${process.env.SELLER_ONBOARDING_URL || "http://localhost:3000"}/success`,
+      refresh_url: refreshUrl,
+      return_url: returnUrl,
       type: "account_onboarding",
     });
 
@@ -313,6 +320,64 @@ export const createStripeConnectLink = async (
       status: "success",
       message: "Stripe connect link created successfully",
       url: accountLink.url,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// What Stripe actually says about the seller's payout account. The onboarding
+// return and refresh links land on a page that reads this instead of assuming
+// the trip back means the account is ready.
+export const getStripeConnectStatus = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const sellerId = req.seller?.id;
+    if (!sellerId) {
+      return next(new ValidationError("Seller ID is required"));
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      select: { id: true, stripeId: true },
+    });
+
+    if (!seller) {
+      return next(new ValidationError("Seller not found"));
+    }
+
+    if (!seller.stripeId) {
+      return res.status(200).json({
+        status: "success",
+        stripe: summarizeStripeAccount(null),
+      });
+    }
+
+    let account;
+    try {
+      account = await stripe.accounts.retrieve(seller.stripeId);
+    } catch (error: any) {
+      // The stored account no longer exists on Stripe. Reporting "connected"
+      // here would tell the seller they can be paid when they cannot.
+      logger.error(
+        `Stripe account ${seller.stripeId} for seller ${sellerId} could not be read: ${error?.message ?? error}`,
+      );
+      return res.status(200).json({
+        status: "success",
+        stripe: {
+          ...summarizeStripeAccount(null),
+          message:
+            "The Stripe account this shop was connected to can no longer be found. Start the setup again to connect a new one.",
+        },
+      });
+    }
+
+    return res.status(200).json({
+      status: "success",
+      stripe: summarizeStripeAccount(account),
     });
   } catch (error) {
     return next(error);

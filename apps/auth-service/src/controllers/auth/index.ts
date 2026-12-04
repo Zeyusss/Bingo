@@ -15,6 +15,7 @@ export { registerSeller } from "./seller";
 export { verifySeller } from "./seller";
 export { createShop } from "./seller";
 export { createStripeConnectLink } from "./seller";
+export { getStripeConnectStatus } from "./seller";
 export { loginSeller } from "./seller";
 export { getSeller } from "./seller";
 export { logoutSeller } from "./seller";
