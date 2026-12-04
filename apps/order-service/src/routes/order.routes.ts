@@ -1,4 +1,5 @@
 import isAuthenticated from "@packages/middleware/isAuthenticated";
+import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import express, { Router } from "express";
 import {
   createPaymentIntent,
@@ -25,10 +26,10 @@ import { couponRateLimiter } from '../middleware/rateLimiter';
 
 const router: Router = express.Router();
 
-router.post("/create-payment-intent", isAuthenticated, hasUserAccount, createPaymentIntent);
-router.post("/create-payment-session", isAuthenticated, hasUserAccount, createPaymentSession);
+router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
+router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);
 router.get("/verify-payment-session", isAuthenticated, hasUserAccount, verifyingPaymentSession);
-router.post("/confirm-cod-order", isAuthenticated, hasUserAccount, confirmCashOnDelivery);
+router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
 router.get("/get-order-details/:id", isAuthenticated, getOrderDetails);
@@ -39,11 +40,11 @@ router.put(
   isSeller,
   updateDeliveryStatus
 );
-router.put("/verify-coupon", isAuthenticated, hasUserAccount, couponRateLimiter, verifyCouponCode);
-router.put("/cancel-order/:orderId", isAuthenticated, hasUserAccount, cancelOrder);
-router.post("/confirm-delivery/:orderId", isAuthenticated, hasUserAccount, confirmDeliveryReceived);
-router.post("/dispute-delivery/:orderId", isAuthenticated, hasUserAccount, disputeDelivery);
-router.post("/resolve-delivery-dispute/:orderId", isAuthenticated, isAdmin, resolveDeliveryDispute);
+router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, couponRateLimiter, verifyCouponCode);
+router.put("/cancel-order/:orderId", isAuthenticatedFresh, hasUserAccount, cancelOrder);
+router.post("/confirm-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, confirmDeliveryReceived);
+router.post("/dispute-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, disputeDelivery);
+router.post("/resolve-delivery-dispute/:orderId", isAuthenticatedFresh, isAdmin, resolveDeliveryDispute);
 router.get("/get-user-orders", isAuthenticated, hasUserAccount, getUserOrders);
 router.get("/get-recent-orders", isAuthenticated, isAdmin, getRecentOrders);
 router.get ("/get-admin-orders",isAuthenticated,isAdmin,getAdminOrders)

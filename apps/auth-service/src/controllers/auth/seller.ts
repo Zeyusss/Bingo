@@ -1,3 +1,4 @@
+import { signAccessToken } from "../../utils/access-token";
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
 import {
   normalizeCountryCode,
@@ -12,7 +13,6 @@ import { NextFunction, Request, Response } from "express";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 import { sendEmail } from "@packages/mail";
@@ -113,11 +113,7 @@ export const verifySeller = async (
       data: { name, email, phone_number: normalizedPhone, country: countryCode, password: hashedPassword },
     });
 
-    const accessToken = jwt.sign(
-      { id: seller.id, role: "seller" },
-      process.env.ACCESS_TOKEN_SECRET as string,
-      { expiresIn: "15m" },
-    );
+    const accessToken = signAccessToken(seller.id, "seller", (seller as any).tokenVersion);
     const refreshToken = await issueRefreshToken(seller.id, "seller");
     setCookie(res, "seller_access_token", accessToken);
     setCookie(res, "seller_refresh_token", refreshToken);
@@ -416,11 +412,7 @@ export const loginSeller = async (
     }
     clearAuthCookies(res);
 
-    const accessToken = jwt.sign(
-      { id: seller.id, role: "seller" },
-      process.env.ACCESS_TOKEN_SECRET as string,
-      { expiresIn: "15m" },
-    );
+    const accessToken = signAccessToken(seller.id, "seller", (seller as any).tokenVersion);
 
     const refreshToken = await issueRefreshToken(seller.id, "seller");
     setCookie(res, "seller_access_token", accessToken);

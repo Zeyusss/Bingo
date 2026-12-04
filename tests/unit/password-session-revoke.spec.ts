@@ -80,6 +80,17 @@ it("userResetPassword ends all user sessions", async () => {
   );
   expect(rds.scan).toHaveBeenCalledWith("0", "MATCH", "refresh:user:u1:*", "COUNT", 100);
   expect(liveKeys.size).toBe(0);
+  // the token version goes up by one (0 when the account never had one)
+  expect(db.users.update.mock.calls[0][0].data.tokenVersion).toBe(1);
+});
+
+it("a reset or change raises an existing token version by one", async () => {
+  db.users.findUnique.mockResolvedValue({ id: "u1", password: "old", tokenVersion: 4 });
+  await userResetPassword({ body: { email: "e@x.com", newPassword: "N3wpass!!" } } as any, makeRes(), next);
+  expect(db.users.update.mock.calls[0][0].data.tokenVersion).toBe(5);
+  db.sellers.findUnique.mockResolvedValue({ id: "s1", password: "old", tokenVersion: 1 });
+  await sellerResetPassword({ body: { email: "s@x.com", newPassword: "N3wpass!!" } } as any, makeRes(), next);
+  expect(db.sellers.update.mock.calls[0][0].data.tokenVersion).toBe(2);
 });
 
 it("sellerResetPassword ends all seller sessions", async () => {

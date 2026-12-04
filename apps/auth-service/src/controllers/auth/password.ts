@@ -65,7 +65,7 @@ export const userResetPassword = async (
     await consumePasswordResetGrant("user", email);
     await prisma.users.update({
       where: { email },
-      data: { password: hashedPassword },
+      data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
     });
     // the old password may be in someone else's hands: end every session
     await revokeAllRefreshTokens("user", user.id);
@@ -139,7 +139,7 @@ export const sellerResetPassword = async (
     await consumePasswordResetGrant("seller", email);
     await prisma.sellers.update({
       where: { email },
-      data: { password: hashedPassword },
+      data: { password: hashedPassword, tokenVersion: (seller.tokenVersion ?? 0) + 1 },
     });
     // the old password may be in someone else's hands: end every session
     await revokeAllRefreshTokens("seller", seller.id);
@@ -206,7 +206,7 @@ export const updateUserPassword = async (
 
     await prisma.users.update({
       where: { id: userId },
-      data: { password: hashedPassword },
+      data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
     });
     // end every session, the caller's included; access tokens live at most
     // 15 more minutes (stateless JWT), then everyone logs in again

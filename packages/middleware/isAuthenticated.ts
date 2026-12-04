@@ -10,6 +10,9 @@ const ACCESS_TOKEN_COOKIE_NAMES = [
 
 const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
   try {
+    // Token version each verified token was issued with, by account id. Old
+    // tokens carry none, which counts as 0. Only the sensitive-route check reads it.
+    req.tokenVersions = {} as Record<string, number>;
     const secret = process.env.ACCESS_TOKEN_SECRET as string;
     const bearerToken = req.headers.authorization?.split(" ")[1];
     const candidates = [
@@ -27,6 +30,7 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
         };
         if (payload?.id && payload?.role) {
           decoded = payload;
+          req.tokenVersions[payload.id] = Number((payload as any).tv ?? 0);
           break;
         }
       } catch {
@@ -63,6 +67,7 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
           !(payload.id === decoded.id && payload.role === decoded.role)
         ) {
           otherPayloads.push(payload);
+          req.tokenVersions[payload.id] = Number((payload as any).tv ?? 0);
         }
       } catch {
         // invalid extra token, ignored
