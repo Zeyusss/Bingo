@@ -279,14 +279,24 @@ export const restoreSeller = async (
       throw error;
     }
     if (seller.shop) {
+      // The moment the shop was retired, captured before it is cleared: the
+      // products hidden by that retirement carry the same deletedAt.
+      const retiredAt = seller.shop.deletedAt;
       await prisma.shops.update({
         where: { id: seller.shop.id },
         data: { isDeleted: false, deletedAt: null },
       });
-      await prisma.products.updateMany({
-        where: { shopId: seller.shop.id },
-        data: { isDeleted: false, deletedAt: null },
-      });
+      // Only the products the shop deletion hid come back. Products the seller
+      // deleted on purpose have their own deletedAt and stay deleted, and so do
+      // products deleted before the deletion path recorded a timestamp: an
+      // admin can put those back one at a time, but a restore must not undo a
+      // seller's own choice.
+      if (retiredAt) {
+        await prisma.products.updateMany({
+          where: { shopId: seller.shop.id, deletedAt: retiredAt },
+          data: { isDeleted: false, deletedAt: null },
+        });
+      }
     }
     await auditAdminAction(req, "seller.restore", {
       type: "seller",
