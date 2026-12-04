@@ -117,13 +117,17 @@ export const deleteUser = async (
       where: { id: userId },
       data: { isDeleted: true, deletedAt: new Date() },
     });
-    await prisma.orders.updateMany({
-      where: { userId },
-      data: { isDeleted: true, deletedAt: new Date() },
-    });
+    // The user goes; their orders do not. Soft-deleting every order took Paid
+    // and delivered ones out of the seller's hands with no refund, no notice
+    // and no stock release, and the buyer could never cancel them afterwards
+    // because cancelOrder refuses a deleted order. A seller still has to
+    // fulfil what was paid for, and their order list has to show it (a deleted
+    // buyer renders as a deleted customer). Orders still waiting for payment
+    // are left to the lifecycle cron, which abandons them and releases their
+    // stock on its own schedule.
     res
       .status(200)
-      .json({ success: true, message: "User and orders soft deleted" });
+      .json({ success: true, message: "User soft deleted; their orders are untouched" });
   } catch (error) {
     return next(error);
   }
