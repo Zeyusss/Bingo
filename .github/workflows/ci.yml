@@ -55,13 +55,32 @@ jobs:
       # shared packages; a real bug (logger.warn, a wrong Prisma include) has
       # twice reached master green. Every service with a tsconfig.typecheck.json
       # is type-checked here, so that class fails at PR time instead.
+      # A service with no tsconfig.typecheck.json used to be skipped without a
+      # word, so only order-service was ever checked. Now every backend service
+      # must either have the config or be named in UNCHECKED below, which is the
+      # known backlog (each has type errors today). A new service with neither
+      # fails the build instead of passing unchecked.
       - run: |
           set -e
-          for cfg in apps/*/tsconfig.typecheck.json; do
-            [ -e "$cfg" ] || continue
-            echo "type-checking $cfg"
-            npx tsc -p "$cfg"
+          UNCHECKED=" admin-service api-gateway auth-service blog-service chatting-service logger-service product-service seller-service "
+          for dir in apps/*; do
+            case "$dir" in *-ui) continue ;; esac
+            name=$(basename "$dir")
+            cfg="$dir/tsconfig.typecheck.json"
+            if [ -e "$cfg" ]; then
+              case "$UNCHECKED" in
+                *" $name "*) echo "::warning::$name has a typecheck config but is still listed in UNCHECKED; remove it from the list" ;;
+              esac
+              echo "type-checking $cfg"
+              npx tsc -p "$cfg"
+            elif [[ "$UNCHECKED" == *" $name "* ]]; then
+              echo "::warning::$name is not type-checked (known backlog)"
+            else
+              echo "::error::$dir has no tsconfig.typecheck.json and is not in UNCHECKED"
+              exit 1
+            fi
           done
+        shell: bash
       - uses: nrwl/nx-set-shas@v4
 
       # Prepend any command with "nx-cloud record --" to record its logs to Nx Cloud
