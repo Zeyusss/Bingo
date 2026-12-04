@@ -34,3 +34,9 @@ export { getBestSellersByCategory } from "./home";
 export { getThreeProducts } from "./home";
 export { getNewProducts } from "./home";
 export { getTrendingProducts } from "./home";
+
+export {
+  adminDeleteProduct,
+  adminUpdateProduct,
+  adminRestoreProduct,
+} from "./admin-products";

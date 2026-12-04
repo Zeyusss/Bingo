@@ -32,6 +32,9 @@ import {
   getSearchFilters,
   getTrendingProducts,
   getSellerProductCategories,
+  adminDeleteProduct,
+  adminUpdateProduct,
+  adminRestoreProduct,
   createProductReview,
   deleteProductReview,
   getProductReviews,
@@ -122,21 +125,21 @@ router.delete(
   isAuthenticated,
   isAdmin,
   clearProductListCache,
-  deleteProduct
+  adminDeleteProduct
 );
 router.put(
   "/admin-update-product/:productId",
   isAuthenticated,
   isAdmin,
   clearProductListCache,
-  updateProduct
+  adminUpdateProduct
 );
 router.put(
   "/admin-restore-product/:productId",
   isAuthenticated,
   isAdmin,
   clearProductListCache,
-  restoreProduct
+  adminRestoreProduct
 );
 
 router.get("/get-all-products", getAllProducts);

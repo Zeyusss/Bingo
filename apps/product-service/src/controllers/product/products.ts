@@ -181,33 +181,25 @@ export const createProduct = async (
   }
 };
 
-//delete product
-export const deleteProduct = async (
-  req: any,
+// ---------------------------------------------------------------------------
+// Shared product writes.
+// The seller routes check ownership and then call these. The admin routes
+// (controllers/product/admin-products.ts) call the same helpers directly, so no
+// seller-only endpoint has to carry an admin exception.
+// ---------------------------------------------------------------------------
+
+export const removeProduct = async (
+  productId: string,
   res: Response,
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
-    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
-      return res
-        .status(400)
-        .json({ status: "error", message: "Invalid productId format" });
-    }
-    const sellerId = req.seller?.shop?.id;
-    // An admin moderating a listing is not the shop owner: the ownership check
-    // below is for sellers. Admins reach this only through the admin-* routes.
-    const isAdmin = req.role === "admin";
-
     const product = await prisma.products.findUnique({
       where: { id: productId },
-      select: { id: true, shopId: true, isDeleted: true },
+      select: { id: true, isDeleted: true },
     });
     if (!product) {
       return next(new ValidationError("Product not found"));
-    }
-    if (!isAdmin && product.shopId !== sellerId) {
-      return res.status(403).json({ message: "Forbidden" });
     }
     if (product.isDeleted) {
       return next(new ValidationError("Product is already deleted"));
@@ -231,19 +223,42 @@ export const deleteProduct = async (
   }
 };
 
-// update product
-export const updateProduct = async (
-  req: any,
+export const restoreRemovedProduct = async (
+  productId: string,
   res: Response,
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
-    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
-      return res
-        .status(400)
-        .json({ status: "error", message: "Invalid productId format" });
+    const product = await prisma.products.findUnique({
+      where: { id: productId },
+      select: { id: true, isDeleted: true },
+    });
+    if (!product) {
+      return next(new ValidationError("Product not found"));
     }
+    if (!product.isDeleted) {
+      return res.status(400).json({ message: "Product is not in deleted state" });
+    }
+
+    await prisma.products.update({
+      where: { id: productId },
+      data: { isDeleted: false, deletedAt: null },
+    });
+
+    return res.status(200).json({ message: "Product successfully restored!" });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const applyProductUpdate = async (
+  productId: string,
+  body: any,
+  existingProduct: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
     const {
       title,
       detailed_description,
@@ -255,7 +270,7 @@ export const updateProduct = async (
       tags,
       starting_date,
       ending_date,
-    } = req.body;
+    } = body;
 
     if (
       regular_price !== undefined &&
@@ -286,36 +301,7 @@ export const updateProduct = async (
       return next(new ValidationError("ending_date is not a valid date"));
     }
 
-    const isAdmin = req.role === "admin";
-    const whereCondition = isAdmin
-      ? { id: productId }
-      : {
-          id: productId,
-          Shop: {
-            sellerId: req.seller?.id,
-          },
-        };
-
-    const existingProduct = await prisma.products.findFirst({
-      where: whereCondition,
-    });
-
-    if (!existingProduct) {
-      const productExists = await prisma.products.findUnique({
-        where: { id: productId },
-        select: { id: true },
-      });
-      if (productExists) {
-        return res.status(403).json({ message: "Forbidden" });
-      }
-      return next(
-        new NotFoundError(
-          "Product not found or you don't have permission to update it",
-        ),
-      );
-    }
-
-    const updateError = checkProductUpdate(req.body, existingProduct);
+    const updateError = checkProductUpdate(body, existingProduct);
     if (updateError) {
       return next(new ValidationError(updateError));
     }
@@ -383,11 +369,89 @@ export const updateProduct = async (
       where: { id: productId },
     });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Product updated successfully",
       product: updatedProduct,
     });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// delete product
+export const deleteProduct = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { productId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid productId format" });
+    }
+    const sellerId = req.seller?.shop?.id;
+
+    const product = await prisma.products.findUnique({
+      where: { id: productId },
+      select: { id: true, shopId: true },
+    });
+    if (!product) {
+      return next(new ValidationError("Product not found"));
+    }
+    if (product.shopId !== sellerId) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    return removeProduct(productId, res, next);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// update product
+export const updateProduct = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { productId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid productId format" });
+    }
+
+    const whereCondition = {
+      id: productId,
+      Shop: {
+        sellerId: req.seller?.id,
+      },
+    };
+
+    const existingProduct = await prisma.products.findFirst({
+      where: whereCondition,
+    });
+
+    if (!existingProduct) {
+      const productExists = await prisma.products.findUnique({
+        where: { id: productId },
+        select: { id: true },
+      });
+      if (productExists) {
+        return res.status(403).json({ message: "Forbidden" });
+      }
+      return next(
+        new NotFoundError(
+          "Product not found or you don't have permission to update it",
+        ),
+      );
+    }
+
+    return applyProductUpdate(productId, req.body, existingProduct, res, next);
   } catch (error) {
     return next(error);
   }
@@ -407,40 +471,24 @@ export const restoreProduct = async (
         .json({ status: "error", message: "Invalid productId format" });
     }
     const sellerId = req.seller?.shop?.id;
-    const isAdmin = req.role === "admin";
 
     const product = await prisma.products.findUnique({
-      where: {
-        id: productId,
-      },
-      select: { id: true, shopId: true, isDeleted: true },
+      where: { id: productId },
+      select: { id: true, shopId: true },
     });
     if (!product) {
       return next(new ValidationError("Product not found"));
     }
-
-    if (!isAdmin && product.shopId !== sellerId) {
+    if (product.shopId !== sellerId) {
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    if (!product.isDeleted) {
-      return res
-        .status(400)
-        .json({ message: "Product is not in deleted state" });
-    }
-
-    await prisma.products.update({
-      where: { id: productId },
-      data: { isDeleted: false, deletedAt: null },
-    });
-
-    return res.status(200).json({ message: "Product successfully restored!" });
+    return restoreRemovedProduct(productId, res, next);
   } catch (error) {
-    return res.status(500).json({ message: "Error restoring product" });
+    return next(error);
   }
 };
 
-//get product details
 export const getProductDetails = async (
   req: Request,
   res: Response,

@@ -1,7 +1,6 @@
 // The admin dashboard's Edit / Delete / Restore buttons hit seller-only routes,
-// so every one of them 403'd. Admins now go through admin-* routes that skip
-// the shop-ownership check; sellers must still be refused on someone else's
-// product.
+// so every one of them 403'd. Admins now have their own controllers and routes;
+// sellers still get refused on someone else's product.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -10,13 +9,16 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 jest.mock("@packages/libs/validation/sanitizeHtml", () => ({ sanitizeRichHtml: (h: string) => h }));
 jest.mock("../../apps/product-service/src/utils/check-product-update", () => ({ checkProductUpdate: () => null }));
+jest.mock("@packages/libs/logs/send-logs", () => ({ sendLog: jest.fn().mockResolvedValue(undefined) }));
 
 import prisma from "@packages/libs/prisma";
+import { sendLog } from "@packages/libs/logs/send-logs";
 import {
-  deleteProduct,
-  restoreProduct,
-  updateProduct,
-} from "../../apps/product-service/src/controllers/product/products";
+  adminDeleteProduct,
+  adminRestoreProduct,
+  adminUpdateProduct,
+} from "../../apps/product-service/src/controllers/product/admin-products";
+import { deleteProduct } from "../../apps/product-service/src/controllers/product/products";
 
 const db = prisma as any;
 const pid = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -34,13 +36,52 @@ beforeEach(() => {
   db.products.updateMany.mockResolvedValue({ count: 1 });
 });
 
-it("lets an admin delete a product they do not own", async () => {
-  db.products.findUnique.mockResolvedValue({ id: pid, shopId: "shop-1", isDeleted: false });
+it("lets an admin delete a product they do not own, and logs it", async () => {
+  db.products.findUnique.mockResolvedValue({ id: pid, title: "T", shopId: "shop-1", isDeleted: false });
   const res = makeRes();
-  await deleteProduct({ params: { productId: pid }, role: "admin" } as any, res, jest.fn());
+  await adminDeleteProduct({ params: { productId: pid }, admin: { id: "a1" } } as any, res, jest.fn());
 
   expect(res.status).toHaveBeenCalledWith(200);
-  expect(db.products.update).toHaveBeenCalled();
+  expect(sendLog).toHaveBeenCalledWith(expect.objectContaining({ message: "Admin delete product" }));
+});
+
+it("lets an admin restore a deleted product", async () => {
+  db.products.findUnique.mockResolvedValue({ id: pid, title: "T", shopId: "shop-1", isDeleted: true });
+  const res = makeRes();
+  await adminRestoreProduct({ params: { productId: pid }, admin: { id: "a1" } } as any, res, jest.fn());
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(db.products.update).toHaveBeenCalledWith({
+    where: { id: pid },
+    data: { isDeleted: false, deletedAt: null },
+  });
+});
+
+it("lets an admin update a product without a seller session", async () => {
+  const existing = {
+    id: pid,
+    title: "Old",
+    stock: 5,
+    regular_price: 100,
+    sale_price: 90,
+    category: "c",
+    subCategory: "s",
+    tags: [],
+    starting_date: null,
+    ending_date: null,
+    detailed_description: "d",
+    shopId: "shop-1",
+  };
+  db.products.findUnique.mockResolvedValue(existing);
+  const res = makeRes();
+  await adminUpdateProduct(
+    { params: { productId: pid }, admin: { id: "a1" }, body: { title: "New" } } as any,
+    res,
+    jest.fn(),
+  );
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(sendLog).toHaveBeenCalledWith(expect.objectContaining({ message: "Admin update product" }));
 });
 
 it("still refuses a seller deleting someone else's product", async () => {
@@ -54,43 +95,4 @@ it("still refuses a seller deleting someone else's product", async () => {
 
   expect(res.status).toHaveBeenCalledWith(403);
   expect(db.products.update).not.toHaveBeenCalled();
-});
-
-it("lets an admin restore a deleted product", async () => {
-  db.products.findUnique.mockResolvedValue({ id: pid, shopId: "shop-1", isDeleted: true });
-  const res = makeRes();
-  await restoreProduct({ params: { productId: pid }, role: "admin" } as any, res, jest.fn());
-
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(db.products.update).toHaveBeenCalledWith({
-    where: { id: pid },
-    data: { isDeleted: false, deletedAt: null },
-  });
-});
-
-it("lets an admin update a product without crashing on the missing seller", async () => {
-  const existing = {
-    id: pid,
-    title: "Old",
-    stock: 5,
-    regular_price: 100,
-    sale_price: 90,
-    category: "c",
-    subCategory: "s",
-    tags: [],
-    starting_date: null,
-    ending_date: null,
-    detailed_description: "d",
-  };
-  db.products.findFirst.mockResolvedValue(existing);
-  db.products.findUnique.mockResolvedValue(existing);
-  const res = makeRes();
-  await updateProduct(
-    { params: { productId: pid }, role: "admin", body: { title: "New" } } as any,
-    res,
-    jest.fn(),
-  );
-
-  expect(db.products.findFirst).toHaveBeenCalledWith({ where: { id: pid } });
-  expect(res.status).toHaveBeenCalledWith(200);
 });
