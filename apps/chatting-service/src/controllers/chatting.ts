@@ -126,7 +126,8 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
         where: { conversationId: { in: conversationIds }, sellerId: { not: null } },
       }),
       prisma.message.findMany({
-        where: { conversationId: { in: conversationIds } },
+        // A message the sender took back is not the last message of a thread.
+        where: { conversationId: { in: conversationIds }, deletedAt: null },
         orderBy: { createdAt: "desc" },
         distinct: ["conversationId"],
       }),
@@ -308,7 +309,7 @@ export const fetchMessages = async (
       isOnline = await isOnlineKey(`online:seller:${sellerParticipant.sellerId}`);
     }
     const messages = await prisma.message.findMany({
-      where: { conversationId },
+      where: { conversationId, deletedAt: null },
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * pageSize,
       take: pageSize + 1,
@@ -389,7 +390,7 @@ export const fetchSellerMessages = async (
       isOnline = await isOnlineKey(`online:user:${userParticipant.userId}`);
     }
     const messages = await prisma.message.findMany({
-      where: { conversationId },
+      where: { conversationId, deletedAt: null },
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * pageSize,
       take: pageSize + 1,
@@ -412,6 +413,49 @@ export const fetchSellerMessages = async (
       currentPage: page,
       hasMore,
     });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Take a message back. Only the sender can do it, and it disappears from both
+// sides of the conversation: the buyer and the seller each stop seeing it. The
+// row stays in the database with deletedAt and deletedBy set, so an admin
+// reviewing a dispute can still read what was said.
+export const deleteMessage = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { messageId } = req.params;
+    const actorId = req.user?.id ?? req.seller?.id;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(messageId || "")) {
+      return next(new ValidationError("Invalid message id."));
+    }
+    if (!actorId) {
+      return next(new AuthError("Unauthorized."));
+    }
+
+    const message = await prisma.message.findUnique({ where: { id: messageId } });
+    if (!message) {
+      return next(new NotFoundError("Message not found."));
+    }
+    if (message.senderId !== actorId) {
+      return next(new ForbiddenError("You can only delete your own messages."));
+    }
+    if (message.deletedAt) {
+      // Already gone: answer the same way so a retry is not an error.
+      return res.status(200).json({ success: true });
+    }
+
+    await prisma.message.update({
+      where: { id: messageId },
+      data: { deletedAt: new Date(), deletedBy: actorId },
+    });
+
+    return res.status(200).json({ success: true });
   } catch (error) {
     return next(error);
   }
