@@ -144,6 +144,34 @@ describe("cancelOrder", () => {
     });
   });
 
+  it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    // Three lines: the undo restores the first, then finds nothing to take back
+    // on the second, so the third must never be touched.
+    db.order_items.findMany.mockResolvedValue([
+      { productId: "p1", quantity: 2 },
+      { productId: "p2", quantity: 1 },
+      { productId: "p3", quantity: 4 },
+    ]);
+    // The cancel itself touches the stock first; only the undo's own writes
+    // (the ones filtered by `stock`) are what this test is about.
+    tx.products.updateMany.mockImplementation(async ({ where }: any) =>
+      where.id === "p2" && where.stock ? { count: 0 } : { count: 1 },
+    );
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    // The throw stops the loop, and the transaction rolls back rather than
+    // leaving an order that was reverted with its stock never restored.
+    const undoWrites = tx.products.updateMany.mock.calls
+      .map((c: any) => c[0].where)
+      .filter((w: any) => w.stock);
+    expect(undoWrites.map((w: any) => w.id)).toEqual(["p1", "p2"]);
+    expect(res.json.mock.calls[0][0].message).toMatch(/stays cancelled/i);
+  });
+
   it("keeps the cancellation when the provider already has the refund despite a lost response", async () => {
     processRefund.mockRejectedValue(new Error("timeout after refund"));
     refundAlreadyIssued.mockResolvedValue(true);
