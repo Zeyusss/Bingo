@@ -9,6 +9,7 @@ import {
 import { Badge } from "./ui/Badge";
 import { Skeleton } from "./ui/Skeleton";
 import { useRecentOrders } from "../../../hooks/useDashboardData";
+import { formatEgp } from "@/utils/format-currency";
 import {
   ShoppingCart,
   ExternalLink,
@@ -165,7 +166,7 @@ const RecentOrdersTable: React.FC = () => {
                       <span>{order.user?.name || 'Unknown Customer'}</span>
                     </td>
                     <td className="py-3 px-4 text-sm font-medium text-gray-900">
-                      ${order.total.toFixed(2)}
+                      {formatEgp(order.total)}
                     </td>
                     <td className="py-3 px-4">
                       <Badge variant={getStatusVariant(order.status)}>
@@ -219,7 +220,7 @@ const RecentOrdersTable: React.FC = () => {
                     </Badge>
                   </div>
                   <span className="text-sm font-medium text-gray-900">
-                    ${order.total.toFixed(2)}
+                    {formatEgp(order.total)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">

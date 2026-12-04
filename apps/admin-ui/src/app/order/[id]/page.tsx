@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useParams, useRouter } from 'next/navigation';
+import { formatEgp } from "@/utils/format-currency";
 
 
 interface OrderItem {
@@ -228,13 +229,13 @@ const Page = () => {
               </div>
               <div className="flex items-center gap-2">
                 <span className='font-semibold text-gray-300'>Total Paid:</span>
-                <span className='font-bold text-blue-400'>${order.total.toFixed(2)}</span>
+                <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
               {order.discountAmount > 0 && (
                 <div className="flex items-center gap-2">
                   <span className='font-semibold text-gray-300'>Discount:</span>
                   <span className='text-green-400 font-semibold'>
-                    -${order.discountAmount.toFixed(2)} (
+                    -{formatEgp(order.discountAmount)} (
                     {order.couponCode?.discountType === "percentage"
                       ? `${order.couponCode.discountValue}%`
                       : `${order.couponCode?.discountValue} EGP`

@@ -1,5 +1,6 @@
 "use client";
 import React, { useMemo, useState } from 'react';
+import { formatEgp } from "@/utils/format-currency";
 import {
   useReactTable,
   getCoreRowModel,
@@ -105,7 +106,7 @@ const EventsPage = () => {
         header: 'Price',
         cell: ({ row }: any) => (
           <span className="block text-center text-gray-700 font-semibold">
-            ${row.original.sale_price}
+            {formatEgp(row.original.sale_price)}
           </span>
         ),
       },
