@@ -150,7 +150,9 @@ export const searchAdvanced = async (
     // Only "in stock" narrows the result. The page used to drop a false value
     // on the way out and this default filled it back in, so the "In Stock Only"
     // switch could never be turned off.
-    if (inStock === "true" || inStock === true) {
+    // A query string carries "true"/"false"; a caller that builds the query
+    // object itself can pass a real boolean. String() reads both.
+    if (String(inStock) === "true") {
       whereClause.stock = {
         gt: 0,
       };
