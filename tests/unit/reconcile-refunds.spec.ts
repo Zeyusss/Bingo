@@ -10,7 +10,11 @@ jest.mock("node-cron", () => ({
 
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { orders: { findMany: jest.fn(), updateMany: jest.fn() } },
+  default: {
+    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    users: { findFirst: jest.fn() },
+    notifications: { create: jest.fn(), findFirst: jest.fn() },
+  },
 }));
 
 jest.mock("@packages/libs/cron-lock", () => ({
@@ -40,7 +44,11 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   RESERVATION_MS: 15 * 60 * 1000,
 }));
 
-import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import prismaMock from "@packages/libs/prisma";
+import {
+  alertRefundJobFailure,
+  settlePendingRefund,
+} from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -82,6 +90,22 @@ const statusWrites = (deps: any) =>
     .filter((arg: any) => arg.data?.refundStatus);
 
 describe("settlePendingRefund", () => {
+  it("tells the buyer when a refund confirmed at the provider clears", async () => {
+    // The buyer was told we would say when it clears; the reconciled branch
+    // used to write the status and say nothing.
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true) });
+    const result = await settlePendingRefund(makeOrder(), deps);
+    expect(result.state).toBe("refunded");
+    expect(titles(deps)).toEqual(["Your refund is on its way"]);
+  });
+
+  it("does not repeat that notice when the order was already settled", async () => {
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true) });
+    deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
+    await settlePendingRefund(makeOrder(), deps);
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+  });
+
   it("retries the refund when the provider definitely has none, then tells the buyer", async () => {
     const deps = makeDeps();
     const result = await settlePendingRefund(makeOrder(), deps);
@@ -218,5 +242,33 @@ describe("settlePendingRefund", () => {
       { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "manual" } },
     ]);
     expect(titles(deps)).toEqual(["A person is handling your refund"]);
+  });
+});
+
+describe("alertRefundJobFailure", () => {
+  const db = prismaMock as any;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    db.notifications.findFirst.mockResolvedValue(null);
+    db.notifications.create.mockResolvedValue({});
+  });
+
+  it("tells the admin when the job dies, so a stale client cannot stop refunds silently", async () => {
+    await alertRefundJobFailure("The refund reconciliation job failed: Unknown field refundAttempts");
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "Refund reconciliation job needs attention",
+        receiverId: "admin-1",
+        message: expect.stringContaining("refundAttempts"),
+      }),
+    });
+  });
+
+  it("does not repeat the alert while one was sent in the last hour", async () => {
+    db.notifications.findFirst.mockResolvedValue({ id: "note-1" });
+    await alertRefundJobFailure("still failing");
+    expect(db.notifications.create).not.toHaveBeenCalled();
   });
 });

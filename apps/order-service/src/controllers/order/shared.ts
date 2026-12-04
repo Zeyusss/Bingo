@@ -54,6 +54,9 @@ export const handlePaidOrderOutOfStock = async (details: {
         id: true,
         total: true,
         status: true,
+        // The order's own payment method, never an assumed one: a refund must
+        // go back through the provider that took the money.
+        paymentMethod: true,
         items: { select: { productId: true, quantity: true } },
       },
     })
@@ -63,6 +66,7 @@ export const handlePaidOrderOutOfStock = async (details: {
           id: string;
           total: number;
           status?: string;
+          paymentMethod?: string | null;
           items?: Array<{ productId: string; quantity: number }>;
         }>,
     );
@@ -75,7 +79,9 @@ export const handlePaidOrderOutOfStock = async (details: {
   try {
     const result = await processRefund({
       id: `out-of-stock-${details.sessionId}`,
-      paymentMethod: "Credit Card",
+      // Read from the order: a payment taken by another provider must never be
+      // sent to the Stripe refund API.
+      paymentMethod: cancelled[0]?.paymentMethod ?? null,
       paymentIntentId: details.paymentReference,
       total: 0,
     });
