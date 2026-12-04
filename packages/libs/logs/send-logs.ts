@@ -156,7 +156,32 @@ class LoggerService {
             return value;
         };
 
-        return walk(deepRedactSensitive(metadata));
+        // The redactor copies objects by their own keys, so a Date or an Error
+        // would come out as {}. Turn them into text first, and cut a circular
+        // reference instead of recursing forever.
+        const seen = new WeakSet<object>();
+        const plain = (value: any): any => {
+            if (value instanceof Date) return value.toISOString();
+            if (value instanceof Error) return { name: value.name, message: value.message };
+            if (Array.isArray(value)) return value.map(plain);
+            if (value && typeof value === 'object') {
+                if (seen.has(value)) return '[Circular]';
+                seen.add(value);
+                const out: Record<string, any> = {};
+                for (const [k, v] of Object.entries(value)) out[k] = plain(v);
+                seen.delete(value);
+                return out;
+            }
+            return value;
+        };
+
+        // Odd metadata must never throw out of the logger: the entry is
+        // written without it instead.
+        try {
+            return walk(deepRedactSensitive(plain(metadata)));
+        } catch {
+            return { metadataDropped: 'could not be sanitized' };
+        }
     }
 
     async disconnect(): Promise<void> {
