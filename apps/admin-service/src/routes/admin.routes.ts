@@ -39,6 +39,7 @@ import {
   getVerificationStats,
   getVerificationHistory,
   getReportedReviews,
+  getAuditLogs,
   getHiddenReviews,
   hideReview,
   deleteReviewAsAdmin,
@@ -84,6 +85,7 @@ router.get("/get-all-products", isAuthenticated, isAdmin, getAllProducts);
 // Review moderation: a seller's report never hides a review by itself; an admin
 // hides it (out of the list and the rating, still on record) or deletes it.
 router.get("/reviews/reported", isAuthenticated, isAdmin, getReportedReviews);
+router.get("/audit-logs", isAuthenticated, isAdmin, getAuditLogs);
 router.get("/reviews/hidden", isAuthenticated, isAdmin, getHiddenReviews);
 router.post("/reviews/hide", isAuthenticated, isAdmin, hideReview);
 router.post("/reviews/delete", isAuthenticated, isAdmin, deleteReviewAsAdmin);

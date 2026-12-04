@@ -649,3 +649,27 @@ model sliders {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 }
+
+// Who changed what, and when. Written by the admin and seller mutations and kept
+// in the database (the log stream is not a record anyone can query later).
+// Never holds free text or values from a request: seller rows keep the names of
+// the fields sent, admin rows keep ids and fixed words only (see safeAuditMetadata).
+// targetLabel is only set for seller actions (a product or event title the seller
+// chose, never an email).
+model audit_logs {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  actorType   String // "admin" or "seller"
+  actorId     String?
+  shopId      String?
+  action      String // e.g. "product.update", "seller.block"
+  targetType  String // e.g. "product", "seller", "shop"
+  targetId    String?
+  targetLabel String?
+  metadata    Json?
+  requestId   String?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([targetType, targetId])
+  @@index([actorId])
+}
