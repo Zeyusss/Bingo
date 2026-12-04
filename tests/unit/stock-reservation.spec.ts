@@ -95,28 +95,66 @@ describe("reserveCartStock", () => {
 
   it("reserves nothing a second time when the same checkout is retried", async () => {
     const t = tx();
-    // The row is already there, so the insert is the thing that fails.
-    t.stock_reservations.create.mockRejectedValue({ code: "P2002" });
+    // The row is already there: the read finds it, so the insert never runs.
+    t.stock_reservations.findFirst.mockResolvedValue({
+      id: "row-1",
+      quantity: 2,
+    });
 
     await reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1");
 
     expect(db.products.updateMany).not.toHaveBeenCalled();
+    expect(t.stock_reservations.create).not.toHaveBeenCalled();
   });
 
-  it("moves the counter once when two requests race the same session", async () => {
+  it("asks for a fresh transaction when the insert loses a race, and never reads the dead one", async () => {
     const t = tx();
-    // The first request wins the insert; the second loses it and must stop
-    // before touching the counter.
-    t.stock_reservations.create
-      .mockResolvedValueOnce({ id: "row-1" })
-      .mockRejectedValueOnce({ code: "P2002" });
+    // Nothing in this transaction saw a row, so the insert runs, and another
+    // request got there first. On MongoDB that duplicate key aborts the
+    // transaction: reading it afterwards is what used to answer 500.
+    t.stock_reservations.create.mockRejectedValue({ code: "P2002" });
 
-    await Promise.all([
+    await expect(
       reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1"),
-      reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1"),
-    ]);
+    ).rejects.toMatchObject({ name: "ReservationRaceError" });
 
-    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    // One read, the one before the insert. No read after the failure.
+    expect(t.stock_reservations.findFirst).toHaveBeenCalledTimes(1);
+    expect(db.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("takes the read-first path on the retry after a lost race, so the counter moves once", async () => {
+    // Attempt one loses the insert; the retry runs against a transaction where
+    // the row is visible, and must not move the counter again.
+    const loser = tx();
+    loser.stock_reservations.create.mockRejectedValue({ code: "P2002" });
+    await expect(
+      reserveCartStock(loser, [{ id: "product-1", quantity: 2 }], "session-1"),
+    ).rejects.toMatchObject({ name: "ReservationRaceError" });
+
+    const retry = tx();
+    retry.stock_reservations.findFirst.mockResolvedValue({
+      id: "row-1",
+      quantity: 2,
+    });
+    await reserveCartStock(retry, [{ id: "product-1", quantity: 2 }], "session-1");
+
+    expect(db.products.updateMany).not.toHaveBeenCalled();
+    expect(retry.stock_reservations.create).not.toHaveBeenCalled();
+  });
+
+  it("raises a retry when the row it read is released under it", async () => {
+    // The read found a held row, but a release claimed it before the bump: the
+    // update matches nothing, and nothing must be reserved on a released row.
+    const t = tx();
+    t.stock_reservations.findFirst.mockResolvedValue({ id: "row-1", quantity: 1 });
+    t.stock_reservations.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      reserveCartStock(t, [{ id: "product-1", quantity: 2 }], "session-1"),
+    ).rejects.toMatchObject({ name: "ReservationRaceError" });
+
+    expect(db.products.updateMany).not.toHaveBeenCalled();
   });
 
   it("reserves the sum of two lines of one product, in one row and one move", async () => {

@@ -58,7 +58,13 @@ function boundedExtras(
 /** Replace client prices with DB prices; keep qty / options / personalization from request. */
 export async function resolveCartFromDb(
   cartInput: CartLineInput[],
-  opts: { skipStockCheck?: boolean } = {},
+  opts: {
+    skipStockCheck?: boolean;
+    // Units this buyer already holds in the session they are replacing. They
+    // are still theirs, so they count as available to them: without this a
+    // re-checkout of the same cart fails on stock the buyer owns.
+    ownHeld?: Map<string, number>;
+  } = {},
 ): Promise<{ cart: ResolvedCartLine[]; subtotal: number }> {
   if (!Array.isArray(cartInput) || cartInput.length === 0) {
     throw new ValidationError("Cart is empty or invalid.");
@@ -107,9 +113,10 @@ export async function resolveCartFromDb(
     if (!Number.isInteger(quantity) || quantity < 1) {
       throw new ValidationError(`Invalid quantity for product ${product.title}.`);
     }
-    if (!opts.skipStockCheck && product.stock < quantity) {
+    const available = product.stock + (opts.ownHeld?.get(product.id) ?? 0);
+    if (!opts.skipStockCheck && available < quantity) {
       throw new ValidationError(
-        `Insufficient stock for ${product.title}. Only ${product.stock} available.`,
+        `Insufficient stock for ${product.title}. Only ${available} available.`,
       );
     }
 
