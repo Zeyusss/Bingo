@@ -474,7 +474,7 @@ await check("review needs a purchase and allows one per user", async () => {
   await prisma.orders.create({
     data: {
       shopId: reviewShop.id, userId: state.userId, products: [bought.id], total: 60,
-      status: "Paid", deliveryStatus: "Delivered", refundStatus: "none", shippingAddressId: "addr",
+      status: "Paid", deliveryStatus: "Delivered", deliveryDisputedAt: null, refundStatus: "none", shippingAddressId: "addr",
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: bought.id, quantity: 1, price: 60, selectedOptions: {} }] },
     },
@@ -893,9 +893,9 @@ await check("a bad date filter on seller events answers 400, not a 500", async (
 
 await check("two parallel reviews of one product leave a single review", async () => {
   const paid = await prisma.orders.findFirst({ where: { userId: state.userId, shopId: state.shopId } });
-  const before = { status: paid.status, deliveryStatus: paid.deliveryStatus, refundStatus: paid.refundStatus };
+  const before = { status: paid.status, deliveryStatus: paid.deliveryStatus, deliveryDisputedAt: paid.deliveryDisputedAt, refundStatus: paid.refundStatus };
   // a review needs a paid and delivered order (#262)
-  await prisma.orders.update({ where: { id: paid.id }, data: { status: "Paid", deliveryStatus: "Delivered", refundStatus: "none" } });
+  await prisma.orders.update({ where: { id: paid.id }, data: { status: "Paid", deliveryStatus: "Delivered", deliveryDisputedAt: null, refundStatus: "none" } });
   const both = await Promise.all([
     call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 5, reviews: "great" } }),
     call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 4, reviews: "good" } }),
