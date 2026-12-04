@@ -504,11 +504,15 @@ export const logoutSeller = async (
     // The access token is stateless, so revoking the refresh token alone leaves
     // it working for up to 15 more minutes. Logging out has to end the session,
     // not just the browser's copy of it.
-    await bumpTokenVersionFromCookies(req.cookies);
+    const { failed } = await bumpTokenVersionFromCookies(req.cookies);
     clearAuthCookies(res);
-    return res
-      .status(200)
-      .json({ success: true, message: "Seller logged out successfully" });
+    return res.status(200).json({
+      success: true,
+      message: "Seller logged out successfully",
+      // False when the cookies are gone but the access token could not be
+      // invalidated: it stops working when it expires, at most 15 minutes.
+      sessionEnded: failed === 0,
+    });
   } catch (error) {
     return next(error);
   }
