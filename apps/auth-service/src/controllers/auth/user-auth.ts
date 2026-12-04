@@ -11,6 +11,7 @@ import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
+import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
 
 // Register a new user
 export const userRegistration = async (
@@ -473,6 +474,10 @@ export const logoutUser = async (
 ) => {
   try {
     await revokeRefreshTokensFromCookies(req.cookies);
+    // The access token is stateless, so revoking the refresh token alone leaves
+    // it working for up to 15 more minutes. Logging out has to end the session,
+    // not just the browser's copy of it.
+    await bumpTokenVersionFromCookies(req.cookies);
     clearAuthCookies(res);
     return res
       .status(200)

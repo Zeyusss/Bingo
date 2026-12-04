@@ -9,6 +9,7 @@ import {
 import { omitPassword } from "../../utils/omit-password";
 import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
+import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
 import { AuthError, ConflictError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
@@ -496,6 +497,10 @@ export const logoutSeller = async (
 ) => {
   try {
     await revokeRefreshTokensFromCookies(req.cookies);
+    // The access token is stateless, so revoking the refresh token alone leaves
+    // it working for up to 15 more minutes. Logging out has to end the session,
+    // not just the browser's copy of it.
+    await bumpTokenVersionFromCookies(req.cookies);
     clearAuthCookies(res);
     return res
       .status(200)
