@@ -3,6 +3,8 @@ import { persist } from "zustand/middleware";
 import * as cartApi from '../services/cartApi';
 import * as wishlistApi from '../services/wishlistApi';
 import { trackEvent } from "../utils/trackEvent";
+import { errorMessage, isClientRejection } from "../utils/api-error";
+import toast from "react-hot-toast";
 
 type Product = {
   id: string;
@@ -151,7 +153,14 @@ export const useStore = create<Store>()(
           }
         } catch (error) {
           console.error('Error adding to cart:', error);
-          
+
+          // The server refused the add (not enough stock, product gone). Adding
+          // it locally anyway showed a cart that checkout could not honour.
+          if (isClientRejection(error)) {
+            toast.error(errorMessage(error, 'This item could not be added to your cart.'));
+            return;
+          }
+
           console.warn('Backend unavailable - adding to cart locally only');
           
 
@@ -219,7 +228,14 @@ export const useStore = create<Store>()(
           }
         } catch (error) {
           console.error('Error removing from cart:', error);
-         
+
+          // A refused remove (already gone, not yours) must not hide the item
+          // locally: it came straight back on the next cart load.
+          if (isClientRejection(error)) {
+            toast.error(errorMessage(error, 'This item could not be removed from your cart.'));
+            return;
+          }
+
           console.warn('Backend unavailable - removing from cart locally only');
           
  
