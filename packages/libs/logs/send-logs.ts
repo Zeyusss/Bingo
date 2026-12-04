@@ -1,3 +1,4 @@
+import { deepRedactSensitive } from './redact-sensitive';
 import { kafka, kafkaEnabled } from "../kafka";
 
 type LogLevel = "info" | "error" | "warning" | "success" | "debug";
@@ -136,16 +137,57 @@ class LoggerService {
     private sanitizeMetadata(metadata?: Record<string, any>): Record<string, any> | undefined {
         if (!metadata) return undefined;
 
-        const sensitiveKeys = ['password', 'token', 'secret', 'key', 'authorization', 'cookie'];
-        const sanitized = { ...metadata };
-
-        Object.keys(sanitized).forEach(key => {
-            if (sensitiveKeys.some(sensitive => key.toLowerCase().includes(sensitive))) {
-                sanitized[key] = '***REDACTED***';
+        // The deep redactor handles upload payloads, tokens and oversized
+        // strings at any depth; the extra keys here are the ones this logger
+        // always hid. Both now walk nested objects and arrays: a secret one
+        // level down used to pass straight through.
+        const extraKeys = ['secret', 'key', 'authorization', 'cookie'];
+        const walk = (value: any): any => {
+            if (Array.isArray(value)) return value.map(walk);
+            if (value && typeof value === 'object') {
+                const out: Record<string, any> = {};
+                for (const [k, v] of Object.entries(value)) {
+                    out[k] = extraKeys.some((e) => k.toLowerCase().includes(e))
+                        ? '***REDACTED***'
+                        : walk(v);
+                }
+                return out;
             }
-        });
+            return value;
+        };
 
-        return sanitized;
+        // The redactor copies objects by their own keys, so a Date or an Error
+        // would come out as {}. Turn them into text first, and cut a circular
+        // reference instead of recursing forever.
+        const seen = new WeakSet<object>();
+        const plain = (value: any): any => {
+            if (value instanceof Date) return value.toISOString();
+            if (value instanceof Error) return { name: value.name, message: value.message };
+            if (Array.isArray(value)) {
+                if (seen.has(value)) return '[Circular]';
+                seen.add(value);
+                const out = value.map(plain);
+                seen.delete(value);
+                return out;
+            }
+            if (value && typeof value === 'object') {
+                if (seen.has(value)) return '[Circular]';
+                seen.add(value);
+                const out: Record<string, any> = {};
+                for (const [k, v] of Object.entries(value)) out[k] = plain(v);
+                seen.delete(value);
+                return out;
+            }
+            return value;
+        };
+
+        // Odd metadata must never throw out of the logger: the entry is
+        // written without it instead.
+        try {
+            return walk(deepRedactSensitive(plain(metadata)));
+        } catch {
+            return { metadataDropped: 'could not be sanitized' };
+        }
     }
 
     async disconnect(): Promise<void> {
