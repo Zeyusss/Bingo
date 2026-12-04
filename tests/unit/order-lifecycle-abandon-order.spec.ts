@@ -40,6 +40,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 
 import { abandonOrder, sweepAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { unset } from "@packages/libs/mongo/unset";
+import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import prisma from "@packages/libs/prisma";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 
@@ -234,5 +235,97 @@ describe("sweepAbandonedOrders", () => {
     expect(orders.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: { status: "abandoned" } }),
     );
+  });
+  // A 3-D Secure challenge holds stock. Skipping requires_action forever
+  // protects the buyer mid-challenge and leaves the walk-away case with no
+  // owner, so the skip is bounded by the same deadline the intent sweep uses.
+  it("leaves an order alone while its challenge is inside the grace period", async () => {
+    orders.findMany.mockResolvedValueOnce([
+      {
+        id: "order-1",
+        paymentIntentId: "pi_1",
+        sessionId: "session-1",
+        checkoutExpiresAt: new Date(Date.now() - 5 * 60 * 1000),
+        items: [],
+      },
+    ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "requires_action" });
+
+    await sweepAbandonedOrders();
+
+    expect(orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: "abandoned" } }),
+    );
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+  });
+
+  it("abandons a challenge nobody came back to, and gives the stock back", async () => {
+    const items = [{ productId: "product-1", quantity: 2 }];
+    orders.findMany.mockResolvedValueOnce([
+      {
+        id: "order-1",
+        paymentIntentId: "pi_1",
+        sessionId: "session-1",
+        checkoutExpiresAt: new Date(Date.now() - 30 * 60 * 1000),
+        items,
+      },
+    ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "requires_action" });
+
+    await sweepAbandonedOrders();
+
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { status: "abandoned" },
+    });
+    expect(releaseReservation).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      items,
+      reason: "order order-1 abandoned",
+    });
+  });
+
+  it("cancels a challenged intent once its grace period has passed", async () => {
+    orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: "order-2",
+          paymentIntentId: "pi_2",
+          sessionId: "session-2",
+          checkoutExpiresAt: new Date(Date.now() - 30 * 60 * 1000),
+        },
+      ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "requires_action" });
+
+    await sweepAbandonedOrders();
+
+    expect((stripe as any).paymentIntents.cancel).toHaveBeenCalledWith("pi_2");
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-2", status: "abandoned" },
+      data: { paymentIntentId: null },
+    });
+  });
+  it("keeps sweeping when one order cannot be stamped", async () => {
+    orders.findMany.mockResolvedValueOnce([
+      { id: "order-1", paymentIntentId: "pi_1", sessionId: "session-1", checkoutExpiresAt: new Date(), items: [] },
+      { id: "order-2", paymentIntentId: "pi_2", sessionId: "session-2", checkoutExpiresAt: new Date(), items: [] },
+    ]);
+    orders.updateMany
+      .mockRejectedValueOnce(new Error("write conflict"))
+      .mockResolvedValue({ count: 1 });
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "processing" });
+
+    await expect(sweepAbandonedOrders()).resolves.toBeDefined();
+
+    // The second order was still looked at: the failed stamp did not stop the page.
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-2" },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
   });
 });
