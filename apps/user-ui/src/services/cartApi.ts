@@ -1,5 +1,15 @@
 import axios from '../utils/axiosInstance';
 
+// Keep the HTTP status with the error. Callers have to tell a rejected request
+// (4xx: the server said no) from an unreachable one (no status, or 5xx).
+const cartError = (error: any, fallback: string): Error => {
+  const wrapped = new Error(error?.response?.data?.message || fallback) as Error & {
+    status?: number;
+  };
+  wrapped.status = error?.response?.status;
+  return wrapped;
+};
+
 export interface CartItem {
   id: string;
   title: string;
@@ -34,7 +44,7 @@ export const getCartItems = async (): Promise<CartResponse> => {
     return response.data;
   } catch (error: any) {
     console.error('Error fetching cart items:', error);
-    throw new Error(error.response?.data?.message || 'Failed to fetch cart items');
+    throw cartError(error, 'Failed to fetch cart items');
   }
 };
 
@@ -48,7 +58,7 @@ export const addToCart = async (productId: string, quantity: number = 1): Promis
     return response.data;
   } catch (error: any) {
     console.error('Error adding to cart:', error);
-    throw new Error(error.response?.data?.message || 'Failed to add item to cart');
+    throw cartError(error, 'Failed to add item to cart');
   }
 };
 
@@ -62,7 +72,7 @@ export const updateCartItemQuantity = async (productId: string, quantity: number
     return response.data;
   } catch (error: any) {
     console.error('Error updating cart item:', error);
-    throw new Error(error.response?.data?.message || 'Failed to update cart item');
+    throw cartError(error, 'Failed to update cart item');
   }
 };
 
@@ -73,7 +83,7 @@ export const removeFromCart = async (productId: string): Promise<CartActionRespo
     return response.data;
   } catch (error: any) {
     console.error('Error removing from cart:', error);
-    throw new Error(error.response?.data?.message || 'Failed to remove item from cart');
+    throw cartError(error, 'Failed to remove item from cart');
   }
 };
 
@@ -84,6 +94,6 @@ export const clearCart = async (): Promise<CartActionResponse> => {
     return response.data;
   } catch (error: any) {
     console.error('Error clearing cart:', error);
-    throw new Error(error.response?.data?.message || 'Failed to clear cart');
+    throw cartError(error, 'Failed to clear cart');
   }
 };
