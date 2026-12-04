@@ -255,6 +255,8 @@ export const updateUserProfilePicture = async (
     }
 
     let imageRecord;
+    // file_id is unique: a file another row already uses is not this user's to wear.
+    try {
 
     if (user.avatarId && user.avatar) {
       imageRecord = await prisma.images.update({
@@ -280,6 +282,10 @@ export const updateUserProfilePicture = async (
         where: { id: userId },
         data: { avatarId: imageRecord.id },
       });
+    }
+    } catch (error: any) {
+      if (error?.code === "P2002") throw new ValidationError("Invalid image.");
+      throw error;
     }
 
     await prisma.users.update({
