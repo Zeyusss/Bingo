@@ -1,4 +1,5 @@
 'use client';
+import { appendSearchFilters } from "apps/user-ui/src/utils/search-params";
 
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -94,17 +95,7 @@ const SearchPage: React.FC = () => {
       params.set('page', currentPage.toString());
       params.set('limit', '20');
 
-      Object.entries(filters).forEach(([key, value]) => {
-        if (value && value !== '' && value !== 'relevance') {
-          if (Array.isArray(value) && value.length > 0) {
-            params.set(key, value.join(','));
-          } else if (typeof value === 'boolean') {
-            params.set(key, value.toString());
-          } else {
-            params.set(key, value.toString());
-          }
-        }
-      });
+      appendSearchFilters(params, filters);
 
       const response = await axiosInstance.get(`/product/api/search-advanced?${params.toString()}`);
       const data: SearchResponse = response.data;
@@ -134,17 +125,7 @@ const SearchPage: React.FC = () => {
     params.set('page', '1');
 
     const finalFilters = searchFilters || filters;
-    Object.entries(finalFilters).forEach(([key, value]) => {
-      if (value && value !== '' && value !== 'relevance') {
-        if (Array.isArray(value) && value.length > 0) {
-          params.set(key, value.join(','));
-        } else if (typeof value === 'boolean') {
-          params.set(key, value.toString());
-        } else {
-          params.set(key, value.toString());
-        }
-      }
-    });
+    appendSearchFilters(params, finalFilters);
 
     router.push(`/search?${params.toString()}`);
   };

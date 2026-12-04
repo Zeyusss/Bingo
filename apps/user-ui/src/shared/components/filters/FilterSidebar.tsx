@@ -1,4 +1,5 @@
 "use client";
+import { PRICE_SLIDER_MAX } from "apps/user-ui/src/configs/price-range";
 
 import React, { useEffect, useRef } from 'react';
 import { X, Search } from 'lucide-react';
@@ -33,7 +34,8 @@ interface FilterSidebarProps {
 }
 
 const MIN = 0;
-const MAX = 1199;
+// Products above 1199 EGP exist and used to be unreachable through this filter.
+const MAX = PRICE_SLIDER_MAX;
 
 const FilterSidebar: React.FC<FilterSidebarProps> = ({
   isOpen,
@@ -457,8 +459,8 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
               selectedColors.forEach(color => toggleColor(color));
               selectedSizes.forEach(size => toggleSize(size));
               selectedStatus.forEach(status => toggleStatus(status));
-              setPriceRange([0, 1199]);
-              setTempPriceRange([0, 1199]);
+              setPriceRange([0, PRICE_SLIDER_MAX]);
+              setTempPriceRange([0, PRICE_SLIDER_MAX]);
               setPage(1);
             }}
             className="w-full py-2 px-4 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
