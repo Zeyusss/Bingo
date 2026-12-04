@@ -35,3 +35,19 @@ export const priceRangeFilter = (min: number, max: number) => ({
     },
   ],
 });
+
+// A filter value can arrive as one string, a comma-joined string, or an array of
+// either. Wrapping "M,L" as a single value made Prisma look for a size literally
+// called "M,L", so picking two sizes returned nothing.
+export const listFromQuery = (value: unknown): string[] => {
+  const raw = Array.isArray(value) ? value : [value];
+  const values: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    for (const part of item.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed && !values.includes(trimmed)) values.push(trimmed);
+    }
+  }
+  return values;
+};
