@@ -12,6 +12,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button } from "./ui/Button";
+import { formatEgp } from "@packages/utils/currency";
 
 export const MetricsOverview: React.FC = () => {
   const { data: stats, isLoading, error, refetch } = useSystemStats();
@@ -81,7 +82,7 @@ export const MetricsOverview: React.FC = () => {
     },
     {
       title: "Total Revenue",
-      value: `${(stats?.totalRevenue || 0).toLocaleString()} EGP`,
+      value: formatEgp(stats?.totalRevenue || 0),
       description: "All time earnings",
       icon: <DollarSign className="h-5 w-5" />,
       trend: {

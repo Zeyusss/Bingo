@@ -8,6 +8,7 @@ import { useComparisonStore } from "../../../store/comparisonStore";
 import useUser from "apps/user-ui/src/hooks/useUser";
 import useLocationTracking from "apps/user-ui/src/hooks/useLocationTracking";
 import useDeviceTracking from "apps/user-ui/src/hooks/useDeviceTracking";
+import { formatEgp } from "@packages/utils/currency";
 
 const getColorCode = (color: string): string => {
   const colorMap: { [key: string]: string } = {
@@ -265,11 +266,11 @@ const ProductCard = ({
                 <div className="text-right">
                   <div className="flex gap-2 items-baseline justify-end mb-2">
                     <span className="text-2xl font-bold text-orange-600">
-                      ${product.sale_price || product.regular_price}
+                      {formatEgp(product.sale_price || product.regular_price)}
                     </span>
                     {hasDiscount && (
                       <span className="text-lg line-through text-gray-400">
-                        ${product.regular_price}
+                        {formatEgp(product.regular_price)}
                       </span>
                     )}
                   </div>
@@ -487,11 +488,11 @@ const ProductCard = ({
         <div className="flex justify-between items-center mt-2">
           <div className="flex gap-1 items-baseline">
             <span className="text-[15px] font-bold text-orange-600">
-              ${product.sale_price || product.regular_price}
+              {formatEgp(product.sale_price || product.regular_price)}
             </span>
             {hasDiscount && (
               <span className="text-xs line-through text-gray-400">
-                ${product.regular_price}
+                {formatEgp(product.regular_price)}
               </span>
             )}
           </div>

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Filter, ChevronDown, ChevronUp } from 'lucide-react';
 import axiosInstance from '../../../utils/axiosInstance';
+import { formatEgp } from "@packages/utils/currency";
 
 interface FilterOption {
   name: string;
@@ -288,8 +289,8 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                           className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer slider"
                         />
                         <div className="flex justify-between text-xs text-gray-500 mt-1">
-                          <span>${filterData.priceRange.min}</span>
-                          <span>${filterData.priceRange.max}</span>
+                          <span>{formatEgp(filterData.priceRange.min)}</span>
+                          <span>{formatEgp(filterData.priceRange.max)}</span>
                         </div>
                       </div>
                     </div>

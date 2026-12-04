@@ -3,6 +3,7 @@ import { MoveRight } from "lucide-react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import React from "react";
+import { formatEgp } from "@packages/utils/currency";
 
 const Hero = () => {
   const router = useRouter();
@@ -12,7 +13,7 @@ const Hero = () => {
       <div className="max-w-7xl w-full mx-auto px-6 md:px-12 flex flex-col-reverse md:flex-row items-center gap-10 md:gap-20">
         <div className="w-full md:w-1/2 text-center md:text-left">
           <p className="text-white text-lg md:text-xl font-medium font-Roboto mb-2">
-            Starting from <span className="text-yellow-400">$40</span>
+            Starting from <span className="text-yellow-400">{formatEgp(40)}</span>
           </p>
           <h1 className="text-white text-4xl md:text-6xl font-extrabold font-Roboto leading-tight">
             The best Handmade <br /> Collection 2025

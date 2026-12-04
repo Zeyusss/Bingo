@@ -18,6 +18,7 @@ import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationA
 import useSeller from 'apps/seller-ui/src/hooks/useSeller'
 import EditProductModal from 'apps/seller-ui/src/shared/components/modals/EditProductModal'
 import DeleteConfirmationModal from 'apps/seller-ui/src/shared/components/modals/delete.confirmation.modal'
+import { formatEgp } from "@packages/utils/currency";
 
 const fetchEvents = async (queryString: string, shopId: string) => {
   if (!shopId) throw new Error('Shop ID is required');
@@ -183,7 +184,7 @@ const SellerEvents = () => {
         header: 'Price',
         cell: ({ row }: any) => (
           <span className="block text-center text-slate-700 font-semibold">
-            ${row.original.sale_price || row.original.regular_price}
+            {formatEgp(row.original.sale_price || row.original.regular_price)}
           </span>
         ),
       },

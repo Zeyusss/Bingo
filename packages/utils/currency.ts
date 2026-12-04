@@ -10,9 +10,18 @@ const AMOUNT = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
 });
 
+// A price that is missing or unreadable shows a dash. Printing "0.00 EGP" for it
+// would read as a free item when the price simply failed to load.
+export const MISSING_AMOUNT = "\u2014";
+const toAmount = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+};
+
 export const formatEgp = (value: number | string | null | undefined): string => {
-  const amount = Number(value ?? 0);
-  return `${AMOUNT.format(Number.isFinite(amount) ? amount : 0)} ${CURRENCY}`;
+  const amount = toAmount(value);
+  return amount === null ? MISSING_AMOUNT : `${AMOUNT.format(amount)} ${CURRENCY}`;
 };
 
 // The cart's free-shipping threshold. It was written into the cart strip, the
@@ -25,6 +34,6 @@ export const FREE_SHIPPING_THRESHOLD_EGP = 5000;
 const COMPACT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 export const formatEgpCompact = (value: number | string | null | undefined): string => {
-  const amount = Number(value ?? 0);
-  return `${COMPACT.format(Number.isFinite(amount) ? amount : 0)} ${CURRENCY}`;
+  const amount = toAmount(value);
+  return amount === null ? MISSING_AMOUNT : `${COMPACT.format(amount)} ${CURRENCY}`;
 };

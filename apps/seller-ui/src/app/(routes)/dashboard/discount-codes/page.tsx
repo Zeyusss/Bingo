@@ -150,7 +150,7 @@ const Page = () => {
               <div>
                 <p className="text-sm font-medium text-gray-600">Flat Codes</p>
                 <p className="text-2xl font-bold text-gray-900">{flatCodes}</p>
-                <p className="text-xs text-gray-500 mt-1">$ fixed discounts</p>
+                <p className="text-xs text-gray-500 mt-1">EGP fixed discounts</p>
               </div>
               <div className="bg-purple-100 p-3 rounded-full">
                 <DollarSign className="w-6 h-6 text-purple-600" />
@@ -317,7 +317,7 @@ const Page = () => {
                           className="w-full h-11 px-3 py-2 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
                         >
                           <option value="percentage">Percentage (%)</option>
-                          <option value="flat">Fixed Amount ($)</option>
+                          <option value="flat">Fixed Amount (EGP)</option>
                         </select>
                       )}
                     />

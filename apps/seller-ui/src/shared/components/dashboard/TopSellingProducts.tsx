@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/Card";
 import { Skeleton } from "./ui/Skeleton";
 import { useTopSellingProducts } from "../../../hooks/useDashboardData";
 import { Button } from "./ui/Button";
+import { formatEgp } from "@packages/utils/currency";
 
 interface TopProduct {
   id: string;
@@ -119,7 +120,7 @@ export default function TopSellingProducts() {
               Top Selling Products
             </CardTitle>
             <p className="text-sm text-gray-600">
-              Best performing products • Total: ${totalRevenue.toLocaleString()}
+              Best performing products • Total: {formatEgp(totalRevenue)}
             </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-orange-600">
@@ -141,7 +142,7 @@ export default function TopSellingProducts() {
                 </span>
               </div>
               <div className="text-xl font-bold text-orange-900">
-                ${totalRevenue.toLocaleString()}
+                {formatEgp(totalRevenue)}
               </div>
             </div>
             <div className="bg-gradient-to-r from-green-50 to-emerald-50 p-4 rounded-lg">
@@ -221,7 +222,7 @@ export default function TopSellingProducts() {
                   </div>
                   <div className="text-sm text-gray-500">sold</div>
                   <div className="text-sm font-medium text-green-600">
-                    ${product.revenue.toLocaleString()}
+                    {formatEgp(product.revenue)}
                   </div>
                 </div>
 
@@ -230,7 +231,7 @@ export default function TopSellingProducts() {
                     {product.totalSold.toLocaleString()} sold
                   </div>
                   <div className="text-sm font-medium text-green-600">
-                    ${product.revenue.toLocaleString()}
+                    {formatEgp(product.revenue)}
                   </div>
                 </div>
               </motion.div>
@@ -248,7 +249,7 @@ export default function TopSellingProducts() {
                 </div>
                 <div className="text-right">
                   <div className="text-lg font-bold text-blue-900">
-                    ${data[0].revenue.toLocaleString()}
+                    {formatEgp(data[0].revenue)}
                   </div>
                   <div className="text-sm text-blue-600">
                     Best seller revenue
