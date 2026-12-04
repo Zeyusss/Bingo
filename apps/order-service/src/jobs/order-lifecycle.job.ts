@@ -315,8 +315,10 @@ export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () 
       try {
         if (deliveredMs >= RECEIPT_AUTO_CONFIRM_AFTER_MS) {
           // Claim while still Pending so a buyer tap cannot double-transition.
+          // deliveryDisputedAt: null is re-checked at the claim: a dispute
+          // opened after the read must not be auto-confirmed into Paid.
           const claimed = await prisma.orders.updateMany({
-            where: { id: order.id, status: 'Pending' },
+            where: { id: order.id, status: 'Pending', deliveryDisputedAt: null },
             data: { status: 'Paid', deliveryConfirmedAt: new Date(), updatedAt: new Date() },
           });
           if (claimed.count === 1) {
