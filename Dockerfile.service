@@ -6,7 +6,7 @@
 #
 # Settings come from environment variables (see .env.example), nothing is baked into the image.
 
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 ARG SERVICE
 WORKDIR /repo
 COPY package.json package-lock.json ./
@@ -15,7 +15,7 @@ COPY . .
 RUN npx prisma generate
 RUN npx nx build ${SERVICE} --skip-nx-cache
 
-FROM node:20-alpine
+FROM node:24-alpine
 ARG SERVICE
 ENV NODE_ENV=production
 WORKDIR /app

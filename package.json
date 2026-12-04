@@ -2,6 +2,9 @@
   "name": "@auth-service/source",
   "version": "0.0.0",
   "license": "MIT",
+  "engines": {
+    "node": ">=24 <25"
+  },
   "scripts": {
     "dev": "set NX_TUI=false && npx nx run-many --target=serve --all",
     "dev:auth-service": "npx nx serve auth-service",
