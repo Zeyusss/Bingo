@@ -117,7 +117,13 @@ export const runProductCleanup = async (
             // readable on the page of a product that no longer exists.
             await db.productReviews.deleteMany({ where: { productsId: { in: stillDoomed } } });
             await db.productAnalytics.deleteMany({ where: { productId: { in: stillDoomed } } });
-            await db.stock_reservations.deleteMany({ where: { productId: { in: stillDoomed } } });
+            // A "transferred" row is a marker, not a hold: it is often the only
+            // row left for its session, and deleting it makes a session that
+            // still holds units through another tab look untracked again. Those
+            // rows are left in place even for a hard-deleted product.
+            await db.stock_reservations.deleteMany({
+                where: { productId: { in: stillDoomed }, state: { not: "transferred" } },
+            });
         }
 
         const result = await db.products.deleteMany({

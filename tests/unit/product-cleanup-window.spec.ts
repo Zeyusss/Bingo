@@ -47,7 +47,12 @@ describe("runProductCleanup", () => {
     // The rows that are not relations on the product, so nothing cascades.
     expect(db.productReviews.deleteMany).toHaveBeenCalledWith({ where: { productsId: { in: ["p2"] } } });
     expect(db.productAnalytics.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
-    expect(db.stock_reservations.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
+    // A "transferred" row is a marker that keeps the units with the session that
+    // took them; deleting it would make a session that still holds units look
+    // untracked again, so those rows survive even a hard-deleted product.
+    expect(db.stock_reservations.deleteMany).toHaveBeenCalledWith({
+      where: { productId: { in: ["p2"] }, state: { not: "transferred" } },
+    });
     expect(db.products.deleteMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: ["p2"] } }) }),
     );
