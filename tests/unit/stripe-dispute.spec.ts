@@ -190,5 +190,3 @@ describe("charge.dispute.closed", () => {
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback closed");
   });
 });
-});
-
