@@ -3,6 +3,8 @@ import { Server as HttpServer } from "http";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
+import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
+import { isSessionAlive } from "./socket-session";
 import {
   clearUnseenCount,
   getUnseenCount,
@@ -84,6 +86,38 @@ export async function createWebSocketServer(server: HttpServer) {
       return;
     }
 
+    // The socket is authenticated once, at connect. Nothing below re-reads the
+    // session, so a blocked or deleted account, a logged-out browser or a
+    // changed password kept chatting (and broadcasting "online") until the tab
+    // closed. Keep the credentials and re-check them.
+    const handshakeCookie = request.headers.cookie;
+    const handshakeAuth = request.headers.authorization as string;
+    let tokenExpiresAt = decoded.exp ? decoded.exp * 1000 : null;
+
+    const sessionStillValid = async (): Promise<boolean> => {
+      const alive = await isSessionAlive({
+        now: Date.now(),
+        tokenExpiresAt,
+        expected: { id: decoded.id, role: decoded.role },
+        verify: async () => {
+          const fresh = await verifyAccessTokenWithDb(handshakeCookie, handshakeAuth);
+          tokenExpiresAt = fresh.exp ? fresh.exp * 1000 : tokenExpiresAt;
+          return fresh;
+        },
+        wasRevoked: sessionsWereRevoked,
+      });
+      return alive;
+    };
+
+    const closeDeadSession = (reason: string) => {
+      console.log(`Closing websocket for ${decoded.role} ${decoded.id}: ${reason}`);
+      try {
+        ws.close(4001, "Session no longer valid");
+      } catch {
+        // already closing
+      }
+    };
+
     const rawUserId = decoded.id;
     const registeredUserId =
       decoded.role === "seller" ? `seller_${decoded.id}` : `user_${decoded.id}`;
@@ -137,7 +171,19 @@ export async function createWebSocketServer(server: HttpServer) {
       }
     }, 60000);
 
+    // Same cadence: a socket outlives its token, its account or its session by
+    // at most a minute.
+    const sessionInterval = setInterval(async () => {
+      if (!(await sessionStillValid())) closeDeadSession("session expired or revoked");
+    }, 60000);
+
     ws.on("message", async (rawMessage) => {
+      // A closed session must not get one more message through.
+      if (!(await sessionStillValid())) {
+        closeDeadSession("session expired or revoked");
+        return;
+      }
+
       messageCount++;
       if (messageCount > RATE_LIMIT) {
         ws.send(
@@ -305,6 +351,7 @@ export async function createWebSocketServer(server: HttpServer) {
     ws.on("close", async () => {
       clearInterval(ttlInterval);
       clearInterval(rateInterval);
+      clearInterval(sessionInterval);
       const userSockets = connectedUsers.get(registeredUserId);
       userSockets?.delete(ws);
       if (userSockets && userSockets.size > 0) {

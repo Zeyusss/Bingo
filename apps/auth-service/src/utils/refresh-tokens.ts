@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import * as jwt from "jsonwebtoken";
 import redis from "@packages/libs/redis";
+import { markSessionsRevoked } from "@packages/libs/auth/session-revocation";
 
 export type AuthRole = "user" | "seller" | "admin";
 
@@ -65,6 +66,10 @@ export const retireRefreshToken = async (payload: RefreshPayload) => {
 // Password change or reset: every session of this account stops working.
 // Access tokens live at most 15 minutes; the refresh keys are the sessions.
 export const revokeAllRefreshTokens = async (role: AuthRole, id: string) => {
+  // Access tokens live up to 15 more minutes and carry no session id, so an
+  // open chat socket would keep working after a password change. The marker
+  // lets it notice.
+  await markSessionsRevoked(role, id);
   let cursor = "0";
   do {
     const [nextCursor, keys] = await redis.scan(
@@ -90,9 +95,35 @@ export const revokeRefreshToken = async (token: string | undefined) => {
     ) as Partial<RefreshPayload>;
     if (!payload?.id || !payload?.role || !payload?.jti) return;
     await redis.del(keyFor(payload.role, payload.id, payload.jti));
+
+    // Logging out one device must not kill the sockets of another. Only when no
+    // session of this account is left does the marker go down.
+    const remaining = await hasLiveRefreshTokens(payload.role, payload.id);
+    if (!remaining) await markSessionsRevoked(payload.role, payload.id);
   } catch {
     // not a token we issued, nothing to revoke
   }
+};
+
+// Does this account still have any live session? One small SCAN, only on
+// logout, so the sockets of another device keep working.
+const hasLiveRefreshTokens = async (
+  role: AuthRole,
+  id: string,
+): Promise<boolean> => {
+  let cursor = "0";
+  do {
+    const [nextCursor, keys] = await redis.scan(
+      cursor,
+      "MATCH",
+      `refresh:${role}:${id}:*`,
+      "COUNT",
+      100,
+    );
+    cursor = nextCursor;
+    if (keys.length > 0) return true;
+  } while (cursor !== "0");
+  return false;
 };
 
 export const REFRESH_COOKIE_BY_ROLE: Record<AuthRole, string> = {
