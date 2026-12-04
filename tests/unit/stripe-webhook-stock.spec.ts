@@ -18,6 +18,14 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn(),
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     products: { findMany: jest.fn(), updateMany: jest.fn() },
+    stock_reservations: {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     cart_items: { deleteMany: jest.fn() },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
@@ -40,6 +48,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({
     info: jest.fn(),
     warn: jest.fn(),
+    warning: jest.fn(),
     error: jest.fn(),
     debug: jest.fn(),
   }),
