@@ -1,6 +1,6 @@
-// A password change or reset bumps the account's token version. A token issued
-// before it is refused on the sensitive routes with a 401 the client can act on;
-// a token issued after it passes. Routes that do not use the check are untouched.
+// A password change, a reset or a logout bumps the account's token version. A
+// token issued before it is refused everywhere with a 401 the client can act on;
+// a token issued after it passes.
 import jwt from "jsonwebtoken";
 const findUnique = jest.fn();
 jest.mock("@packages/libs/prisma", () => ({
@@ -58,9 +58,11 @@ it("lets an account that was never bumped through, with or without a version cla
   expect((await run(isAuthenticatedFresh, signAccessToken(uid, "user", 0))).next).toHaveBeenCalledWith();
 });
 
-it("plain isAuthenticated keeps its behaviour: a stale token still passes there", async () => {
+it("plain isAuthenticated refuses a stale token too, so logout ends the session everywhere", async () => {
   findUnique.mockResolvedValue({ id: uid, role: "user", tokenVersion: 2 });
-  const { req, next } = await run(isAuthenticated, signAccessToken(uid, "user", 1));
-  expect(next).toHaveBeenCalled();
+  const { req, res, next } = await run(isAuthenticated, signAccessToken(uid, "user", 1));
+  expect(res.status).toHaveBeenCalledWith(401);
+  expect(res.json.mock.calls[0][0].code).toBe("SESSION_STALE");
+  expect(next).not.toHaveBeenCalled();
   expect(sessionIsStale(req)).toBe(true);
 });

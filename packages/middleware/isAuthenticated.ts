@@ -21,6 +21,9 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
     ].filter((value): value is string => Boolean(value));
 
     let decoded: { id: string; role: "user" | "admin" | "seller" } | null = null;
+    // The version the accepted token was issued with. Compared against the
+    // account's current version below.
+    let decodedVersion = 0;
 
     for (const token of candidates) {
       try {
@@ -30,7 +33,8 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
         };
         if (payload?.id && payload?.role) {
           decoded = payload;
-          req.tokenVersions[payload.id] = Number((payload as any).tv ?? 0);
+          decodedVersion = Number((payload as any).tv ?? 0);
+          req.tokenVersions[payload.id] = decodedVersion;
           break;
         }
       } catch {
@@ -113,6 +117,19 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
         .json({ message: "Forbidden ! User/Seller not found." });
     }
 
+    // The token version is the account's session generation: a password change,
+    // a reset or a logout bumps it. This is checked here, on every route, not
+    // only on the sensitive ones, so a token issued before that moment stops
+    // working at once instead of surviving up to 15 more minutes. Old tokens
+    // carry no version and count as 0, which is what an account that was never
+    // bumped carries too.
+    if (decodedVersion !== Number((account as any).tokenVersion ?? 0)) {
+      return res.status(401).json({
+        message: "Your session has ended. Please sign in again.",
+        code: "SESSION_STALE",
+      });
+    }
+
     // An admin token only counts while the account is still an admin (a demoted admin loses access at once).
     if (decoded.role === "admin" && (account as any).role !== "admin") {
       return res.status(403).json({ message: "Forbidden" });
@@ -154,6 +171,13 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
       if (!other || other.isBlocked || other.isDeleted) continue;
       if (other.deletedAt && new Date() > new Date(other.deletedAt)) continue;
       if (payload.role === "admin" && (other as any).role !== "admin") continue;
+      // A role identity carried by a token older than the account's current
+      // session is not a live session either.
+      if (
+        Number((payload as any).tv ?? 0) !==
+        Number((other as any).tokenVersion ?? 0)
+      )
+        continue;
       if (payload.role === "seller") req.seller = req.seller ?? other;
       else if (payload.role === "admin") req.admin = other;
       else req.user = req.user ?? other;
