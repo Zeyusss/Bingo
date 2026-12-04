@@ -480,6 +480,42 @@ const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // ago. After the last value the order waits for the 24h manual cutoff.
 const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 
+// A refund job that dies every run is invisible in a log nobody reads, and a
+// stale Prisma client (a field the generated client does not know) fails every
+// run and silently stops refund reconciliation. The admin is told, once an
+// hour while it keeps failing.
+export const REFUND_JOB_ALERT_TITLE = 'Refund reconciliation job needs attention';
+
+export const alertRefundJobFailure = async (message: string) => {
+  try {
+    const adminUser = await prisma.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    const alreadyTold = await prisma.notifications.findFirst({
+      where: {
+        receiverId: adminUser.id,
+        title: REFUND_JOB_ALERT_TITLE,
+        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (alreadyTold) return;
+    await prisma.notifications.create({
+      data: {
+        title: REFUND_JOB_ALERT_TITLE,
+        message,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/orders`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(`[order-lifecycle] Could not alert the admin about the refund job: ${notifyError}`);
+  }
+};
+
 export type PendingRefundOrder = {
   id: string;
   userId?: string | null;
@@ -583,11 +619,19 @@ export const settlePendingRefund = async (
 
   if (state === true) {
     // The money did move; only the status write was lost.
-    await db.orders.updateMany({
+    const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
       data: { refundStatus: 'refunded' },
     });
     deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
+    if (marked.count === 1) {
+      // The buyer was told we would say when it clears, so say it. Only the run
+      // that actually flips the order writes, so this lands once.
+      await notifyBuyer(
+        'Your refund is on its way',
+        `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`,
+      );
+    }
     return { state: 'refunded' };
   }
 
@@ -601,7 +645,7 @@ export const settlePendingRefund = async (
     if (marked.count !== 1) return { state: 'skipped' };
 
     deps.logger.error(
-      `[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for over 24h; marked refundStatus "manual".`,
+      `[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for more than a day; marked refundStatus "manual".`,
     );
     try {
       const adminUser = await db.users.findFirst({
@@ -612,7 +656,7 @@ export const settlePendingRefund = async (
         await db.notifications.create({
           data: {
             title: 'Cancelled order refund needs manual settling',
-            message: `Order ${order.id} was cancelled over 24 hours ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
+            message: `Order ${order.id} was cancelled more than a day ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
             creatorId: adminUser.id,
             receiverId: adminUser.id,
             redirect_link: `/dashboard/orders`,
@@ -642,7 +686,7 @@ export const settlePendingRefund = async (
     );
     await notifyBuyer(
       'Your refund is still being sorted out',
-      `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking and will tell you when it clears; if it is not settled within a day, a person takes it over.`,
+      `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`,
     );
     return { state: 'pending' };
   }
@@ -694,7 +738,7 @@ export const settlePendingRefund = async (
     if (attempts === 0) {
       await notifyBuyer(
         'Your refund is still being sorted out',
-        `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep retrying automatically and will tell you when it clears; if it is not settled within a day, a person takes it over.`,
+        `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep retrying automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`,
       );
     }
     return { state: 'pending' };
@@ -730,16 +774,26 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('ord
 
     const { refundAlreadyIssued, processRefund } = require('../utils/processRefund');
 
+    let failures = 0;
+    let lastFailure = '';
     for (const order of pendingRefunds) {
       try {
         await settlePendingRefund(order, { prisma, refundAlreadyIssued, processRefund, logger });
       } catch (orderError) {
+        failures += 1;
+        lastFailure = String(orderError);
         logger.error(`[order-lifecycle] Failed to reconcile refund for order ${order.id}: ${orderError}`);
       }
+    }
+    if (failures > 0) {
+      await alertRefundJobFailure(
+        `${failures} cancelled order(s) could not be checked for their refund in the last run, so their refunds are not being settled. Last error: ${lastFailure}`,
+      );
     }
     return {};
   } catch (error) {
     logger.error(`[order-lifecycle] reconcileRefundsJob failed: ${error}`);
+    await alertRefundJobFailure(`The refund reconciliation job failed: ${error}`);
     throw error;
   }
 }));

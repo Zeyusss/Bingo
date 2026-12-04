@@ -13,6 +13,7 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
+    users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   },
 }));
@@ -140,6 +141,31 @@ describe("cancelOrder", () => {
     const receivers = db.notifications.create.mock.calls.map((c: any[]) => c[0].data.receiverId);
     expect(receivers).toEqual(["seller-1", "user-1"]);
     expect(db.notifications.create.mock.calls[0][0].data.message).toContain("stock is back");
+  });
+
+  it("does not talk about a refund to a cash on delivery buyer", async () => {
+    // Nothing was paid online, so "we could not confirm your refund" would be
+    // nonsense to this buyer.
+    const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+    expect(res.status).toHaveBeenCalledWith(200);
+    const buyer = db.notifications.create.mock.calls.map((c: any[]) => c[0].data).find((d: any) => d.receiverId === "user-1");
+    expect(buyer.title).toBe("Your order was cancelled");
+    expect(buyer.message).not.toMatch(/could not confirm|being sorted|on its way/i);
+    expect(buyer.message).toContain("nothing to pay on delivery");
+    const seller = db.notifications.create.mock.calls.map((c: any[]) => c[0].data).find((d: any) => d.receiverId === "seller-1");
+    expect(seller.message).toContain("Nothing was paid online.");
+  });
+
+  it("tells the admin when a card refund lands in manual, so it is not invisible", async () => {
+    // Nothing to refund at the provider (no intent on record): the order is
+    // cancelled with refundStatus "manual", which the reconcile job never scans.
+    processRefund.mockResolvedValue({ refunded: false, message: "No paymentIntentId on record." });
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+    const admin = db.notifications.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .find((d: any) => d.receiverId === "admin-1");
+    expect(admin.title).toBe("Cancelled order refund needs manual settling");
+    expect(admin.message).toContain("Credit Card");
   });
 
   it("answers 409 when someone else already changed the order", async () => {

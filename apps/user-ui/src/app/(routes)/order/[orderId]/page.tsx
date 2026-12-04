@@ -64,8 +64,11 @@ const page = () => {
     if (!confirm("Are you sure you want to cancel this order? This cannot be undone.")) return;
     try {
       setCancelling(true);
-      await axiosInstance.put(`/order/api/cancel-order/${orderId}`);
-      toast.success("Order cancelled successfully.");
+      const res = await axiosInstance.put(`/order/api/cancel-order/${orderId}`);
+      // The server knows whether the refund went through, is being retried, or
+      // needs a person. Its wording is the honest one; a fixed "cancelled
+      // successfully" hides all of that from the buyer.
+      toast.success(res?.data?.message || "Order cancelled successfully.");
       setOrder((prev: any) => ({
         ...prev,
         status: "Cancelled",

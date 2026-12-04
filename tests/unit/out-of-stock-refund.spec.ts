@@ -70,6 +70,7 @@ describe("handlePaidOrderOutOfStock", () => {
         id: true,
         total: true,
         status: true,
+        paymentMethod: true,
         items: { select: { productId: true, quantity: true } },
       },
     });
@@ -91,6 +92,18 @@ describe("handlePaidOrderOutOfStock", () => {
         paymentIntentId: "pi_1",
       },
     });
+  });
+
+  it("refunds through the order's own payment method, never an assumed one", async () => {
+    // A payment taken by another provider must never be sent to the Stripe
+    // refund API, and a Paymob order must not be refunded as a card.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "pending_payment", paymentMethod: "Paymob", items: [] },
+    ]);
+    await handlePaidOrderOutOfStock(details);
+    expect(processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ paymentMethod: "Paymob" }),
+    );
   });
 
   it("tells the buyer, with the amount that was owed", async () => {
