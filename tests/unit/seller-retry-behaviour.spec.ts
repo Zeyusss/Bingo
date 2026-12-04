@@ -39,3 +39,46 @@ describe("seller UI retry behaviour", () => {
     expect(axiosInstance).toContain("lastServerErrorToastAt = currentTime;");
   });
 });
+
+describe("which failures a request may be repeated after", () => {
+  const { mayRepeat, retryBudgetFor } = require("../../apps/seller-ui/src/utils/requestManager");
+
+  it("repeats an idempotent method whatever the failure", () => {
+    expect(mayRepeat("GET", { response: { status: 500 } }, false)).toBe(true);
+    expect(mayRepeat("put", { response: { status: 500 } }, false)).toBe(true);
+  });
+
+  it("does not repeat a POST or DELETE the server answered", () => {
+    // A create that was carried out and then answered with a 500 must not be
+    // sent again: that is how one product becomes two.
+    expect(mayRepeat("POST", { response: { status: 500 } }, false)).toBe(false);
+    expect(mayRepeat("DELETE", { response: { status: 502 } }, false)).toBe(false);
+  });
+
+  it("does not assume a network error means the write never happened", () => {
+    // In the browser a request that never left and one that was carried out but
+    // lost its response both arrive as ERR_NETWORK, so neither may be repeated
+    // without the caller saying it is safe.
+    expect(mayRepeat("POST", { code: "ERR_NETWORK" }, false)).toBe(false);
+    expect(mayRepeat("POST", { code: "ECONNREFUSED" }, false)).toBe(false);
+  });
+
+  it("honours a caller that chose its own retry count", () => {
+    expect(mayRepeat("POST", { response: { status: 500 } }, true)).toBe(true);
+    expect(retryBudgetFor({ retries: 2, explicitRetries: true }, "POST", { response: { status: 500 } }, 3)).toBe(2);
+    expect(retryBudgetFor({ retries: 0, explicitRetries: true }, "GET", { response: { status: 500 } }, 3)).toBe(0);
+  });
+
+  it("gives a POST no default budget, answered or not, and a GET its full one", () => {
+    expect(retryBudgetFor({}, "POST", { response: { status: 500 } }, 3)).toBe(0);
+    expect(retryBudgetFor({}, "POST", { code: "ERR_NETWORK" }, 3)).toBe(0);
+    expect(retryBudgetFor({}, "GET", { response: { status: 503 } }, 3)).toBe(3);
+  });
+
+  it("allows one retry of a 429 for any method unless the caller chose a count", () => {
+    const { rateLimitRetryLimit } = require("../../apps/seller-ui/src/utils/requestManager");
+    expect(rateLimitRetryLimit({})).toBe(1);
+    expect(rateLimitRetryLimit({ retries: 3, explicitRetries: true })).toBe(3);
+    expect(rateLimitRetryLimit({ retries: 0, explicitRetries: true })).toBe(0);
+  });
+});
