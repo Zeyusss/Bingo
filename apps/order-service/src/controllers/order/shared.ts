@@ -11,9 +11,9 @@ export interface AuthenticatedRequest extends Request {
   user?: any;
 }
 
-export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-  apiVersion: "2025-06-30.basil",
-});
+// No apiVersion on purpose: the SDK sends the API version it was built for,
+// so an upgrade moves both together instead of leaving a stale pin behind.
+export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
 export const logger = createLogger('order-service');
 

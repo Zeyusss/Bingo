@@ -209,7 +209,7 @@ describe("createPaymentIntent", () => {
       {
         amount: 20000,
         currency: "EGP",
-        payment_method_types: ["card"],
+        allowed_payment_method_types: ["card"],
         application_fee_amount: 2000,
         transfer_data: { destination: "acct_1" },
         metadata: { sessionId: "session-1", userId: "user-1" },
