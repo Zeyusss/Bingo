@@ -474,6 +474,232 @@ function claimedReminder(result: { count: number }) {
 // handed to an admin exactly once.
 const REFUND_CHECK_DELAY_MS = 15 * 60 * 1000;
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
+// How long to wait after each attempt before the next one, counted from the
+// later of the last attempt and the cancellation. The first retry needs no wait
+// of its own: the sweep only looks at orders cancelled REFUND_CHECK_DELAY_MS
+// ago. After the last value the order waits for the 24h manual cutoff.
+const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000];
+
+export type PendingRefundOrder = {
+  id: string;
+  userId?: string | null;
+  paymentMethod: string | null;
+  paymentIntentId: string | null;
+  total: number;
+  updatedAt: Date;
+  refundAttempts?: number | null;
+  refundLastAttemptAt?: Date | null;
+};
+
+export type SettleRefundDeps = {
+  prisma: any;
+  refundAlreadyIssued: (order: {
+    id?: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+    total?: number;
+  }) => Promise<boolean | null>;
+  processRefund: (order: {
+    id: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+    total: number;
+  }) => Promise<{ refunded: boolean; message: string }>;
+  logger: { info: (message: string) => void; error: (message: string) => void };
+  now?: number;
+};
+
+/**
+ * Settles one cancelled order whose refund is still "pending".
+ *
+ * A refund that fails at the cancel time used to be confirmed once and then
+ * left: the buyer was told it "will be settled shortly" while nothing retried,
+ * and a day later the order was quietly flipped to "manual" with a single
+ * admin notice. Now a definite "no refund at the provider" is retried with
+ * backoff, the buyer is told the truth at every state, and the seller and
+ * admin notices stay.
+ *
+ * Only a definite "no refund" is retried. When the state is unknown - the
+ * provider cannot be read, or the intent carries refunds that are not this
+ * order's - a retry could pay the buyer twice, so it waits for a person.
+ */
+export const settlePendingRefund = async (
+  order: PendingRefundOrder,
+  deps: SettleRefundDeps,
+): Promise<{ state: 'refunded' | 'manual' | 'pending' | 'skipped' }> => {
+  const now = deps.now ?? Date.now();
+  const db = deps.prisma;
+  const attempts = order.refundAttempts ?? 0;
+
+  const notifyBuyer = async (title: string, message: string) => {
+    if (!order.userId) return;
+    try {
+      await db.notifications.create({
+        data: {
+          title,
+          message,
+          creatorId: order.userId,
+          receiverId: order.userId,
+          redirect_link: `/order/${order.id}`,
+        },
+      });
+    } catch (notifyError) {
+      deps.logger.error(
+        `[order-lifecycle] Could not notify the buyer of order ${order.id} about its refund: ${notifyError}`,
+      );
+    }
+  };
+
+  // Count the attempt before the provider is called: a crash mid-call then
+  // moves the next attempt back instead of retrying on every run. The claim is
+  // conditional on the attempt count and the pending status, so two runners
+  // cannot both act on the same order.
+  const claimAttempt = async () => {
+    const claimed = await db.orders.updateMany({
+      where: {
+        id: order.id,
+        refundStatus: 'pending',
+        ...(attempts === 0
+          ? { AND: [unset('refundAttempts'), unset('refundLastAttemptAt')] }
+          : { refundAttempts: attempts }),
+      },
+      data: { refundAttempts: attempts + 1, refundLastAttemptAt: new Date(now) },
+    });
+    return claimed.count === 1;
+  };
+
+  // 1. Has the money already moved?
+  let state: boolean | null = null;
+  try {
+    state = await deps.refundAlreadyIssued({
+      id: order.id,
+      paymentMethod: order.paymentMethod,
+      paymentIntentId: order.paymentIntentId,
+      total: order.total,
+    });
+  } catch {
+    /* unknown: nothing is issued on a guess */
+  }
+
+  if (state === true) {
+    // The money did move; only the status write was lost.
+    await db.orders.updateMany({
+      where: { id: order.id, refundStatus: 'pending' },
+      data: { refundStatus: 'refunded' },
+    });
+    deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
+    return { state: 'refunded' };
+  }
+
+  // 2. Over a day with no confirmed refund: this is a person-with-keys job now.
+  // "manual" is the dedupe marker, so the admin and the buyer are told once.
+  if (order.updatedAt.getTime() < now - REFUND_MANUAL_AFTER_MS) {
+    const marked = await db.orders.updateMany({
+      where: { id: order.id, refundStatus: 'pending' },
+      data: { refundStatus: 'manual' },
+    });
+    if (marked.count !== 1) return { state: 'skipped' };
+
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for over 24h; marked refundStatus "manual".`,
+    );
+    try {
+      const adminUser = await db.users.findFirst({
+        where: { role: 'admin' },
+        select: { id: true },
+      });
+      if (adminUser) {
+        await db.notifications.create({
+          data: {
+            title: 'Cancelled order refund needs manual settling',
+            message: `Order ${order.id} was cancelled over 24 hours ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
+            creatorId: adminUser.id,
+            receiverId: adminUser.id,
+            redirect_link: `/dashboard/orders`,
+          },
+        });
+      }
+    } catch (notifyError) {
+      deps.logger.error(
+        `[order-lifecycle] Failed to notify admin about unsettled refund for order ${order.id}: ${notifyError}`,
+      );
+    }
+    await notifyBuyer(
+      'A person is handling your refund',
+      `Order ${order.id} was cancelled and the stock is back, but the refund has not cleared at the payment provider. A person is settling it by hand now, and you will be told when it is done.`,
+    );
+    return { state: 'manual' };
+  }
+
+  // 3. Nobody can say where the money is (provider unreadable, or the intent
+  // carries live refunds that are not this order's). Issuing anything here is
+  // how a buyer got paid twice, so the order waits for a person. The buyer is
+  // told once, on the first look, instead of being left in silence.
+  if (state === null) {
+    if (attempts > 0 || !(await claimAttempt())) return { state: 'pending' };
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund that cannot be confirmed; nothing is retried, a person settles it if it is not clear within 24h.`,
+    );
+    await notifyBuyer(
+      'Your refund is still being sorted out',
+      `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking and will tell you when it clears; if it is not settled within a day, a person takes it over.`,
+    );
+    return { state: 'pending' };
+  }
+
+  // 4. The provider definitely has no refund for this order: retry it, spaced
+  // out. The provider call keeps its own idempotency key, so a retry can only
+  // return the same refund.
+  const backoff = REFUND_RETRY_BACKOFF_MS[attempts];
+  const lastLook = Math.max(order.refundLastAttemptAt?.getTime() ?? 0, order.updatedAt.getTime());
+  if (backoff === undefined || now - lastLook < backoff) return { state: 'pending' };
+  if (!(await claimAttempt())) return { state: 'skipped' };
+
+  try {
+    const result = await deps.processRefund({
+      id: order.id,
+      paymentMethod: order.paymentMethod,
+      paymentIntentId: order.paymentIntentId,
+      total: order.total,
+    });
+    if (result.refunded) {
+      await db.orders.updateMany({
+        where: { id: order.id, refundStatus: 'pending' },
+        data: { refundStatus: 'refunded' },
+      });
+      deps.logger.info(`[order-lifecycle] Retried the refund for order ${order.id}: issued.`);
+      await notifyBuyer(
+        'Your refund is on its way',
+        `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`,
+      );
+      return { state: 'refunded' };
+    }
+
+    // Nothing to refund at the provider (no payment intent on record): a person
+    // settles it, and the buyer is not told a refund is coming.
+    await db.orders.updateMany({
+      where: { id: order.id, refundStatus: 'pending' },
+      data: { refundStatus: 'manual' },
+    });
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id} has nothing to refund at the provider (${result.message}); marked refundStatus "manual".`,
+    );
+    await notifyBuyer(
+      'A person is handling your refund',
+      `Order ${order.id} was cancelled and the stock is back. Its refund has to be settled by hand, and a person is on it now.`,
+    );
+    return { state: 'manual' };
+  } catch (error) {
+    deps.logger.error(`[order-lifecycle] Retry of the refund for order ${order.id} failed: ${error}`);
+    if (attempts === 0) {
+      await notifyBuyer(
+        'Your refund is still being sorted out',
+        `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep retrying automatically and will tell you when it clears; if it is not settled within a day, a person takes it over.`,
+      );
+    }
+    return { state: 'pending' };
+  }
+};
 
 export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('order_reconcile_refunds', async () => {
   try {
@@ -488,72 +714,25 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('ord
       },
       select: {
         id: true,
+        userId: true,
         paymentMethod: true,
         paymentIntentId: true,
         // The order's share decides which refund on a shared intent is its own.
         total: true,
         updatedAt: true,
+        refundAttempts: true,
+        refundLastAttemptAt: true,
       },
       take: 50,
     });
 
     if (pendingRefunds.length === 0) return {};
 
-    const { refundAlreadyIssued } = require('../utils/processRefund');
+    const { refundAlreadyIssued, processRefund } = require('../utils/processRefund');
 
     for (const order of pendingRefunds) {
       try {
-        let state = null;
-        try {
-          state = await refundAlreadyIssued({
-            id: order.id,
-            paymentMethod: order.paymentMethod,
-            paymentIntentId: order.paymentIntentId,
-            total: order.total,
-          });
-        } catch { /* unknown: try again next run */ }
-
-        if (state === true) {
-          // The money did move; only the status write was lost.
-          await prisma.orders.updateMany({
-            where: { id: order.id, refundStatus: 'pending' },
-            data: { refundStatus: 'refunded' },
-          });
-          logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
-          continue;
-        }
-
-        // No refund at the provider (or nobody can say) for over a day: this
-        // is a person-with-keys job now. "manual" is the dedupe marker, so the
-        // admin is notified exactly once.
-        if (order.updatedAt.getTime() < Date.now() - REFUND_MANUAL_AFTER_MS) {
-          const marked = await prisma.orders.updateMany({
-            where: { id: order.id, refundStatus: 'pending' },
-            data: { refundStatus: 'manual' },
-          });
-          if (marked.count !== 1) continue;
-
-          logger.error(`[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for over 24h; marked refundStatus "manual".`);
-          try {
-            const adminUser = await prisma.users.findFirst({
-              where: { role: 'admin' },
-              select: { id: true },
-            });
-            if (adminUser) {
-              await prisma.notifications.create({
-                data: {
-                  title: 'Cancelled order refund needs manual settling',
-                  message: `Order ${order.id} was cancelled over 24 hours ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
-                  creatorId: adminUser.id,
-                  receiverId: adminUser.id,
-                  redirect_link: `/dashboard/orders`,
-                },
-              });
-            }
-          } catch (notifyError) {
-            logger.error(`[order-lifecycle] Failed to notify admin about unsettled refund for order ${order.id}: ${notifyError}`);
-          }
-        }
+        await settlePendingRefund(order, { prisma, refundAlreadyIssued, processRefund, logger });
       } catch (orderError) {
         logger.error(`[order-lifecycle] Failed to reconcile refund for order ${order.id}: ${orderError}`);
       }

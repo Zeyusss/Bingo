@@ -12,6 +12,8 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn((fn: any) => fn(tx)),
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
+    shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
+    notifications: { create: jest.fn().mockResolvedValue({}) },
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -122,13 +124,22 @@ describe("cancelOrder", () => {
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the cancellation with a pending refund when the refund state cannot be confirmed", async () => {
+  it("keeps the cancellation with a pending refund when the refund state cannot be confirmed, and tells both sides", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue(null);
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
-    expect(res.status).toHaveBeenCalledWith(502);
+    // The order really is cancelled, so the buyer is not told the cancel failed.
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ success: true, refund: { refunded: false, pending: true } }),
+    );
     // claimed once, never undone: nobody can say the money did not move
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // The seller's stock and payout changed even though the refund did not clear,
+    // and the buyer is not left with "will be settled shortly" and silence.
+    const receivers = db.notifications.create.mock.calls.map((c: any[]) => c[0].data.receiverId);
+    expect(receivers).toEqual(["seller-1", "user-1"]);
+    expect(db.notifications.create.mock.calls[0][0].data.message).toContain("stock is back");
   });
 
   it("answers 409 when someone else already changed the order", async () => {

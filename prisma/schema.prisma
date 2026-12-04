@@ -397,6 +397,12 @@ model orders {
   deletedAt               DateTime?
   // Set when an order is cancelled: pending, refunded or manual (nothing to refund automatically).
   refundStatus            String?
+  // How many times the reconciliation job has tried to settle a pending refund,
+  // and when it last tried. Together they space the retries out instead of
+  // hammering the provider every run. Nullable, so orders cancelled before this
+  // existed read as "never tried".
+  refundAttempts          Int?
+  refundLastAttemptAt     DateTime?
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
