@@ -3,6 +3,14 @@ import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
 
 const ADDRESS_LABELS = ["Home", "Work", "Other"];
+
+// Accepts a real boolean or the strings a form sends, and nothing else.
+const parseBoolean = (value: unknown): boolean | undefined => {
+  if (typeof value === "boolean") return value;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return undefined;
+};
 const ADDRESS_TEXT_FIELDS = ["name", "phone", "street", "city", "state", "zip", "country"];
 
 // Text fields must be plain strings of a sane length; the label is one of the enum values.
@@ -106,7 +114,7 @@ export const editUserAddress = async (
     if (!address)
       return next(new NotFoundError("Address not found or unauthorized"));
 
-    if (isDefault) {
+    if (parseBoolean(isDefault) === true) {
       await prisma.address.updateMany({
         where: { userId, isDefault: true },
         data: { isDefault: false },
@@ -123,7 +131,11 @@ export const editUserAddress = async (
       if (value !== undefined && value !== null) data[field] = value.trim();
     }
     if (label !== undefined) data.label = label;
-    if (typeof isDefault === "boolean") data.isDefault = isDefault;
+    // A form can send "true"/"false" as text. Only a real boolean used to be
+    // written, so the string ran the clear-all above and then wrote nothing,
+    // leaving the account with no default address at all.
+    const wantsDefault = parseBoolean(isDefault);
+    if (wantsDefault !== undefined) data.isDefault = wantsDefault;
     if (Object.keys(data).length === 0) {
       return next(new ValidationError("Nothing to update."));
     }
