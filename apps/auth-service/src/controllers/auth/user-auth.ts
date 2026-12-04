@@ -6,6 +6,7 @@ import { signAccessToken } from "../../utils/access-token";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
+import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
@@ -203,6 +204,9 @@ export const userLogin = async (
     );
 
     if (!user) {
+      // Pay the same bcrypt cost as a real check, so the response time does not
+      // answer whether this address has an account.
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       await requestLogger.authFailure("User not found", {
         metadata: { email, reason: "user_not_found" },
       });

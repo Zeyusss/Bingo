@@ -5,6 +5,7 @@ import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
+import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 // login admin
@@ -22,12 +23,16 @@ export const loginAdmin = async (
     const user = await prisma.users.findUnique({ where: { email } });
 
     // One message for unknown emails, non-admins and wrong passwords: each
-    // different answer would reveal which emails belong to admins.
-    if (!user || user.role !== "admin") {
-      return next(new AuthError("Invalid email or password"));
-    }
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
+    // different answer would reveal which emails belong to admins. The compare
+    // runs even when there is no admin account to compare against, so the
+    // response time does not answer that question either.
+    const isMatch = await bcrypt.compare(
+      password,
+      user && user.role === "admin" && user.password
+        ? user.password
+        : DUMMY_PASSWORD_HASH,
+    );
+    if (!user || user.role !== "admin" || !isMatch) {
       return next(new AuthError("Invalid email or password"));
     }
     // Only someone who proved the password hears the account is restricted.

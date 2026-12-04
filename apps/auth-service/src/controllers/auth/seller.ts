@@ -14,6 +14,7 @@ import { NextFunction, Request, Response } from "express";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
+import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 import { sendEmail } from "@packages/mail";
@@ -403,6 +404,9 @@ export const loginSeller = async (
     });
 
     if (!seller) {
+      // Pay the same bcrypt cost as a real check, so the response time does not
+      // answer whether this address has an account.
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       return next(new AuthError("Invalid email or password"));
     }
     const isMatch = await bcrypt.compare(password, seller.password!);
