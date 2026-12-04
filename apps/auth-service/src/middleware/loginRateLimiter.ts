@@ -11,7 +11,17 @@ const attemptsAllowed = Number.isFinite(loginMax) && loginMax > 0 ? loginMax : 1
 // One bucket per IP and route. A single bucket for every login route meant that
 // users behind one NAT (campus, office, mobile carrier) shared 10 attempts, and
 // then admins from that IP got 429 as well.
-const perIpAndRoute = (req: any) => `${req.ip}:${req.method}:${req.path}`;
+// The route is the matched pattern ("/login-user"), not the raw URL path: Express
+// routes case-insensitively and ignores a trailing slash, so keying on req.path
+// would give "/LOGIN-user" and "/login-user/" a fresh bucket each. The fallback
+// (no matched route) is normalised the same way.
+const perIpAndRoute = (req: any) => {
+  const route =
+    typeof req.route?.path === "string"
+      ? req.route.path
+      : String(req.path).toLowerCase().replace(/\/+$/, "");
+  return `${req.ip}:${req.method}:${req.baseUrl}${route}`;
+};
 
 /**
  * Login routes: only failed attempts count (a 4xx/5xx response), so successful
