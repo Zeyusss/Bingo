@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '@packages/libs/prisma';
 import { orderedImages } from "@packages/libs/mongo/images-order";
+import { pathParam } from "@packages/middleware/params";
 
 // Get user's wishlist items
 // A product that was deleted or is no longer active cannot be bought, so it does not belong in a wishlist.
@@ -148,7 +149,7 @@ export const addToWishlist = async (req: Request, res: Response) => {
 export const removeFromWishlist = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     
     if (!userId) {
       return res.status(401).json({
@@ -224,7 +225,7 @@ export const clearWishlist = async (req: Request, res: Response) => {
 export const isInWishlist = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     
     if (!userId) {
       return res.status(401).json({

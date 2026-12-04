@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
+import { pathParam } from "@packages/middleware/params";
 
 //get all notifications
 export const getAllNotifications = async (
@@ -92,7 +93,7 @@ export const markNotificationAsRead = async (
   next: NextFunction,
 ) => {
   try {
-    const { notificationId } = req.params;
+    const notificationId = pathParam(req, "notificationId");
     if (!/^[0-9a-fA-F]{24}$/.test(notificationId)) {
       return next(new ValidationError("Invalid notification ID format"));
     }
@@ -131,7 +132,7 @@ export const deleteNotification = async (
   next: NextFunction,
 ) => {
   try {
-    const { notificationId } = req.params;
+    const notificationId = pathParam(req, "notificationId");
     if (!/^[0-9a-fA-F]{24}$/.test(notificationId)) {
       return next(new ValidationError("Invalid notification ID format"));
     }
@@ -253,7 +254,7 @@ export const markUserNotificationAsRead = async (
   next: NextFunction,
 ) => {
   try {
-    const { id } = req.params;
+    const id = pathParam(req, "id");
     if (!/^[0-9a-fA-F]{24}$/.test(id)) {
       return next(new ValidationError("Invalid notification ID format"));
     }
@@ -287,7 +288,7 @@ export const deleteUserNotification = async (
   next: NextFunction,
 ) => {
   try {
-    const { id } = req.params;
+    const id = pathParam(req, "id");
     if (!/^[0-9a-fA-F]{24}$/.test(id)) {
       return next(new ValidationError("Invalid notification ID format"));
     }

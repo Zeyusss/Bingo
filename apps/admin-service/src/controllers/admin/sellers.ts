@@ -4,6 +4,7 @@ import prisma from "@packages/libs/prisma";
 import { retireSeller } from "./seller-retirement";
 import { ValidationError } from "@packages/error-handler";
 import { auditAdminAction } from "../../utils/admin-audit";
+import { pathParam } from "@packages/middleware/params";
 
 // get all sellers
 export const getAllSellers = async (
@@ -67,7 +68,7 @@ export const blockSeller = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return next(new ValidationError("Invalid seller ID format"));
     }
@@ -110,7 +111,7 @@ export const deleteSeller = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return res
@@ -146,7 +147,7 @@ export const updateSeller = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
     const { name, email } = req.body;
 
     const fieldError = checkNameEmail(req.body);
@@ -201,7 +202,7 @@ export const demoteSellerToUser = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return res
@@ -254,7 +255,7 @@ export const restoreSeller = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return res
@@ -331,7 +332,7 @@ export const getSellerDetails = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return res

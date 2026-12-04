@@ -7,6 +7,7 @@ import prisma from "@packages/libs/prisma";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 import { releaseReservation } from "../../utils/stock-reservation";
 import { unset } from "@packages/libs/mongo/unset";
+import { pathParam } from "@packages/middleware/params";
 
 // create order
 export const createOrder = async (
@@ -779,7 +780,7 @@ export const getOrderDetails = async (
   next: NextFunction
 ) => {
   try {
-    const orderId = req.params.id;
+    const orderId = pathParam(req, "id");
     
     
     const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(orderId);
@@ -865,7 +866,7 @@ export const updateDeliveryStatus = async (
   next: NextFunction
 ) => {
   try {
-    const { orderId } = req.params;
+    const orderId = pathParam(req, "orderId");
     const { deliveryStatus } = req.body;
 
     if (!orderId || !deliveryStatus) {
@@ -1030,7 +1031,7 @@ export const confirmDeliveryReceived = async (
   next: NextFunction
 ) => {
   try {
-    const { orderId } = req.params;
+    const orderId = pathParam(req, "orderId");
     const order = await prisma.orders.findUnique({ where: { id: orderId } });
     if (!order || order.userId !== req.user.id) {
       return next(new ValidationError("Order not found."));
@@ -1074,7 +1075,7 @@ export const resolveDeliveryDispute = async (
   next: NextFunction
 ) => {
   try {
-    const { orderId } = req.params;
+    const orderId = pathParam(req, "orderId");
     const resolution = String(req.body?.resolution ?? "");
     if (resolution !== "delivered" && resolution !== "cancel-refund") {
       return sendApiError(res, 400, 'resolution must be "delivered" or "cancel-refund".');
@@ -1218,7 +1219,7 @@ export const disputeDelivery = async (
   next: NextFunction
 ) => {
   try {
-    const { orderId } = req.params;
+    const orderId = pathParam(req, "orderId");
     const note = typeof req.body?.note === "string" ? req.body.note.slice(0, 500) : null;
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
@@ -1414,7 +1415,7 @@ export const cancelOrder = async (
   next: NextFunction
 ) => {
   try {
-    const { orderId } = req.params;
+    const orderId = pathParam(req, "orderId");
 
     if (!orderId) {
       return next(new ValidationError("Order ID is required."));

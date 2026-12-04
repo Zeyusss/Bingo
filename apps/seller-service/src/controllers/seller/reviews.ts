@@ -6,6 +6,7 @@ import {
   recalculateShopRating,
 } from "@packages/libs/ratings/standing-reviews";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
+import { pathParam } from "@packages/middleware/params";
 
 // create review for shop
 export const createShopReview = async (
@@ -150,14 +151,14 @@ export const getShopReviews = async (
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
 const skip = (page - 1) * limit;
 
-    if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
+    if (!/^[0-9a-fA-F]{24}$/.test(pathParam(req, "id"))) {
       return res.status(400).json({ status: "error", message: "Invalid shop id format" });
     }
 
     const [reviews, total] = await Promise.all([
        prisma.shopReviws.findMany({
          // Hidden by an admin: off the page, still on record.
-         where: { shopsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
+         where: { shopsId: pathParam(req, "id"), ...PUBLIC_REVIEW_WHERE },
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
@@ -172,7 +173,7 @@ const skip = (page - 1) * limit;
         },
       }),
       prisma.shopReviws.count({
-        where: { shopsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
+        where: { shopsId: pathParam(req, "id"), ...PUBLIC_REVIEW_WHERE },
       }),
     ]);
 
@@ -251,7 +252,7 @@ export const getUserReview = async (
   next: NextFunction
 ) => {
   try {
-    const shopId = req.params.id;
+    const shopId = pathParam(req, "id");
 
     if (!req.user?.id) {
       return res.status(200).json({

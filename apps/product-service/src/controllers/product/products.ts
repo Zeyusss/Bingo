@@ -11,6 +11,7 @@ import { Prisma } from "@prisma/client";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { orderedImages } from "@packages/libs/mongo/images-order";
+import { pathParam } from "@packages/middleware/params";
 
 //create product
 export const createProduct = async (
@@ -433,7 +434,7 @@ export const deleteProduct = async (
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
       return res
         .status(400)
@@ -465,7 +466,7 @@ export const updateProduct = async (
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
       return res
         .status(400)
@@ -511,7 +512,7 @@ export const restoreProduct = async (
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
       return res
         .status(400)
@@ -542,7 +543,7 @@ export const getProductDetails = async (
   next: NextFunction,
 ) => {
   try {
-    const { slug } = req.params;
+    const slug = pathParam(req, "slug");
     if (!slug) {
       return res.status(400).json({ message: "Product slug is required" });
     }

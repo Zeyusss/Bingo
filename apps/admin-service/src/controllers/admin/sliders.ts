@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { ValidationError, NotFoundError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
+import { pathParam } from "@packages/middleware/params";
 
 const parseOptionalDate = (value: any, field: string) => {
   if (value === undefined || value === null || value === "") return null;
@@ -152,7 +153,7 @@ export const updateSlider = async (
   next: NextFunction,
 ) => {
   try {
-    const { sliderId } = req.params;
+    const sliderId = pathParam(req, "sliderId");
     if (!/^[0-9a-fA-F]{24}$/.test(sliderId)) {
       return next(new ValidationError("Invalid slider id format"));
     }
@@ -224,7 +225,7 @@ export const deleteSlider = async (
   next: NextFunction,
 ) => {
   try {
-    const { sliderId } = req.params;
+    const sliderId = pathParam(req, "sliderId");
     if (!/^[0-9a-fA-F]{24}$/.test(sliderId)) {
       return next(new ValidationError("Invalid slider id format"));
     }
