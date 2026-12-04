@@ -43,7 +43,7 @@ export const abandonOrder = async (
   orderId: string,
   order:
     | {
-        sessionId: string;
+        sessionId: string | null;
         paymentIntentId: string | null;
         items: { productId: string; quantity: number }[];
       }
@@ -74,7 +74,7 @@ export const abandonOrder = async (
         // The order is abandoned but its stock is still held: say so with the
         // ids needed to hand it back by hand, and carry on with the batch.
         deps.logger.error(
-          `[order-lifecycle] Order ${orderId} was abandoned but its stock reservation (session ${order.sessionId}) could not be released; release it by hand: ${releaseError}`,
+          `[order-lifecycle] Order ${orderId} was abandoned but its stock reservation (session ${order.sessionId ?? "none"}) could not be released; release it by hand: ${releaseError}`,
         );
       }
     }
