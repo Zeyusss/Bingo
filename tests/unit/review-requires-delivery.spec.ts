@@ -45,7 +45,9 @@ it("looks for a delivered, standing order before accepting a product review", as
   expect(where.order.userId).toBe("u1");
   expect(where.order.status).toBe("Paid");
   expect(where.order.deliveryStatus).toBe("Delivered");
-  expect(where.order.refundStatus).toEqual({ notIn: ["refunded", "disputed", "pending"] });
+  // checkout writes orders without refundStatus / deliveryDisputedAt, so the filter must accept them absent
+  expect(JSON.stringify(where.order.AND)).toContain('"refundStatus":{"isSet":false}');
+  expect(JSON.stringify(where.order.AND)).toContain('"deliveryDisputedAt":{"isSet":false}');
   expect(next.mock.calls[0][0].message).toMatch(/delivered/i);
   expect(db.productReviews.create).not.toHaveBeenCalled();
 });

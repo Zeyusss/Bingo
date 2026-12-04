@@ -141,7 +141,7 @@ export const createProduct = async (
         // Claim the upload for this shop, including a row written before
         // uploads were attributed, so the file always has an owner.
         const linked = await prisma.images.updateMany({
-          where: { file_id: img.fileId, OR: [{ shopId }, { shopId: null }] },
+          where: { file_id: img.fileId, OR: [{ shopId }, { shopId: null }, { shopId: { isSet: false } }] },
           data: { productsId: newProduct.id, shopId },
         });
         if (linked.count === 0) {

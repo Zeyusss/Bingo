@@ -285,7 +285,7 @@ export const getTrendingProducts = async (
               { sale_price: { gte: minPrice, lte: maxPrice } },
               {
                 AND: [
-                  { sale_price: null },
+                  { OR: [{ sale_price: null }, { sale_price: { isSet: false } }] },
                   { regular_price: { gte: minPrice, lte: maxPrice } },
                 ],
               },

@@ -2,6 +2,7 @@ import { NextFunction, Response } from "express";
 import { AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { isReviewType } from "@packages/libs/reviews/moderation";
+import { unset } from "@packages/libs/mongo/unset";
 
 // A seller reporting a review on their own shop, or on a product in it.
 //
@@ -69,7 +70,7 @@ export const reportReview = async (
 
     // Reporting twice does not queue it twice: the admin sees one open report.
     const open = await prisma.reviewReports.findFirst({
-      where: { reviewId, reviewType, resolvedAt: null },
+      where: { reviewId, reviewType, AND: [unset("resolvedAt")] },
       select: { id: true },
     });
 

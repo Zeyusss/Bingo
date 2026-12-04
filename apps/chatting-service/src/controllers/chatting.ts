@@ -12,6 +12,7 @@ import {
   getUnseenCount,
 } from "@packages/libs/redis/message.redis";
 import { NextFunction, Response } from "express";
+import { unset } from "@packages/libs/mongo/unset";
 
 // creating new conv
 export const newConversation = async (
@@ -128,7 +129,7 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
       }),
       prisma.message.findMany({
         // A message the sender took back is not the last message of a thread.
-        where: { conversationId: { in: conversationIds }, deletedAt: null },
+        where: { conversationId: { in: conversationIds }, AND: [unset("deletedAt")] },
         orderBy: { createdAt: "desc" },
         distinct: ["conversationId"],
       }),
@@ -200,7 +201,7 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
         // A taken-back message is gone for both sides, so the list shows the
         // newest message that is still there instead of a line the seller
         // cannot open.
-        where: { conversationId: { in: conversationIds }, deletedAt: null },
+        where: { conversationId: { in: conversationIds }, AND: [unset("deletedAt")] },
         orderBy: { createdAt: "desc" },
         distinct: ["conversationId"],
       }),
@@ -313,7 +314,7 @@ export const fetchMessages = async (
       isOnline = await isOnlineKey(`online:seller:${sellerParticipant.sellerId}`);
     }
     const messages = await prisma.message.findMany({
-      where: { conversationId, deletedAt: null },
+      where: { conversationId, AND: [unset("deletedAt")] },
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * pageSize,
       take: pageSize + 1,
@@ -394,7 +395,7 @@ export const fetchSellerMessages = async (
       isOnline = await isOnlineKey(`online:user:${userParticipant.userId}`);
     }
     const messages = await prisma.message.findMany({
-      where: { conversationId, deletedAt: null },
+      where: { conversationId, AND: [unset("deletedAt")] },
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * pageSize,
       take: pageSize + 1,

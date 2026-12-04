@@ -11,6 +11,7 @@ import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serialize
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { releaseReservation, reserveCartStock, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, stripe } from "./shared";
+import { unset } from "@packages/libs/mongo/unset";
 
 // create payment intent
 // A slow address form or a 3-D Secure detour must not expire a live checkout:
@@ -216,7 +217,7 @@ export const createPaymentIntent = async (
     // expires after 10 minutes, but the cron, the recovery job and the webhook
     // all need to know which intent belongs to these orders an hour later.
     await prisma.orders.updateMany({
-      where: { sessionId, status: "pending_payment", paymentIntentId: null },
+      where: { sessionId, status: "pending_payment", AND: [unset("paymentIntentId")] },
       data: { paymentIntentId: paymentIntent.id },
     });
 
@@ -514,6 +515,10 @@ export const createPaymentSession = async (
                 // buyer who keeps the checkout page open keeps their hold.
                 checkoutExpiresAt: new Date(Date.now() + RESERVATION_MS),
                 deliveryStatus: "Ordered",
+                // Written as null so the field exists; the review rules also
+                // accept it absent for orders created before this.
+                deliveryDisputedAt: null,
+                refundStatus: null,
                 shippingAddressId: selectedAddressId || null,
                 shippingAddressSnapshot,
                 couponCode: shopDiscount > 0 ? validatedCoupon!.code : null,
