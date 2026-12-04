@@ -155,18 +155,20 @@ export const restoreShop = async (
         },
       }),
       // Only bring back the products the shop deletion itself took down.
-      // Products the seller deleted on their own carry a deletedAt date and
-      // stay deleted.
+      // That deletion stamps every product it hides with the shop's own
+      // deletedAt, so the date is what identifies them; products the seller
+      // deleted on their own carry a different date and stay deleted. A shop
+      // retired before the stamp existed has products with no date at all,
+      // which also belong to the shop deletion.
       prisma.products.updateMany({
         where: {
           shopId: seller.shop.id,
           isDeleted: true,
-          // The shop deletion leaves deletedAt unset; products the seller
-          // deleted on their own carry a date and stay deleted. null alone
-          // misses documents where the field was never written.
-          OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+          OR: [{ deletedAt }, { deletedAt: null }, { deletedAt: { isSet: false } }],
         },
-        data: { isDeleted: false },
+        // The date has to go too: the product cleanup cron hard-deletes
+        // anything still carrying a past date, restored or not.
+        data: { isDeleted: false, deletedAt: null },
       }),
     ]);
     return res.status(200).json({
