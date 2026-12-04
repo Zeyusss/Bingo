@@ -65,6 +65,76 @@ export interface ReservationLine {
  * rolls back. The conditional update is the atomic guard: two buyers cannot
  * reserve the same last unit.
  */
+/** What this session still holds, per product. */
+export async function heldUnitsByProduct(
+  sessionId: string,
+): Promise<Map<string, number>> {
+  const rows = await prisma.stock_reservations.findMany({
+    where: { sessionId, state: "held" },
+    select: { productId: true, quantity: true },
+  });
+  const held = new Map<string, number>();
+  for (const row of rows) {
+    held.set(row.productId, (held.get(row.productId) ?? 0) + row.quantity);
+  }
+  return held;
+}
+
+/**
+ * Move units this buyer already holds from the session they are replacing into
+ * the session they are starting, capped at what the new cart asks for. The
+ * counters do not move: those units are already reserved, and giving them back
+ * only to take them again is what let a competing checkout take them in the
+ * gap. Whatever the old session still holds beyond the new cart stays with it
+ * and is released with it once the new session commits.
+ */
+export async function transferHeldRows(
+  tx: any,
+  fromSessionId: string,
+  toSessionId: string,
+  cart: ReservationLine[],
+): Promise<boolean> {
+  // Whether the old session was tracked by the table at all. A session that
+  // was, and whose rows have all moved, must not fall through to the aggregate
+  // release: its units are held by the new session now, and giving them back
+  // there would hand a competitor stock the buyer still owns.
+  let foundAnyRow = false;
+  const wanted = sumByProduct(
+    cart.map((line) => ({ productId: line.id, quantity: line.quantity })),
+  );
+
+  for (const [productId, quantity] of wanted) {
+    const rows = await tx.stock_reservations.findMany({
+      where: { sessionId: fromSessionId, productId, state: "held" },
+      select: { id: true, quantity: true },
+    });
+    if (rows.length > 0) foundAnyRow = true;
+    let remaining = quantity;
+    for (const row of rows) {
+      if (remaining <= 0) break;
+      const take = Math.min(row.quantity, remaining);
+      if (take === row.quantity) {
+        await tx.stock_reservations.update({
+          where: { id: row.id },
+          data: { sessionId: toSessionId },
+        });
+      } else {
+        // Part of the row moves: the rest stays with the old session, which
+        // releases it after this one commits.
+        await tx.stock_reservations.update({
+          where: { id: row.id },
+          data: { quantity: { decrement: take } },
+        });
+        await tx.stock_reservations.create({
+          data: { sessionId: toSessionId, productId, quantity: take, state: "held" },
+        });
+      }
+      remaining -= take;
+    }
+  }
+  return foundAnyRow;
+}
+
 export async function reserveCartStock(
   tx: any,
   cart: ReservationLine[],
@@ -75,6 +145,7 @@ export async function reserveCartStock(
   );
 
   for (const [productId, quantity] of totals) {
+    let toReserve = quantity;
     // The row is the claim, and it is written first: a retry of the same
     // checkout, or a second request racing it, loses the unique insert and
     // stops here. Checking for the row before moving the counter instead
@@ -89,20 +160,30 @@ export async function reserveCartStock(
         },
       });
     } catch (error: any) {
-      // A row already exists for this session and product, so this line is
-      // held. A session whose row is in state "released" would therefore
-      // reserve nothing here: that is safe only because a released session is
-      // never resumed. Resuming one would need the row flipped back to held
-      // and the counter moved with it.
-      if (error?.code === "P2002") continue;
-      throw error;
+      if (error?.code !== "P2002") throw error;
+      // This session already has a row for the product: a retry of the same
+      // checkout, or units transferred in from the session the buyer is
+      // replacing. Only the shortfall needs to move, and a row that is no
+      // longer held reserves nothing (a released session is never resumed).
+      const existing = await tx.stock_reservations.findFirst({
+        where: { sessionId, productId, state: "held" },
+        select: { id: true, quantity: true },
+      });
+      if (!existing) continue;
+      const shortfall = quantity - existing.quantity;
+      if (shortfall <= 0) continue;
+      await tx.stock_reservations.update({
+        where: { id: existing.id },
+        data: { quantity: { increment: shortfall } },
+      });
+      toReserve = shortfall;
     }
 
     const held = await tx.products.updateMany({
-      where: { id: productId, stock: { gte: quantity } },
+      where: { id: productId, stock: { gte: toReserve } },
       data: {
-        stock: { decrement: quantity },
-        reservedStock: { increment: quantity },
+        stock: { decrement: toReserve },
+        reservedStock: { increment: toReserve },
       },
     });
     // Throwing rolls the row back with the rest of the transaction, so a line
@@ -186,8 +267,12 @@ export async function releaseReservation(details: {
   sessionId?: string | null;
   items: Array<{ productId: string; quantity: number }>;
   reason: string;
+  // The caller knows this session was tracked by the table, even if none of
+  // its rows are left (they were transferred to a newer session). Do not fall
+  // through to the aggregate counter in that case.
+  assumeTracked?: boolean;
 }): Promise<void> {
-  const { sessionId, items, reason } = details;
+  const { sessionId, items, reason, assumeTracked } = details;
 
   if (sessionId) {
     // Any row at all, in any state, means this session is tracked by the
@@ -240,6 +325,13 @@ export async function releaseReservation(details: {
           );
         }
       }
+      return;
+    }
+
+    if (assumeTracked) {
+      logger.warning(
+        `No reservation rows left for session ${sessionId} (${reason}); its units were transferred to a newer session, so nothing is released here.`,
+      );
       return;
     }
 

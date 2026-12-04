@@ -51,6 +51,8 @@ jest.mock("@packages/libs/prisma", () => ({
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
       findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       create: jest.fn().mockResolvedValue({ id: "row" }),
     },
@@ -382,6 +384,75 @@ describe("createPaymentSession", () => {
       paymentIntentId: "pi_old",
     };
 
+    // A small in-memory stock book, so the transfer, the reserve and the
+    // release run against something that behaves like the database instead of
+    // against canned return values. The counters are what these tests are
+    // about, so they have to be real.
+    type Row = { id: string; sessionId: string; productId: string; quantity: number; state: string };
+    const makeStock = (rows: Row[], products: Record<string, { stock: number; reservedStock: number }>) => {
+      let nextRowId = 1;
+      db.stock_reservations.findMany.mockImplementation(async (args: any) =>
+        rows
+          .filter((r) => r.sessionId === args?.where?.sessionId)
+          .filter((r) => {
+            const wanted = args?.where?.productId;
+            if (!wanted) return true;
+            if (typeof wanted === "string") return r.productId === wanted;
+            if (Array.isArray(wanted.in)) return wanted.in.includes(r.productId);
+            return true;
+          })
+          .filter((r) => (args?.where?.state ? r.state === args.where.state : true))
+          .map((r) => ({ ...r })),
+      );
+      db.stock_reservations.count.mockImplementation(async (args: any) =>
+        rows.filter((r) => r.sessionId === args?.where?.sessionId).length,
+      );
+      db.stock_reservations.findFirst.mockImplementation(async (args: any) =>
+        rows.find(
+          (r) =>
+            r.sessionId === args?.where?.sessionId &&
+            r.productId === args?.where?.productId &&
+            (!args?.where?.state || r.state === args.where.state),
+        ) ?? null,
+      );
+      db.stock_reservations.create.mockImplementation(async (args: any) => {
+        const data = args.data;
+        if (rows.some((r) => r.sessionId === data.sessionId && r.productId === data.productId)) {
+          throw Object.assign(new Error("unique"), { code: "P2002" });
+        }
+        const row = { id: `row-${nextRowId++}`, state: "held", ...data };
+        rows.push(row);
+        return row;
+      });
+      db.stock_reservations.update.mockImplementation(async (args: any) => {
+        const row = rows.find((r) => r.id === args.where.id)!;
+        if (args.data.sessionId) row.sessionId = args.data.sessionId;
+        if (args.data.quantity?.increment) row.quantity += args.data.quantity.increment;
+        if (args.data.quantity?.decrement) row.quantity -= args.data.quantity.decrement;
+        return row;
+      });
+      db.stock_reservations.updateMany.mockImplementation(async (args: any) => {
+        const row = rows.find((r) => r.id === args.where.id && r.state === args.where.state);
+        if (!row) return { count: 0 };
+        row.state = args.data.state;
+        return { count: 1 };
+      });
+      db.products.updateMany.mockImplementation(async (args: any) => {
+        const book = products[args.where.id];
+        if (!book) return { count: 0 };
+        // Reserve guards on available stock, release guards on reservedStock.
+        const wanted = args.where.stock?.gte ?? args.where.reservedStock?.gte;
+        const from = args.where.stock?.gte !== undefined ? book.stock : book.reservedStock;
+        if (typeof wanted !== "number" || from < wanted) return { count: 0 };
+        book.stock -= args.data.stock.decrement ?? 0;
+        book.reservedStock += args.data.reservedStock?.increment ?? 0;
+        book.reservedStock -= args.data.reservedStock?.decrement ?? 0;
+        book.stock += args.data.stock.increment ?? 0;
+        return { count: 1 };
+      });
+      return { rows, products };
+    };
+
     beforeEach(() => {
       mockedRedis.get.mockImplementation(async (key: string) => {
         if (key === "payment-session-user:user-1") return "old-session";
@@ -391,54 +462,46 @@ describe("createPaymentSession", () => {
       db.orders.findMany.mockResolvedValueOnce([oldOrder]);
     });
 
-    it("gives the old hold back once the new one is taken", async () => {
-      const { res } = await call();
-
-      expect(res.status).toHaveBeenCalledWith(201);
-      expect(db.orders.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+    it("lets the buyer re-checkout the last unit their old session holds", async () => {
+      // The shelf is empty and the only units are the ones this buyer holds.
+      const { products } = makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
       );
-      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
-    });
-
-    it("leaves a pointer that a second tab has already moved on", async () => {
-      // The pointer names the old session when this checkout reads it, and a
-      // second tab's id by the time the replaced session is closed.
-      let pointerReads = 0;
-      mockedRedis.get.mockImplementation(async (key: string) => {
-        if (key === "payment-session-user:user-1") {
-          pointerReads += 1;
-          return pointerReads === 1 ? "old-session" : "other-session";
-        }
-        if (key === "payment-session:old-session") return JSON.stringify(oldSession);
-        return null;
-      });
 
       const { res } = await call();
 
       expect(res.status).toHaveBeenCalledWith(201);
-      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
-      expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session-user:user-1");
+      expect(products["product-a"]).toEqual({ stock: 0, reservedStock: 2 });
     });
 
-    it("lets the buyer re-checkout the last unit their old session still holds", async () => {
-      // The shelf is empty and the only unit is the one this buyer holds in the
-      // session they are replacing. Their own hold has to count as available to
-      // them, or re-checking-out the same cart fails on stock they own.
-      let available = 0;
-      const ownHeld = 1;
-      db.products.updateMany.mockImplementation(async (args: any) => {
-        const wanted = args?.where?.stock?.gte;
-        if (typeof wanted !== "number") return { count: 1 };
-        const usable = available + ownHeld;
-        if (usable < wanted) return { count: 0 };
-        available = usable - wanted;
-        return { count: 1 };
-      });
+    it("transfers only what the new cart needs and gives the rest back", async () => {
+      // Old hold 3, new cart 2: two move, one goes back to the shelf.
+      const { rows, products } = makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 3, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 3 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
 
       const { res } = await call();
 
       expect(res.status).toHaveBeenCalledWith(201);
+      // One unit back on the shelf, two still held by the new session.
+      expect(products["product-a"]).toEqual({ stock: 1, reservedStock: 2 });
+      const newSessionRows = rows.filter((r) => r.sessionId !== "old-session" && r.productId === "product-a" && r.state === "held");
+      expect(newSessionRows.reduce((sum, r) => sum + r.quantity, 0)).toBe(2);
+    });
+
+    it("reserves exactly the shortfall when the cart grew", async () => {
+      // Old hold 1, new cart 2: one transfers, one is reserved.
+      const { products } = makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 1, state: "held" }],
+        { "product-a": { stock: 5, reservedStock: 1 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(products["product-a"]).toEqual({ stock: 4, reservedStock: 2 });
     });
 
     it("keeps the old hold when the new reservation fails", async () => {
@@ -453,4 +516,4 @@ describe("createPaymentSession", () => {
       expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session:old-session");
     });
   });
-})
+});

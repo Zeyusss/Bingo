@@ -9,7 +9,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 
 import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
-import { releaseReservation, reserveCartStock, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
+import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldRows, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
 
@@ -258,6 +258,15 @@ export const createPaymentSession = async (
       return next(new ValidationError("Delivery address not found."));
     }
 
+    // One active session per user, and what it still holds. Read before the
+    // cart is resolved: a buyer re-checking out a cart they already hold must
+    // not be told the item is out of stock when the units are their own.
+    const userSessionKey = `payment-session-user:${userId}`;
+    const existingSessionId = await redis.get(userSessionKey);
+    const ownHeld = existingSessionId
+      ? await heldUnitsByProduct(existingSessionId)
+      : new Map<string, number>();
+
     const { cart: resolvedCart, subtotal } = await resolveCartFromDb(
       cart.map((item: any) => ({
         id: item.id,
@@ -265,6 +274,7 @@ export const createPaymentSession = async (
         selectedOptions: item.selectedOptions,
         personalizationData: item.personalizationData,
       })),
+      { ownHeld },
     );
 
     const couponCode =
@@ -301,14 +311,13 @@ export const createPaymentSession = async (
 
     const normailizedCart = serializeCartForSessionCompare(resolvedCart);
 
-    // One active session per user. We keep a pointer key per user so we don't
-    // have to scan every payment-session key in Redis.
-    const userSessionKey = `payment-session-user:${userId}`;
-    const existingSessionId = await redis.get(userSessionKey);
     // Set when this checkout replaces an older session. It runs only after the
     // new reservation has committed, so the old hold is never given back
     // before the new one is taken.
     let closeReplacedSession: (() => Promise<void>) | null = null;
+    // True once the replaced session's rows have moved to this one: its release
+    // must then not fall back to the aggregate counter.
+    let replacedSessionWasTracked = false;
     if (existingSessionId) {
       const existingKey = `payment-session:${existingSessionId}`;
       const data = await redis.get(existingKey);
@@ -360,6 +369,7 @@ export const createPaymentSession = async (
               sessionId: existingSessionId,
               items: replaced.items,
               reason: `session ${existingSessionId} replaced`,
+              assumeTracked: replacedSessionWasTracked,
             });
           }
           if (releasedLines === 0) {
@@ -372,6 +382,7 @@ export const createPaymentSession = async (
                 quantity: item.quantity,
               })),
               reason: `session ${existingSessionId} replaced`,
+              assumeTracked: replacedSessionWasTracked,
             });
           }
           if (session.paymentIntentId) {
@@ -489,6 +500,17 @@ export const createPaymentSession = async (
     const placeOrders = async () =>
       prisma.$transaction(
         async (tx) => {
+          // The buyer's own units move with them: transferring the hold means
+          // the counter never gives them back, so nothing can take them in the
+          // gap and the reserve below only covers what the cart added.
+          if (existingSessionId && closeReplacedSession) {
+            replacedSessionWasTracked = await transferHeldRows(
+              tx,
+              existingSessionId,
+              sessionId,
+              resolvedCart,
+            );
+          }
           await reserveCartStock(tx, resolvedCart, sessionId);
 
           for (const shopId in cartByShop) {
