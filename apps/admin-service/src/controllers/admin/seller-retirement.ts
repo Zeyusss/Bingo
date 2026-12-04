@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { deleteVerificationFile } from "@packages/libs/imagekit/verification";
 
 // Retiring a seller identity - deleted, demoted to user, promoted to admin - has
 // to take the shop with it. Only the seller row was being marked deleted, so the
@@ -38,6 +39,24 @@ export const retireSeller = async (
       },
     });
   });
+
+  // The identity documents go with the identity. They are private files, so a
+  // retired seller's national ID must not stay on the CDN, where a leaked
+  // signed link would outlive the account.
+  const fileIds = [
+    (seller as any).idFrontFileId,
+    (seller as any).idBackFileId,
+    (seller as any).personalFileId,
+    (seller as any).contractFileId,
+  ].filter((id): id is string => Boolean(id));
+  for (const fileId of fileIds) {
+    const removed = await deleteVerificationFile(fileId);
+    if (!removed) {
+      console.error(
+        `Could not delete verification file ${fileId} of retired seller ${sellerId}; it needs removing by hand.`,
+      );
+    }
+  }
 
   return seller;
 };

@@ -1,3 +1,7 @@
+jest.mock("@packages/libs/imagekit", () => ({
+  imagekit: { upload: jest.fn(), deleteFile: jest.fn(), url: jest.fn() },
+}));
+
 // No admin action left an audit entry: who blocked a seller, who deleted a user,
 // who revoked a verification was unrecoverable.
 jest.mock("@packages/libs/logs/send-logs", () => ({ sendLog: jest.fn().mockResolvedValue(undefined) }));

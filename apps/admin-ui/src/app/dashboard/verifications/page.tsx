@@ -445,7 +445,8 @@ const VerificationManagementPage = () => {
                             </div>
                           ) : (
                             <p className="text-red-500 text-sm">
-                              Document not uploaded
+                              Not uploaded, or removed. The seller has to upload
+                              it again before this verification can be approved.
                             </p>
                           )}
                         </div>

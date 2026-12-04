@@ -1,3 +1,7 @@
+jest.mock("@packages/libs/imagekit", () => ({
+  imagekit: { upload: jest.fn(), deleteFile: jest.fn(), url: jest.fn() },
+}));
+
 // A verification decision used to be terminal in both directions: a rejected
 // seller could never resubmit, and an approved seller found to be fraudulent
 // could never be revoked.

@@ -1,3 +1,7 @@
+jest.mock("@packages/libs/imagekit", () => ({
+  imagekit: { upload: jest.fn(), deleteFile: jest.fn(), url: jest.fn() },
+}));
+
 // Revoking an approved seller's verification must say why.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { signedVerificationUrl } from "@packages/libs/imagekit/verification";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { ValidationError } from "@packages/error-handler";
 import { sendEmail } from "@packages/mail";
@@ -124,7 +125,13 @@ export const getVerificationDetails = async (
 
     res.status(200).json({
       success: true,
-      verification: seller,
+      verification: {
+        ...seller,
+        idFrontImage: signedVerificationUrl(seller.idFrontImage),
+        idBackImage: signedVerificationUrl(seller.idBackImage),
+        personalImage: signedVerificationUrl(seller.personalImage),
+        contractSignedImage: signedVerificationUrl(seller.contractSignedImage),
+      },
     });
   } catch (error) {
     return next(error);
