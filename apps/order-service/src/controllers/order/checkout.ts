@@ -221,8 +221,12 @@ export const verifyCouponCode = async (
         discount: validated.discount,
         discountAmount: validated.discountAmount.toFixed(2),
         discountedProductId: validated.discountedProductId,
+        discountedProductIds: validated.discountedProductIds,
         discountType: validated.discountType,
-        message: "Discount applied to 1 eligible product",
+        message:
+          validated.discountedProductIds.length === 1
+            ? "Discount applied to 1 eligible product"
+            : `Discount applied to ${validated.discountedProductIds.length} eligible products`,
       });
     } catch (err) {
       if (err instanceof ValidationError) {
