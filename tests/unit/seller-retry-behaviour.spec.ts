@@ -20,13 +20,17 @@ describe("seller UI retry behaviour", () => {
 
   it("hands the error out, so the guard can say what failed", () => {
     expect(useSeller).toMatch(/isError,\s*\n\s*error,/);
-    expect(useSeller).toContain("return { seller, isLoading, isError, error, refetch, logout };");
+    expect(useSeller).toContain("return { seller, isLoading, isError, error, isFetching, refetch, logout };");
   });
 
-  it("tells an unreachable server apart from an answer with an error", () => {
-    expect(authGuard).toContain("const unreachable = !(error as any)?.response;");
+  it("tells an unreachable server apart from a slow one and from an answer with an error", () => {
+    expect(authGuard).toContain("const unreachable = !failure.response && !timedOut;");
     expect(authGuard).toContain("Can't reach the server");
+    expect(authGuard).toContain("The server is taking too long");
     expect(authGuard).toContain("onRetry={() => refetch()}");
+    // The retry button says it is working, instead of looking dead while the
+    // refetch runs.
+    expect(authGuard).toContain("busy={isFetching}");
   });
 
   it("shows the server-error toast once per window instead of once per attempt", () => {
