@@ -5,7 +5,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { CATEGORY_OPTIONS, resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
-import { productNotDeleted, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // The price slider's ceiling: the highest price actually listed, so the most
 // expensive item can always be reached. A fixed number hid every product above
@@ -433,7 +433,7 @@ export const getSearchSuggestions = async (
               },
             ],
           },
-          productNotDeleted,
+          notDeletedOptional,
           {
             status: "Active",
           },

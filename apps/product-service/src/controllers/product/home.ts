@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE, stockFilterFromQuery } from "./shared";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { visibleShopIds } from "../../utils/shop-visibility";
-import { productNotDeleted, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // top shops
 export const topShops = async (
@@ -416,7 +416,7 @@ export const getTrendingProducts = async (
       topTrendingIds.length > 0
         ? await prisma.products.findMany({
             where: {
-              AND: [productNotDeleted, filterConditions, { id: { in: topTrendingIds } }],
+              AND: [notDeletedOptional, filterConditions, { id: { in: topTrendingIds } }],
             },
             select: { id: true, title: true },
           })

@@ -13,14 +13,14 @@ export const unset = (field: string) => ({
   OR: [{ [field]: null }, { [field]: { isSet: false } }],
 });
 
-// products.isDeleted is optional (Boolean?), so older rows have it absent.
-// `isDeleted: false` and `{ not: true }` both skip those rows, and so does
-// `NOT: { isDeleted: true }`. Only this two-arm OR keeps false and absent rows
-// and drops true. Do not use unset("isDeleted") for it: that matches null and
-// absent but misses every row with a plain false.
-// Sellers, shops, orders and users have a required isDeleted, where
-// `{ not: true }` is correct.
-export const productNotDeleted = {
+// For an optional isDeleted (Boolean?): products.isDeleted and shops.isDeleted
+// are optional, so older rows have it absent. `isDeleted: false`, `{ not: true }`
+// and `NOT: { isDeleted: true }` all skip those rows. Only this two-arm OR keeps
+// false and absent rows and drops true. Do not use unset("isDeleted") for it:
+// that matches null and absent but misses every row with a plain false.
+// Sellers, orders and users have a required isDeleted, where `{ not: true }` is
+// correct (Prisma refuses isSet on a required field).
+export const notDeletedOptional = {
   OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
 };
 
@@ -32,5 +32,5 @@ export const productNotDeleted = {
 export const withProductNotDeleted = (where?: Record<string, any>) => {
   const { AND, ...rest } = where ?? {};
   const existing = AND === undefined ? [] : Array.isArray(AND) ? AND : [AND];
-  return { ...rest, AND: [productNotDeleted, ...existing] };
+  return { ...rest, AND: [notDeletedOptional, ...existing] };
 };

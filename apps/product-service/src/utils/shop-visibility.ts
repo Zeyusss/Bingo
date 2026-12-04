@@ -8,7 +8,7 @@
 // the homepage category counts went to 500 while the unit tests passed.
 
 import prisma from "@packages/libs/prisma";
-import { productNotDeleted } from "@packages/libs/mongo/unset";
+import { notDeletedOptional } from "@packages/libs/mongo/unset";
 
 // For sellers `isDeleted: { not: true }` is the whole test. An earlier version also asked
 // `isSet: false`, which Prisma refuses on sellers.isDeleted because that column
@@ -31,7 +31,7 @@ export const visibleShopIds = async (): Promise<string[]> => {
     where: {
       sellerId: { in: sellers.map((seller) => seller.id) },
       // shops.isDeleted is optional, so a shop written without it is absent.
-      ...productNotDeleted,
+      ...notDeletedOptional,
     },
     select: { id: true },
   });

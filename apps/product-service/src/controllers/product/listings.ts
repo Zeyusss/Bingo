@@ -10,7 +10,7 @@ import { visibleProductShopFilter } from "../../utils/shop-visibility";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
-import { productNotDeleted, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // get All Products
 export const getAllProducts = async (
@@ -31,7 +31,7 @@ export const getAllProducts = async (
       status: "Active",
       ...(await visibleProductShopFilter()),
       AND: [
-        productNotDeleted,
+        notDeletedOptional,
         { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
         { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
       ],
@@ -112,7 +112,7 @@ export const getAllEvents = async (
       AND: [
         { starting_date: { not: null } },
         { ending_date: { not: null } },
-        productNotDeleted,
+        notDeletedOptional,
         { status: "Active" },
       ],
     };

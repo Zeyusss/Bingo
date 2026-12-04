@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
-import { productNotDeleted, withProductNotDeleted } from "../../packages/libs/mongo/unset";
+import { notDeletedOptional, withProductNotDeleted } from "../../packages/libs/mongo/unset";
 
 const root = join(__dirname, "../..");
 
@@ -9,9 +9,9 @@ const root = join(__dirname, "../..");
 // nor `NOT: { isDeleted: true }` against an absent field (checked on Prisma
 // 6.13 against a real mongod). Only the two-arm OR matches false and absent and
 // drops true. unset("isDeleted") is the wrong helper: it misses plain false.
-describe("withProductNotDeleted", () => {
+describe("notDeletedOptional and withProductNotDeleted", () => {
   it("is the two-arm OR", () => {
-    expect(productNotDeleted).toEqual({
+    expect(notDeletedOptional).toEqual({
       OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
     });
   });
@@ -21,17 +21,17 @@ describe("withProductNotDeleted", () => {
     expect(withProductNotDeleted(where)).toEqual({
       status: "Active",
       OR: [{ a: 1 }, { b: 2 }],
-      AND: [productNotDeleted],
+      AND: [notDeletedOptional],
     });
   });
 
   it("keeps an existing AND, array or single object", () => {
-    expect(withProductNotDeleted({ AND: [{ x: 1 }] }).AND).toEqual([productNotDeleted, { x: 1 }]);
-    expect(withProductNotDeleted({ AND: { x: 1 } }).AND).toEqual([productNotDeleted, { x: 1 }]);
+    expect(withProductNotDeleted({ AND: [{ x: 1 }] }).AND).toEqual([notDeletedOptional, { x: 1 }]);
+    expect(withProductNotDeleted({ AND: { x: 1 } }).AND).toEqual([notDeletedOptional, { x: 1 }]);
   });
 
   it("takes no where, and never puts an undefined in the AND array", () => {
-    expect(withProductNotDeleted()).toEqual({ AND: [productNotDeleted] });
+    expect(withProductNotDeleted()).toEqual({ AND: [notDeletedOptional] });
     expect(withProductNotDeleted(undefined).AND).not.toContain(undefined);
   });
 });
