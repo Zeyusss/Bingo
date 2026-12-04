@@ -42,7 +42,6 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
   setProductSearch,
   tempPriceRange,
   setTempPriceRange,
-  priceRange,
   setPriceRange,
   priceCeiling,
   setPage,

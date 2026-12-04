@@ -292,7 +292,7 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       });
     }
 
-    const updatedItem = await prisma.cart_items.updateMany({
+    await prisma.cart_items.updateMany({
       where: {
         userId,
         productId

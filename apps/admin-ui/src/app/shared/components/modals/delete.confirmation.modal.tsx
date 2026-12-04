@@ -13,7 +13,6 @@ const DeleteConfirmationModal: React.FC<DeleteConfirmationModalProps> = ({
   product,
   onClose,
   onConfirm,
-  onRestore
 }) => {
   const [confirmText, setConfirmText] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);

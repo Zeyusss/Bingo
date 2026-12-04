@@ -93,7 +93,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
       const res = await axiosInstance.put(`/api/set-default-address/${id}`);
       return res.data;
     },
-    onSuccess: (data) => {
+    onSuccess: () => {
 
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
     },

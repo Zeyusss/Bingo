@@ -78,7 +78,7 @@ const Page = () => {
   ) => {
     queryClient.invalidateQueries({ queryKey: ["seller"] });
 
-    refetch().then((result: any) => {
+    refetch().then(() => {
       if (type === "avatar") {
       }
     });

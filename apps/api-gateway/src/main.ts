@@ -253,11 +253,11 @@ const services = {
 };
 
 // routes
-app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy(services.admin, makeProxyOptions((req) => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
-app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy(services.admin, makeProxyOptions((req) => '/api/dashboard/system-stats'))); // ultra-high for stats
-app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy(services.admin, makeProxyOptions((req) => '/api/dashboard/revenue'))); // specific route for revenue
+app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy(services.admin, makeProxyOptions(() => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
+app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy(services.admin, makeProxyOptions(() => '/api/dashboard/system-stats'))); // ultra-high for stats
+app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy(services.admin, makeProxyOptions(() => '/api/dashboard/revenue'))); // specific route for revenue
 app.use('/admin/api/dashboard', dashboardLimiter, proxy(services.admin, makeProxyOptions((req) => `/api/dashboard${req.url}`))); // high capacity for dashboards
-app.use('/order/api/get-recent-orders', dashboardLimiter, proxy(services.order, makeProxyOptions((req) => '/api/get-recent-orders'))); // high capacity for order dashboard
+app.use('/order/api/get-recent-orders', dashboardLimiter, proxy(services.order, makeProxyOptions(() => '/api/get-recent-orders'))); // high capacity for order dashboard
 app.use("/blogs", apiLimiter, proxy(services.blog, makeProxyOptions()));
 app.use("/recommendation", apiLimiter, proxy(services.recommendation, makeProxyOptions()));
 app.use("/chatting", apiLimiter, proxy(services.chatting, makeProxyOptions())); // standard limits 
@@ -297,7 +297,7 @@ app.use('/api', authRouteLimiter, proxy(services.auth, makeProxyOptions((req) =>
 app.use("/", generalLimiter, proxy(services.auth, makeProxyOptions())); // general limits
 
 
-app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({ status: 'error', message: 'Invalid request body.' });
   }
