@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { parseCorsOrigins } from "@packages/utils/cors-origins";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import express from 'express';
@@ -31,10 +32,10 @@ wsServer.on("connection", (ws)=>{
 
 const server = http.createServer(app);
 
-const allowedOrigins = (process.env.CORS_ORIGINS || "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+// The same parser every other service uses: a hand split kept a space in
+// "a, b", let " , ," through as an empty list, and an empty list turned the
+// socket Origin check below into a no-op.
+const allowedOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 
 // Who a socket belongs to, and when its token dies. The upgrade check alone
 // would let a socket watch the log stream forever.
