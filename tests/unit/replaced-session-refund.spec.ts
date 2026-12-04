@@ -1,0 +1,187 @@
+// A late payment on a session the buyer already replaced: the whole intent is
+// refunded, so every order in the session is cancelled, not only the abandoned.
+const constructEvent = jest.fn();
+
+jest.mock("stripe", () => {
+  return class StripeMock {
+    webhooks = { constructEvent };
+  };
+}, { virtual: true });
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    $transaction: jest.fn(),
+    orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
+    products: { findMany: jest.fn(), updateMany: jest.fn() },
+    stock_reservations: {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    cart_items: { findMany: jest.fn().mockResolvedValue([]), delete: jest.fn(), update: jest.fn(), deleteMany: jest.fn() },
+    discount_codes: { findUnique: jest.fn(), updateMany: jest.fn() },
+    coupon_redemptions: { count: jest.fn(), create: jest.fn() },
+    productAnalytics: { upsert: jest.fn() },
+    userAnalytics: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+    shops: { findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+  },
+}));
+
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
+  refundAlreadyIssued: jest.fn().mockResolvedValue(true),
+}));
+
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("@packages/mail", () => ({
+  sendEmail: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    warning: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  }),
+}));
+
+import { processRefund } from "../../apps/order-service/src/utils/processRefund";
+import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
+import redis from "@packages/libs/redis";
+import prisma from "@packages/libs/prisma";
+import { sendEmail } from "@packages/mail";
+import { createOrder } from "../../apps/order-service/src/controllers/order";
+
+const db = prisma as any;
+const cache = redis as any;
+
+const order = {
+  id: "order-1",
+  shopId: "shop-1",
+  sessionId: "session-1",
+  status: "pending_payment",
+  userId: "user-1",
+  total: 200,
+  discountAmount: 0,
+  couponCode: null,
+  shippingAddressSnapshot: null,
+  items: [{ productId: "product-1", quantity: 2, price: 100, selectedOptions: {} }],
+};
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const run = async () => {
+  const res = makeRes();
+  const next = jest.fn();
+  await createOrder(
+    { headers: { "stripe-signature": "sig" }, rawBody: "{}" } as any,
+    res,
+    next,
+  );
+  return { res, next };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  constructEvent.mockReturnValue({
+    id: "evt_1",
+    type: "payment_intent.succeeded",
+    data: {
+      object: { id: "pi_1", metadata: { sessionId: "session-1", userId: "user-1" } },
+    },
+  });
+  cache.get.mockResolvedValue(null);
+  cache.set.mockResolvedValue("OK");
+  db.orders.findMany.mockResolvedValue([order]);
+  db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
+  db.$transaction.mockImplementation((work: any) => work(db));
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.discount_codes.findUnique.mockResolvedValue(null);
+  db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  db.coupon_redemptions.count.mockResolvedValue(0);
+  db.coupon_redemptions.create.mockResolvedValue({ id: "redemption-1" });
+  db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.products.findMany.mockResolvedValue([{ id: "product-1", title: "Mug" }]);
+  db.productAnalytics.upsert.mockResolvedValue({});
+  db.userAnalytics.findUnique.mockResolvedValue(null);
+  db.userAnalytics.create.mockResolvedValue({});
+  db.shops.findMany.mockResolvedValue([]);
+  db.users.findFirst.mockResolvedValue(null);
+  db.notifications.create.mockResolvedValue({});
+});
+
+
+const pending = { ...order, id: "order-p", status: "pending_payment", total: 200 };
+const abandoned = { ...order, id: "order-a", status: "abandoned", total: 50, shopId: "shop-2" };
+
+const activeSession = (value: string | null) =>
+  cache.get.mockImplementation(async (key: string) =>
+    key === "payment-session-user:user-1" ? value : null,
+  );
+
+describe("payment succeeded on a replaced session", () => {
+  it("cancels a pending_payment order next to an abandoned one and refunds once", async () => {
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    const { res } = await run();
+
+    expect(processRefund).toHaveBeenCalledTimes(1);
+    const claimed = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(claimed.map((c: any) => c.where)).toEqual([
+      { id: "order-p", status: "pending_payment" },
+      { id: "order-a", status: "abandoned" },
+    ]);
+    claimed.forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
+    expect(res.status).toHaveBeenCalledWith(200);
+    // Only the order still holding stock releases it.
+    expect(releaseReservation).toHaveBeenCalledTimes(1);
+    expect((releaseReservation as jest.Mock).mock.calls[0][0].items).toEqual([
+      { productId: "product-1", quantity: 2 },
+    ]);
+  });
+
+  it("checks the newer session really holds a live order", async () => {
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    await run();
+    expect(db.orders.findFirst).toHaveBeenCalledWith({
+      where: { sessionId: "session-2", status: { notIn: ["abandoned", "Cancelled"] } },
+      select: { id: true },
+    });
+  });
+
+  it("does not treat the payment as replaced when the newer session has no live order", async () => {
+    db.orders.findMany.mockResolvedValue([abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue(null);
+
+    await run();
+
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+});
