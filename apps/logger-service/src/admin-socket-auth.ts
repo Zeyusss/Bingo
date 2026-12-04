@@ -14,7 +14,9 @@ export type AdminSocketIdentity = {
   // When the token itself stops being valid. The socket must not outlive it.
   tokenExpiresAtMs: number;
   // The session generation the token was issued with. A logout or a password
-  // change bumps the account's, and the socket must not outlive that either.
+  // change bumps the account's; the socket is re-checked once a minute, so a
+  // bumped session keeps receiving for up to that minute, not for the rest of
+  // the token's life.
   tokenVersion: number;
 };
 

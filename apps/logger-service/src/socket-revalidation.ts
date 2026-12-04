@@ -5,8 +5,10 @@
 
 export type AdminSocketState = {
   tokenExpiresAtMs: number;
-  // The session generation the socket's token was issued with.
-  tokenVersion?: number;
+  // The session generation the socket's token was issued with. Required, not
+  // optional: a socket whose generation is unknown cannot be checked against the
+  // account, so no state is ever built without one.
+  tokenVersion: number;
   // The user as the database has them now, or null when the row is gone.
   user: {
     role?: string;
@@ -35,11 +37,9 @@ export const adminSocketCloseCode = (
   }
   // A logout or a password change bumps the account's token version; the socket
   // that was opened with an older one is over, even though its token has not
-  // expired yet.
-  if (
-    typeof state.tokenVersion === "number" &&
-    Number(user.tokenVersion ?? 0) !== state.tokenVersion
-  ) {
+  // expired yet. This runs on the per-minute pass, so a bumped session keeps
+  // receiving for up to a minute after the bump, not until its token expires.
+  if (Number(user.tokenVersion ?? 0) !== state.tokenVersion) {
     return LOG_SOCKET_CLOSE_REVOKED;
   }
   return null;

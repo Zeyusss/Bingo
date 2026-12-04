@@ -61,7 +61,7 @@ describe("adminSocketIdentity", () => {
 
 describe("adminSocketCloseCode", () => {
   const now = 1_700_000_000_000;
-  const live = { tokenExpiresAtMs: now + 60_000, user: { role: "admin" } };
+  const live = { tokenExpiresAtMs: now + 60_000, tokenVersion: 0, user: { role: "admin" } };
 
   it("keeps a live admin with a live token open", () => {
     expect(adminSocketCloseCode(live, now)).toBeNull();
@@ -85,6 +85,15 @@ describe("adminSocketCloseCode", () => {
     expect(
       adminSocketCloseCode(
         { ...live, tokenVersion: 5, user: { role: "admin", tokenVersion: 5 } },
+        now,
+      ),
+    ).toBeNull();
+  });
+
+  it("treats a row with no version as generation 0, the way the token is read", () => {
+    expect(
+      adminSocketCloseCode(
+        { ...live, tokenVersion: 0, user: { role: "admin", tokenVersion: null } },
         now,
       ),
     ).toBeNull();
