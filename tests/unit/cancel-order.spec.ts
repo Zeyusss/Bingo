@@ -59,7 +59,7 @@ describe("cancelOrder", () => {
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "p1" },
+      where: { id: "p1", totalSales: { gte: 2 } },
       data: { stock: { increment: 2 }, totalSales: { decrement: 2 } },
     });
   });
