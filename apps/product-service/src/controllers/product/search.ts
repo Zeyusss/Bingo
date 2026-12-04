@@ -59,7 +59,7 @@ export const searchAdvanced = async (
       minPrice,
       maxPrice,
       tags,
-      inStock = true,
+      inStock,
       sortBy = "relevance",
       page = 1,
       limit = 20,
@@ -105,6 +105,13 @@ export const searchAdvanced = async (
       }
     }
 
+    // The search bar sends a brand (a shop name) and the page shows it as a
+    // chip, but nothing ever put it in the query, so every brand search came
+    // back empty.
+    if (typeof brand === "string" && brand.trim()) {
+      whereClause.brand = { contains: brand.trim().slice(0, 100), mode: "insensitive" };
+    }
+
     if (typeof tags === "string" && tags) {
       const tagArray = tags.split(",").filter(Boolean);
       if (tagArray.length > 0) {
@@ -114,6 +121,9 @@ export const searchAdvanced = async (
       }
     }
 
+    // Only "in stock" narrows the result. The page used to drop a false value
+    // on the way out and this default filled it back in, so the "In Stock Only"
+    // switch could never be turned off.
     if (inStock === "true" || inStock === true) {
       whereClause.stock = {
         gt: 0,
@@ -324,24 +334,28 @@ export const getSearchSuggestions = async (
       });
     }
 
-    // Escaped for the Prisma filters below: on MongoDB `contains` and
-    // `startsWith` become unescaped regexes (prisma/prisma#18803).
-    const searchQuery = escapeRegex(q.trim().toLowerCase());
+    const rawQuery = q.trim().toLowerCase();
 
-    if (searchQuery.length > 100) {
+    if (rawQuery.length > 100) {
       return res.status(400).json({
         success: false,
         message: "Search query too long (max 100 characters)",
       });
     }
 
+    // The check has to see what the visitor typed. Running it after escaping
+    // rejected ordinary punctuation ("don't", "(set)", "a\\b") as an attack.
     const dangerousPatterns = /[';"\\]|--|\/\*|\*\/|xp_|sp_/i;
-    if (dangerousPatterns.test(searchQuery)) {
+    if (dangerousPatterns.test(rawQuery)) {
       return res.status(400).json({
         success: false,
         message: "Invalid characters in search query",
       });
     }
+
+    // Escaped for the Prisma filters below: on MongoDB `contains` and
+    // `startsWith` become unescaped regexes (prisma/prisma#18803).
+    const searchQuery = escapeRegex(rawQuery);
 
     const cacheKey = `suggestions:${searchQuery}:${Math.max(1, Math.min(parseInt(limit as string) || 10, 20))}`;
     const cached = suggestionCache.get(cacheKey);
