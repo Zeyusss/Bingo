@@ -1,4 +1,9 @@
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
+import {
+  normalizeCountryCode,
+  countryNameFor,
+  STRIPE_CONNECT_COUNTRIES,
+} from "@packages/libs/validation/country";
 import { omitPassword } from "../../utils/omit-password";
 import { logger } from "./shared";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
@@ -93,9 +98,15 @@ export const verifySeller = async (
     if (phoneInUse) {
       return next(new ValidationError("A seller already uses this phone number"));
     }
+    // The signup form sends the country's name ("Egypt"). Store the ISO code
+    // Stripe needs, or the seller's Connect account can never be created.
+    const countryCode = normalizeCountryCode(country);
+    if (!countryCode) {
+      return next(new ValidationError(`Unrecognized country: ${country}`));
+    }
     const hashedPassword = await bcrypt.hash(password, 10);
     const seller = await prisma.sellers.create({
-      data: { name, email, phone_number: normalizedPhone, country, password: hashedPassword },
+      data: { name, email, phone_number: normalizedPhone, country: countryCode, password: hashedPassword },
     });
 
     const accessToken = jwt.sign(
@@ -233,17 +244,56 @@ export const createStripeConnectLink = async (
     }
 
     if (!accountId) {
-      const account = await stripe.accounts.create({
-        type: "standard",
-        email: seller?.email,
-        country: seller?.country || "EG",
-        capabilities: {
-          card_payments: { requested: true },
-          transfers: {
-            requested: true,
+      // Rows written before the country was normalized still hold a country
+      // name; Stripe rejects anything that is not an ISO alpha-2 code.
+      const countryCode = normalizeCountryCode(seller.country);
+      if (!countryCode) {
+        return next(
+          new ValidationError(
+            `The country on this account (${seller.country || "none"}) is not a country we can pay out to. Update it and try again.`,
+          ),
+        );
+      }
+      if (!STRIPE_CONNECT_COUNTRIES.has(countryCode)) {
+        return next(
+          new ValidationError(
+            `Card payments are not available in ${countryNameFor(countryCode)} yet: Stripe cannot open a payout account there. Your shop can still sell with cash on delivery.`,
+          ),
+        );
+      }
+      if (seller.country !== countryCode) {
+        await prisma.sellers.update({
+          where: { id: sellerId },
+          data: { country: countryCode },
+        });
+      }
+
+      let account;
+      try {
+        account = await stripe.accounts.create({
+          type: "standard",
+          email: seller?.email,
+          country: countryCode,
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: {
+              requested: true,
+            },
           },
-        },
-      });
+        });
+      } catch (error: any) {
+        // Never let this pass as a generic failure: without this account the
+        // seller cannot be paid by card at all.
+        console.error(
+          `Stripe Connect account creation failed for seller ${sellerId} (${countryCode}):`,
+          error?.message ?? error,
+        );
+        return next(
+          new ValidationError(
+            `Stripe could not open a payout account for this shop: ${error?.message ?? "unknown error"}`,
+          ),
+        );
+      }
 
       accountId = account.id;
       await prisma.sellers.update({
