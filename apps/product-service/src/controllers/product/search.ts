@@ -135,7 +135,7 @@ export const searchAdvanced = async (
     // chip, but nothing ever put it in the query, so every brand search came
     // back empty.
     if (typeof brand === "string" && brand.trim()) {
-      whereClause.brand = { contains: brand.trim().slice(0, 100), mode: "insensitive" };
+      whereClause.brand = { contains: escapeRegex(brand.trim().slice(0, 100)), mode: "insensitive" };
     }
 
     if (typeof tags === "string" && tags) {
