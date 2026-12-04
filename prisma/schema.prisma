@@ -20,6 +20,8 @@ model images {
   shopAvatars  shops[]   @relation("ShopAvatar")
   products     products? @relation(fields: [productsId], references: [id])
   productsId   String?   @db.ObjectId
+  // order on the product, set when the seller edits the images
+  position     Int?
 }
 
 enum UserRole {

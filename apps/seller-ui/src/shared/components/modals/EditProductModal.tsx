@@ -1,13 +1,20 @@
-import { X, Save, Package, DollarSign, FileText, AlertCircle, ChevronDown } from 'lucide-react';
+import { X, Save, Package, DollarSign, FileText, AlertCircle, ChevronDown, ArrowUp, ArrowDown, ImagePlus } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
 import { Button, Input } from "packages/ui";
+import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { convertToWebP } from "packages/utils/convertToWebP";
+import toast from "react-hot-toast";
+
+type EditImage = { fileId: string; url: string };
+const MAX_IMAGES = 8;
 
 
 interface EditProductModalProps {
   product: any;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (formData: any) => void;
+  // formData is null when only the images changed, images is null when they did not
+  onSave: (change: { formData: any | null; images: { fileId: string; file_url: string }[] | null }) => void;
   isSaving: boolean;
 }
 
@@ -35,6 +42,12 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
   const [hasChanges, setHasChanges] = useState(false);
   const [originalData, setOriginalData] = useState<any>(null);
   const [categories, setCategories] = useState<string[]>([]);
+  const [images, setImages] = useState<EditImage[]>([]);
+  const [originalImages, setOriginalImages] = useState<EditImage[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const imagesChanged =
+    images.length !== originalImages.length ||
+    images.some((image, i) => image.fileId !== originalImages[i]?.fileId);
 
   useEffect(() => {
     const fetchCategories = async () => {
@@ -73,6 +86,11 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
         ending_date: product.ending_date ? new Date(product.ending_date).toISOString().split('T')[0] : ''
       };
       
+      const current: EditImage[] = (Array.isArray(product.images) ? product.images : [])
+        .filter((image: any) => image?.file_id && image?.url)
+        .map((image: any) => ({ fileId: image.file_id, url: image.url }));
+      setImages(current);
+      setOriginalImages(current);
       setOriginalData(original);
       setEditFormData(original);
       setHasChanges(false);
@@ -85,9 +103,9 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
       const changed = Object.keys(editFormData).some(
         key => editFormData[key as keyof typeof editFormData] !== originalData[key]
       );
-      setHasChanges(changed);
+      setHasChanges(changed || imagesChanged);
     }
-  }, [editFormData, originalData]);
+  }, [editFormData, originalData, imagesChanged]);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
@@ -123,9 +141,51 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
     return Object.keys(newErrors).length === 0;
   };
 
+  const formChanged = originalData
+    ? Object.keys(editFormData).some(
+        key => editFormData[key as keyof typeof editFormData] !== originalData[key]
+      )
+    : false;
+
   const handleSave = () => {
-    if (validateForm()) {
-      onSave(editFormData);
+    if (!validateForm()) return;
+    if (imagesChanged && images.length === 0) {
+      setErrors((prev) => ({ ...prev, images: 'A product needs at least one image' }));
+      return;
+    }
+    onSave({
+      formData: formChanged ? editFormData : null,
+      images: imagesChanged ? images.map((image) => ({ fileId: image.fileId, file_url: image.url })) : null,
+    });
+  };
+
+  const moveImage = (index: number, by: number) => {
+    const target = index + by;
+    if (target < 0 || target >= images.length) return;
+    setImages((prev) => {
+      const next = [...prev];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  const removeImage = (index: number) => {
+    setImages((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const addImage = async (file: File | undefined) => {
+    if (!file || images.length >= MAX_IMAGES) return;
+    setUploading(true);
+    try {
+      const fileName = await convertToWebP(file);
+      const response = await axiosInstance.post('/product/api/upload-product-image', { fileName });
+      setImages((prev) => [...prev, { fileId: response.data.fileId, url: response.data.file_url }]);
+      setErrors((prev) => ({ ...prev, images: '' }));
+    } catch (error) {
+      console.error(error);
+      toast.error('Image upload failed. Please try again.');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -245,6 +305,42 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                     />
                   </div>
                 </div>
+              </div>
+
+              <div className="bg-gray-50 p-4 rounded-lg" data-testid="edit-images">
+                <h4 className="font-semibold text-gray-900 mb-1 flex items-center">
+                  <ImagePlus className="h-5 w-5 mr-2" />Images
+                </h4>
+                <p className="text-xs text-gray-500 mb-3">The first image is the main one. Up to {MAX_IMAGES}.</p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {images.map((image, index) => (
+                    <div key={image.fileId} className="border border-gray-200 rounded-md bg-white p-1">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={image.url} alt={`Product image ${index + 1}`} className="w-full h-24 object-cover rounded" />
+                      <div className="flex items-center justify-between mt-1 text-xs text-gray-600">
+                        <span>{index === 0 ? 'Main' : index + 1}</span>
+                        <span className="flex items-center gap-1">
+                          <button type="button" aria-label="Move earlier" disabled={index === 0} onClick={() => moveImage(index, -1)} className="p-1 disabled:opacity-30"><ArrowUp className="h-4 w-4" /></button>
+                          <button type="button" aria-label="Move later" disabled={index === images.length - 1} onClick={() => moveImage(index, 1)} className="p-1 disabled:opacity-30"><ArrowDown className="h-4 w-4" /></button>
+                          <button type="button" aria-label="Remove image" onClick={() => removeImage(index)} className="p-1 text-red-600"><X className="h-4 w-4" /></button>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {images.length < MAX_IMAGES && (
+                  <label className="mt-3 inline-flex items-center gap-2 text-sm text-blue-600 cursor-pointer">
+                    <ImagePlus className="h-4 w-4" />
+                    {uploading ? 'Uploading...' : 'Add image'}
+                    <input type="file" accept="image/*" className="hidden" disabled={uploading}
+                      onChange={(e) => { addImage(e.target.files?.[0]); e.target.value = ''; }} />
+                  </label>
+                )}
+                {errors.images && (
+                  <p className="text-red-500 text-xs mt-1 flex items-center">
+                    <AlertCircle className="h-3 w-3 mr-1" />{errors.images}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -401,7 +497,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
           </Button>
           <Button
             onClick={handleSave}
-            disabled={!hasChanges || isSaving}
+            disabled={!hasChanges || isSaving || uploading}
             className="px-6 flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Save className="h-4 w-4" />

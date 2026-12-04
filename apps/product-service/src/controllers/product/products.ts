@@ -10,6 +10,7 @@ import { createProductSchema } from "../../schemas/product.schemas";
 import { Prisma } from "@prisma/client";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { orderedImages } from "@packages/libs/mongo/images-order";
 
 //create product
 export const createProduct = async (
@@ -161,7 +162,7 @@ export const createProduct = async (
       }
       newProduct = (await prisma.products.findUnique({
         where: { id: newProduct.id },
-        include: { images: true },
+        include: { images: orderedImages },
       }))!;
     } catch (error: any) {
       // Two requests can pass the slug check together; the unique constraint
@@ -554,7 +555,7 @@ export const getProductDetails = async (
         shopId: { in: await visibleShopIds() },
       }),
       include: {
-        images: true,
+        images: orderedImages,
         Shop: {
           include: {
             avatar: true,
@@ -662,7 +663,7 @@ export const getShopProducts = async (
     const products = await prisma.products.findMany({
       where: withProductNotDeleted(whereClause),
       include: {
-        images: true,
+        images: orderedImages,
         Shop: {
           select: {
             id: true,

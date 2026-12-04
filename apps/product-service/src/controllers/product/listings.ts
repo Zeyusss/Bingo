@@ -11,6 +11,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // get All Products
 export const getAllProducts = async (
@@ -47,7 +48,7 @@ export const getAllProducts = async (
         skip,
         take: limit,
         include: {
-          images: true,
+          images: orderedImages,
           Shop: {
             include: {
               avatar: true,
@@ -69,7 +70,7 @@ export const getAllProducts = async (
         where: baseFilter,
         orderBy,
         include: {
-          images: true,
+          images: orderedImages,
           Shop: {
             include: {
               avatar: true,
@@ -122,7 +123,7 @@ export const getAllEvents = async (
         skip,
         take: limit,
         include: {
-          images: true,
+          images: orderedImages,
           Shop: {
             include: {
               avatar: true,
@@ -220,7 +221,7 @@ export const getFilteredProducts = async (
         take: parsedLimit,
         orderBy: buildProductSortOrder(sort),
         include: {
-          images: true,
+          images: orderedImages,
           Shop: {
             include: {
               avatar: true,
@@ -317,7 +318,7 @@ export const getFilteredEvents = async (
         take: parsedLimit,
         orderBy: buildProductSortOrder(sort),
         include: {
-          images: true,
+          images: orderedImages,
           Shop: {
             include: {
               avatar: true,
@@ -467,7 +468,7 @@ export const getTodaysDeals = async (
       ? await prisma.products.findMany({
           where: { id: { in: pageIds } },
           include: {
-            images: true,
+            images: orderedImages,
             Shop: {
               include: {
                 avatar: true,
