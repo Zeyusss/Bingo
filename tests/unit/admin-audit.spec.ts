@@ -1,0 +1,86 @@
+// No admin action left an audit entry: who blocked a seller, who deleted a user,
+// who revoked a verification was unrecoverable.
+jest.mock("@packages/libs/logs/send-logs", () => ({ sendLog: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    users: { findUnique: jest.fn(), update: jest.fn() },
+    sellers: { findUnique: jest.fn(), update: jest.fn() },
+    shops: { update: jest.fn() },
+    products: { updateMany: jest.fn() },
+    orders: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    $transaction: jest.fn(),
+  },
+}));
+
+import { sendLog } from "@packages/libs/logs/send-logs";
+import prisma from "@packages/libs/prisma";
+import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
+import { blockUser, deleteUser } from "../../apps/admin-service/src/controllers/admin/users";
+import { blockSeller } from "../../apps/admin-service/src/controllers/admin/sellers";
+
+const db = prisma as any;
+const id = "64b7f0f0f0f0f0f0f0f0f0f0";
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.$transaction.mockImplementation((cb: any) => cb(db));
+  db.users.update.mockResolvedValue({ id, email: "u@example.com" });
+  db.sellers.update.mockResolvedValue({ id, email: "s@example.com", isBlocked: true });
+  db.sellers.findUnique.mockResolvedValue({ id, isBlocked: false });
+});
+
+it("writes an entry naming the admin, the action and the target", async () => {
+  await auditAdminAction(
+    { admin: { id: "admin-1" }, requestId: "req-1" },
+    "user.block",
+    { type: "user", id, label: "u@example.com" },
+    { reason: "spam" },
+  );
+
+  expect(sendLog).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: "Admin action: user.block",
+      source: "admin-service",
+      userId: "admin-1",
+      metadata: expect.objectContaining({
+        adminId: "admin-1",
+        targetType: "user",
+        targetId: id,
+        targetLabel: "u@example.com",
+        reason: "spam",
+      }),
+    }),
+  );
+});
+
+it("never fails the action when the log pipeline is down", async () => {
+  (sendLog as jest.Mock).mockRejectedValueOnce(new Error("kafka down"));
+  await expect(
+    auditAdminAction({ admin: { id: "a1" } }, "user.delete", { type: "user", id }),
+  ).resolves.toBeUndefined();
+});
+
+it("records a user block and a user deletion", async () => {
+  await blockUser({ params: { userId: id }, body: { isBlocked: true }, admin: { id: "a1" } } as any, makeRes(), jest.fn());
+  await deleteUser({ params: { userId: id }, admin: { id: "a1" } } as any, makeRes(), jest.fn());
+
+  const actions = (sendLog as jest.Mock).mock.calls.map((c) => c[0].metadata.action);
+  expect(actions).toEqual(["user.block", "user.delete"]);
+});
+
+it("records a seller block", async () => {
+  const next = jest.fn();
+  await blockSeller({ params: { sellerId: id }, admin: { id: "a1" } } as any, makeRes(), next);
+  expect(next).not.toHaveBeenCalled();
+
+  expect(sendLog).toHaveBeenCalledWith(
+    expect.objectContaining({ metadata: expect.objectContaining({ action: "seller.block", targetId: id }) }),
+  );
+});

@@ -2,6 +2,7 @@ import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
+import { auditAdminAction } from "../../utils/admin-audit";
 
 // get all sellers
 export const getAllSellers = async (
@@ -81,6 +82,12 @@ export const blockSeller = async (
         blockedAt: !seller.isBlocked ? new Date() : null,
       },
     });
+    await auditAdminAction(
+      req,
+      updatedSeller.isBlocked ? "seller.block" : "seller.unblock",
+      { type: "seller", id: sellerId, label: updatedSeller.email },
+    );
+
     res.status(200).json({
       success: true,
       message: `Seller ${updatedSeller.isBlocked ? "blocked" : "unblocked"} successfully`,
@@ -129,6 +136,12 @@ export const deleteSeller = async (
         data: { isDeleted: true, deletedAt: new Date() },
       });
     }
+    await auditAdminAction(req, "seller.delete", {
+      type: "seller",
+      id: sellerId,
+      label: seller.email,
+    });
+
     res.status(200).json({
       success: true,
       message: "Seller, shop, and products soft deleted",
@@ -179,6 +192,12 @@ export const updateSeller = async (
       }
       throw error;
     }
+    await auditAdminAction(req, "seller.update", {
+      type: "seller",
+      id: sellerId,
+      label: seller.email,
+    });
+
     res
       .status(200)
       .json({ success: true, message: "Seller updated successfully", seller });
@@ -230,6 +249,12 @@ export const demoteSellerToUser = async (
       where: { id: sellerId },
       data: { isDeleted: true, deletedAt: new Date() },
     });
+    await auditAdminAction(req, "seller.demote_user", {
+      type: "seller",
+      id: sellerId,
+      label: seller.email,
+    });
+
     res
       .status(200)
       .json({ success: true, message: "Seller demoted to user", user });
@@ -279,6 +304,12 @@ export const restoreSeller = async (
         data: { isDeleted: false, deletedAt: null },
       });
     }
+    await auditAdminAction(req, "seller.restore", {
+      type: "seller",
+      id: sellerId,
+      label: seller.email,
+    });
+
     res.status(200).json({
       success: true,
       message: "Seller, shop, and products restored",

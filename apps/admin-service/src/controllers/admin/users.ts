@@ -1,6 +1,7 @@
 import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { auditAdminAction } from "../../utils/admin-audit";
 
 // get all users
 export const getAllUsers = async (
@@ -88,6 +89,12 @@ export const blockUser = async (
       throw error;
     }
 
+    await auditAdminAction(req, isBlocked ? "user.block" : "user.unblock", {
+      type: "user",
+      id: userId,
+      label: user.email,
+    });
+
     res.status(200).json({
       success: true,
       message: `User ${isBlocked ? "blocked" : "unblocked"} successfully`,
@@ -121,6 +128,8 @@ export const deleteUser = async (
       where: { userId },
       data: { isDeleted: true, deletedAt: new Date() },
     });
+    await auditAdminAction(req, "user.delete", { type: "user", id: userId });
+
     res
       .status(200)
       .json({ success: true, message: "User and orders soft deleted" });
@@ -219,6 +228,8 @@ export const restoreUser = async (
       where: { userId },
       data: { isDeleted: false, deletedAt: null },
     });
+    await auditAdminAction(req, "user.restore", { type: "user", id: userId });
+
     res
       .status(200)
       .json({ success: true, message: "User and orders restored" });
@@ -334,6 +345,12 @@ export const promoteUserToSeller = async (
       where: { id: userId },
       data: { isDeleted: true },
     });
+    await auditAdminAction(req, "user.promote_seller", {
+      type: "user",
+      id: userId,
+      label: user.email,
+    }, { newSellerId: seller.id });
+
     res
       .status(200)
       .json({ success: true, message: "User promoted to seller", seller });
