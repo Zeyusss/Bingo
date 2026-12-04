@@ -4,8 +4,8 @@
   // strict, target, lib, module and moduleResolution explicitly, so those changes
   // do not reach any project. Each project lists its own `types` (node, express,
   // jest) and its own rootDir where it compiles files outside its folder.
-  // esModuleInterop and allowSyntheticDefaultImports can no longer be false in
-  // TypeScript 6; they are on, so `import express from "express"` is the form to use.
+  // esModuleInterop and allowSyntheticDefaultImports set to false are reported as
+  // deprecated (TS5107) until TypeScript 7.0; they are on, so `import express from "express"` is the form to use.
   "compilerOptions": {
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
