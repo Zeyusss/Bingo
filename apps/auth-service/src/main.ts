@@ -17,6 +17,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import router from './routes/auth.routes';
 import swaggerUi from 'swagger-ui-express';
+import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 const swaggerDocument = require('./swagger-output.json');
 
 
@@ -33,6 +34,7 @@ app.use(cors({
 // The gateway puts the real client address in x-forwarded-for.
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '10mb' }));
+applyExpress4Compat(app);
 app.use(cookieParser());
 
 

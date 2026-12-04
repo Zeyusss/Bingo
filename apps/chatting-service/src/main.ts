@@ -15,10 +15,12 @@ import redis from "@packages/libs/redis";
 import { createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import router from './routes/chat.routes';
+import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 
 const app = express();
 app.use(express.json());
+applyExpress4Compat(app);
 app.use(cookieParser());
 
 mountHealthRoutes(app, "chatting-service", { database: prisma, redis });

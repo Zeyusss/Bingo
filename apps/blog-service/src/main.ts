@@ -18,6 +18,7 @@ import {
 import checkInternalToken from "@packages/middleware/check-internal-token";
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
+import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();
 
@@ -34,6 +35,7 @@ app.use(
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ limit: "10mb", extended: true }));
+applyExpress4Compat(app);
 
 app.use(cookieParser());
 mountHealthRoutes(app, "blog-service", { database: prisma });
@@ -50,7 +52,8 @@ app.get("/", (_, res) => {
 });
 
 
-app.use("*", (_, res) => {
+// Express 5 refuses a bare "*" path; no path means every request that got this far.
+app.use((_, res) => {
   res.status(404).json({ message: "Route not found" });
 });
 

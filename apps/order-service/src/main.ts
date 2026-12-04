@@ -18,6 +18,7 @@ import bodyParser from "body-parser";
 import router from './routes/order.routes';
 import { createOrder } from './controllers/order';
 import './jobs/order-lifecycle.job';
+import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();
 
@@ -39,6 +40,7 @@ createOrder
 // the gateway passes the real client address in x-forwarded-for
 app.set('trust proxy', 1);
 app.use(express.json());
+applyExpress4Compat(app);
 app.use(cookieParser())
 
 
