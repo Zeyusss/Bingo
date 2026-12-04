@@ -1,5 +1,6 @@
 import { checkProductUpdate } from "../../utils/check-product-update";
 import { resolveSalePrice } from "../../utils/sale-price";
+import { visibleShopIds } from "../../utils/shop-visibility";
 import { AuthError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sanitizeRichHtml } from "@packages/libs/validation/sanitizeHtml";
@@ -508,8 +509,15 @@ export const getProductDetails = async (
     if (!slug) {
       return res.status(400).json({ message: "Product slug is required" });
     }
+    // A direct link to a product whose shop is hidden must 404 like the shop
+    // page does, or the product stays reachable and buyable from a URL.
     const product = await prisma.products.findFirst({
-      where: { slug, isDeleted: { not: true }, status: "Active" },
+      where: {
+        slug,
+        isDeleted: { not: true },
+        status: "Active",
+        shopId: { in: await visibleShopIds() },
+      },
       include: {
         images: true,
         Shop: {

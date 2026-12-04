@@ -1,5 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
+import { visibleProductShopFilter } from "../../utils/shop-visibility";
+import { resolveCategoryValues } from "@packages/libs/validation/categories";
 
 export const getCategories = async (
   req: Request,
@@ -35,11 +37,16 @@ export const getCategoriesWithCount = async (
 
     const categoryCounts = await Promise.all(
       config.categories.map(async (category: string) => {
+        // The site config can hold either the slug or the display name; count
+        // whichever shape products are actually stored in, or the sidebar says
+        // "Home Decor 0" next to a page full of home decor.
+        const categoryValues = resolveCategoryValues(category);
         const count = await prisma.products.count({
           where: {
-            category,
+            category: categoryValues.length === 1 ? categoryValues[0] : { in: categoryValues },
             isDeleted: false,
             status: "Active",
+            ...(await visibleProductShopFilter()),
           },
         });
         return {
@@ -66,6 +73,7 @@ export const getColorsWithCount = async (
       where: {
         isDeleted: false,
         status: "Active",
+        ...(await visibleProductShopFilter()),
       },
       select: {
         colors: true,
