@@ -1,0 +1,15 @@
+{
+  // Browser-only utilities in this package. convertToWebP uses window and
+  // document, so it cannot be compiled by a Node service's project
+  // (tsconfig.service.json leaves it out) and is checked here instead.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "composite": false,
+    "emitDeclarationOnly": false
+  },
+  "include": ["./convertToWebP.ts"]
+}
