@@ -13,7 +13,7 @@ const AuthGuard = ({ children }: { children: React.ReactNode }) => {
   const publicPaths = ["/login", "/signup", "/forgot-password"];
   const isPublicPath = publicPaths.includes(pathname);
 
-  const { seller, isLoading, isError, refetch } = useSeller({
+  const { seller, isLoading, isError, error, refetch } = useSeller({
     enabled: !isPublicPath,
   });
 
@@ -48,7 +48,21 @@ const AuthGuard = ({ children }: { children: React.ReactNode }) => {
 
 
   if (isError) {
-    return <ErrorState onRetry={() => refetch()} />;
+    // No response at all means the request never reached a server. That is the
+    // one failure the person can act on themselves, so it says so instead of the
+    // generic message.
+    const unreachable = !(error as any)?.response;
+    return (
+      <ErrorState
+        title={unreachable ? "Can't reach the server" : undefined}
+        message={
+          unreachable
+            ? "We could not reach the server. Check your connection and try again."
+            : undefined
+        }
+        onRetry={() => refetch()}
+      />
+    );
   }
 
   return (

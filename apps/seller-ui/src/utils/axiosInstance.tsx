@@ -28,6 +28,10 @@ let isRefreshing = false;
 let refreshSubscribers: (() => void)[] = [];
 let rateLimitCount = 0;
 let lastRateLimitTime = 0;
+// A failed request that retries shows its toast on every attempt, so an outage
+// stacked the same sentence twice. One per window is enough to say it happened.
+let lastServerErrorToastAt = 0;
+const SERVER_ERROR_TOAST_WINDOW_MS = 8000;
 
 
 const handleLogout = () => {
@@ -143,7 +147,10 @@ axiosInstance.interceptors.response.use(
     }
 
     if (error.response?.status >= 500 && showToast) {
-      showToast('Server error. Retrying automatically...', 'error');
+      if (currentTime - lastServerErrorToastAt > SERVER_ERROR_TOAST_WINDOW_MS) {
+        lastServerErrorToastAt = currentTime;
+        showToast('Server error. Retrying automatically...', 'error');
+      }
     }
 
     return Promise.reject(error);
