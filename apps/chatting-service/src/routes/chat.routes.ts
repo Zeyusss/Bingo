@@ -1,6 +1,7 @@
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import express from "express";
-import { fetchMessages,
+import { deleteMessage,
+    fetchMessages,
     fetchSellerMessages,
     getSellerConversations,
     getUserConversations,
@@ -15,5 +16,6 @@ import { fetchMessages,
  router.get("/get-seller-conversations",isAuthenticated,isSeller,getSellerConversations);
  router.get("/get-messages/:conversationId",isAuthenticated,fetchMessages);
  router.get("/get-seller-messages/:conversationId",isAuthenticated,isSeller,fetchSellerMessages);
+ router.delete("/message/:messageId",isAuthenticated,deleteMessage);
 
  export default router;
