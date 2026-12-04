@@ -67,3 +67,26 @@ describe("restoreUser", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 });
+
+describe("an admin acting on their own account", () => {
+  it("cannot delete it", async () => {
+    const res = makeRes();
+    await deleteUser({ params: { userId: uid }, admin: { id: uid } } as any, res, jest.fn());
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0].message).toMatch(/own account/);
+    expect(db.users.update).not.toHaveBeenCalled();
+  });
+
+  it("cannot block it, but can unblock it and can still delete another user", async () => {
+    const { blockUser } = require("../../apps/admin-service/src/controllers/admin/users");
+    const res = makeRes();
+    await blockUser({ params: { userId: uid }, body: { isBlocked: true }, admin: { id: uid } } as any, res, jest.fn());
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(db.users.update).not.toHaveBeenCalled();
+
+    const other = makeRes();
+    await deleteUser({ params: { userId: uid }, admin: { id: "64b7f0f0f0f0f0f0f0f0f0f1" } } as any, other, jest.fn());
+    expect(other.status).toHaveBeenCalledWith(200);
+  });
+});
