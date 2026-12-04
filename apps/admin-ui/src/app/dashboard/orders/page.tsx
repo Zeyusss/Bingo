@@ -7,6 +7,7 @@ import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, Tab
 
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
+import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -258,15 +259,13 @@ const OrdersPage = () => {
                     </span>
                   </TableCell>
                   <TableCell className="text-center">
-                    <span>${order.total}</span>
+                    <span>{formatEgp(order.total)}</span>
                   </TableCell>
                   <TableCell className="text-center">
                     <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                        order.status === "Paid"
-                          ? "bg-green-100 text-green-800"
-                          : "bg-yellow-100 text-yellow-800"
-                      }`}
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${orderStatusClass(
+                        order.status
+                      )}`}
                     >
                       {order.status}
                     </span>

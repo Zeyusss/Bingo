@@ -1,4 +1,5 @@
 import { X, AlertTriangle, Trash2, Package } from 'lucide-react';
+import { formatEgp } from "@/utils/format-currency";
 import React, { useState } from 'react';
 import { Button } from "packages/ui";
 
@@ -63,7 +64,7 @@ const DeleteConfirmationModal: React.FC<DeleteConfirmationModalProps> = ({
                 <h4 className="font-semibold text-gray-900">{product.title}</h4>
                 <div className="text-sm text-gray-500 space-y-1">
                   <p>Category: {product.category}</p>
-                  <p>Price: ${product.sale_price}</p>
+                  <p>Price: {formatEgp(product.sale_price)}</p>
                   <p>Stock: {product.stock} units</p>
                   <p className="font-mono text-xs">ID: {product.id}</p>
                 </div>
