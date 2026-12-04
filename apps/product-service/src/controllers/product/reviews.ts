@@ -4,6 +4,7 @@ import { NextFunction, Request, Response } from "express";
 import { recalculateProductRating } from "../../utils/ratings/recalculateProductRating";
 import { STANDING_ORDER_WHERE } from "@packages/libs/ratings/standing-reviews";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
+import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 
 export const getProductReviews = async (
   req: Request,
@@ -34,6 +35,7 @@ export const getProductReviews = async (
               id: true,
               name: true,
               avatar: true,
+              isDeleted: true,
             },
           },
         },
@@ -45,7 +47,8 @@ export const getProductReviews = async (
 
     res.status(200).json({
       success: true,
-      reviews,
+      // A deleted account is not named on a product page.
+      reviews: maskDeletedAuthors(reviews),
       pagination: {
         total,
         page,
