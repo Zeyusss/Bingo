@@ -123,6 +123,26 @@ describe("charge.dispute.created", () => {
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback opened");
   });
 
+  it("the opened notice counts only the orders it blocked, not a refunded one", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 250, refundStatus: null },
+      { ...order, id: "o2", total: 100, refundStatus: "refunded" },
+    ]);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    await run("charge.dispute.created", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      reason: "fraudulent",
+      amount: 35000,
+      currency: "egp",
+    });
+
+    const message = db.notifications.create.mock.calls[0][0].data.message as string;
+    expect(message).toContain("1 order(s) worth 250.00 EGP");
+    expect(message).not.toContain("350.00");
+  });
+
   it("flags a dispute that matches no order for reconciliation", async () => {
     db.orders.findMany.mockResolvedValue([]);
 

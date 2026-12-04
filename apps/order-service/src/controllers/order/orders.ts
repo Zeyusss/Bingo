@@ -427,7 +427,10 @@ export const createOrder = async (
         data: { refundStatus: won ? null : "disputed", updatedAt: new Date() },
       });
 
-      const total = disputedOrders.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
+      // Only the orders this actually blocked: a refunded order is skipped above.
+      const total = disputedOrders
+        .filter((order) => order.refundStatus !== "refunded")
+        .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
       const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
       const detail = won
         ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
