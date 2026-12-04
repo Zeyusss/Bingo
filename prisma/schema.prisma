@@ -211,6 +211,10 @@ model stock_reservations {
   productId String   @db.ObjectId
   quantity  Int
   // held: the session is holding the units. released: given back. committed: sold.
+  // transferred: this session emptied but the units went to another session of the
+  // same buyer, so it keeps a zero-quantity marker row. Without the marker a later
+  // cleanup of this session cannot tell "the units moved" from "the units were
+  // given back", and it would release units another tab is holding.
   state     String   @default("held")
   orderId   String?  @db.ObjectId
   createdAt DateTime @default(now())
