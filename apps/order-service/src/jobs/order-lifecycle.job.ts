@@ -61,7 +61,14 @@ const CLEANUP_AGE_DAYS = 30;
 // marks them abandoned and gives their reserved stock back to the shelf.
 // Intents that are still alive at Stripe: abandoning the order while one of
 // these is open leaves a charged buyer with an "abandoned" order.
+// An intent in one of these states has money moving or moved: the webhook owns
+// the order and will complete it.
 const LIVE_INTENT_STATUSES = new Set(['succeeded', 'processing', 'requires_capture']);
+// A buyer sitting in a 3-D Secure challenge is mid-payment too, so the order is
+// not closed under them. The intent is cancelled later, by the sweep, once the
+// challenge has had a grace period past the checkout window: otherwise an
+// abandoned challenge would hold its intent forever and starve the sweep.
+const CHALLENGE_GRACE_MS = 15 * 60 * 1000;
 
 // --- One order out of pending_payment --------------------------------------
 // Claims the transition and undoes what the checkout held. Exported with its
@@ -203,11 +210,21 @@ export const sweepAbandonedOrders = async () => {
   // Stamp the order as looked at, so the next run's page starts past it. A skip
   // writes nothing else, and an unordered or never-changing sort key lets the
   // same unprocessable rows hold the page of fifty every run.
-  const markSweepAttempt = (orderId: string) =>
-    prisma.orders.updateMany({
-      where: { id: orderId },
-      data: { sweepAttemptedAt: new Date() },
-    });
+  //
+  // A stamp that fails must not take the run with it: the order was still
+  // skipped correctly, the page still moves on the other rows, and the next run
+  // tries this stamp again. Throwing here would abort the sweep over a write
+  // that only decides who gets looked at first.
+  const markSweepAttempt = async (orderId: string) => {
+    try {
+      await prisma.orders.updateMany({
+        where: { id: orderId },
+        data: { sweepAttemptedAt: new Date() },
+      });
+    } catch (stampError) {
+      logger.warning(`[order-lifecycle] Could not stamp order ${orderId} as looked at; the next run tries again: ${stampError}`);
+    }
+  };
   try {
     if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
@@ -225,6 +242,7 @@ export const sweepAbandonedOrders = async () => {
         id: true,
         paymentIntentId: true,
         sessionId: true,
+        checkoutExpiresAt: true,
         items: { select: { productId: true, quantity: true } },
       },
       // Most stale first: a batch of fifty is a page, and the head of an
@@ -246,6 +264,21 @@ export const sweepAbandonedOrders = async () => {
             // would hold the head of the fifty every run.
             await markSweepAttempt(order.id);
             continue;
+          }
+          if (intent.status === 'requires_action') {
+            // The buyer may be answering a 3-D Secure challenge right now, so
+            // closing the order and cancelling the intent under them would lose
+            // a payment they are in the middle of making. The checkout window
+            // plus the same grace period the intent sweep uses is the deadline:
+            // after it, this is an order nobody came back to, and leaving it
+            // pending would hold its stock until the intent status changed on
+            // its own, which for an abandoned challenge it may never do.
+            const challengeUntil = (order.checkoutExpiresAt?.getTime() ?? 0) + CHALLENGE_GRACE_MS;
+            if (Date.now() < challengeUntil) {
+              logger.warning(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}, still inside the challenge grace period.`);
+              await markSweepAttempt(order.id);
+              continue;
+            }
           }
         } catch (checkError) {
           // Stripe unreachable: leave the order for the next run rather than
@@ -279,7 +312,7 @@ export const sweepAbandonedOrders = async () => {
     // the page forever.
     const staleIntentOrders = await sweepPage(
       { status: 'abandoned', paymentIntentId: { not: null } },
-      { id: true, paymentIntentId: true, sessionId: true },
+      { id: true, paymentIntentId: true, sessionId: true, checkoutExpiresAt: true },
       'updatedAt',
     );
     for (const stale of staleIntentOrders) {
@@ -297,6 +330,17 @@ export const sweepAbandonedOrders = async () => {
         if ((await countPendingSiblings({ prisma, logger }, stale.sessionId)) > 0) {
           await markSweepAttempt(stale.id);
           continue;
+        }
+        if (intent.status === 'requires_action') {
+          // A challenge the buyer may still be answering. It gets the checkout
+          // window plus a grace period; after that it is treated like any other
+          // open intent, so an abandoned challenge cannot hold the sweep.
+          const challengeUntil =
+            (stale.checkoutExpiresAt?.getTime() ?? 0) + CHALLENGE_GRACE_MS;
+          if (Date.now() < challengeUntil) {
+            await markSweepAttempt(stale.id);
+            continue;
+          }
         }
         if (intent.status !== 'canceled') {
           await stripe.paymentIntents.cancel(stale.paymentIntentId);
