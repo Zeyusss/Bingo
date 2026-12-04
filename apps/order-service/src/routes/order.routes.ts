@@ -40,6 +40,14 @@ router.put(
   isSeller,
   updateDeliveryStatus
 );
+// Admins move any shop's order. The seller route above refuses them ("You are
+// not a seller"), which left the admin order screen with no working control.
+router.put(
+  "/admin-update-status/:orderId",
+  isAuthenticated,
+  isAdmin,
+  updateDeliveryStatus
+);
 router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, couponRateLimiter, verifyCouponCode);
 router.put("/cancel-order/:orderId", isAuthenticatedFresh, hasUserAccount, cancelOrder);
 router.post("/confirm-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, confirmDeliveryReceived);

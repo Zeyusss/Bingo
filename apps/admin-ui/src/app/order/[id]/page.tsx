@@ -119,7 +119,7 @@ const Page = () => {
     setUpdating(true);
     setError(null);
     try {
-      await axiosInstance.put(`/order/api/update-status/${order?.id}`, { deliveryStatus: newStatus });
+      await axiosInstance.put(`/order/api/admin-update-status/${order?.id}`, { deliveryStatus: newStatus });
       await fetchOrder(); 
       setToast({ message: 'Status updated successfully!', type: 'success' });
     } catch {
@@ -151,6 +151,10 @@ const Page = () => {
 
 
   const currentStatusIdx = statuses.indexOf(order.deliveryStatus);
+  // A cancelled order cannot move: the API refuses it, so the control says so
+  // instead of offering five statuses that all come back as an error.
+  const isCancelled =
+    order.status === "Cancelled" || order.deliveryStatus === "Cancelled";
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-950 to-gray-900 pb-10">
@@ -183,7 +187,7 @@ const Page = () => {
                 id="status-select"
                 value={order.deliveryStatus}
                 onChange={handleStatusChange}
-                disabled={updating}
+                disabled={updating || isCancelled}
                 className='border border-gray-700 bg-gray-900 text-gray-200 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150 min-w-[180px]'
               >
                 {statuses.map((status, idx) => (
@@ -197,6 +201,11 @@ const Page = () => {
                   </option>
                 ))}
               </select>
+              {isCancelled && (
+                <span className='text-xs text-gray-400'>
+                  This order was cancelled and cannot change status.
+                </span>
+              )}
               {updating && <Loader2 className='animate-spin w-4 h-4 text-blue-500 ml-2' />}
             </div>
           </div>
