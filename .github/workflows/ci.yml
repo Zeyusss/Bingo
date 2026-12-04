@@ -68,6 +68,9 @@ jobs:
             name=$(basename "$dir")
             cfg="$dir/tsconfig.typecheck.json"
             if [ -e "$cfg" ]; then
+              case "$UNCHECKED" in
+                *" $name "*) echo "::warning::$name has a typecheck config but is still listed in UNCHECKED; remove it from the list" ;;
+              esac
               echo "type-checking $cfg"
               npx tsc -p "$cfg"
             elif [[ "$UNCHECKED" == *" $name "* ]]; then
