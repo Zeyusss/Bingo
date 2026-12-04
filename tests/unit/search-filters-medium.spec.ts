@@ -127,6 +127,7 @@ describe("search suggestions", () => {
     await getSearchSuggestions({ query: { q: "lamp'; drop" } } as any, res, next);
     expect(res.status).toHaveBeenCalledWith(400);
   });
+});
 
 describe("price sorting", () => {
   it("ranks by what the buyer pays, not by a missing sale price", async () => {

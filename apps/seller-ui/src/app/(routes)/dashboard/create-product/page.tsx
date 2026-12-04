@@ -209,8 +209,8 @@ const Page = () => {
     setProcessing(true);
     setActiveEffect(transformation);
     try {
-      let [baseUrl, queryString] = selectedImage.split("?");
-      let params = new URLSearchParams(queryString || "");
+      const [baseUrl, queryString] = selectedImage.split("?");
+      const params = new URLSearchParams(queryString || "");
       params.delete("tr");
       const newQuery = params.toString();
       const transformedUrl = newQuery

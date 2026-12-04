@@ -5,7 +5,7 @@ public readonly details?: any;
 constructor(
     message: string,
     statusCode: number,
-    isOperational: boolean = true,
+    isOperational = true,
     details?: any
 ) {
     super(message);

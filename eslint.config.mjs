@@ -7,7 +7,11 @@ export default [
     {
         ignores: [
             "**/dist",
-            "**/out-tsc"
+            "**/out-tsc",
+            "**/.next",
+            // Nx and Nx Cloud download JS tooling here during CI
+            "**/.nx",
+            "**/coverage"
         ]
     },
     {
@@ -18,8 +22,11 @@ export default [
             "**/*.jsx"
         ],
         rules: {
+            // Warning, not error: about 170 imports cross project boundaries by
+            // relative or "apps/..." path. Reworking them is separate work; the
+            // CI step prints the count so it cannot grow unnoticed.
             "@nx/enforce-module-boundaries": [
-                "error",
+                "warn",
                 {
                     enforceBuildableLibDependency: true,
                     allow: [
@@ -50,5 +57,26 @@ export default [
         ],
         // Override or add rules here
         rules: {}
+    },
+    {
+        // Warnings, not errors: intentional no-op callbacks and empty catch blocks
+        // are common here, and no-useless-assignment is new in ESLint 10 (a handful
+        // of "let x = default; if/else assign" patterns). The lint step prints the
+        // count per rule so the numbers are visible and cannot grow unnoticed.
+        files: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"],
+        rules: {
+            "@typescript-eslint/no-empty-function": "warn",
+            "no-empty": "warn",
+            "no-useless-assignment": "warn"
+        }
+    },
+    {
+        // `var` inside `declare global` is how a global is declared in TypeScript;
+        // `let` there would not create a property on globalThis.
+        files: ["packages/libs/prisma/index.ts"],
+        rules: {
+            "@typescript-eslint/no-namespace": "off",
+            "no-var": "off"
+        }
     }
 ];

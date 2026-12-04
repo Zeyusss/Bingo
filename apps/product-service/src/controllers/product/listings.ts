@@ -504,9 +504,8 @@ export const getFilteredShops = async (
   next: NextFunction,
 ) => {
   try {
-    let {
-      category = [],
-      country = [],
+    let { category = [], country = [] } = req.query;
+    const {
       page = 1,
       limit = 12,
       minRating,
