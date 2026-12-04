@@ -17,31 +17,65 @@ export const WebSocketProvider =({
 
     useEffect(()=>{
     if(!seller?.id) return;
-    const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
-    wsRef.current = ws;
 
-    ws.onopen = ()=>{
-        setWsReady(true);
-    }
+    // Same as the buyer side: the socket closes when its 15-minute token
+    // expires or the session ends, so it has to come back on its own.
+    let closedByUs = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
 
-    ws.onmessage = (event)=>{
-        const data = JSON.parse(event.data);
-        
-        if(data.type === "UNSEEN_COUNT_UPDATE"){
-            const {conversationId,count} = data.payload;
-            setUnreadCounts((prev:any)=> ({...prev,[conversationId]: count}));
-        }
-        
-    }
+    const connect = () => {
+      const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
+      wsRef.current = ws;
+
+      ws.onopen = ()=>{
+          attempts = 0;
+          setWsReady(true);
+      }
+
+      ws.onmessage = (event)=>{
+          const data = JSON.parse(event.data);
+
+          if(data.type === "UNSEEN_COUNT_UPDATE"){
+              const {conversationId,count} = data.payload;
+              setUnreadCounts((prev:any)=> ({...prev,[conversationId]: count}));
+          }
+
+      }
+
+      ws.onerror = ()=>{};
+
+      ws.onclose = async ()=>{
+          setWsReady(false);
+          if (closedByUs) return;
+
+          try {
+            await fetch(`${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
+              method: "POST",
+              credentials: "include",
+            });
+          } catch {
+            // Offline, or the refresh failed; the backoff below still applies.
+          }
+
+          const delay = Math.min(30000, 1000 * 2 ** attempts);
+          attempts++;
+          retryTimer = setTimeout(connect, delay);
+      }
+    };
+
+    connect();
+
     return ()=>{
-        ws.close()
+        closedByUs = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        wsRef.current?.close();
     }
     },[seller?.id])
 
-    if(!wsReady) return null;
-
+    // Never gate the dashboard on the socket.
     return (
-        <WebSocketContext.Provider value={{ws:wsRef.current,unreadCounts}}>
+        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,unreadCounts}}>
         {children}
     </WebSocketContext.Provider>
     )
