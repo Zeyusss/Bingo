@@ -3,7 +3,7 @@ import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import cors from "cors";
 import proxy from "express-http-proxy";
 import morgan from "morgan";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { normalizeRoutePath } from "./normalize-path";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import cookieParser from "cookie-parser";
@@ -128,7 +128,9 @@ const createRateLimiter = (name: string, windowMs: number, max: number, message:
     standardHeaders: true, 
     legacyHeaders: false, 
     keyGenerator: (req: Request) => {
-      return req.ip || req.socket.remoteAddress || 'anonymous';
+      // ipKeyGenerator folds an IPv6 address to its /56 so a client cannot
+      // dodge the limit by rotating addresses inside its own block
+      return ipKeyGenerator(req.ip || req.socket.remoteAddress || 'anonymous');
     },
     handler: (req, res) => {
       const retryAfter = Math.ceil(windowMs / 1000);
@@ -208,7 +210,7 @@ const authLimiter = rateLimit({
   // meant a busy shared IP (an office, a campus NAT) locked ITSELF out of all
   // of them. Each sensitive path gets its own bucket now.
   keyGenerator: (req: Request) =>
-    `${req.ip || req.socket.remoteAddress || 'anonymous'}:${req.path}`,
+    `${ipKeyGenerator(req.ip || req.socket.remoteAddress || 'anonymous')}:${normalizeRoutePath(req.path)}`,
   handler: (req: Request, res: Response) => {
     res.status(429).json({
       status: 'error',
