@@ -6,9 +6,42 @@ import { createLogger } from '@packages/libs/logs/structured-logger';
 import { stripe } from '../controllers/order/shared';
 import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
 import { acquireCronLock } from '@packages/libs/cron-lock';
+import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
 
 const logger = createLogger('order-service');
+
+// ─── Run bookkeeping ────────────────────────────────────────────────────────
+// The admin dashboard reads these records to tell a job that stopped firing
+// from one that keeps failing. A run that finds the lock held by another
+// instance is not recorded: it did no work, and recording it as a success
+// would hide a job that has silently stopped running its body.
+type JobRunOutcome = { details?: Record<string, unknown>; skipped?: boolean };
+
+const trackedRun = (jobId: string, job: () => Promise<JobRunOutcome>) => async () => {
+  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  let outcome: JobRunOutcome;
+  try {
+    outcome = await job();
+  } catch (error) {
+    // The job logged the failure itself, with the ids needed to act on it.
+    await recordJobRun(jobId, {
+      status: 'Failed',
+      startedAt,
+      durationMs: Date.now() - started,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  if (outcome.skipped) return;
+  await recordJobRun(jobId, {
+    status: 'Success',
+    startedAt,
+    durationMs: Date.now() - started,
+    details: outcome.details,
+  });
+};
 
 // A pending_payment order outlives its checkout session (and its stock
 // reservation) after this window, so the cron abandons it and frees the stock.
@@ -102,9 +135,9 @@ export const abandonOrder = async (
   }
 };
 
-const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
+const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_abandoned', async () => {
   try {
-    if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return;
+    if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
 
     const candidates = await prisma.orders.findMany({
@@ -186,18 +219,21 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
         logger.warning(`[order-lifecycle] Could not settle payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}; next run retries: ${sweepError}`);
       }
     }
+
+    return { details: { abandoned: abandonedCount } };
   } catch (error) {
     logger.error(`[order-lifecycle] markAbandonedJob failed: ${error}`);
+    throw error;
   }
-});
+}));
 
 // ─── Job 2: Send recovery emails for abandoned orders ────────────────────────
 // Runs every 30 minutes. Finds abandoned orders where no recovery email has been
 // sent yet and the order has been abandoned for at least 1 hour.
 // Fetches product details for the email template, sends the email, marks sentAt.
-const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
+const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', trackedRun('order_recovery_emails', async () => {
   try {
-    if (!(await acquireCronLock('order-recovery-emails', 25 * 60 * 1000))) return;
+    if (!(await acquireCronLock('order-recovery-emails', 25 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - RECOVERY_EMAIL_DELAY_MS);
 
     const abandonedOrders = await prisma.orders.findMany({
@@ -214,7 +250,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
       },
     });
 
-    if (abandonedOrders.length === 0) return;
+    if (abandonedOrders.length === 0) return {};
 
     logger.info(`[order-lifecycle] Sending recovery emails for ${abandonedOrders.length} abandoned orders`);
 
@@ -259,7 +295,9 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
               where: { id: order.id, recoveryEmailSentAt: null },
               data: { recoveryEmailSentAt: new Date() },
             })
-            .catch(() => {});
+            .catch((markError: any) =>
+              logger.error(`[order-lifecycle] Could not mark order ${order.id} as handled after the cart reminder already went out; the next run may email the same cart again: ${markError}`),
+            );
           logger.info(`[order-lifecycle] Skipped recovery email for order ${order.id}: the cart reminder already went out.`);
           continue;
         }
@@ -327,10 +365,12 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
         logger.error(`[order-lifecycle] Failed to send recovery email for order ${order.id}: ${orderError}`);
       }
     }
+    return {};
   } catch (error) {
     logger.error(`[order-lifecycle] sendRecoveryEmailsJob failed: ${error}`);
+    throw error;
   }
-});
+}));
 
 // ─── Job 5: Remind about, then auto-confirm, delivered COD receipts ──────────
 // Runs every hour. A delivered cash-on-delivery order becomes Paid when the
@@ -340,9 +380,9 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
 const RECEIPT_REMINDER_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
 const RECEIPT_AUTO_CONFIRM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () => {
+export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', trackedRun('order_confirm_delivered', async () => {
   try {
-    if (!(await acquireCronLock('order-confirm-delivered', 50 * 60 * 1000))) return;
+    if (!(await acquireCronLock('order-confirm-delivered', 50 * 60 * 1000))) return { skipped: true as const };
     const candidates = await prisma.orders.findMany({
       where: {
         paymentMethod: 'Cash on Delivery',
@@ -402,7 +442,9 @@ export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () 
                   where: { id: order.id, status: 'Pending' },
                   data: { deliveryConfirmReminderSentAt: null },
                 })
-                .catch(() => {});
+                .catch((rollbackError: any) =>
+                  logger.error(`[order-lifecycle] Receipt reminder for COD order ${order.id} failed and its stamp could not be rolled back; the buyer may be auto-confirmed at day 7 without being asked: ${rollbackError}`),
+                );
               logger.error(`[order-lifecycle] Receipt reminder for COD order ${order.id} failed; will retry next run: ${notifyError}`);
             }
           }
@@ -411,10 +453,12 @@ export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () 
         logger.error(`[order-lifecycle] Failed to process receipt confirmation for order ${order.id}: ${orderError}`);
       }
     }
+    return {};
   } catch (error) {
     logger.error(`[order-lifecycle] confirmDeliveredReceiptsJob failed: ${error}`);
+    throw error;
   }
-});
+}));
 
 // updateMany raced with a buyer action; only the winner notifies.
 function claimedReminder(result: { count: number }) {
@@ -430,9 +474,9 @@ function claimedReminder(result: { count: number }) {
 const REFUND_CHECK_DELAY_MS = 15 * 60 * 1000;
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 
-export const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
+export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('order_reconcile_refunds', async () => {
   try {
-    if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return;
+    if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return { skipped: true as const };
     const checkAfter = new Date(Date.now() - REFUND_CHECK_DELAY_MS);
 
     const pendingRefunds = await prisma.orders.findMany({
@@ -452,7 +496,7 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
       take: 50,
     });
 
-    if (pendingRefunds.length === 0) return;
+    if (pendingRefunds.length === 0) return {};
 
     const { refundAlreadyIssued } = require('../utils/processRefund');
 
@@ -513,17 +557,19 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
         logger.error(`[order-lifecycle] Failed to reconcile refund for order ${order.id}: ${orderError}`);
       }
     }
+    return {};
   } catch (error) {
     logger.error(`[order-lifecycle] reconcileRefundsJob failed: ${error}`);
+    throw error;
   }
-});
+}));
 
 // ─── Job 3: Clean up old abandoned orders ────────────────────────────────────
 // Runs once daily at 3am. Soft-deletes abandoned orders older than 30 days
 // to prevent DB bloat, while preserving the data for analytics via isDeleted flag.
-const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', async () => {
+const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', trackedRun('order_cleanup_abandoned', async () => {
   try {
-    if (!(await acquireCronLock('order-cleanup-abandoned', 23 * 60 * 60 * 1000))) return;
+    if (!(await acquireCronLock('order-cleanup-abandoned', 23 * 60 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - CLEANUP_AGE_DAYS * 24 * 60 * 60 * 1000);
 
     const result = await prisma.orders.updateMany({
@@ -541,10 +587,13 @@ const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', async () => {
     if (result.count > 0) {
       logger.info(`[order-lifecycle] Soft-deleted ${result.count} old abandoned orders`);
     }
+
+    return { details: { deleted: result.count } };
   } catch (error) {
     logger.error(`[order-lifecycle] cleanupAbandonedOrdersJob failed: ${error}`);
+    throw error;
   }
-});
+}));
 
 
 // ─── Job 5: Take reviews off orders that stopped standing ────────────────────
@@ -556,9 +605,9 @@ const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', async () => {
 // every path having to remember to.
 const RATING_REFRESH_WINDOW_MS = 60 * 60 * 1000;
 
-export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', async () => {
+export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', trackedRun('order_refresh_ratings', async () => {
   try {
-    if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return;
+    if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return { skipped: true as const };
 
     const since = new Date(Date.now() - RATING_REFRESH_WINDOW_MS);
     const where = {
@@ -603,9 +652,12 @@ export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', async () => 
     if (refreshed > 0) {
       logger.info(`[order-lifecycle] Refreshed ratings for ${refreshed} changed order(s)`);
     }
+
+    return { details: { refreshed } };
   } catch (error) {
     logger.error(`[order-lifecycle] refreshStaleRatingsJob failed: ${error}`);
+    throw error;
   }
-});
+}));
 
 export { markAbandonedJob, sendRecoveryEmailsJob, cleanupAbandonedOrdersJob };
