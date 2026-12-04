@@ -5,6 +5,7 @@ import prisma from "@packages/libs/prisma";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { imagekit } from "@packages/libs/imagekit";
 import { logger } from "./shared";
+import { normalizePhone } from "../../utils/auth.helper";
 
 // An avatar must be an image this app uploaded; the shared helper owns the check.
 export { isOwnImageUrl } from "@packages/libs/validation/own-image-url";
@@ -360,14 +361,14 @@ export const updateUserProfilePhone = async (
       return next(new ValidationError("Phone number is required"));
     }
 
-    const phoneRegex = /^[+]?[1-9][\d]{0,15}$/;
-    if (!phoneRegex.test(phone)) {
+    const normalizedPhone = normalizePhone(phone);
+    if (!normalizedPhone) {
       return next(new ValidationError("Invalid phone number format"));
     }
 
     const updatedUser = await prisma.users.update({
       where: { id: userId },
-      data: { phone },
+      data: { phone: normalizedPhone },
       include: {
         avatar: {
           select: { id: true, url: true },
@@ -409,8 +410,8 @@ export const updateUserProfile = async (
       return res.status(400).json({ message: "Name must be 1 to 100 characters" });
     }
 
-    const phoneRegex = /^[+]?[1-9][\d]{0,15}$/;
-    if (!phoneRegex.test(phone)) {
+    const normalizedPhone = normalizePhone(phone);
+    if (!normalizedPhone) {
       return res.status(400).json({ message: "Invalid phone number format" });
     }
 
@@ -418,7 +419,7 @@ export const updateUserProfile = async (
       where: { id: userId },
       data: {
         name: name.trim(),
-        phone: phone.trim(),
+        phone: normalizedPhone,
       },
       select: {
         id: true,

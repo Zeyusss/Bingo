@@ -1,10 +1,10 @@
+import { signAccessToken } from "../../utils/access-token";
 import { omitPassword } from "../../utils/omit-password";
 import { issueRefreshToken } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 // login admin
@@ -41,11 +41,7 @@ export const loginAdmin = async (
 
     clearAuthCookies(res);
 
-    const accessToken = jwt.sign(
-      { id: user.id, role: "admin" },
-      process.env.ACCESS_TOKEN_SECRET as string,
-      { expiresIn: "15m" },
-    );
+    const accessToken = signAccessToken(user.id, "admin", (user as any).tokenVersion);
     const refreshToken = await issueRefreshToken(user.id, "admin");
     setCookie(res, "admin_refresh_token", refreshToken);
     setCookie(res, "admin_access_token", accessToken);

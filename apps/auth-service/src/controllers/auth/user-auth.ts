@@ -2,10 +2,10 @@ import { omitPassword } from "../../utils/omit-password";
 import { issueRefreshToken, retireRefreshToken, revokeRefreshTokensFromCookies, verifyRefreshToken, REFRESH_COOKIE_BY_ROLE } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
-import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
+import { signAccessToken } from "../../utils/access-token";
+import { checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
@@ -131,7 +131,7 @@ export const verifyUserRegistrationOtp = async (
       data: {
         name,
         email,
-        phone,
+        phone: normalizePhone(phone) ?? phone,
         password: hashedPassword,
       },
       select: {
@@ -251,11 +251,7 @@ export const userLogin = async (
     clearAuthCookies(res);
 
     const tokenStartTime = Date.now();
-    const accessToken = jwt.sign(
-      { id: user.id, role: "user" },
-      process.env.ACCESS_TOKEN_SECRET as string,
-      { expiresIn: "15m" },
-    );
+    const accessToken = signAccessToken(user.id, "user", (user as any).tokenVersion);
     const refreshToken = await issueRefreshToken(user.id, "user");
     const tokenGenerationTime = Date.now() - tokenStartTime;
 
@@ -389,11 +385,7 @@ export const refreshToken = async (
       });
     }
 
-    const newAccessToken = jwt.sign(
-      { id: decoded.id, role: effectiveRole },
-      process.env.ACCESS_TOKEN_SECRET as string,
-      { expiresIn: "15m" },
-    );
+    const newAccessToken = signAccessToken(decoded.id, effectiveRole, (account as any).tokenVersion);
 
     // Rotate: a new token with a new id, the old one is retired.
     const newRefreshToken = await issueRefreshToken(decoded.id, effectiveRole);

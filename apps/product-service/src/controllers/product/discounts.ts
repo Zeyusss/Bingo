@@ -1,4 +1,4 @@
-import { NotFoundError, ValidationError } from "@packages/error-handler";
+import { ForbiddenError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Response } from "express";
@@ -126,7 +126,7 @@ export const deleteDiscountCode = async (
     }
 
     if (discountCode.sellerId !== sellerId) {
-      return next(new ValidationError("Unauthorized access!"));
+      return next(new ForbiddenError("Unauthorized access!"));
     }
 
     await prisma.discount_codes.delete({ where: { id } });

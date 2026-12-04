@@ -17,7 +17,8 @@ export const createShopReview = async (
   try {
     const { shopId, rating, reviews } = req.body;
 
-    if (!shopId || !rating || !reviews) {
+    // a rating of 0 is a wrong rating, not a missing one: it gets the range message below
+    if (!shopId || rating === undefined || rating === null || rating === "" || !reviews) {
       return next(
         new ValidationError("Shop ID, rating, and review are required!")
       );

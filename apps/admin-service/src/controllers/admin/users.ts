@@ -53,6 +53,10 @@ export const getAllUsers = async (
   }
 };
 
+// An admin cannot delete or block their own account: when they are the only
+// admin that locks everyone out of the panel, and restoring needs another admin.
+const actingAdminId = (req: any): string | null => req?.admin?.id ?? req?.user?.id ?? null;
+
 // Block/Unblock user
 export const blockUser = async (
   req: Request,
@@ -72,6 +76,11 @@ export const blockUser = async (
       return res
         .status(400)
         .json({ status: "error", message: "isBlocked must be a boolean" });
+    }
+    if (isBlocked && actingAdminId(req) === userId) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "You cannot block your own account." });
     }
 
     let user;
@@ -120,6 +129,11 @@ export const deleteUser = async (
         .status(400)
         .json({ status: "error", message: "Invalid userId format" });
     }
+    if (actingAdminId(req) === userId) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "You cannot delete your own account." });
+    }
 
     await prisma.users.update({
       where: { id: userId },
@@ -163,6 +177,12 @@ export const updateUser = async (
       return res
         .status(400)
         .json({ status: "error", message: "Invalid userId format" });
+    }
+    // The only admin must not be able to demote themselves (same rule as delete and block).
+    if (role !== undefined && actingAdminId(req) === userId && role !== "admin") {
+      return res
+        .status(400)
+        .json({ status: "error", message: "You can't change your own role." });
     }
     const VALID_ROLES = ["admin", "user", "seller"];
     if (role !== undefined && !VALID_ROLES.includes(role)) {

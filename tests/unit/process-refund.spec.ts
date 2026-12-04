@@ -1,13 +1,17 @@
 // Refunds: the provider call carries an idempotency key per order, so repeating it cannot refund twice.
 const create = jest.fn().mockResolvedValue({ id: "re_1" });
 const list = jest.fn();
-jest.mock("stripe", () => class StripeMock { refunds = { create, list }; }, { virtual: true });
+const retrieve = jest.fn();
+jest.mock("stripe", () => class StripeMock { refunds = { create, list }; paymentIntents = { retrieve }; }, { virtual: true });
 
 import { processRefund, refundAlreadyIssued } from "../../apps/order-service/src/utils/processRefund";
 
 beforeEach(() => {
   create.mockClear();
   list.mockReset();
+  retrieve.mockReset();
+  // a destination charge with a platform fee unless a test says otherwise
+  retrieve.mockResolvedValue({ transfer_data: { destination: "acct_1" }, application_fee_amount: 100 });
 });
 
 it("refunds the order's share, reverses the seller's transfer and returns the platform fee", async () => {
@@ -25,6 +29,31 @@ it("refunds the order's share, reverses the seller's transfer and returns the pl
     },
     { idempotencyKey: "order-refund-order-1" },
   );
+});
+
+it("leaves out reverse_transfer when the intent moved no money to a seller", async () => {
+  retrieve.mockResolvedValue({ transfer_data: null, application_fee_amount: null });
+  await processRefund({ id: "order-2", paymentMethod: "Credit Card", paymentIntentId: "pi_2", total: 10 });
+  expect(create).toHaveBeenCalledWith(
+    { payment_intent: "pi_2", amount: 1000, metadata: { orderId: "order-2" } },
+    { idempotencyKey: "order-refund-order-2" },
+  );
+});
+
+it("reverses the transfer but not the fee when the intent took no application fee", async () => {
+  retrieve.mockResolvedValue({ transfer_data: { destination: "acct_1" }, application_fee_amount: 0 });
+  await processRefund({ id: "order-3", paymentMethod: "Credit Card", paymentIntentId: "pi_3", total: 10 });
+  const body = create.mock.calls[0][0];
+  expect(body.reverse_transfer).toBe(true);
+  expect(body).not.toHaveProperty("refund_application_fee");
+});
+
+it("does not guess the flags, and does not refund, when the intent cannot be read", async () => {
+  retrieve.mockRejectedValue(new Error("stripe down"));
+  await expect(
+    processRefund({ id: "order-4", paymentMethod: "Credit Card", paymentIntentId: "pi_4", total: 10 }),
+  ).rejects.toThrow("stripe down");
+  expect(create).not.toHaveBeenCalled();
 });
 
 it("does not call the provider for cash on delivery or a missing payment intent", async () => {
