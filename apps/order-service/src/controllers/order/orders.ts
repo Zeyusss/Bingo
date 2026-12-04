@@ -9,6 +9,7 @@ import { releaseReservation } from "../../utils/stock-reservation";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 
 // create order
 export const createOrder = async (
@@ -1489,6 +1490,14 @@ export const getRecentOrders = async (
 };
 
 // get admin orders
+// A search longer than this is not a search, it is a paste. The cap also keeps
+// the regex short.
+const MAX_ORDER_SEARCH = 80;
+
+// The statuses an order can hold. Anything else is refused rather than run as a
+// filter that matches nothing: a typo would otherwise look like "no orders".
+const ADMIN_ORDER_STATUSES = ["Pending", "Paid", "Cancelled"] as const;
+
 export const getAdminOrders = async (
   req: any,
   res: Response,
@@ -1498,9 +1507,45 @@ export const getAdminOrders = async (
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
     const skip = (page - 1) * limit;
+
+    // The search and the status filter used to run in the browser over the ten
+    // rows on screen, so "search" found nothing that was on another page and the
+    // count under the title was the count of the visible page. Both are part of
+    // the query now, and they combine: a status and a search narrow together.
+    const q = String(req.query.q ?? "").trim().slice(0, MAX_ORDER_SEARCH);
+    const status = String(req.query.status ?? "all").trim() || "all";
+    if (status !== "all" && !(ADMIN_ORDER_STATUSES as readonly string[]).includes(status)) {
+      throw new ValidationError(
+        `Unknown order status "${status}". Use one of ${ADMIN_ORDER_STATUSES.join(", ")}, or all.`,
+      );
+    }
+
+    const where: any = { isDeleted: false };
+    if (status !== "all") where.status = status;
+    if (q) {
+      // An order id is an ObjectId: only an exact id can match, and a partial one
+      // would otherwise be turned into a regex over every id.
+      const byId = /^[0-9a-fA-F]{24}$/.test(q) ? [{ id: q }] : [];
+      // The value is escaped before it reaches the filter: `contains` on the
+      // Mongo connector becomes a regex, so an unescaped metacharacter typed in
+      // the search box would be a pattern. `mode: "insensitive"` is what makes
+      // the match ignore case on the nested user and shop filters.
+      const rx = escapeRegex(q);
+      where.AND = [
+        {
+          OR: [
+            ...byId,
+            { user: { is: { name: { contains: rx, mode: "insensitive" } } } },
+            { user: { is: { email: { contains: rx, mode: "insensitive" } } } },
+            { shop: { is: { name: { contains: rx, mode: "insensitive" } } } },
+          ],
+        },
+      ];
+    }
+
     const [orders, total] = await Promise.all([
       prisma.orders.findMany({
-        where: { isDeleted: false },
+        where,
         skip,
         take: limit,
         include: {
@@ -1511,7 +1556,7 @@ export const getAdminOrders = async (
           createdAt: "desc",
         },
       }),
-      prisma.orders.count({ where: { isDeleted: false } }),
+      prisma.orders.count({ where }),
     ]);
     const totalPages = Math.ceil(total / limit);
     res.status(200).json({
