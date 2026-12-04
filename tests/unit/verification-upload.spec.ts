@@ -45,12 +45,18 @@ it("allows uploads while the verification is being put together", async () => {
   expect((imagekit.upload as jest.Mock).mock.calls.length).toBe(2);
 });
 
+// A rejection has to be answerable. Blocking it left a rejected seller with no
+// way back except a new account.
+it("allows uploads again after a rejection", async () => {
+  await run("Rejected");
+  expect((imagekit.upload as jest.Mock).mock.calls.length).toBe(1);
+});
+
 it("blocks uploads once submitted or approved", async () => {
   await run("Pending");
   await run("Approved");
-  await run("Rejected");
   expect((imagekit.upload as jest.Mock).mock.calls.length).toBe(0);
-  expect(next).toHaveBeenCalledTimes(3);
+  expect(next).toHaveBeenCalledTimes(2);
   expect(next.mock.calls[0][0].message).toMatch(/Documents can only be changed/);
 });
 
