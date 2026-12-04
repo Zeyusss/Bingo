@@ -2,6 +2,7 @@ import { recommendProducts } from "./../services/recommendationService";
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Response } from "express";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // Cap on how many products one request scores, so a big catalog cannot make a
 // recommendation request slow.
@@ -25,7 +26,7 @@ export const getRecommendedProducts = async (
     if (!userAnalytics) {
       const fallback = await prisma.products.findMany({
         where: withProductNotDeleted({ status: "Active" }),
-        include: { images: true, Shop: true },
+        include: { images: orderedImages, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
       });
@@ -51,7 +52,7 @@ export const getRecommendedProducts = async (
     if (hoursDiff < 3 && recommendations.length > 0) {
       const cached = await prisma.products.findMany({
         where: withProductNotDeleted({ id: { in: recommendations }, status: "Active" }),
-        include: { images: true, Shop: true },
+        include: { images: orderedImages, Shop: true },
       });
       return res.status(200).json({ success: true, recommendations: cached });
     }
@@ -59,7 +60,7 @@ export const getRecommendedProducts = async (
     if (actions.length < 10) {
       const fallback = await prisma.products.findMany({
         where: withProductNotDeleted({ status: "Active" }),
-        include: { images: true, Shop: true },
+        include: { images: orderedImages, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
       });
@@ -85,7 +86,7 @@ export const getRecommendedProducts = async (
 
     const recommended = await prisma.products.findMany({
       where: withProductNotDeleted({ id: { in: recommendedIds }, status: "Active" }),
-      include: { images: true, Shop: true },
+      include: { images: orderedImages, Shop: true },
     });
 
     await prisma.userAnalytics.update({
