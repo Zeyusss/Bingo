@@ -125,13 +125,19 @@ export const verifyUserRegistrationOtp = async (
   scope = "default",
   ip = "",
 ) => {
-  const cachedOtp = await redis.get(`otp:${email}`);
+  // One code per purpose. A single `otp:<email>` key meant a password-reset
+  // code could be replayed at the registration endpoint, creating a seller
+  // account on someone else's email.
+  const otpStoreKey = `otp:${scope}:${email}`;
+  const cachedOtp = await redis.get(otpStoreKey);
   if (!cachedOtp) {
     throw new ValidationError("Invalid or expired OTP");
   }
 
   // Count the try first, so a burst of parallel guesses is still limited.
-  const failedAttemptsKey = `otp_failed_attempts:${email}`;
+  // Attempts are counted per purpose too: guessing at a registration code
+  // must not burn the victim's live password-reset code.
+  const failedAttemptsKey = `otp_failed_attempts:${scope}:${email}`;
   const attempts = await redis.incr(failedAttemptsKey);
   if (attempts === 1) {
     await redis.expire(failedAttemptsKey, 300);
@@ -142,7 +148,7 @@ export const verifyUserRegistrationOtp = async (
       // Lock the SAME scoped key checkOtpRestrictions reads, so requesting a
       // fresh code is blocked for 30 minutes after three wrong guesses.
       await redis.set(otpKey("lock", scope, email, ip), "locked", "EX", 1800);
-      await redis.del(`otp:${email}`);
+      await redis.del(otpStoreKey);
       throw new ValidationError(
         "You have exceeded the maximum number of OTP attempts. Please try again after 30 minutes.",
       );
@@ -153,7 +159,7 @@ export const verifyUserRegistrationOtp = async (
   }
 
   // DEL tells us whether this request is the one that used the code.
-  const used = await redis.del(`otp:${email}`);
+  const used = await redis.del(otpStoreKey);
   await redis.del(failedAttemptsKey);
   if (used === 0) {
     throw new ValidationError("Invalid or expired OTP");
@@ -174,7 +180,7 @@ export const sendOtp = async (
       "Failed to send OTP email. Please try again later.",
     );
   }
-  await redis.set(`otp:${email}`, otp, "EX", 300);
+  await redis.set(`otp:${scope}:${email}`, otp, "EX", 300);
   // Same scoped key checkOtpRestrictions reads, or the resend cooldown is dead.
   await redis.set(otpKey("cooldown", scope, email, ip), "true", "EX", 60);
 };

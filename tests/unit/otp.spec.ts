@@ -47,28 +47,28 @@ describe("OTP", () => {
     await sendOtp(email, "A", "tpl");
     const sentOtp = (sendEmail as jest.Mock).mock.calls[0][3].otp;
     expect(sentOtp).toMatch(/^\d{6}$/);
-    expect(store.get(`otp:${email}`)).toBe(sentOtp);
+    expect(store.get(`otp:default:${email}`)).toBe(sentOtp);
   });
 
   it("accepts the right code once", async () => {
-    store.set(`otp:${email}`, "123456");
+    store.set(`otp:default:${email}`, "123456");
     await expect(verifyUserRegistrationOtp(email, "123456")).resolves.toBeUndefined();
     await expect(verifyUserRegistrationOtp(email, "123456")).rejects.toThrow("Invalid or expired OTP");
   });
 
   it("counts wrong tries and locks on the third", async () => {
-    store.set(`otp:${email}`, "123456");
+    store.set(`otp:default:${email}`, "123456");
     await expect(verifyUserRegistrationOtp(email, "000000")).rejects.toThrow("2 attempts remaining");
     await expect(verifyUserRegistrationOtp(email, "000001")).rejects.toThrow("1 attempts remaining");
     await expect(verifyUserRegistrationOtp(email, "000002")).rejects.toThrow("maximum number of OTP attempts");
     // The lock lands on the scoped key checkOtpRestrictions reads; the old
     // unscoped otp_lock:<email> write was dead and nothing enforced it.
     expect(store.get(`otp_lock:default:${email}:unknown`)).toBe("locked");
-    expect(store.has(`otp:${email}`)).toBe(false);
+    expect(store.has(`otp:default:${email}`)).toBe(false);
   });
 
   it("the verify lock blocks requesting a fresh code", async () => {
-    store.set(`otp:${email}`, "123456");
+    store.set(`otp:register:${email}`, "123456");
     for (const wrong of ["000000", "000001", "000002"]) {
       await expect(
         verifyUserRegistrationOtp(email, wrong, "register", "1.2.3.4"),
@@ -83,6 +83,37 @@ describe("OTP", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("a code for one purpose cannot be used at another", async () => {
+    // A password-reset code used to sit under a single otp:<email> key, so it
+    // also passed at the registration endpoint and could create a seller
+    // account on someone else's email.
+    store.set(`otp:password-reset:${email}`, "123456");
+
+    await expect(
+      verifyUserRegistrationOtp(email, "123456", "register", "1.2.3.4"),
+    ).rejects.toThrow("Invalid or expired OTP");
+
+    // The code still works for the purpose it was issued for.
+    await expect(
+      verifyUserRegistrationOtp(email, "123456", "password-reset", "1.2.3.4"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("guessing at one purpose does not burn another purpose's code", async () => {
+    store.set(`otp:password-reset:${email}`, "123456");
+
+    for (const wrong of ["000000", "000001", "000002"]) {
+      await expect(
+        verifyUserRegistrationOtp(email, wrong, "register", "1.2.3.4"),
+      ).rejects.toThrow();
+    }
+
+    // The reset code is still there and still usable.
+    await expect(
+      verifyUserRegistrationOtp(email, "123456", "password-reset", "1.2.3.4"),
+    ).resolves.toBeUndefined();
+  });
+
   it("the resend cooldown is enforced after sending", async () => {
     await sendOtp(email, "A", "tpl", "register", "1.2.3.4");
     await expect(
@@ -91,7 +122,7 @@ describe("OTP", () => {
   });
 
   it("a wrong length code is just wrong", async () => {
-    store.set(`otp:${email}`, "123456");
+    store.set(`otp:default:${email}`, "123456");
     await expect(verifyUserRegistrationOtp(email, "1234")).rejects.toThrow("Incorrect OTP");
   });
 
