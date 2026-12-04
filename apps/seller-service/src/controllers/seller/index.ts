@@ -17,6 +17,7 @@ export { createShopReview } from "./reviews";
 export { getShopReviews } from "./reviews";
 export { deleteShopReview } from "./reviews";
 export { getUserReview } from "./reviews";
+export { reportReview } from "./review-moderation";
 export { getShopAnalytics } from "./analytics";
 export { getShopRevenue } from "./analytics";
 export { getShopStats } from "./analytics";

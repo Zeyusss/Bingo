@@ -66,8 +66,32 @@ model shopReviws {
   updatedAt DateTime @updatedAt
   shopsId   String   @db.ObjectId
   shops     shops?   @relation(fields: [shopsId], references: [id])
+  // An admin hid this review: it stays in the database for the record but out
+  // of the public list and out of the rating. Absent means visible.
+  hidden       Boolean   @default(false)
+  hiddenAt     DateTime?
+  hiddenReason String?
 
   @@index([shopsId])
+}
+
+// A seller reporting a review on their own shop, or on a product in it. A
+// report never hides anything by itself: an admin decides, so a seller cannot
+// bury criticism by reporting it.
+model reviewReports {
+  id             String    @id @default(auto()) @map("_id") @db.ObjectId
+  reviewId       String    @db.ObjectId
+  // "product" or "shop": the two review tables have separate id spaces.
+  reviewType     String
+  shopId         String    @db.ObjectId
+  sellerId       String?   @db.ObjectId
+  reason         String
+  createdAt      DateTime  @default(now())
+  resolvedAt     DateTime?
+  resolvedAction String?
+
+  @@index([reviewId])
+  @@index([resolvedAt])
 }
 
 model shops {
@@ -235,6 +259,11 @@ model productReviews {
   reviews    String?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
+  // An admin hid this review: it stays in the database for the record but out
+  // of the public list and out of the rating. Absent means visible.
+  hidden       Boolean   @default(false)
+  hiddenAt     DateTime?
+  hiddenReason String?
 
   @@unique([userId, productsId])
   @@index([productsId])

@@ -16,6 +16,7 @@ import {
   getShopReviews,
   deleteShopReview,
   getUserReview,
+  reportReview,
   getShopAnalytics,
   getShopRevenue,
   getShopStats,
@@ -101,6 +102,8 @@ router.get("/is-following/:id", isAuthenticated, hasUserAccount, isFollowing);
 router.post("/create-review", isAuthenticated, hasUserAccount, createShopReview);
 router.get("/get-reviews/:id", getShopReviews);
 router.delete("/delete-review", isAuthenticated, hasUserAccount, deleteShopReview);
+// A seller reports a review; an admin decides. Reporting never hides it.
+router.post("/report-review", isAuthenticated, isSeller, reportReview);
 router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, getUserReview);
 router.get("/analytics", isAuthenticated, isSeller, getShopAnalytics);
 
