@@ -19,6 +19,7 @@ Copy `.env.example` and fill every value that has no default. Required in produc
 Optional:
 
 - `TRUST_PROXY`: hop count, address list, or `false`. Default trusts private and loopback peers only. Set it to match your load balancer so rate limits see the real client address.
+- **Network exposure**: only the gateway may be reachable from the internet. The services behind it (auth, product, order, seller, blog, admin, chatting) must not be, and the auth service in particular: it reads the client address from the proxy headers to rate-limit per client, so a client that can reach it directly can send its own `X-Forwarded-For` and the per-client limit becomes per-claimed-address, which is no limit at all. Bind the services to the private network and publish only the gateway.
 - `ENABLE_COD`: set `false` to turn cash on delivery off.
 - `COOKIE_SECURE`: cookie Secure flag. Defaults to on in production, off in development. Only override for a plain-HTTP deploy (never do that for real users).
 
