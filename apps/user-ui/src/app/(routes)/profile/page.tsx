@@ -847,7 +847,7 @@ function ProfileContent() {
                   {...register("phone", {
                     required: "Phone number is required",
                     pattern: {
-                      value: /^\+?[1-9]\d{6,14}$/,
+                      value: /^(\+?[1-9]\d{6,14}|0?1[0125]\d{8})$/,
                       message: "Invalid phone number format",
                     },
                   })}

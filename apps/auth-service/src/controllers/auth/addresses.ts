@@ -1,7 +1,7 @@
 import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
-import { phoneRegex } from "../../utils/auth.helper";
+import { normalizePhone } from "../../utils/auth.helper";
 import { pathParam } from "@packages/middleware/params";
 
 const ADDRESS_LABELS = ["Home", "Work", "Other"];
@@ -34,7 +34,7 @@ export function checkAddressInput(body: any, requireAll: boolean): string | null
     if (value.trim().length === 0) {
       return `Address ${field} can't be empty.`;
     }
-    if (field === "phone" && !phoneRegex.test(value)) {
+    if (field === "phone" && normalizePhone(value) === null) {
       return "Invalid phone number format";
     }
   }
@@ -76,7 +76,7 @@ export const addUserAddress = async (
         userId,
         label,
         name,
-        phone,
+        phone: normalizePhone(phone) as string,
         street,
         city,
         state,
@@ -133,7 +133,9 @@ export const editUserAddress = async (
     const data: Record<string, unknown> = {};
     for (const field of ADDRESS_TEXT_FIELDS) {
       const value = req.body[field];
-      if (value !== undefined && value !== null) data[field] = value.trim();
+      if (value !== undefined && value !== null) {
+        data[field] = field === "phone" ? normalizePhone(value) : value.trim();
+      }
     }
     if (label !== undefined) data.label = label;
     // A form can send "true"/"false" as text. Only a real boolean used to be

@@ -2,7 +2,7 @@ import { omitPassword } from "../../utils/omit-password";
 import { issueRefreshToken, retireRefreshToken, revokeRefreshTokensFromCookies, verifyRefreshToken, REFRESH_COOKIE_BY_ROLE } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
-import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
+import { checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -131,7 +131,7 @@ export const verifyUserRegistrationOtp = async (
       data: {
         name,
         email,
-        phone,
+        phone: normalizePhone(phone) ?? phone,
         password: hashedPassword,
       },
       select: {

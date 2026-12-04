@@ -178,6 +178,12 @@ export const updateUser = async (
         .status(400)
         .json({ status: "error", message: "Invalid userId format" });
     }
+    // The only admin must not be able to demote themselves (same rule as delete and block).
+    if (role !== undefined && actingAdminId(req) === userId && role !== "admin") {
+      return res
+        .status(400)
+        .json({ status: "error", message: "You can't change your own role." });
+    }
     const VALID_ROLES = ["admin", "user", "seller"];
     if (role !== undefined && !VALID_ROLES.includes(role)) {
       return res
