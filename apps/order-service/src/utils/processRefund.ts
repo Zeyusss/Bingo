@@ -1,4 +1,7 @@
 import Stripe from "stripe";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
+const logger = createLogger("order-service");
 
 // No apiVersion on purpose: the SDK sends the API version it was built for,
 // so an upgrade moves both together instead of leaving a stale pin behind.
@@ -102,7 +105,8 @@ export const processRefund = async (order: {
  * every attempt failed, one fresh retry is made with a new idempotency key
  * (the original key would just return the failed refund again).
  * True = money is refunded or on its way, false = definitely no refund,
- * null = could not tell.
+ * null = could not tell - including when the intent carries live refunds that
+ * cannot be attributed to this order, where issuing one would pay the buyer twice.
  */
 export const refundAlreadyIssued = async (order: {
   id?: string;
@@ -156,7 +160,29 @@ export const refundAlreadyIssued = async (order: {
   // money back from orders that were never cancelled.
   if (expected === undefined) return null;
 
-  // Retry once with a fresh key, scoped to this order's share.
+  // A live refund on this intent that carries no order id cannot be attributed
+  // to anyone: it is either this order's money refunded by hand from the Stripe
+  // dashboard, or another legacy order's share. An amount match above already
+  // claimed the ones that are exactly this order's share, so what is left is a
+  // different amount. Refunding here is what paid a buyer twice: a 200 EGP
+  // charge, a 100 EGP order, an admin's 50 EGP hand refund without metadata,
+  // and then another 100 EGP issued by this path. Nothing is issued; the order
+  // stays pending and a person settles it.
+  const unattributedLive = refunds.data.filter(
+    (refund) => refundIsLive(refund) && !refund.metadata?.orderId,
+  );
+  if (unattributedLive.length > 0) {
+    logger.error(
+      `Refund check for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
+        `${unattributedLive.length} live refund(s) without an order id ` +
+        `(${unattributedLive.map((refund) => `${refund.id}:${refund.amount}:${refund.status}`).join(", ")}) ` +
+        `against this order's ${expected}. Not issuing another refund; leaving it for manual settling.`,
+    );
+    return null;
+  }
+
+  // Every attempt on this intent failed or was cancelled: nothing moved, so one
+  // more attempt for this order's own share is safe.
   try {
     await stripe.refunds.create(
       await refundBody({ id: order.id, paymentIntentId: order.paymentIntentId }, expected),

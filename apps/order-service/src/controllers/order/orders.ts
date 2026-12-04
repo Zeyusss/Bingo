@@ -1450,6 +1450,60 @@ export const getAdminOrders = async (
   }
 };
 
+// A cancellation that stands has to reach both sides, whichever way the refund
+// went: the seller's dashboard, stock and payout all changed without a word
+// from the buyer, and the buyer needs the truth about their money. Both notices
+// used to be skipped on the branch where the refund could not be confirmed.
+const notifyCancellation = async (
+  order: { id: string; shopId: string; userId: string; total: number },
+  creatorId: string,
+  refund: "refunded" | "pending",
+) => {
+  try {
+    const shop = await prisma.shops.findUnique({
+      where: { id: order.shopId },
+      select: { sellerId: true, name: true },
+    });
+    if (shop?.sellerId) {
+      await prisma.notifications.create({
+        data: {
+          title: "Order cancelled by the buyer",
+          message: `Order ${order.id} (${order.total} EGP) was cancelled by the buyer. ${refund === "refunded" ? "The payment was refunded." : "Its refund is being settled."} The stock is back on the shelf.`,
+          creatorId,
+          receiverId: shop.sellerId,
+          redirect_link: `/dashboard/orders`,
+        },
+      });
+    }
+  } catch (notifyError) {
+    logger.error(
+      `Order ${order.id} was cancelled but the seller was not notified: ${(notifyError as Error)?.message}`,
+    );
+  }
+
+  try {
+    await prisma.notifications.create({
+      data: {
+        title:
+          refund === "refunded"
+            ? "Your refund is on its way"
+            : "Your refund is still being sorted out",
+        message:
+          refund === "refunded"
+            ? `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`
+            : `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day, a person takes it over.`,
+        creatorId,
+        receiverId: order.userId,
+        redirect_link: `/order/${order.id}`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(
+      `Order ${order.id} was cancelled but the buyer was not notified: ${(notifyError as Error)?.message}`,
+    );
+  }
+};
+
 // cancel order
 export const cancelOrder = async (
   req: any,
@@ -1603,11 +1657,17 @@ export const cancelOrder = async (
         // refundStatus "pending" so the order is found and settled by hand,
         // instead of risking a refund on top of a live order.
         logger.error(`Could not confirm the refund state of order ${order.id}; it stays Cancelled with a pending refund for manual settling.`);
-        return sendApiError(
-          res,
-          502,
-          "The order was cancelled, but its refund could not be confirmed and will be settled shortly. Please contact support if it does not arrive.",
-        );
+        // The cancellation itself stands: the stock is back and the buyer's
+        // order is closed. Both sides are told, and the response says what is
+        // true - the order is cancelled, the refund is not confirmed yet - so
+        // the buyer is not told the cancel failed when it did not.
+        await notifyCancellation(order, req.user.id, "pending");
+        return res.status(200).json({
+          success: true,
+          message:
+            "The order was cancelled and the stock is back. We could not confirm the refund with the payment provider yet; we retry automatically and will let you know when it clears.",
+          refund: { refunded: false, pending: true },
+        });
       }
       if (refundState === false) {
         // definitely no refund at the provider: undo the cancellation so the
@@ -1658,27 +1718,7 @@ export const cancelOrder = async (
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
-    try {
-      const shop = await prisma.shops.findUnique({
-        where: { id: order.shopId },
-        select: { sellerId: true, name: true },
-      });
-      if (shop?.sellerId) {
-        await prisma.notifications.create({
-          data: {
-            title: "Order cancelled by the buyer",
-            message: `Order ${order.id} (${order.total} EGP) was cancelled by the buyer. ${refundResult?.refunded ? "The payment was refunded." : "Its refund is being settled."} The stock is back on the shelf.`,
-            creatorId: req.user.id,
-            receiverId: shop.sellerId,
-            redirect_link: `/dashboard/orders`,
-          },
-        });
-      }
-    } catch (notifyError) {
-      logger.error(
-        `Order ${order.id} was cancelled but the seller was not notified: ${(notifyError as Error)?.message}`,
-      );
-    }
+    await notifyCancellation(order, req.user.id, refundResult?.refunded ? "refunded" : "pending");
 
     return res.status(200).json({
       success: true,
