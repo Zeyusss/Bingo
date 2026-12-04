@@ -71,7 +71,7 @@
     "sanitize-html": "^2.18.2",
     "slick-carousel": "^1.8.1",
     "sonner": "^2.0.8",
-    "stripe": "^18.3.0",
+    "stripe": "^23.2.0",
     "styled-components": "^6.1.19",
     "swagger-autogen": "^2.23.7",
     "swagger-ui-express": "^5.0.1",
