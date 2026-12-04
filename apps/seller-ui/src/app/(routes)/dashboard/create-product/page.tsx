@@ -517,7 +517,7 @@ const Page = () => {
                         !isNaN(value) &&
                         value < 1
                       )
-                        return "Must be at least $1";
+                        return "Must be at least 1 EGP";
                       return "Must be a valid number";
                     },
                   })}
