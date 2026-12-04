@@ -264,9 +264,11 @@ router.post(
 // Slider Management Routes
 router.get("/sliders", isAuthenticated, isAdmin, getAllSliders);
 router.post("/sliders", isAuthenticated, isAdmin, createSlider);
+// "/sliders/reorder" has to be registered before "/sliders/:sliderId", or the
+// parameter route takes "reorder" as a slider id and answers 400.
+router.put("/sliders/reorder", isAuthenticated, isAdmin, reorderSliders);
 router.put("/sliders/:sliderId", isAuthenticated, isAdmin, updateSlider);
 router.delete("/sliders/:sliderId", isAuthenticated, isAdmin, deleteSlider);
-router.put("/sliders/reorder", isAuthenticated, isAdmin, reorderSliders);
 router.post(
   "/sliders/upload-image",
   isAuthenticated,
