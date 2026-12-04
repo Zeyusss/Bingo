@@ -37,6 +37,23 @@ export const remainingCheckoutMs = (
   return Math.max(0, Math.min(RESERVATION_MS, untilCap));
 };
 
+/**
+ * One product can sit on several cart lines: two sizes of one shirt are two
+ * lines with one product id. Every step in this file works per product (the
+ * reservation row is unique per session and product), so the lines are summed
+ * before anything is written or moved. Without this, the second line's insert
+ * lost the unique key and its units were never reserved.
+ */
+const sumByProduct = (
+  lines: Array<{ productId: string; quantity: number }>,
+): Map<string, number> => {
+  const totals = new Map<string, number>();
+  for (const line of lines) {
+    totals.set(line.productId, (totals.get(line.productId) ?? 0) + line.quantity);
+  }
+  return totals;
+};
+
 export interface ReservationLine {
   id: string;
   quantity: number;
@@ -53,7 +70,11 @@ export async function reserveCartStock(
   cart: ReservationLine[],
   sessionId: string,
 ): Promise<void> {
-  for (const line of cart) {
+  const totals = sumByProduct(
+    cart.map((line) => ({ productId: line.id, quantity: line.quantity })),
+  );
+
+  for (const [productId, quantity] of totals) {
     // The row is the claim, and it is written first: a retry of the same
     // checkout, or a second request racing it, loses the unique insert and
     // stops here. Checking for the row before moving the counter instead
@@ -62,8 +83,8 @@ export async function reserveCartStock(
       await tx.stock_reservations.create({
         data: {
           sessionId,
-          productId: line.id,
-          quantity: line.quantity,
+          productId,
+          quantity,
           state: "held",
         },
       });
@@ -78,10 +99,10 @@ export async function reserveCartStock(
     }
 
     const held = await tx.products.updateMany({
-      where: { id: line.id, stock: { gte: line.quantity } },
+      where: { id: productId, stock: { gte: quantity } },
       data: {
-        stock: { decrement: line.quantity },
-        reservedStock: { increment: line.quantity },
+        stock: { decrement: quantity },
+        reservedStock: { increment: quantity },
       },
     });
     // Throwing rolls the row back with the rest of the transaction, so a line
@@ -108,7 +129,10 @@ export async function commitReservation(
   },
 ): Promise<string[]> {
   const committed: string[] = [];
-  for (const item of details.items) {
+  // Summed per product: a session holds one row per product, so a second line
+  // of the same product has no row of its own to claim.
+  for (const productId of sumByProduct(details.items).keys()) {
+    const item = { productId };
     const row = await tx.stock_reservations.findFirst({
       where: { sessionId: details.sessionId, productId: item.productId, state: "held" },
       select: { id: true, quantity: true },
@@ -237,23 +261,26 @@ export async function releaseReservation(details: {
     );
   }
 
-  for (const item of items) {
+  // Summed per product for the same reason as the reserve: two lines of one
+  // product are one hold, and releasing them line by line would give the
+  // second one back twice.
+  for (const [productId, quantity] of sumByProduct(items)) {
     try {
       const released = await prisma.products.updateMany({
-        where: { id: item.productId, reservedStock: { gte: item.quantity } },
+        where: { id: productId, reservedStock: { gte: quantity } },
         data: {
-          stock: { increment: item.quantity },
-          reservedStock: { decrement: item.quantity },
+          stock: { increment: quantity },
+          reservedStock: { decrement: quantity },
         },
       });
       if (released.count === 0) {
         logger.warning(
-          `No reservation to release for product ${item.productId} (qty ${item.quantity}, ${reason}); leaving stock as is.`,
+          `No reservation to release for product ${productId} (qty ${quantity}, ${reason}); leaving stock as is.`,
         );
       }
     } catch (error) {
       logger.error(
-        `Failed to release reservation for product ${item.productId} (${reason}): ${error}`,
+        `Failed to release reservation for product ${productId} (${reason}): ${error}`,
       );
     }
   }
