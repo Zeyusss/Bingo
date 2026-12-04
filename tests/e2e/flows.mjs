@@ -1178,6 +1178,47 @@ await check("backfill-legacy-defaults: absent and null hidden/usedCount become d
     await prisma.$runCommandRaw({ delete: "discount_codes", deletes: [{ q: { discountCode: { $in: [couponAbsent.discountCode, couponSet.discountCode] } }, limit: 0 }] });
   }
 });
+
+await check("backfill-product-counters: a stale snapshot cannot put an edited field back", async () => {
+  const { recompute, counterWriteStages } = await import("../../scripts/backfill-product-counters.mjs");
+  const pid = "64b7f0f0f0f0f0f0f0b0c001";
+  const productId = { $oid: pid };
+  const now = new Date();
+  await prisma.$runCommandRaw({
+    insert: "products",
+    documents: [{
+      _id: productId, title: "counter fixture", sale_price: 100, stock: 5,
+      totalSales: 0, isDeleted: false, createdAt: now, updatedAt: now,
+    }],
+  });
+  await prisma.$runCommandRaw({
+    insert: "stock_reservations",
+    documents: [{ sessionId: "counter-fixture-session", productId, quantity: 3, state: "held", createdAt: now, updatedAt: now }],
+  });
+  try {
+    // the snapshot the script reads, before anything else happens
+    const read = await prisma.$runCommandRaw({ aggregate: "products", pipeline: [{ $match: { _id: productId } }, ...recompute], cursor: {} });
+    const snapshot = read.cursor.firstBatch[0];
+    expect(snapshot && snapshot.reservedStock === 3, `the snapshot did not compute the held units: ${JSON.stringify(snapshot)}`);
+
+    // the edit a live shop makes while the script is between its read and its write
+    await prisma.$runCommandRaw({
+      update: "products",
+      updates: [{ q: { _id: productId }, u: { $set: { sale_price: 250, stock: 9 } } }],
+    });
+
+    // the script's own write stages, applied to the stale document
+    await prisma.$runCommandRaw({ aggregate: 1, pipeline: [{ $documents: [snapshot] }, ...counterWriteStages], cursor: {} });
+
+    const after = (await prisma.$runCommandRaw({ find: "products", filter: { _id: productId }, limit: 1 })).cursor.firstBatch[0];
+    expect(after.reservedStock === 3, `reservedStock is ${after.reservedStock}, expected the recomputed 3`);
+    expect(after.sale_price === 250, `the stale snapshot put sale_price back to ${after.sale_price}`);
+    expect(after.stock === 9, `the stale snapshot put stock back to ${after.stock}`);
+  } finally {
+    await prisma.$runCommandRaw({ delete: "products", deletes: [{ q: { _id: productId }, limit: 0 }] });
+    await prisma.$runCommandRaw({ delete: "stock_reservations", deletes: [{ q: { sessionId: "counter-fixture-session" }, limit: 0 }] });
+  }
+});
 }
 
 // ---------- summary ----------
