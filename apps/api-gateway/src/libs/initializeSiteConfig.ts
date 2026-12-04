@@ -1,6 +1,6 @@
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+// The shared client, so this seed does not open a second PrismaClient that is
+// never disconnected.
+import prisma from "@packages/libs/prisma";
 
 const initializeConfig = async () => {
   try {
