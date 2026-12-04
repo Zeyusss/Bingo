@@ -30,14 +30,18 @@ export const getCartItems = async (req: Request, res: Response) => {
     // would let the buyer check out something the seller no longer sells.
     // Only a deleted product's row is dropped, though - a product the seller
     // merely deactivated may come back, and the buyer's cart entry with it.
+    // A product can also be gone entirely: the cleanup cron hard-deletes
+    // soft-deleted products nobody ordered, and a cart row can outlive it.
+    // Reading product.isDeleted straight off a null is what turned that into
+    // a 500 for the whole cart page.
     const deletedIds = cartItems
-      .filter(item => item.product.isDeleted)
+      .filter(item => !item.product || item.product.isDeleted)
       .map(item => item.id);
     if (deletedIds.length > 0) {
       await prisma.cart_items.deleteMany({ where: { id: { in: deletedIds } } });
     }
     const liveItems = cartItems.filter(
-      item => !item.product.isDeleted && item.product.status === 'Active'
+      item => item.product && !item.product.isDeleted && item.product.status === 'Active'
     );
 
     const transformedItems = liveItems.map(item => ({
