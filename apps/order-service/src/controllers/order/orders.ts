@@ -5,6 +5,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
+import { releaseReservation } from "../../utils/stock-reservation";
 
 // create order
 export const createOrder = async (
@@ -244,6 +245,23 @@ export const createOrder = async (
             paymentIntentId: paymentIntent.id,
           },
         });
+
+        // Nobody is going to fulfil these, so the units go back on sale. Only
+        // the orders that were still pending_payment are released here: an
+        // abandoned one already gave its stock back when the lifecycle cron
+        // closed it, and releasing it twice would free another buyer's units.
+        const stillHeld = orders.filter((order: any) => order.status === "pending_payment");
+        if (stillHeld.length > 0) {
+          await releaseReservation(
+            stillHeld.flatMap((order: any) =>
+              (order.items ?? []).map((item: any) => ({
+                productId: item.productId,
+                quantity: item.quantity,
+              })),
+            ),
+            `seller unavailable, session ${sessionId}`,
+          );
+        }
 
         try {
           await tellBuyerAboutTheRefund({

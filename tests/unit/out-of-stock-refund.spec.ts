@@ -7,7 +7,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findMany: jest.fn(), updateMany: jest.fn() },
-    products: { findUnique: jest.fn() },
+    products: { findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
   },
@@ -30,9 +30,13 @@ const mail = sendEmail as any;
 
 beforeEach(() => {
   jest.clearAllMocks();
-  db.orders.findMany.mockResolvedValue([{ id: "o1", total: 120 }, { id: "o2", total: 80 }]);
+  db.orders.findMany.mockResolvedValue([
+    { id: "o1", total: 120, status: "pending_payment", items: [{ productId: "p1", quantity: 2 }] },
+    { id: "o2", total: 80, status: "pending_payment", items: [{ productId: "p2", quantity: 1 }] },
+  ]);
   db.orders.updateMany.mockResolvedValue({ count: 2 });
   db.products.findUnique.mockResolvedValue({ title: "Blue kettle" });
+  db.products.updateMany.mockResolvedValue({ count: 1 });
   db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
   processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
 });
@@ -50,7 +54,12 @@ describe("handlePaidOrderOutOfStock", () => {
 
     expect(db.orders.findMany).toHaveBeenCalledWith({
       where: { sessionId: "session-1", status: { in: ["abandoned"] } },
-      select: { id: true, total: true },
+      select: {
+        id: true,
+        total: true,
+        status: true,
+        items: { select: { productId: true, quantity: true } },
+      },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { sessionId: "session-1", status: { in: ["abandoned"] } },
@@ -87,4 +96,26 @@ describe("handlePaidOrderOutOfStock", () => {
       in: ["pending_payment"],
     });
   });
+});
+
+it("gives the reserved stock back when the payment could not be filled", async () => {
+  await handlePaidOrderOutOfStock({ ...details, statuses: ["pending_payment"] });
+
+  expect(db.products.updateMany).toHaveBeenCalledWith({
+    where: { id: "p1", reservedStock: { gte: 2 } },
+    data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
+  });
+  expect(db.products.updateMany).toHaveBeenCalledWith({
+    where: { id: "p2", reservedStock: { gte: 1 } },
+    data: { stock: { increment: 1 }, reservedStock: { decrement: 1 } },
+  });
+});
+
+it("does not release an abandoned order the cron already released", async () => {
+  db.orders.findMany.mockResolvedValue([
+    { id: "o1", total: 120, status: "abandoned", items: [{ productId: "p1", quantity: 2 }] },
+  ]);
+  await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+
+  expect(db.products.updateMany).not.toHaveBeenCalled();
 });

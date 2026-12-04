@@ -4,6 +4,7 @@ import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { releaseReservation } from "../../utils/stock-reservation";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -48,9 +49,22 @@ export const handlePaidOrderOutOfStock = async (details: {
   const cancelled = await prisma.orders
     .findMany({
       where: { sessionId: details.sessionId, status: { in: statuses } },
-      select: { id: true, total: true },
+      select: {
+        id: true,
+        total: true,
+        status: true,
+        items: { select: { productId: true, quantity: true } },
+      },
     })
-    .catch(() => [] as Array<{ id: string; total: number }>);
+    .catch(
+      () =>
+        [] as Array<{
+          id: string;
+          total: number;
+          status?: string;
+          items?: Array<{ productId: string; quantity: number }>;
+        }>,
+    );
   const amount = cancelled.reduce(
     (sum, order) => sum + Number(order.total ?? 0),
     0,
@@ -89,6 +103,18 @@ export const handlePaidOrderOutOfStock = async (details: {
   // A repeated webhook finds nothing left to close, so it does not write a
   // second notification or send a second email.
   if (closed.count === 0) return;
+
+  // The stock was reserved when the session was created and the commit is what
+  // just failed, so the units are still held: give them back, or they stay
+  // unsellable while the buyer's money goes back. Orders the cron had already
+  // abandoned released theirs then, so only pending_payment ones are released.
+  const stillHeld = cancelled.filter((order) => order.status === "pending_payment");
+  if (stillHeld.length > 0) {
+    await releaseReservation(
+      stillHeld.flatMap((order) => order.items ?? []),
+      `out of stock, session ${details.sessionId}`,
+    );
+  }
 
   await tellBuyerAboutTheRefund({
     userId: details.userId,
