@@ -1097,13 +1097,22 @@ export const resolveDeliveryDispute = async (
           for (const item of items) {
             // updateMany, not update: a hard-deleted product makes update throw
             // P2025, and restocking a product that no longer exists is a no-op.
-            await tx.products.updateMany({
-              where: { id: item.productId },
+            // totalSales only comes down while it has something to come down
+            // from: an order placed before the counter existed would otherwise
+            // drive it negative.
+            const restored = await tx.products.updateMany({
+              where: { id: item.productId, totalSales: { gte: item.quantity } },
               data: {
                 stock: { increment: item.quantity },
                 totalSales: { decrement: item.quantity },
               },
             });
+            if (restored.count === 0) {
+              await tx.products.updateMany({
+                where: { id: item.productId },
+                data: { stock: { increment: item.quantity } },
+              });
+            }
           }
           // The coupon comes back too: a cancelled order must not burn the
           // buyer's one-time code.
