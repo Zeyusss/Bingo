@@ -1,5 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { format, startOfDay, endOfDay, subDays } from "date-fns";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -190,14 +191,13 @@ export async function fetchShopStats(sellerId: string) {
     totalOrders,
   ] = await Promise.all([
     prisma.products.count({
-      where: { shopId: shop.id, isDeleted: false },
+      where: withProductNotDeleted({ shopId: shop.id, }),
     }),
     prisma.products.count({
-      where: {
+      where: withProductNotDeleted({
         shopId: shop.id,
-        isDeleted: false,
         stock: { gt: 0 },
-      },
+      }),
     }),
     prisma.orders.count({
       where: {
@@ -537,7 +537,7 @@ export async function fetchShopTopSellingProducts(sellerId: string) {
   if (!shop) return [];
 
   const products = await prisma.products.findMany({
-    where: { shopId: shop.id, isDeleted: false },
+    where: withProductNotDeleted({ shopId: shop.id, }),
     select: {
       id: true,
       title: true,

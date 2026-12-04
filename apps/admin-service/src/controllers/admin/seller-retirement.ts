@@ -1,5 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { deleteVerificationFile } from "@packages/libs/imagekit/verification";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // Retiring a seller identity - deleted, demoted to user, promoted to admin - has
 // to take the shop with it. Only the seller row was being marked deleted, so the
@@ -28,7 +29,7 @@ export const retireSeller = async (
       data: { isDeleted: true, deletedAt: when },
     });
     await tx.products.updateMany({
-      where: { shopId: seller.shop.id, isDeleted: false },
+      where: withProductNotDeleted({ shopId: seller.shop.id, }),
       data: {
         isDeleted: true,
         // A deleted seller's products are meant to go away, so they get a purge

@@ -1,6 +1,7 @@
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { resolveCouponFromDb } from "./resolve-coupon";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 export interface CartLineInput {
   id: string;
@@ -76,11 +77,10 @@ export async function resolveCartFromDb(
   }
 
   const products = await prisma.products.findMany({
-    where: {
+    where: withProductNotDeleted({
       id: { in: productIds },
-      isDeleted: { not: true },
       status: "Active",
-    },
+    }),
     select: {
       id: true,
       title: true,

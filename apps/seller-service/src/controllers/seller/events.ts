@@ -4,6 +4,7 @@ import prisma from "@packages/libs/prisma";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { createEventSchema, updateEventSchema } from "../../schemas/event.schemas";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // get seller events (public preview)
 export const getSellerEvents = async (
@@ -21,14 +22,12 @@ export const getSellerEvents = async (
     const eventStatus = req.query.eventStatus as string;
 const dateFrom = req.query.dateFrom as string;
     const dateTo = req.query.dateTo as string;
- 
 
     if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
       return res.status(400).json({ status: "error", message: "Invalid shop id format" });
     }
 
     const whereClause: any = {
-      isDeleted: { not: true },
       status: "Active",
       starting_date: {
         not: null,
@@ -118,7 +117,7 @@ const dateFrom = req.query.dateFrom as string;
 
     const [products, total] = await Promise.all([
       prisma.products.findMany({
-        where: whereClause,
+        where: withProductNotDeleted(whereClause),
         skip,
         take: limit,
         orderBy: orderByClause,
@@ -132,7 +131,7 @@ const dateFrom = req.query.dateFrom as string;
         },
       }),
       prisma.products.count({
-        where: whereClause,
+        where: withProductNotDeleted(whereClause),
       }),
     ]);
 

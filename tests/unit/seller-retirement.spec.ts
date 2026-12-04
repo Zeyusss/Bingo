@@ -57,7 +57,7 @@ it("takes the shop and its products down when a seller is demoted", async () => 
     expect.objectContaining({ data: expect.objectContaining({ isDeleted: true }) }),
   );
   expect(db.products.updateMany).toHaveBeenCalledWith(
-    expect.objectContaining({ where: { shopId: "shop-1", isDeleted: false } }),
+    expect.objectContaining({ where: { shopId: "shop-1", AND: [{ OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] }] } }),
   );
 });
 

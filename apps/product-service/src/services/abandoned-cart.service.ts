@@ -2,6 +2,7 @@ import { escapeRegex } from '@packages/libs/validation/escape-regex';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 
 
@@ -173,11 +174,10 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
         updatedAt: {
           lt: thresholdDate
         },
-        product: {
-          isDeleted: { not: true },
+        product: withProductNotDeleted({
           status: "Active",
           stock: { gt: 0 },
-        },
+        }),
       },
       include: {
         product: {
@@ -210,9 +210,7 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
 
     // Group cart items by user for processing
 
-    
     const cartsByUser = new Map<string, any[]>();
-    
     for (const item of abandonedCartItems) {
       if (!cartsByUser.has(item.userId)) {
         cartsByUser.set(item.userId, []);
@@ -222,7 +220,6 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
 
     const abandonedCarts: AbandonedCartData[] = [];
 
-    
     for (const [userId, items] of cartsByUser) {
       if (liveOrderUserIds.has(userId)) continue;
       try {
@@ -308,7 +305,6 @@ export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promi
 
 const updateAbandonedCartEmailSent = async (userId: string): Promise<void> => {
   try {
-    
     await prisma.abandoned_carts.upsert({
       where: { userId },
       update: {
@@ -360,7 +356,6 @@ export const removeAbandonedCartRecord = async (userId: string) => {
 export const processAbandonedCarts = async (): Promise<{ sent: number; errors: number }> => {
   try {
     console.log('Starting abandoned cart processing...');
-    
     const abandonedCarts = await getAbandonedCarts(24); 
     console.log(`Found ${abandonedCarts.length} abandoned carts`);
 
@@ -369,12 +364,10 @@ export const processAbandonedCarts = async (): Promise<{ sent: number; errors: n
 
     for (const cart of abandonedCarts) {
       try {
-       
         const existingRecord = await prisma.abandoned_carts.findUnique({
           where: { userId: cart.userId }
         });
 
-       
         if (existingRecord?.emailOptOut) continue;
 
         if (existingRecord?.emailSentAt) {
@@ -387,8 +380,6 @@ export const processAbandonedCarts = async (): Promise<{ sent: number; errors: n
 
         await sendAbandonedCartEmail(cart);
         sent++;
-        
-    
         await new Promise(resolve => setTimeout(resolve, 1000));
       } catch (error) {
         console.error(`Error processing cart for user ${cart.userId}:`, error);
@@ -426,22 +417,16 @@ export const getAbandonedCartStats = async (hoursThreshold = 24) => {
   try {
 
     const abandonedCarts = await getAbandonedCarts(hoursThreshold);
-    
-    
     const totalValue = abandonedCarts.reduce((sum, cart) => {
       return sum + (cart.totalAmount || 0);
     }, 0);
-    
-    
     const emailStats = await prisma.abandoned_carts.aggregate({
       _sum: {
         emailCount: true
     }});
 
-   
     const emailsSent = emailStats._sum.emailCount || 0;
     const totalCarts = abandonedCarts.length;
-     
     // Recovered = a reminded user who placed a paid order after the last reminder.
     const remindedCarts = await prisma.abandoned_carts.findMany({
       where: { emailCount: { gt: 0 }, emailSentAt: { not: null } },

@@ -143,7 +143,7 @@ describe("getFilteredProducts", () => {
     expect(args.orderBy).toEqual({ sale_price: "asc" });
     expect(args.skip).toBe(12);
     expect(args.where.category).toEqual({ in: ["Clothing & Fashion"] });
-    expect(args.where.AND).toHaveLength(2);
+    expect(args.where.AND).toHaveLength(3); // not-deleted + one clause per word
     // The count has to see the same filters, or the page count lies.
     expect(db.products.count.mock.calls[0][0].where).toEqual(args.where);
   });
@@ -152,7 +152,7 @@ describe("getFilteredProducts", () => {
     const res = makeRes();
     await getFilteredProducts({ query: {} } as any, res, next);
     const args = db.products.findMany.mock.calls[0][0];
-    expect(args.where.AND).toBeUndefined();
+    expect(args.where.AND).toEqual([{ OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] }]);
     expect(args.where.category).toBeUndefined();
     expect(args.orderBy).toEqual({ createdAt: "desc" });
   });
@@ -169,7 +169,7 @@ describe("getFilteredEvents", () => {
     const args = db.products.findMany.mock.calls[0][0];
     expect(args.orderBy).toEqual({ sale_price: "desc" });
     expect(args.where.category).toEqual({ in: ["Home Decor"] });
-    expect(args.where.AND).toHaveLength(2);
+    expect(args.where.AND).toHaveLength(3); // not-deleted + one clause per word
   });
 });
 
@@ -189,7 +189,7 @@ describe("searchAdvanced", () => {
     const res = makeRes();
     await searchAdvanced({ query: { query: "red shoes" } } as any, res, next);
     const args = db.products.findMany.mock.calls[0][0];
-    const clauses = args.where.AND.filter((clause: any) => clause.OR);
+    const clauses = args.where.AND.filter((clause: any) => clause.OR && !JSON.stringify(clause).includes("isSet"));
     expect(clauses).toHaveLength(2);
     const flat = JSON.stringify(clauses);
     expect(flat).toContain('"contains":"red"');
