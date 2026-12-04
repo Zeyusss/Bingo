@@ -1,5 +1,6 @@
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { resolveCouponFromDb } from "./resolve-coupon";
 
 export interface CartLineInput {
   id: string;
@@ -160,9 +161,10 @@ export function serializeCartForSessionCompare(cart: ResolvedCartLine[]): string
 }
 
 export class PriceChangedError extends Error {
-  constructor() {
+  constructor(message?: string) {
     super(
-      "Prices changed since checkout started. Review the cart and check out again.",
+      message ??
+        "Prices changed since checkout started. Review the cart and check out again.",
     );
     this.name = "PriceChangedError";
   }
@@ -187,17 +189,43 @@ export function sessionTotalFromSubtotal(
  * total. A seller price edit between checkout start and payment must never
  * silently bill (or place) the order at the stale total.
  */
-export async function revalidateSessionTotal(session: {
-  cart: CartLineInput[];
-  totalAmount: number;
-  coupon?: { discountAmount?: number } | null;
-}): Promise<void> {
+export async function revalidateSessionTotal(
+  session: {
+    cart: CartLineInput[];
+    totalAmount: number;
+    coupon?: { code?: string; discountAmount?: number } | null;
+  },
+  options?: { userId?: string },
+): Promise<void> {
   // The session already holds this stock as a reservation, so the raw
   // available count is smaller by design; only prices are re-checked here.
-  const { subtotal } = await resolveCartFromDb(session.cart, {
+  const { cart: resolvedCart, subtotal } = await resolveCartFromDb(session.cart, {
     skipStockCheck: true,
   });
-  const freshTotal = sessionTotalFromSubtotal(subtotal, session.coupon ?? null);
+
+  // The discount was frozen when the session was created. A code deleted,
+  // expired or used up since then must not still come off the bill, so the code
+  // is read again and the fresh amount is what the total is checked against.
+  // The buyer restarts checkout instead of paying a total we no longer honour.
+  let coupon: { discountAmount?: number } | null = session.coupon ?? null;
+  const code = typeof session.coupon?.code === "string" ? session.coupon.code.trim() : "";
+  if (code) {
+    let freshDiscount: number;
+    try {
+      const fresh = await resolveCouponFromDb(code, resolvedCart, options?.userId);
+      freshDiscount = fresh.discountAmount;
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        throw new PriceChangedError(
+          `This coupon is no longer valid: ${error.message} Remove it and check out again.`,
+        );
+      }
+      throw error;
+    }
+    coupon = { discountAmount: freshDiscount };
+  }
+
+  const freshTotal = sessionTotalFromSubtotal(subtotal, coupon);
   if (Math.abs(freshTotal - Number(session.totalAmount)) > 0.01) {
     throw new PriceChangedError();
   }
