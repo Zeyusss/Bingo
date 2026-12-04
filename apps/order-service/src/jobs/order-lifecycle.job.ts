@@ -289,7 +289,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', async () => {
 const RECEIPT_REMINDER_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
 const RECEIPT_AUTO_CONFIRM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
-const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () => {
+export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', async () => {
   try {
     if (!(await acquireCronLock('order-confirm-delivered', 50 * 60 * 1000))) return;
     const candidates = await prisma.orders.findMany({
@@ -377,7 +377,7 @@ function claimedReminder(result: { count: number }) {
 const REFUND_CHECK_DELAY_MS = 15 * 60 * 1000;
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 
-const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
+export const reconcileRefundsJob = cron.schedule('*/30 * * * *', async () => {
   try {
     if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return;
     const checkAfter = new Date(Date.now() - REFUND_CHECK_DELAY_MS);

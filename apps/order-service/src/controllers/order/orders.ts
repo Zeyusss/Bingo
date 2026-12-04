@@ -1022,7 +1022,7 @@ export const disputeDelivery = async (
     const note = typeof req.body?.note === "string" ? req.body.note.slice(0, 500) : null;
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
-      include: { Shop: { select: { sellerId: true } } },
+      include: { shop: { select: { sellerId: true } } },
     });
     if (!order || order.userId !== req.user.id) {
       return next(new ValidationError("Order not found."));
@@ -1052,9 +1052,9 @@ export const disputeDelivery = async (
     const title = "Delivery problem reported";
     const message = `The buyer reported a problem with the delivery of order ${order.id}${note ? `: ${note}` : "."} The order will not be auto-confirmed while the dispute is open.`;
     try {
-      if (order.Shop?.sellerId) {
+      if (order.shop?.sellerId) {
         await prisma.notifications.create({
-          data: { title, message, creatorId: req.user.id, receiverId: order.Shop.sellerId, redirect_link: `/dashboard/orders` },
+          data: { title, message, creatorId: req.user.id, receiverId: order.shop.sellerId, redirect_link: `/dashboard/orders` },
         });
       }
       const adminUser = await prisma.users.findFirst({ where: { role: "admin" }, select: { id: true } });

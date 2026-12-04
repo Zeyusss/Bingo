@@ -418,20 +418,20 @@ export const completeOrders = async (
     }
 
     const couponCode = orders[0].couponCode || null;
-    const discountAmount = orders.reduce((sum, o) => sum + (o.discountAmount || 0), 0);
+    const discountAmount = orders.reduce((sum: number, o: any) => sum + (o.discountAmount || 0), 0);
     const shippingFee = 0;
-    const subtotal = orders.reduce((sum, o) => sum + o.total, 0) + discountAmount;
+    const subtotal = orders.reduce((sum: number, o: any) => sum + o.total, 0) + discountAmount;
     const total = subtotal - discountAmount + shippingFee;
 
-    const productIds = orders.flatMap((o) => o.items.map((i) => i.productId));
+    const productIds = orders.flatMap((o: any) => o.items.map((i: any) => i.productId));
     const products = await prisma.products.findMany({
       where: { id: { in: productIds } },
       select: { id: true, title: true },
     });
     const productTitleById = new Map(products.map((p) => [p.id, p.title]));
 
-    const orderItemsForEmail = orders.flatMap((o) =>
-      o.items.map((item) => ({
+    const orderItemsForEmail = orders.flatMap((o: any) =>
+      o.items.map((item: any) => ({
         title: productTitleById.get(item.productId) || "Product",
         quantity: item.quantity,
         price: item.price,

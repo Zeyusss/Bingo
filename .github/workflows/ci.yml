@@ -33,6 +33,18 @@ jobs:
 
       - run: npm ci --legacy-peer-deps
       - run: npm run test:unit
+
+      # `nx build` runs the webpack service builds, which do not type-check the
+      # shared packages; a real bug (logger.warn, a wrong Prisma include) has
+      # twice reached master green. Every service with a tsconfig.typecheck.json
+      # is type-checked here, so that class fails at PR time instead.
+      - run: |
+          set -e
+          for cfg in apps/*/tsconfig.typecheck.json; do
+            [ -e "$cfg" ] || continue
+            echo "type-checking $cfg"
+            npx tsc -p "$cfg"
+          done
       - uses: nrwl/nx-set-shas@v4
 
       # Prepend any command with "nx-cloud record --" to record its logs to Nx Cloud
