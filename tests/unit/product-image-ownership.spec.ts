@@ -107,6 +107,28 @@ describe("deleteProductImage", () => {
     expect(db.images.deleteMany).not.toHaveBeenCalled();
   });
 
+  it("refuses to delete an image a live product still shows", async () => {
+    db.images.findMany.mockResolvedValue([
+      { shopId: "shop-1", products: { shopId: "shop-1", isDeleted: false } },
+    ]);
+
+    const { res } = await remove({ shop: { id: "shop-1" } });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(cdn.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it("deletes an image only a deleted product still points at", async () => {
+    db.images.findMany.mockResolvedValue([
+      { shopId: "shop-1", products: { shopId: "shop-1", isDeleted: true } },
+    ]);
+
+    const { res } = await remove({ shop: { id: "shop-1" } });
+
+    expect(cdn.deleteFile).toHaveBeenCalledWith("file-1");
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
   it("refuses a file id nobody recorded", async () => {
     const { res } = await remove({ shop: { id: "shop-1" } });
 

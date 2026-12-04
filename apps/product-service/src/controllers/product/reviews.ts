@@ -21,6 +21,17 @@ export const getProductReviews = async (
         .json({ status: "error", message: "Invalid product id format" });
     }
 
+    // A review list for a product that does not exist, or was deleted, is a
+    // 404: orphaned reviews must not stay readable on a page for a product
+    // that is gone.
+    const product = await prisma.products.findFirst({
+      where: { id: req.params.id, isDeleted: false },
+      select: { id: true },
+    });
+    if (!product) {
+      return res.status(404).json({ status: "error", message: "Product not found" });
+    }
+
     const [reviews, total] = await Promise.all([
       prisma.productReviews.findMany({
         // Hidden by an admin: off the page, still on record.

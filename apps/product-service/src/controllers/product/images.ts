@@ -70,7 +70,7 @@ export const deleteProductImage = async (
 
     const images = await prisma.images.findMany({
       where: { file_id: fileId },
-      include: { products: { select: { shopId: true } } },
+      include: { products: { select: { shopId: true, isDeleted: true } } },
     });
 
     // Every upload is recorded (see uploadProductImage), so a file id with no
@@ -89,6 +89,18 @@ export const deleteProductImage = async (
     );
     if (!owned) {
       return res.status(403).json({ status: "error", message: "Forbidden" });
+    }
+
+    // A live product still shows this file: deleting it would leave that
+    // product page with a broken image. Take it off the product first.
+    const stillInUse = images.some(
+      (image) => image.products != null && !image.products.isDeleted,
+    );
+    if (stillInUse) {
+      return res.status(409).json({
+        status: "error",
+        message: "This image is still used by a live product. Remove it from the product first.",
+      });
     }
 
     const response = await imagekit.deleteFile(fileId);
