@@ -16,8 +16,19 @@ export function checkProductUpdate(
     return "stock is too large";
   }
   const regular = regular_price ? parseFloat(regular_price) : existing.regular_price;
-  const sale = sale_price ? parseFloat(sale_price) : existing.sale_price;
-  if (sale !== null && sale !== undefined && sale > regular) {
+  // A product with no discount stores its regular price as its sale price. If
+  // the seller lowers the regular price and leaves the sale price alone, the
+  // stored value follows the new regular price instead of blocking the edit as
+  // "sale price above regular price".
+  const storedSale = existing.sale_price;
+  const hasNoDiscount =
+    storedSale === null || storedSale === undefined || storedSale === existing.regular_price;
+  const sale = sale_price
+    ? parseFloat(sale_price)
+    : hasNoDiscount
+      ? regular
+      : storedSale;
+  if (sale !== null && sale !== undefined && Number.isFinite(sale) && sale > regular) {
     return "sale_price cannot exceed regular_price";
   }
   return null;
