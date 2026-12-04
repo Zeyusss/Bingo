@@ -72,6 +72,12 @@ beforeEach(() => {
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
 });
 
+// An order already refunded on this payment keeps that state. Null and absent
+// are accepted too: Prisma on Mongo does not match `not` against an absent field.
+const NOT_REFUNDED = {
+  OR: [{ refundStatus: { not: "refunded" } }, { refundStatus: { isSet: false } }],
+};
+
 describe("charge.dispute.created", () => {
   it("blocks shipping by marking the orders disputed", async () => {
     await run("charge.dispute.created", {
@@ -83,9 +89,23 @@ describe("charge.dispute.created", () => {
     });
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { paymentIntentId: "pi_1" },
+      where: { paymentIntentId: "pi_1", AND: [NOT_REFUNDED] },
       data: { refundStatus: "disputed", updatedAt: expect.any(Date) },
     });
+  });
+
+  it("does not mark an order that was already refunded as disputed", async () => {
+    await run("charge.dispute.created", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      reason: "fraudulent",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    const where = db.orders.updateMany.mock.calls[0][0].where;
+    expect(JSON.stringify(where)).toContain('"refundStatus":{"not":"refunded"}');
+    expect(JSON.stringify(where)).toContain('"refundStatus":{"isSet":false}');
   });
 
   it("tells the seller and an admin", async () => {
@@ -185,7 +205,7 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ paymentIntentId: "pi_1" });
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ paymentIntentId: "pi_1", AND: [NOT_REFUNDED] });
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("disputed");
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback closed");
   });
