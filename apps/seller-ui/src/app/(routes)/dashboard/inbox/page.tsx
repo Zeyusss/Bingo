@@ -108,11 +108,42 @@ const ChatPageInner = () => {
     if (conversations) setChats(conversations);
   }, [conversations]);
 
+  // Take back one of your own messages. The server hides it for both sides and
+  // pushes MESSAGE_DELETED, which removes it from every open tab; it is also
+  // removed here straight away so the click feels instant.
+  const handleDeleteMessage = async (messageId: string) => {
+    if (!window.confirm("Delete this message for everyone?")) return;
+    try {
+      await axiosInstance.delete(`/chatting/api/message/${messageId}`);
+      queryClient.setQueryData(
+        ["messages", conversationId],
+        (old: any = []) => old.filter((msg: any) => msg.id !== messageId),
+      );
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    } catch {
+      window.alert("Could not delete the message. Try again.");
+    }
+  };
+
   useEffect(() => {
     if (!ws) return;
 
     const handleMessage = (event: any) => {
       const data = JSON.parse(event.data);
+      if (data.type === "MESSAGE_DELETED") {
+        const gone = data.payload;
+        // Only a thread that was opened has a cached list to edit; do not
+        // create an empty one for a thread that never was.
+        if (queryClient.getQueryData(["messages", gone.conversationId])) {
+          queryClient.setQueryData(
+            ["messages", gone.conversationId],
+            (old: any = []) => old.filter((msg: any) => msg.id !== gone.messageId),
+          );
+        }
+        // The sidebar's last line may have been this message.
+        queryClient.invalidateQueries({ queryKey: ["conversations"] });
+        return;
+      }
       if (data.type === "NEW_MESSAGE") {
         const newMsg = data?.payload;
         if (newMsg.conversationId === conversationId) {
@@ -491,6 +522,15 @@ const ChatPageInner = () => {
                             hour: "2-digit",
                             minute: "2-digit",
                           })}
+                        {msg.senderType === "seller" && msg.id && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMessage(msg.id)}
+                            className="ml-2 text-slate-400 hover:text-red-500"
+                          >
+                            Delete
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
