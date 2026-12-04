@@ -4,6 +4,7 @@ import { validatePasswordStrength, handleForgetPassword, verifyForgetPasswordOtp
 import prisma from "@packages/libs/prisma";
 import { revokeAllRefreshTokens } from "../../utils/refresh-tokens";
 import bcrypt from "bcryptjs";
+import { hashPassword } from "../../utils/password-hash";
 
 // user forget password
 export const userForgetPassword = async (
@@ -61,7 +62,7 @@ export const userResetPassword = async (
       );
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    const hashedPassword = await hashPassword(newPassword);
     await consumePasswordResetGrant("user", email);
     await prisma.users.update({
       where: { email },
@@ -135,7 +136,7 @@ export const sellerResetPassword = async (
         ),
       );
     }
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    const hashedPassword = await hashPassword(newPassword);
     await consumePasswordResetGrant("seller", email);
     await prisma.sellers.update({
       where: { email },
@@ -202,7 +203,7 @@ export const updateUserPassword = async (
     if (!isPasswordCorrect) {
       return next(rejection);
     }
-    const hashedPassword = await bcrypt.hash(newPassword, 12);
+    const hashedPassword = await hashPassword(newPassword);
 
     await prisma.users.update({
       where: { id: userId },
@@ -273,7 +274,7 @@ export const updateSellerPassword = async (
       return next(rejection);
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, 12);
+    const hashedPassword = await hashPassword(newPassword);
 
     await prisma.sellers.update({
       where: { id: sellerId },
