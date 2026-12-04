@@ -1,6 +1,10 @@
 import { NextFunction, Request, Response } from "express";
 import { AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import {
+  STANDING_ORDER_WHERE,
+  recalculateShopRating,
+} from "@packages/libs/ratings/standing-reviews";
 
 // create review for shop
 export const createShopReview = async (
@@ -57,17 +61,21 @@ export const createShopReview = async (
       return next(new ValidationError("You cannot review your own shop."));
     }
 
+    // Same rule as product reviews: a delivered order, and one that still
+    // stands. A refunded or disputed order does not earn a shop review.
     const hasPurchased = await prisma.orders.findFirst({
       where: {
         shopId,
         userId: req.user.id,
-        status: "Paid",
+        ...STANDING_ORDER_WHERE,
       },
     });
 
     if (!hasPurchased) {
       return next(
-        new ValidationError("You can only review shops you have purchased from.")
+        new ValidationError(
+          "You can review a shop once you have taken delivery from it."
+        )
       );
     }
 
@@ -116,17 +124,9 @@ export const createShopReview = async (
       return next(new ValidationError("You have already reviewed this shop."));
     }
 
-    const agg = await prisma.shopReviws.aggregate({
-      where: { shopsId: shopId },
-      _avg: { rating: true },
-      _count: { rating: true },
-    });
-    const averageRating = agg._count.rating > 0 ? (agg._avg.rating ?? 0) : 0;
-
-    await prisma.shops.update({
-      where: { id: shopId },
-      data: { ratings: averageRating },
-    });
+    // Only the reviews that still count: a review on an order that was since
+    // cancelled, refunded or disputed is not part of the shop's rating.
+    await recalculateShopRating(prisma, shopId);
 
     res.status(201).json({
       success: true,
@@ -231,17 +231,7 @@ export const deleteShopReview = async (
       where: { id: reviewId },
     });
 
-    const agg = await prisma.shopReviws.aggregate({
-      where: { shopsId: review.shopsId },
-      _avg: { rating: true },
-      _count: { rating: true },
-    });
-    const averageRating = agg._count.rating > 0 ? (agg._avg.rating ?? 0) : 0;
-
-    await prisma.shops.update({
-      where: { id: review.shopsId },
-      data: { ratings: averageRating },
-    });
+    await recalculateShopRating(prisma, review.shopsId);
 
     res.status(200).json({
       success: true,

@@ -1,0 +1,149 @@
+// A review only counts while the order behind it still stands.
+//
+// The policy: a buyer may review what they have actually taken delivery of, and
+// a review written on an order that was later cancelled, refunded or disputed
+// stops counting towards the rating. Before this, any "Paid" order was enough,
+// so a buyer could rate a product the day they paid, and a refunded order kept
+// its stars forever.
+
+// The order states a review may be written on and keep counting under.
+export const STANDING_ORDER_WHERE: {
+  status: string;
+  deliveryStatus: string;
+  isDeleted: boolean;
+  deliveryDisputedAt: null;
+  refundStatus: { notIn: string[] };
+} = {
+  status: "Paid",
+  deliveryStatus: "Delivered",
+  isDeleted: false,
+  deliveryDisputedAt: null,
+  refundStatus: { notIn: ["refunded", "disputed", "pending"] },
+};
+
+// The same rule as a plain predicate, for rows already in hand.
+export const orderStands = (order: {
+  status?: string | null;
+  deliveryStatus?: string | null;
+  refundStatus?: string | null;
+  deliveryDisputedAt?: Date | null;
+  isDeleted?: boolean | null;
+}): boolean =>
+  order.status === "Paid" &&
+  order.deliveryStatus === "Delivered" &&
+  order.isDeleted !== true &&
+  !order.deliveryDisputedAt &&
+  !["refunded", "disputed", "pending"].includes(String(order.refundStatus ?? ""));
+
+const average = (ratings: number[]): number =>
+  ratings.length > 0
+    ? ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length
+    : 0;
+
+// The reviews on a product whose buyer still has a standing delivered order for
+// it. Two queries, no per-review lookups: the reviews, then the standing orders
+// of exactly those buyers.
+export const standingProductReviews = async (
+  prisma: any,
+  productsId: string,
+): Promise<Array<{ userId: string; rating: number }>> => {
+  const reviews = await prisma.productReviews.findMany({
+    where: { productsId },
+    select: { userId: true, rating: true },
+  });
+  if (reviews.length === 0) return [];
+
+  const userIds = [...new Set(reviews.map((review: any) => review.userId))];
+  const orders = await prisma.orders.findMany({
+    where: {
+      userId: { in: userIds },
+      ...STANDING_ORDER_WHERE,
+      items: { some: { productId: productsId } },
+    },
+    select: { userId: true },
+  });
+  const standing = new Set(orders.map((order: any) => order.userId));
+
+  return reviews.filter((review: any) => standing.has(review.userId));
+};
+
+export const standingShopReviews = async (
+  prisma: any,
+  shopsId: string,
+): Promise<Array<{ userId: string; rating: number }>> => {
+  const reviews = await prisma.shopReviws.findMany({
+    where: { shopsId },
+    select: { userId: true, rating: true },
+  });
+  if (reviews.length === 0) return [];
+
+  const userIds = [...new Set(reviews.map((review: any) => review.userId))];
+  const orders = await prisma.orders.findMany({
+    where: { userId: { in: userIds }, shopId: shopsId, ...STANDING_ORDER_WHERE },
+    select: { userId: true },
+  });
+  const standing = new Set(orders.map((order: any) => order.userId));
+
+  return reviews.filter((review: any) => standing.has(review.userId));
+};
+
+export const recalculateProductRating = async (
+  prisma: any,
+  productsId: string,
+): Promise<number> => {
+  const counted = await standingProductReviews(prisma, productsId);
+  const ratings = average(counted.map((review) => review.rating));
+
+  await prisma.products.updateMany({
+    where: { id: productsId },
+    data: { ratings },
+  });
+
+  return ratings;
+};
+
+export const recalculateShopRating = async (
+  prisma: any,
+  shopsId: string,
+): Promise<number> => {
+  const counted = await standingShopReviews(prisma, shopsId);
+  const ratings = average(counted.map((review) => review.rating));
+
+  await prisma.shops.updateMany({
+    where: { id: shopsId },
+    data: { ratings },
+  });
+
+  return ratings;
+};
+
+// An order stopped standing (cancelled, refunded, disputed) or started standing
+// again (a won dispute): recompute the ratings its reviews feed.
+export const refreshRatingsForOrder = async (
+  prisma: any,
+  orderId: string,
+): Promise<void> => {
+  const order = await prisma.orders.findUnique({
+    where: { id: orderId },
+    select: {
+      shopId: true,
+      items: { select: { productId: true } },
+    },
+  });
+  if (!order) return;
+
+  const productIds = [
+    ...new Set(
+      (order.items ?? [])
+        .map((item: any) => item.productId)
+        .filter(Boolean) as string[],
+    ),
+  ];
+
+  for (const productId of productIds) {
+    await recalculateProductRating(prisma, productId);
+  }
+  if (order.shopId) {
+    await recalculateShopRating(prisma, order.shopId);
+  }
+};
