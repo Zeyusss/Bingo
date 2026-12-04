@@ -98,9 +98,12 @@ export const handlePaidOrderOutOfStock = async (details: {
   const releasedItems: Array<{ productId: string; quantity: number }> = [];
   let closedCount = 0;
   for (const order of cancelled) {
+    // A row with no status cannot be claimed safely: Prisma drops an undefined
+    // field from a where clause, so the query would match on id alone and claim
+    // whatever status the row has by then - the race the per-order claim exists
+    // to close. Skipping it leaves the row for the reconciliation job.
+    if (!order.status) continue;
     const closed = await prisma.orders.updateMany({
-      // A row with no status cannot be claimed safely: falling back to the
-      // broad filter would reopen the race the per-order claim exists to close.
       where: { id: order.id, status: order.status },
       data: {
         status: "Cancelled",
