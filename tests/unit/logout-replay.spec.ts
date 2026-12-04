@@ -4,8 +4,8 @@
 // that is already dead - expired, or from before the last logout - must not be
 // able to end anything.
 import jwt from "jsonwebtoken";
-const mockUsers = { findUnique: jest.fn(), update: jest.fn() };
-const mockSellers = { findUnique: jest.fn(), update: jest.fn() };
+const mockUsers = { findUnique: jest.fn(), updateMany: jest.fn() };
+const mockSellers = { findUnique: jest.fn(), updateMany: jest.fn() };
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: { users: mockUsers, sellers: mockSellers },
@@ -24,19 +24,21 @@ const sign = (tv: number, role = "user", id = "u1", expired = false) =>
 
 let version = 5;
 
+// The write is guarded on the version it read, so the mock only moves when the
+// guard still matches: that is what makes a concurrent bump win.
+const guardedWrite = async ({ where, data }: any) => {
+  if (where.tokenVersion !== version) return { count: 0 };
+  version = data.tokenVersion;
+  return { count: 1 };
+};
+
 beforeEach(() => {
   version = 5;
   jest.clearAllMocks();
   mockUsers.findUnique.mockImplementation(async () => ({ tokenVersion: version }));
   mockSellers.findUnique.mockImplementation(async () => ({ tokenVersion: version }));
-  mockUsers.update.mockImplementation(async ({ data }: { data: { tokenVersion: number } }) => {
-    version = data.tokenVersion;
-    return {};
-  });
-  mockSellers.update.mockImplementation(async ({ data }: { data: { tokenVersion: number } }) => {
-    version = data.tokenVersion;
-    return {};
-  });
+  mockUsers.updateMany.mockImplementation(guardedWrite);
+  mockSellers.updateMany.mockImplementation(guardedWrite);
 });
 
 describe("ending a session from cookies", () => {
@@ -67,11 +69,30 @@ describe("ending a session from cookies", () => {
   });
 
   it("says so when the bump could not be written", async () => {
-    mockUsers.update.mockRejectedValueOnce(new Error("database down"));
+    mockUsers.updateMany.mockRejectedValueOnce(new Error("database down"));
     const result = await bumpTokenVersionFromCookies({ access_token: sign(5) });
     // The cookies still get cleared and the refresh token is already revoked,
     // but the caller must not report a session that ended when it did not.
     expect(result).toEqual({ bumped: 0, failed: 1 });
+  });
+
+  it("does not write an older version over one that moved after the read", async () => {
+    // A password change bumps to 7 between this logout's read (5) and its write.
+    mockUsers.findUnique.mockImplementationOnce(async () => {
+      version = 7;
+      return { tokenVersion: 5 };
+    });
+
+    const result = await bumpTokenVersionFromCookies({ access_token: sign(5, "user", "u1", true) });
+
+    expect(mockUsers.updateMany).toHaveBeenCalledWith({
+      where: { id: "u1", tokenVersion: 5 },
+      data: { tokenVersion: 6 },
+    });
+    // The guarded write matched nothing, so the newer generation stands.
+    expect(version).toBe(7);
+    // The session this logout was asked to end is already dead.
+    expect(result).toEqual({ bumped: 1, failed: 0 });
   });
 
   it("bumps the seller row for a seller token", async () => {
@@ -79,8 +100,8 @@ describe("ending a session from cookies", () => {
       seller_access_token: sign(5, "seller", "s1", true),
     });
     expect(result).toEqual({ bumped: 1, failed: 0 });
-    expect(mockSellers.update).toHaveBeenCalled();
-    expect(mockUsers.update).not.toHaveBeenCalled();
+    expect(mockSellers.updateMany).toHaveBeenCalled();
+    expect(mockUsers.updateMany).not.toHaveBeenCalled();
   });
 
   it("ignores a token we did not sign", async () => {
@@ -106,5 +127,17 @@ describe("the logout routes", () => {
 
   it("export a limiter the router can use", () => {
     expect(typeof logoutLimiter).toBe("function");
+  });
+
+  it("keys the logout limiter per IP and route, like its neighbours", () => {
+    // One bucket for every logout route meant 20 logouts for a whole NAT address,
+    // so the first person to spend them locked out everyone else behind it.
+    const limiterSource = fs.readFileSync(
+      path.join(__dirname, "../../apps/auth-service/src/middleware/loginRateLimiter.ts"),
+      "utf8",
+    );
+    const start = limiterSource.indexOf("export const logoutLimiter");
+    const block = limiterSource.slice(start, limiterSource.indexOf("});", start));
+    expect(block).toContain("keyGenerator: perIpAndRoute");
   });
 });

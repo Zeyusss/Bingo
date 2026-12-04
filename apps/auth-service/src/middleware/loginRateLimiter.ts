@@ -43,11 +43,15 @@ export const loginRateLimiter = rateLimit({
 /**
  * Logout carries no auth on purpose - it has to work from whatever cookies the
  * browser still has - so anyone can send it. A live session may end itself once;
- * this keeps one address from trying to end other people's in a loop.
+ * this keeps one address from trying to end other people's in a loop. Keyed per
+ * IP and route like its neighbours: one bucket for every logout route meant 20
+ * logouts for a whole NAT address, and the first person to spend them locked out
+ * everyone else behind it.
  */
 export const logoutLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
+  keyGenerator: perIpAndRoute,
   standardHeaders: true,
   legacyHeaders: false,
   message: {

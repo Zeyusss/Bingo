@@ -74,11 +74,19 @@ export const bumpTokenVersionFromCookies = async (
       const current = Number(row.tokenVersion ?? 0);
       if (Number(payload.tv ?? 0) !== current) continue;
 
+      // Conditional on the version this call read: a password change or another
+      // logout that moved it first wins, and this write matches nothing rather
+      // than writing an older generation back over the newer one. Matching
+      // nothing is not a failure here - the session it was asked to end is dead.
+      const guard =
+        row.tokenVersion === null || row.tokenVersion === undefined
+          ? { tokenVersion: null }
+          : { tokenVersion: current };
       const data = { tokenVersion: current + 1 };
       if (isSeller) {
-        await prisma.sellers.update({ where: { id: payload.id }, data });
+        await prisma.sellers.updateMany({ where: { id: payload.id, ...guard }, data });
       } else {
-        await prisma.users.update({ where: { id: payload.id }, data });
+        await prisma.users.updateMany({ where: { id: payload.id, ...guard }, data });
       }
       result.bumped += 1;
     } catch (error) {
