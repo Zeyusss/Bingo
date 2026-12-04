@@ -64,5 +64,9 @@ it("plain isAuthenticated refuses a stale token too, so logout ends the session 
   expect(res.status).toHaveBeenCalledWith(401);
   expect(res.json.mock.calls[0][0].code).toBe("SESSION_STALE");
   expect(next).not.toHaveBeenCalled();
-  expect(sessionIsStale(req)).toBe(true);
+  // A refused request carries no identity and no version for one, so there is
+  // nothing left for the freshness check to find.
+  expect(req.user).toBeUndefined();
+  expect(req.tokenVersions).toEqual({});
+  expect(sessionIsStale(req)).toBe(false);
 });
