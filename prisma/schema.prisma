@@ -388,6 +388,10 @@ model orders {
   @@index([userId, createdAt])
   @@index([status])
   @@index([sessionId])
+  // One order per shop per checkout session. A retry after an unknown commit
+  // re-runs the reservation (which is idempotent) and would otherwise create a
+  // second set of orders for the same session; this makes that fail loudly.
+  @@unique([sessionId, shopId])
 }
 
 enum addressType {
