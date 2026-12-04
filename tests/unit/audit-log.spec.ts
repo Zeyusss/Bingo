@@ -47,6 +47,20 @@ describe("auditRoute", () => {
     expect(JSON.stringify(data)).not.toContain("secret title");
   });
 
+  it("keeps a free-text JSON key out of the audit row", async () => {
+    const db = makeDb();
+    const longKey = "x".repeat(200);
+    run(auditRoute("product.update", "product", { idParam: "productId" }, db),
+      {
+        seller,
+        params: { productId: "p1" },
+        body: { title: "t", stock: 1, ["note: this is a sentence a seller typed"]: 1, [longKey]: 1 },
+      }, 200, { ok: true });
+    await new Promise((r) => setImmediate(r));
+    const data = db.audit_logs.create.mock.calls[0][0].data;
+    expect(data.metadata).toEqual({ fields: ["title", "stock"] });
+  });
+
   it("takes the target id and label from the response on a create", async () => {
     const db = makeDb();
     run(auditRoute("product.create", "product", { bodyKey: "product", labelField: "title" }, db),
