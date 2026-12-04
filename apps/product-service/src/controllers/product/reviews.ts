@@ -2,6 +2,7 @@ import { AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { recalculateProductRating } from "../../utils/ratings/recalculateProductRating";
+import { STANDING_ORDER_WHERE } from "@packages/libs/ratings/standing-reviews";
 
 export const getProductReviews = async (
   req: Request,
@@ -158,19 +159,25 @@ export const createProductReview = async (
       return next(new ValidationError("You cannot review your own product."));
     }
 
+    // A review is written on a delivered order, not on a payment: the buyer has
+    // to have the thing in hand. A paid order that never arrived is not a
+    // purchase to rate yet, and one that was cancelled, refunded or disputed
+    // does not count at all.
     const hasPurchased = await prisma.order_items.findFirst({
       where: {
         productId,
         order: {
           userId: req.user.id,
-          status: "Paid",
+          ...STANDING_ORDER_WHERE,
         },
       },
     });
 
     if (!hasPurchased) {
       return next(
-        new ValidationError("You can only review products you have purchased."),
+        new ValidationError(
+          "You can review a product once its order has been delivered.",
+        ),
       );
     }
 
