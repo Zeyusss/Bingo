@@ -28,11 +28,20 @@ After pulling, run:
     npx prisma generate
     npx prisma db push
 
-Recent schema changes that need this: `sellers.contractSignedImage`, `discountCodes.expiresAt`, `orders.refundStatus`, `address.state`, and a unique index on `sellers.phone_number`.
+New indexes added (created automatically by the push, no data change): `orders.sessionId`, `participant.conversationId/userId/sellerId`, `Blog.status+isDeleted+createdAt`, `BlogComment.blogId+createdAt`, `shopReviws.shopsId`, `stock_reservations` (unique `sessionId+productId`, plus `sessionId+state` and `orderId`).
 
-New indexes added (created automatically by the push, no data change): `orders.sessionId`, `participant.conversationId/userId/sellerId`, `Blog.status+isDeleted+createdAt`, `BlogComment.blogId+createdAt`, `shopReviws.shopsId`.
+Two unique indexes fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied.
 
-Before the push, check for duplicate seller phone numbers. The unique index fails to build if two sellers share one. Fix the duplicates first.
+1. Check for duplicate seller phone numbers. The unique index on `sellers.phone_number` fails if two sellers share one. Fix the duplicates first.
+2. Check for duplicate orders per shop and session. Nothing in the code creates such a row today - the only `orders.create` always sets `sessionId` - so anything this finds is from an earlier version. Run:
+
+       db.orders.aggregate([
+         { $match: { sessionId: { $in: [null] } } },
+         { $group: { _id: "$shopId", n: { $sum: 1 } } },
+         { $match: { n: { $gt: 1 } } },
+       ])
+
+   An empty result means the unique index on `orders (sessionId, shopId)` will build. If it returns groups, close the extra orders or backfill their `sessionId` before the push. MongoDB treats a missing `sessionId` as null in a unique index, which is why these rows collide.
 
 ## 3. Build
 
