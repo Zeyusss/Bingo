@@ -22,6 +22,12 @@ Optional:
 - `ENABLE_COD`: set `false` to turn cash on delivery off.
 - `COOKIE_SECURE`: cookie Secure flag. Defaults to on in production, off in development. Only override for a plain-HTTP deploy (never do that for real users).
 
+## 1a. Network exposure
+
+Only the gateway may be reachable from the internet. The services behind it (auth, product, order, seller, blog, admin, chatting) must not be published: bind them to the private network and expose only the gateway.
+
+The auth service already requires the shared `INTERNAL_SERVICE_TOKEN` on everything except `GET /`, `/health` and `/ready`, so a client that reaches it directly without the token gets a 403. That makes the token the only thing between the internet and the service, and it is not built for that job: it is shared by every service and every operator, and auth-service trusts `X-Forwarded-For` from one hop (`trust proxy 1`). Anyone holding the token can therefore send their own client address, spend other clients' rate-limit budget as their own, and skip the gateway's limiters altogether. The token is an internal seam, not an internet-facing gate.
+
 ## 2. Database
 
 After pulling, run:
