@@ -128,6 +128,18 @@ describe("cleanupPurgedProductImages", () => {
     expect(out).toEqual({ rows: 1, files: 1, failed: 1 });
   });
 
+  it("treats an ImageKit file-not-found (404) as already deleted, so its rows go", async () => {
+    const db = makeDb([{ id: "i1", file_id: "gone" }, { id: "i2", file_id: "bad" }], []);
+    const notFound = Object.defineProperty({ message: "file not found" }, "$ResponseMetadata", {
+      value: { statusCode: 404 },
+      enumerable: false,
+    });
+    const del = jest.fn().mockRejectedValueOnce(notFound).mockRejectedValueOnce(new Error("boom"));
+    const out = await cleanupPurgedProductImages(db, ["p1"], del);
+    expect(db.images.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["i1"] } } });
+    expect(out).toEqual({ rows: 1, files: 0, failed: 1 });
+  });
+
   it("the cleanup run removes images of purged products only after the products are deleted", async () => {
     const { db, deps } = makeDeps(["p2"]);
     db.images.findMany.mockResolvedValueOnce([{ id: "i9", file_id: "f9" }]).mockResolvedValueOnce([]);

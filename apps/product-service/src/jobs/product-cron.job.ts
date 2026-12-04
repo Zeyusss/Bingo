@@ -20,7 +20,8 @@ const deleteFromImageKit = (fileId: string) => imagekit.deleteFile(fileId);
 // from ImageKit when no other row still uses its id (another product, another
 // shop, an avatar): file ids are not unique per row, so one file can be shown
 // from several places. Rows that an avatar points to are never deleted. If
-// ImageKit refuses, that file's rows are kept so the leftover stays visible.
+// ImageKit refuses (other than "file not found"), that file's rows are kept so
+// the leftover stays visible.
 export const cleanupPurgedProductImages = async (
     db: any,
     purgedProductIds: string[],
@@ -53,6 +54,10 @@ export const cleanupPurgedProductImages = async (
             await deleteImageFile(fileId);
             files++;
         } catch (error: any) {
+            // The ImageKit SDK rejects with the response body, and puts the HTTP
+            // status on a non-enumerable $ResponseMetadata. 404 means the file is
+            // already gone, which is what this wants, so the rows can go.
+            if (error?.$ResponseMetadata?.statusCode === 404) continue;
             failedFiles.add(fileId);
             console.log(`Could not delete ImageKit file ${fileId}: ${error?.message ?? error}`);
         }
