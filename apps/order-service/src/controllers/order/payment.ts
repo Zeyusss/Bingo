@@ -315,9 +315,6 @@ export const createPaymentSession = async (
     // new reservation has committed, so the old hold is never given back
     // before the new one is taken.
     let closeReplacedSession: (() => Promise<void>) | null = null;
-    // True once the replaced session's rows have moved to this one: its release
-    // must then not fall back to the aggregate counter.
-    let replacedSessionWasTracked = false;
     if (existingSessionId) {
       const existingKey = `payment-session:${existingSessionId}`;
       const data = await redis.get(existingKey);
@@ -369,7 +366,6 @@ export const createPaymentSession = async (
               sessionId: existingSessionId,
               items: replaced.items,
               reason: `session ${existingSessionId} replaced`,
-              assumeTracked: replacedSessionWasTracked,
             });
           }
           if (releasedLines === 0) {
@@ -382,7 +378,6 @@ export const createPaymentSession = async (
                 quantity: item.quantity,
               })),
               reason: `session ${existingSessionId} replaced`,
-              assumeTracked: replacedSessionWasTracked,
             });
           }
           if (session.paymentIntentId) {
@@ -504,12 +499,7 @@ export const createPaymentSession = async (
           // the counter never gives them back, so nothing can take them in the
           // gap and the reserve below only covers what the cart added.
           if (existingSessionId && closeReplacedSession) {
-            replacedSessionWasTracked = await transferHeldRows(
-              tx,
-              existingSessionId,
-              sessionId,
-              resolvedCart,
-            );
+            await transferHeldRows(tx, existingSessionId, sessionId, resolvedCart);
           }
           await reserveCartStock(tx, resolvedCart, sessionId);
 

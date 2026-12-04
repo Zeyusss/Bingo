@@ -93,12 +93,14 @@ export async function transferHeldRows(
   fromSessionId: string,
   toSessionId: string,
   cart: ReservationLine[],
-): Promise<boolean> {
-  // Whether the old session was tracked by the table at all. A session that
-  // was, and whose rows have all moved, must not fall through to the aggregate
-  // release: its units are held by the new session now, and giving them back
-  // there would hand a competitor stock the buyer still owns.
-  let foundAnyRow = false;
+): Promise<void> {
+  // A session whose rows all moved must stay recognisably tracked: its release
+  // would otherwise find no rows and take the legacy aggregate path, giving
+  // back units a newer session now holds. Inferring that from this request's
+  // own read is not enough, because another tab can move the rows out first.
+  // So the move leaves a marker row behind.
+  let moved = false;
+  let markerProductId: string | null = null;
   const wanted = sumByProduct(
     cart.map((line) => ({ productId: line.id, quantity: line.quantity })),
   );
@@ -108,31 +110,57 @@ export async function transferHeldRows(
       where: { sessionId: fromSessionId, productId, state: "held" },
       select: { id: true, quantity: true },
     });
-    if (rows.length > 0) foundAnyRow = true;
     let remaining = quantity;
     for (const row of rows) {
       if (remaining <= 0) break;
       const take = Math.min(row.quantity, remaining);
+      // Claimed by state, not by id alone: the cron or a cancel can release
+      // this row between the read above and this write, and moving a released
+      // row would leave the new session holding nothing while the checkout
+      // commits, which is an oversell. A lost row leaves `remaining` as it is,
+      // so the reserve below covers it from real stock.
       if (take === row.quantity) {
-        await tx.stock_reservations.update({
-          where: { id: row.id },
+        const moved = await tx.stock_reservations.updateMany({
+          where: { id: row.id, state: "held" },
           data: { sessionId: toSessionId },
         });
+        if (moved.count !== 1) continue;
       } else {
         // Part of the row moves: the rest stays with the old session, which
         // releases it after this one commits.
-        await tx.stock_reservations.update({
-          where: { id: row.id },
+        const moved = await tx.stock_reservations.updateMany({
+          where: { id: row.id, state: "held" },
           data: { quantity: { decrement: take } },
         });
+        if (moved.count !== 1) continue;
         await tx.stock_reservations.create({
           data: { sessionId: toSessionId, productId, quantity: take, state: "held" },
         });
       }
       remaining -= take;
+      moved = true;
+      markerProductId = productId;
     }
   }
-  return foundAnyRow;
+
+  if (moved && markerProductId) {
+    // Only when the old session has nothing left: a leftover held row already
+    // marks it as tracked, and a marker for the same product would collide
+    // with the row it split from.
+    const remainingRows = await tx.stock_reservations.count({
+      where: { sessionId: fromSessionId },
+    });
+    if (remainingRows === 0) {
+      await tx.stock_reservations.create({
+        data: {
+          sessionId: fromSessionId,
+          productId: markerProductId,
+          quantity: 0,
+          state: "transferred",
+        },
+      });
+    }
+  }
 }
 
 export async function reserveCartStock(
@@ -267,12 +295,8 @@ export async function releaseReservation(details: {
   sessionId?: string | null;
   items: Array<{ productId: string; quantity: number }>;
   reason: string;
-  // The caller knows this session was tracked by the table, even if none of
-  // its rows are left (they were transferred to a newer session). Do not fall
-  // through to the aggregate counter in that case.
-  assumeTracked?: boolean;
 }): Promise<void> {
-  const { sessionId, items, reason, assumeTracked } = details;
+  const { sessionId, items, reason } = details;
 
   if (sessionId) {
     // Any row at all, in any state, means this session is tracked by the
@@ -328,14 +352,9 @@ export async function releaseReservation(details: {
       return;
     }
 
-    if (assumeTracked) {
-      logger.warning(
-        `No reservation rows left for session ${sessionId} (${reason}); its units were transferred to a newer session, so nothing is released here.`,
-      );
-      return;
-    }
-
-    // A session created before this table existed has no rows at all. Its
+    // A session created before this table existed has no rows at all. One
+    // whose rows were transferred to a newer session is not in this case: the
+    // transfer leaves a marker row behind, so it never reaches here. Its
     // units are still held in the counter, so they are released the old way
     // and logged loudly: this path goes away once every live session predates
     // the table.

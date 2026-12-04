@@ -87,9 +87,9 @@ const cart = [
   { id: "product-b", quantity: 1, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
 ];
 
-const call = async () => {
+const call = async (cartOverride?: any[]) => {
   const req: any = {
-    body: { cart, selectedAddressId: "0123456789abcdef01234567" },
+    body: { cart: cartOverride ?? cart, selectedAddressId: "0123456789abcdef01234567" },
     user: { id: "user-1" },
   };
   const res: any = {
@@ -432,9 +432,14 @@ describe("createPaymentSession", () => {
         return row;
       });
       db.stock_reservations.updateMany.mockImplementation(async (args: any) => {
-        const row = rows.find((r) => r.id === args.where.id && r.state === args.where.state);
+        const row = rows.find(
+          (r) => r.id === args.where.id && (!args.where.state || r.state === args.where.state),
+        );
         if (!row) return { count: 0 };
-        row.state = args.data.state;
+        if (args.data.state) row.state = args.data.state;
+        if (args.data.sessionId) row.sessionId = args.data.sessionId;
+        if (args.data.quantity?.increment) row.quantity += args.data.quantity.increment;
+        if (args.data.quantity?.decrement) row.quantity -= args.data.quantity.decrement;
         return { count: 1 };
       });
       db.products.updateMany.mockImplementation(async (args: any) => {
@@ -502,6 +507,53 @@ describe("createPaymentSession", () => {
 
       expect(res.status).toHaveBeenCalledWith(201);
       expect(products["product-a"]).toEqual({ stock: 4, reservedStock: 2 });
+    });
+
+    it("keeps the units a second tab transferred out", async () => {
+      const { products } = makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+
+      // Tab A replaces the old session and takes its two units of product-a.
+      const first = await call();
+      expect(first.res.status).toHaveBeenCalledWith(201);
+      expect(products["product-a"]).toEqual({ stock: 0, reservedStock: 2 });
+
+      // Tab B replaces the same old session, with a cart that does not contain
+      // product-a, and its claim on the old orders loses because A already
+      // took them. Its cleanup then falls back to the old session's cart.
+      db.orders.findMany.mockResolvedValueOnce([
+        { id: "order-old", items: [{ productId: "product-b", quantity: 1 }] },
+      ]);
+      db.orders.updateMany.mockResolvedValue({ count: 0 });
+      mockedResolveCart.mockResolvedValueOnce({
+        cart: [{ id: "product-b", quantity: 1, sale_price: 30, shopId: "shop-b", selectedOptions: {} }],
+        subtotal: 30,
+      });
+      const second = await call([
+        { id: "product-b", quantity: 1, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
+      ]);
+      expect(second.res.status).toHaveBeenCalledWith(201);
+
+      // A's units are still held: the marker row keeps the old session tracked,
+      // so B's cleanup cannot fall through to the aggregate counter.
+      expect(products["product-a"]).toEqual({ stock: 0, reservedStock: 2 });
+    });
+
+    it("does not commit on a row it lost to a release", async () => {
+      const { products } = makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+      // The cron releases the row between the transfer's read and its write,
+      // so the move loses. The checkout must not commit holding nothing.
+      db.stock_reservations.updateMany.mockResolvedValueOnce({ count: 0 });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(products["product-a"]).toEqual({ stock: 0, reservedStock: 2 });
     });
 
     it("keeps the old hold when the new reservation fails", async () => {
