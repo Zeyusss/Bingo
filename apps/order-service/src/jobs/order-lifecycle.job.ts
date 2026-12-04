@@ -29,6 +29,79 @@ const CLEANUP_AGE_DAYS = 30;
 // these is open leaves a charged buyer with an "abandoned" order.
 const LIVE_INTENT_STATUSES = new Set(['succeeded', 'processing', 'requires_capture']);
 
+// --- One order out of pending_payment --------------------------------------
+// Claims the transition and undoes what the checkout held. Exported with its
+// dependencies injected so the batch behaviour is testable without a database.
+export type AbandonOrderDeps = {
+  prisma: Pick<typeof prisma, 'orders'>;
+  stripe: Pick<typeof stripe, 'paymentIntents'>;
+  releaseReservation: typeof releaseReservation;
+  logger: Pick<ReturnType<typeof createLogger>, 'error' | 'warning' | 'info'>;
+};
+
+export const abandonOrder = async (
+  orderId: string,
+  order:
+    | {
+        sessionId: string;
+        paymentIntentId: string | null;
+        items: { productId: string; quantity: number }[];
+      }
+    | undefined,
+  deps: AbandonOrderDeps = { prisma, stripe, releaseReservation, logger },
+): Promise<boolean> => {
+  // One order failing here must not stop the batch: an error on the first
+  // order used to abort the loop, leaving every later order in this run still
+  // pending_payment with its stock held until the next sweep.
+  try {
+    // Only the run that actually moves the order out of pending_payment
+    // releases its reservation, so overlapping runs can never hand the same
+    // stock back twice.
+    const abandoned = await deps.prisma.orders.updateMany({
+      where: { id: orderId, status: 'pending_payment' },
+      data: { status: 'abandoned' },
+    });
+    if (abandoned.count === 0) return false;
+
+    if (order && order.items.length > 0) {
+      try {
+        await deps.releaseReservation({
+          sessionId: order.sessionId,
+          items: order.items,
+          reason: `order ${orderId} abandoned`,
+        });
+      } catch (releaseError) {
+        // The order is abandoned but its stock is still held: say so with the
+        // ids needed to hand it back by hand, and carry on with the batch.
+        deps.logger.error(
+          `[order-lifecycle] Order ${orderId} was abandoned but its stock reservation (session ${order.sessionId}) could not be released; release it by hand: ${releaseError}`,
+        );
+      }
+    }
+
+    // Its payment intent must die with the order: an abandoned checkout whose
+    // intent stays open can still be paid later, which is a charge with no
+    // live order behind it. Intents already past the point of cancelling
+    // throw; the webhook owns those.
+    if (order?.paymentIntentId) {
+      try {
+        await deps.stripe.paymentIntents.cancel(order.paymentIntentId);
+      } catch (cancelError) {
+        deps.logger.warning(
+          `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
+        );
+      }
+    }
+
+    return true;
+  } catch (orderError) {
+    deps.logger.error(
+      `[order-lifecycle] Could not abandon order ${orderId} this run; leaving it for the next sweep: ${orderError}`,
+    );
+    return false;
+  }
+};
+
 const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
   try {
     if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return;
@@ -74,35 +147,8 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
     const candidateById = new Map(candidates.map((order) => [order.id, order]));
     let abandonedCount = 0;
     for (const orderId of abandonIds) {
-      // Claim the transition per order: only the run that actually moves the
-      // order out of pending_payment releases its reservation, so overlapping
-      // runs can never hand the same stock back twice.
-      const abandoned = await prisma.orders.updateMany({
-        where: { id: orderId, status: 'pending_payment' },
-        data: { status: 'abandoned' },
-      });
-      if (abandoned.count === 0) continue;
-      abandonedCount += 1;
-      const order = candidateById.get(orderId);
-      if (order && order.items.length > 0) {
-        await releaseReservation({
-          sessionId: order.sessionId,
-          items: order.items,
-          reason: `order ${orderId} abandoned`,
-        });
-      }
-      // Its payment intent must die with the order: an abandoned checkout
-      // whose intent stays open can still be paid later, which is a charge
-      // with no live order behind it. Intents already past the point of
-      // cancelling throw; the webhook owns those.
-      if (order?.paymentIntentId) {
-        try {
-          await stripe.paymentIntents.cancel(order.paymentIntentId);
-        } catch (cancelError) {
-          logger.warning(
-            `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
-          );
-        }
+      if (await abandonOrder(orderId, candidateById.get(orderId))) {
+        abandonedCount += 1;
       }
     }
 

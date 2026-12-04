@@ -1,0 +1,114 @@
+// One order leaving pending_payment must not take the rest of the sweep with
+// it. The sweep itself registers crons at import, so the per-order step is
+// exported with its dependencies and exercised here directly.
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: { orders: { findMany: jest.fn(), updateMany: jest.fn() } },
+}));
+
+jest.mock("@packages/libs/cron-lock", () => ({
+  acquireCronLock: jest.fn().mockResolvedValue(true),
+}));
+
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+
+jest.mock("@packages/utils/unsubscribe-token", () => ({
+  unsubscribeUrlFor: jest.fn().mockReturnValue("https://example.test/u"),
+}));
+
+jest.mock("@packages/libs/ratings/standing-reviews", () => ({
+  refreshRatingsForOrder: jest.fn(),
+}));
+
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() } },
+}));
+
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  RESERVATION_MS: 15 * 60 * 1000,
+}));
+
+import { abandonOrder } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+
+const order = {
+  sessionId: "session-1",
+  paymentIntentId: "pi_1",
+  items: [{ productId: "product-1", quantity: 2 }],
+};
+
+const makeDeps = (overrides: any = {}) => ({
+  prisma: { orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } },
+  stripe: { paymentIntents: { cancel: jest.fn().mockResolvedValue({}) } },
+  releaseReservation: jest.fn().mockResolvedValue(undefined),
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+  ...overrides,
+});
+
+describe("abandonOrder", () => {
+  it("releases the stock and cancels the intent for one order", async () => {
+    const deps = makeDeps();
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    expect(claimed).toBe(true);
+    expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { status: "abandoned" },
+    });
+    expect(deps.releaseReservation).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      items: order.items,
+      reason: "order order-1 abandoned",
+    });
+    expect(deps.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+  });
+
+  it("still abandons the order when its stock cannot be released, and names it", async () => {
+    const deps = makeDeps({
+      releaseReservation: jest.fn().mockRejectedValue(new Error("reservation table unavailable")),
+    });
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    expect(claimed).toBe(true);
+    // The order is abandoned either way, and the intent still dies.
+    expect(deps.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "order-1 was abandoned but its stock reservation (session session-1) could not be released",
+      ),
+    );
+  });
+
+  it("reports false instead of throwing when the claim itself fails", async () => {
+    const deps = makeDeps({
+      prisma: { orders: { updateMany: jest.fn().mockRejectedValue(new Error("write conflict")) } },
+    });
+
+    await expect(abandonOrder("order-1", order, deps as any)).resolves.toBe(false);
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not abandon order order-1 this run"),
+    );
+    expect(deps.releaseReservation).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when another run already moved the order", async () => {
+    const deps = makeDeps({
+      prisma: { orders: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) } },
+    });
+
+    await expect(abandonOrder("order-1", order, deps as any)).resolves.toBe(false);
+    expect(deps.releaseReservation).not.toHaveBeenCalled();
+    expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+  });
+});
