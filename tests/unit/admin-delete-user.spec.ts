@@ -104,8 +104,15 @@ describe("admin cannot demote themselves", () => {
   });
   it("still lets an admin change someone else's role", async () => {
     db.users.findUnique = jest.fn().mockResolvedValue({ name: "n", email: "e", role: "user" });
-    const res = await call("seller", "64b7f0f0f0f0f0f0f0f0f0f1");
+    const res = await call("admin", "64b7f0f0f0f0f0f0f0f0f0f1");
     expect(res.status).not.toHaveBeenCalledWith(400);
     expect(db.users.update).toHaveBeenCalled();
   });
+});
+
+it("a role that is not user or admin is a 400, not a database error", async () => {
+  const res = makeRes();
+  await updateUser({ params: { userId: uid }, body: { role: "seller" }, admin: { id: "64b7f0f0f0f0f0f0f0f0f0f1" } } as any, res, jest.fn());
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(db.users.update).not.toHaveBeenCalled();
 });

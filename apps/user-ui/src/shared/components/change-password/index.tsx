@@ -2,6 +2,8 @@ import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import React, { useState } from 'react'
 import { useForm } from 'react-hook-form';
 import { Loader2 } from 'lucide-react';
+import { useStore } from 'apps/user-ui/src/store';
+import { runRedirectToLogin } from 'apps/user-ui/src/utils/redirect';
 
 const ChangePassword = () => {
   const {
@@ -24,8 +26,15 @@ const ChangePassword = () => {
         newPassword: data.newPassword,
         confirmPassword: data.confirmPassword,
       });
-      setMessage("Password updated successfully!");
+      // Every session ends with a password change, this one included: say so,
+      // then send the user to sign in again instead of leaving them on a page
+      // whose next protected request would fail.
+      setMessage("Password updated. Please sign in again.");
       reset();
+      setTimeout(() => {
+        useStore.getState().clearSessionData();
+        runRedirectToLogin();
+      }, 1500);
     } catch (error: any) {
       setError(error?.response?.data?.message || "Something went wrong!");
     }
