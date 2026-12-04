@@ -161,6 +161,7 @@ describe("deals search", () => {
     const where = db.products.findMany.mock.calls[0][0].where;
     expect(where.category).toEqual({ in: ["Home Decor"] });
   });
+});
 
 describe("the rest of the public surface", () => {
   it("autocomplete suggestions", async () => {

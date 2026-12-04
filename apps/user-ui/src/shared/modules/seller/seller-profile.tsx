@@ -341,7 +341,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
           <div className="flex items-center gap-3 mt-3 text-slate-700">
             <Calendar size={18} />
             <span>
-              Joined At: {new Date(shop?.createdAt!).toLocaleDateString()}
+              Joined At: {shop?.createdAt ? new Date(shop.createdAt).toLocaleDateString() : ""}
             </span>
           </div>
         </div>

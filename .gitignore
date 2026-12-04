@@ -75,3 +75,6 @@ HANDOFF.md
 *.tsbuildinfo
 
 .nx/migrate-runs
+eslint-report.json
+eslint-stderr.txt
+eslint-stdout.txt
