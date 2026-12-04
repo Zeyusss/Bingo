@@ -31,6 +31,7 @@ export const topShops = async (
         // soft-deleted shops stay out of the public listing
         AND: [
           { OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] },
+          { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: false } } },
         ],
       },
       select: {

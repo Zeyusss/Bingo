@@ -236,11 +236,20 @@ export const getSellerInfo = async (
     const notDeleted = {
       OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
     };
+    // A shop is public once its seller is verified. Until then the storefront
+    // is not listed and not reachable: a buyer should not land on a seller
+    // nobody has checked, and an empty listed shop is worse than no shop.
+    const verifiedSeller = {
+      sellers: {
+        is: { isVerified: true, isBlocked: false, isDeleted: false },
+      },
+    };
     const shop = await prisma.shops.findFirst({
       where: {
         AND: [
           isObjectId ? { id: idOrSlug } : { slug: idOrSlug },
           notDeleted,
+          verifiedSeller,
         ],
       },
       include: {
