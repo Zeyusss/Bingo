@@ -5,6 +5,7 @@ import {
   STANDING_ORDER_WHERE,
   recalculateShopRating,
 } from "@packages/libs/ratings/standing-reviews";
+import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 
 // create review for shop
 export const createShopReview = async (
@@ -155,7 +156,8 @@ const skip = (page - 1) * limit;
 
     const [reviews, total] = await Promise.all([
        prisma.shopReviws.findMany({
-         where: { shopsId: req.params.id },
+         // Hidden by an admin: off the page, still on record.
+         where: { shopsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
@@ -170,7 +172,7 @@ const skip = (page - 1) * limit;
         },
       }),
       prisma.shopReviws.count({
-        where: { shopsId: req.params.id },
+        where: { shopsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
       }),
     ]);
 

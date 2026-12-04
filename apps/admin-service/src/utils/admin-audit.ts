@@ -19,12 +19,18 @@ export type AdminAuditAction =
   | "admin.role_change"
   | "verification.approve"
   | "verification.reject"
-  | "verification.require_resubmission";
+  | "verification.require_resubmission"
+  | "review.hide"
+  | "review.delete";
 
 export const auditAdminAction = async (
   req: any,
   action: AdminAuditAction,
-  target: { type: "user" | "seller" | "admin" | "verification"; id: string; label?: string | null },
+  target: {
+    type: "user" | "seller" | "admin" | "verification" | "review";
+    id: string;
+    label?: string | null;
+  },
   metadata: Record<string, any> = {},
 ): Promise<void> => {
   const adminId = req?.admin?.id ?? req?.user?.id ?? null;
