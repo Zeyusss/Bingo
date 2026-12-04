@@ -11,6 +11,7 @@ import prisma from "@packages/libs/prisma";
 import { sanitizeRichHtml, withCleanContent } from "@packages/libs/validation/sanitizeHtml";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { imagekit } from "@packages/libs/imagekit";
+import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 
 
 type SellerRole = "SELLER";
@@ -551,6 +552,8 @@ const formatBlogResponse = (blog: any) => ({
   ...withCleanContent(blog),
   likesCount: blog.likes?.length || 0,
   commentsCount: blog.comments?.length || 0,
+  // A deleted account is not named on a public page.
+  comments: blog.comments ? maskDeletedAuthors(blog.comments) : blog.comments,
 });
 
 export const getAllPublishedBlogs = async (
@@ -566,6 +569,9 @@ export const getAllPublishedBlogs = async (
       where: {
         status: BlogStatus.Accepted,
         isDeleted: false,
+        // A deleted or retired seller's posts stop serving: the page would
+        // otherwise keep their name and shop avatar in public.
+        author: { isDeleted: false },
       },
       skip: (page - 1) * limit,
       take: limit + 1,
@@ -606,6 +612,7 @@ export const getAllPublishedBlogs = async (
               select: {
                 id: true,
                 name: true,
+                isDeleted: true,
               },
             },
           },
@@ -668,6 +675,7 @@ const blogDetailInclude = {
         select: {
           id: true,
           name: true,
+          isDeleted: true,
           avatar: {
             select: {
               url: true,
@@ -727,6 +735,7 @@ export const getBlogById = async (
         id: blogId,
         status: BlogStatus.Accepted,
         isDeleted: false,
+        author: { isDeleted: false },
       },
       include: blogDetailInclude,
     });
