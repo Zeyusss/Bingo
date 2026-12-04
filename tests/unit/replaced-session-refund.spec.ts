@@ -150,11 +150,19 @@ describe("payment succeeded on a replaced session", () => {
     const { res } = await run();
 
     expect(processRefund).toHaveBeenCalledTimes(1);
+    // The refund carries a real order id so the reconcile job can find it.
+    expect((processRefund as jest.Mock).mock.calls[0][0].id).toBe("order-p");
     const claimed = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    expect(claimed.map((c: any) => c.where)).toEqual([
+    expect(claimed.slice(0, 2).map((c: any) => c.where)).toEqual([
       { id: "order-p", status: "pending_payment" },
       { id: "order-a", status: "abandoned" },
     ]);
+    // Then a sweep for an order the cron abandoned between the read and the claim.
+    expect(claimed[2].where).toEqual({
+      sessionId: "session-1",
+      status: "abandoned",
+      id: { in: ["order-p", "order-a"] },
+    });
     claimed.forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
     expect(res.status).toHaveBeenCalledWith(200);
     // Only the order still holding stock releases it.

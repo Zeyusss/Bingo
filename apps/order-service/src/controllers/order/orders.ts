@@ -204,7 +204,10 @@ export const createOrder = async (
           try {
             const { processRefund } = require("../../utils/processRefund");
             const result = await processRefund({
-              id: `replaced-session-${sessionId}`,
+              // A real order id, so a refund that reached Stripe before an error is
+              // found by the reconcile job (refundAlreadyIssued matches on the
+              // orderId metadata) instead of being issued again.
+              id: orders[0].id,
               // The order's real method: a non-Stripe payment must never be
               // sent to the Stripe refund API.
               paymentMethod: orders[0]?.paymentMethod ?? null,
@@ -248,6 +251,17 @@ export const createOrder = async (
               );
             }
           }
+          // An order the cron moved to abandoned between the read and the claim
+          // lost that claim; it is still unrefunded in the books, so close it
+          // here. A pending order the cron has not touched cannot lose here.
+          await prisma.orders.updateMany({
+            where: { sessionId, status: "abandoned", id: { in: orders.map((o: any) => o.id) } },
+            data: {
+              status: "Cancelled",
+              refundStatus: refunded ? "refunded" : "pending",
+              paymentIntentId: paymentIntent.id,
+            },
+          });
           if (releasedItems.length > 0) {
             await releaseReservation({
               sessionId,
