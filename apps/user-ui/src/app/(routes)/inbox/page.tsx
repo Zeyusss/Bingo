@@ -103,6 +103,7 @@ const Page = () => {
         ["messages", conversationId],
         (old: any = []) => old.filter((msg: any) => msg.id !== messageId),
       );
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
     } catch {
       window.alert("Could not delete the message. Try again.");
     }
@@ -115,10 +116,16 @@ const Page = () => {
       const data = JSON.parse(event.data);
       if (data.type === 'MESSAGE_DELETED') {
         const gone = data.payload;
-        queryClient.setQueryData(
-          ["messages", gone.conversationId],
-          (old: any = []) => old.filter((msg: any) => msg.id !== gone.messageId),
-        );
+        // Only a thread that was opened has a cached list to edit; do not
+        // create an empty one for a thread that never was.
+        if (queryClient.getQueryData(["messages", gone.conversationId])) {
+          queryClient.setQueryData(
+            ["messages", gone.conversationId],
+            (old: any = []) => old.filter((msg: any) => msg.id !== gone.messageId),
+          );
+        }
+        // The sidebar's last line may have been this message.
+        queryClient.invalidateQueries({ queryKey: ["conversations"] });
         return;
       }
       if (data.type === 'NEW_MESSAGE') {
