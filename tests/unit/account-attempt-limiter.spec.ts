@@ -5,6 +5,11 @@
 // addresses too so the 429 cannot be used to learn which addresses are real,
 // never shortened once open, and never able to block a login when Redis is
 // unreachable.
+//
+// Redis is faked here, so the assertions also pin what the middleware sends each
+// script: the script itself, the number of keys, the key and the argument. A
+// script whose body is wrong cannot be caught this way; limiter-redis-integration
+// runs the same scripts against a real Redis for that.
 import crypto from "crypto";
 
 const store = new Map<string, { value: string; ttl: number }>();
@@ -12,9 +17,8 @@ const store = new Map<string, { value: string; ttl: number }>();
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
-    // The production code does INCR+EXPIRE and the longest-wins window in Lua.
-    // This is the same behaviour in JS: a counter always carries a TTL, and a
-    // window is only ever replaced by a longer one.
+    // The same behaviour the scripts have, and a throw for anything else, so a
+    // changed or misspelled script does not quietly pass.
     eval: jest.fn(async (script: string, _numKeys: number, ...args: (string | number)[]) => {
       const [key, arg] = args.map(String);
       if (script.includes("INCR")) {
@@ -26,18 +30,22 @@ jest.mock("@packages/libs/redis", () => ({
         });
         return next;
       }
-      const window = Number(arg);
-      if ((store.get(key)?.ttl ?? -2) < window) {
-        store.set(key, { value: "1", ttl: window });
+      if (script.includes("SET")) {
+        const window = Number(arg);
+        if ((store.get(key)?.ttl ?? -2) < window) {
+          store.set(key, { value: "1", ttl: window });
+          return 1;
+        }
+        return 0;
+      }
+      if (script.includes("EXPIRE")) {
+        // Repair: only a counter with no expiry gets one.
+        const entry = store.get(key);
+        if (!entry || entry.ttl >= 0) return 0;
+        store.set(key, { ...entry, ttl: Number(arg) });
         return 1;
       }
-      return 0;
-    }),
-    expire: jest.fn(async (key: string, ttl: number) => {
-      const entry = store.get(key);
-      if (!entry) return 0;
-      store.set(key, { ...entry, ttl });
-      return 1;
+      throw new Error("unexpected script passed to redis.eval: " + script);
     }),
     del: jest.fn(async (...keys: string[]) => {
       let removed = 0;
@@ -58,6 +66,8 @@ import { errorMiddleware } from "@packages/error-handler/error-middleware";
 import {
   accountAttemptGate,
   clearAccountFailures,
+  COUNT_FAILURE_SCRIPT,
+  OPEN_LONGEST_WINDOW_SCRIPT,
   recordAccountFailure,
 } from "../../apps/auth-service/src/middleware/accountAttemptLimiter";
 
@@ -67,13 +77,13 @@ let base: string;
 const hash = (email: string) =>
   crypto.createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
 const countKeyFor = (email: string) => `login_fail:${hash(email)}`;
+const delayKeyFor = (email: string) => `login_delay:${hash(email)}`;
 
 const ttlOf = (key: string) => {
   const entry = store.get(key);
   if (!entry) throw new Error(`no such key: ${key}`);
   return entry.ttl;
 };
-const delayKeyFor = (email: string) => `login_delay:${hash(email)}`;
 
 beforeAll(async () => {
   const app = express();
@@ -174,12 +184,31 @@ describe("per-account login failures", () => {
     expect(ttls).toEqual([2, 4, 8, 16, 32, 60, 60, 60, 60, 60]);
   });
 
-  it("never shortens a window that is already open", async () => {
-    const email = "shrinking@bingo.test";
-    // A slow request that started before this one already opened a full window.
-    store.set(delayKeyFor(email), { value: "1", ttl: 60 });
-    // One more failure would earn 2s. It must not cut the 60s short.
+  it("sends the counter script its key and the fifteen-minute window", async () => {
+    const email = "wiring@bingo.test";
     await recordAccountFailure(email);
+    expect(redis.eval).toHaveBeenCalledWith(
+      COUNT_FAILURE_SCRIPT,
+      1,
+      countKeyFor(email),
+      900,
+    );
+    expect(ttlOf(countKeyFor(email))).toBe(900);
+  });
+
+  it("sends the window script the delay the count earns, and never a shorter one", async () => {
+    const email = "shrinking@bingo.test";
+    // Six failures already counted, and a full window already open.
+    store.set(countKeyFor(email), { value: "6", ttl: 900 });
+    store.set(delayKeyFor(email), { value: "1", ttl: 60 });
+    // The seventh failure earns 4s. It must not cut the 60s short.
+    await recordAccountFailure(email);
+    expect(redis.eval).toHaveBeenCalledWith(
+      OPEN_LONGEST_WINDOW_SCRIPT,
+      1,
+      delayKeyFor(email),
+      4,
+    );
     expect(ttlOf(delayKeyFor(email))).toBe(60);
   });
 
@@ -199,6 +228,18 @@ describe("per-account login failures", () => {
     store.set(counterKey, { value: "1", ttl: -1 });
     await attempt(email);
     expect(ttlOf(counterKey)).toBeGreaterThan(0);
+  });
+
+  it("does not push out a counter that still has an expiry", async () => {
+    const email = "still-running@bingo.test";
+    const counterKey = countKeyFor(email);
+    // A counter with 5 minutes left, and a script that fails before it counts.
+    store.set(counterKey, { value: "6", ttl: 300 });
+    (redis.eval as jest.Mock).mockRejectedValueOnce(new Error("redis hiccup"));
+    expect((await attempt(email)).status).toBe(401);
+    // The repair must leave it alone: extending it would keep the escalation
+    // alive past the fifteen minutes it was meant to live.
+    expect(ttlOf(counterKey)).toBe(300);
   });
 
   it("forgets the failures once the password is right", async () => {
@@ -221,7 +262,7 @@ describe("per-account login failures", () => {
 
   it("lets the login through when Redis is down", async () => {
     (redis.ttl as jest.Mock).mockRejectedValueOnce(new Error("redis down"));
-    (redis.eval as jest.Mock).mockRejectedValueOnce(new Error("redis down"));
+    (redis.eval as jest.Mock).mockRejectedValue(new Error("redis down"));
     // Neither the gate nor the counter may turn a Redis outage into a dead login.
     expect((await attempt("during-outage@bingo.test")).status).toBe(401);
   });

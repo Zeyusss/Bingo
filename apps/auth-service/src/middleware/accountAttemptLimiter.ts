@@ -37,7 +37,7 @@ const delayFor = (failures: number) =>
  * that never expired, and the account stayed in escalating delay from then on.
  * The TTL check also repairs a counter that lost its expiry some other way.
  */
-const COUNT_FAILURE_SCRIPT = `
+export const COUNT_FAILURE_SCRIPT = `
 local failures = redis.call('INCR', KEYS[1])
 if redis.call('TTL', KEYS[1]) < 0 then
   redis.call('EXPIRE', KEYS[1], ARGV[1])
@@ -50,11 +50,25 @@ return failures
  * arrive out of order, so a failure counted late must not replace a longer
  * window with the shorter one its own count would earn.
  */
-const OPEN_LONGEST_WINDOW_SCRIPT = `
+export const OPEN_LONGEST_WINDOW_SCRIPT = `
 local current = redis.call('TTL', KEYS[1])
 if current < tonumber(ARGV[1]) then
   redis.call('SET', KEYS[1], '1', 'EX', ARGV[1])
   return 1
+end
+return 0
+`;
+
+/**
+ * Gives the counter an expiry only when it has none. A script that errors after
+ * its INCR has already applied leaves the counter without a TTL, and Redis does
+ * not roll a script back; a counter that still has one keeps the window it was
+ * given, and an outage does not push the fifteen minutes out again.
+ */
+export const REPAIR_COUNTER_TTL_SCRIPT = `
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < 0 then
+  return redis.call('EXPIRE', KEYS[1], ARGV[1])
 end
 return 0
 `;
@@ -86,11 +100,15 @@ export const recordAccountFailure = async (email: unknown) => {
       );
     }
   } catch {
-    // A script that errors after its INCR has already applied leaves the counter
-    // without a TTL, and Redis does not roll a script back. Best effort: give it
-    // the expiry it may be missing, then fall through to the per-IP limiter.
+    // Best effort: repair a counter that was left without an expiry, then fall
+    // through to the per-IP limiter. A counter that still has one is untouched.
     try {
-      await redis.expire(countKey(accountKey(email)), COUNTER_TTL_SECONDS);
+      await redis.eval(
+        REPAIR_COUNTER_TTL_SCRIPT,
+        1,
+        countKey(accountKey(email)),
+        COUNTER_TTL_SECONDS,
+      );
     } catch {
       // No counter this time; the per-IP limiter still applies.
     }
