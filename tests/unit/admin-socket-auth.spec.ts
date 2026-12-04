@@ -1,5 +1,8 @@
 import * as jwt from "jsonwebtoken";
-import { isAdminSocketRequest } from "../../apps/logger-service/src/admin-socket-auth";
+import {
+  adminSocketIdentity,
+  isAdminSocketRequest,
+} from "../../apps/logger-service/src/admin-socket-auth";
 
 describe("isAdminSocketRequest", () => {
   const old = process.env.ACCESS_TOKEN_SECRET;
@@ -51,6 +54,29 @@ describe("isAdminSocketRequest", () => {
     find.mockResolvedValue({ ...adminUser, role: "user" });
     const cookie = cookieFor({ id: "a1", role: "admin" });
     expect(await isAdminSocketRequest({ cookie }, find)).toBe(false);
+  });
+
+  it("accepts an admin whose token carries the account's current session version", async () => {
+    find.mockResolvedValue({ ...adminUser, tokenVersion: 4 });
+    const cookie = cookieFor({ id: "a1", role: "admin", tv: 4 });
+    expect(await isAdminSocketRequest({ cookie }, find)).toBe(true);
+  });
+
+  it("refuses a token issued before the account's last logout or password change", async () => {
+    // The account's version moved on (logout, password change); the cookie is
+    // still signature-valid and unexpired, and it must not open the log stream.
+    find.mockResolvedValue({ ...adminUser, tokenVersion: 5 });
+    const cookie = cookieFor({ id: "a1", role: "admin", tv: 4 });
+    expect(await isAdminSocketRequest({ cookie }, find)).toBe(false);
+    expect(await adminSocketIdentity({ cookie }, find)).toBeNull();
+  });
+
+  it("accepts an account that was never bumped, with or without a version claim", async () => {
+    find.mockResolvedValue({ ...adminUser, tokenVersion: null });
+    expect(await isAdminSocketRequest({ cookie: cookieFor({ id: "a1", role: "admin" }) }, find)).toBe(true);
+    expect(
+      await isAdminSocketRequest({ cookie: cookieFor({ id: "a1", role: "admin", tv: 0 }) }, find),
+    ).toBe(true);
   });
 
   it("checks the origin when a list is given", async () => {

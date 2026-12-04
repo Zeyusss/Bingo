@@ -34,7 +34,11 @@ describe("adminSocketIdentity", () => {
       find,
     );
 
-    expect(identity).toEqual({ userId: "a1", tokenExpiresAtMs: exp * 1000 });
+    expect(identity).toEqual({
+      userId: "a1",
+      tokenExpiresAtMs: exp * 1000,
+      tokenVersion: 0,
+    });
   });
 
   it("refuses a token with no expiry, which could never be revalidated", async () => {
@@ -57,7 +61,7 @@ describe("adminSocketIdentity", () => {
 
 describe("adminSocketCloseCode", () => {
   const now = 1_700_000_000_000;
-  const live = { tokenExpiresAtMs: now + 60_000, user: { role: "admin" } };
+  const live = { tokenExpiresAtMs: now + 60_000, tokenVersion: 0, user: { role: "admin" } };
 
   it("keeps a live admin with a live token open", () => {
     expect(adminSocketCloseCode(live, now)).toBeNull();
@@ -67,6 +71,32 @@ describe("adminSocketCloseCode", () => {
     expect(
       adminSocketCloseCode({ ...live, tokenExpiresAtMs: now - 1 }, now),
     ).toBe(LOG_SOCKET_CLOSE_EXPIRED);
+  });
+
+  it("closes the socket when the account's session ended after it connected", () => {
+    // Logout or a password change bumps the account's token version; the socket
+    // opened with the older one is over even though its token has not expired.
+    expect(
+      adminSocketCloseCode(
+        { ...live, tokenVersion: 4, user: { role: "admin", tokenVersion: 5 } },
+        now,
+      ),
+    ).toBe(LOG_SOCKET_CLOSE_REVOKED);
+    expect(
+      adminSocketCloseCode(
+        { ...live, tokenVersion: 5, user: { role: "admin", tokenVersion: 5 } },
+        now,
+      ),
+    ).toBeNull();
+  });
+
+  it("treats a row with no version as generation 0, the way the token is read", () => {
+    expect(
+      adminSocketCloseCode(
+        { ...live, tokenVersion: 0, user: { role: "admin", tokenVersion: null } },
+        now,
+      ),
+    ).toBeNull();
   });
 
   it("closes the socket when the admin was blocked after connecting", () => {
