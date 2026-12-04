@@ -14,6 +14,10 @@ export type AuditEntry = {
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 const NAME = /^[A-Za-z_]{1,40}$/;
+// A field name a request body may carry: "address2" and "line-1" are ordinary
+// keys, so digits and dashes belong here. No spaces, and the same 40-char cap:
+// the point is that a key cannot be a paragraph.
+const FIELD_KEY = /^[A-Za-z0-9_-]{1,40}$/;
 // string values that are fixed vocabulary, never free text
 const ENUM_KEYS = new Set(["newRole", "roleFrom", "roleTo", "reviewType", "decision", "status"]);
 const NAME_LIST_KEYS = new Set(["fields", "changedFields"]);
@@ -107,7 +111,7 @@ export const auditRoute =
       // in the audit collection for good.
       const sent =
         req.body && typeof req.body === "object" && !Array.isArray(req.body)
-          ? Object.keys(req.body).filter((key) => NAME.test(key)).slice(0, 40)
+          ? Object.keys(req.body).filter((key) => FIELD_KEY.test(key)).slice(0, 40)
           : [];
       void writeAuditLog(
         {
