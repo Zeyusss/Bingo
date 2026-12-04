@@ -13,7 +13,7 @@ const AuthGuard = ({ children }: { children: React.ReactNode }) => {
   const publicPaths = ["/login", "/signup", "/forgot-password"];
   const isPublicPath = publicPaths.includes(pathname);
 
-  const { seller, isLoading, isError, error, refetch } = useSeller({
+  const { seller, isLoading, isError, error, isFetching, refetch } = useSeller({
     enabled: !isPublicPath,
   });
 
@@ -48,18 +48,31 @@ const AuthGuard = ({ children }: { children: React.ReactNode }) => {
 
 
   if (isError) {
-    // No response at all means the request never reached a server. That is the
-    // one failure the person can act on themselves, so it says so instead of the
-    // generic message.
-    const unreachable = !(error as any)?.response;
+    // Three failures a person can tell apart: the request never reached a
+    // server, the server was too slow to answer, or it answered with an error.
+    // Telling someone to check their connection when the server is merely slow
+    // sends them looking in the wrong place.
+    const failure = (error as any) ?? {};
+    const timedOut =
+      failure.code === "ECONNABORTED" || /timeout/i.test(String(failure.message ?? ""));
+    const unreachable = !failure.response && !timedOut;
     return (
       <ErrorState
-        title={unreachable ? "Can't reach the server" : undefined}
+        title={
+          unreachable
+            ? "Can't reach the server"
+            : timedOut
+              ? "The server is taking too long"
+              : undefined
+        }
         message={
           unreachable
             ? "We could not reach the server. Check your connection and try again."
-            : undefined
+            : timedOut
+              ? "The server did not answer in time. Try again in a moment."
+              : undefined
         }
+        busy={isFetching}
         onRetry={() => refetch()}
       />
     );

@@ -9,22 +9,31 @@ export const parseCorsOrigins = (
   env: string | undefined = process.env.NODE_ENV,
   options: { requiredInProduction?: boolean } = {},
 ): string[] => {
-  const value = (raw ?? "").trim();
-  if (!value) {
-    // Only the gateway insists on it in production. The other services keep
-    // their localhost fallback when it is unset, so a deploy that set the
-    // value on the gateway alone does not crash-loop them; they still reject a
-    // value that is set but wrong.
+  // Only the gateway insists on it in production. The other services keep
+  // their localhost fallback when it is unset, so a deploy that set the value
+  // on the gateway alone does not crash-loop them; they still reject a value
+  // that is set but wrong.
+  const unset = () => {
     if (env === "production" && options.requiredInProduction) {
       throw new Error("CORS_ORIGINS is not set. Refusing to start in production.");
     }
     return ["http://localhost:3000"];
-  }
+  };
+
+  const value = (raw ?? "").trim();
+  if (!value) return unset();
 
   const origins = value
     .split(",")
     .map((entry) => entry.trim())
     .filter(Boolean);
+
+  // " , ," is not empty: it has a non-blank character, so it got past the
+  // check above, split into nothing, and came back as []. Callers that ask
+  // "is the list empty" then read that as "no restriction at all", which is
+  // how a production gateway booted with every origin allowed. A list with no
+  // usable entries is the same misconfiguration as an unset one.
+  if (origins.length === 0) return unset();
 
   for (const entry of origins) {
     if (entry === "*") {
@@ -35,6 +44,21 @@ export const parseCorsOrigins = (
       parsed = new URL(entry);
     } catch {
       throw new Error(`CORS_ORIGINS has an entry that is not a URL: "${entry}".`);
+    }
+    // A browser Origin header is http or https, so anything else (ftp://,
+    // ws://, file://) can never match a real request and only hides a typo.
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(
+        `CORS_ORIGINS entry "${entry}" is not http or https; a browser Origin header never is.`,
+      );
+    }
+    // new URL accepts "*.example.com" as a host, but no browser sends an
+    // Origin with a wildcard in it, and a matching rule that tries to honour
+    // one would let any subdomain in.
+    if (parsed.hostname.includes("*")) {
+      throw new Error(
+        `CORS_ORIGINS entry "${entry}" has a wildcard host; list each origin exactly.`,
+      );
     }
     if (/^https?:\/\/[^/]*:(443|80)$/i.test(entry) && parsed.origin !== entry) {
       throw new Error(
