@@ -87,7 +87,7 @@ export const searchAdvanced = async (
       minPrice,
       maxPrice,
       tags,
-      inStock = true,
+      inStock,
       sortBy = "relevance",
       page = 1,
       limit = 20,
@@ -133,6 +133,13 @@ export const searchAdvanced = async (
       }
     }
 
+    // The search bar sends a brand (a shop name) and the page shows it as a
+    // chip, but nothing ever put it in the query, so every brand search came
+    // back empty.
+    if (typeof brand === "string" && brand.trim()) {
+      whereClause.brand = { contains: brand.trim().slice(0, 100), mode: "insensitive" };
+    }
+
     if (typeof tags === "string" && tags) {
       const tagArray = tags.split(",").filter(Boolean);
       if (tagArray.length > 0) {
@@ -142,6 +149,9 @@ export const searchAdvanced = async (
       }
     }
 
+    // Only "in stock" narrows the result. The page used to drop a false value
+    // on the way out and this default filled it back in, so the "In Stock Only"
+    // switch could never be turned off.
     if (inStock === "true" || inStock === true) {
       whereClause.stock = {
         gt: 0,
@@ -178,12 +188,18 @@ export const searchAdvanced = async (
     //    relevance scoring ranks them, and pagination slices the ranked list.
     const hasTextQuery = searchQuery.trim().length > 0;
 
+    // The price a buyer pays is the sale price, or the regular price when the
+    // product has none. Comparing on sale_price alone treated a full-price
+    // product as free and floated it to the top of "price: low to high".
+    const effectivePrice = (product: any) =>
+      typeof product.sale_price === "number" ? product.sale_price : product.regular_price || 0;
+
     const sortProducts = (list: any[]) => {
       switch (sortBy) {
         case "price_low":
-          return list.sort((a, b) => (a.sale_price || 0) - (b.sale_price || 0));
+          return list.sort((a, b) => effectivePrice(a) - effectivePrice(b));
         case "price_high":
-          return list.sort((a, b) => (b.sale_price || 0) - (a.sale_price || 0));
+          return list.sort((a, b) => effectivePrice(b) - effectivePrice(a));
         case "newest":
           return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         case "popular":
@@ -352,24 +368,28 @@ export const getSearchSuggestions = async (
       });
     }
 
-    // Escaped for the Prisma filters below: on MongoDB `contains` and
-    // `startsWith` become unescaped regexes (prisma/prisma#18803).
-    const searchQuery = escapeRegex(q.trim().toLowerCase());
+    const rawQuery = q.trim().toLowerCase();
 
-    if (searchQuery.length > 100) {
+    if (rawQuery.length > 100) {
       return res.status(400).json({
         success: false,
         message: "Search query too long (max 100 characters)",
       });
     }
 
+    // The check has to see what the visitor typed. Running it after escaping
+    // rejected ordinary punctuation ("don't", "(set)", "a\\b") as an attack.
     const dangerousPatterns = /[';"\\]|--|\/\*|\*\/|xp_|sp_/i;
-    if (dangerousPatterns.test(searchQuery)) {
+    if (dangerousPatterns.test(rawQuery)) {
       return res.status(400).json({
         success: false,
         message: "Invalid characters in search query",
       });
     }
+
+    // Escaped for the Prisma filters below: on MongoDB `contains` and
+    // `startsWith` become unescaped regexes (prisma/prisma#18803).
+    const searchQuery = escapeRegex(rawQuery);
 
     const cacheKey = `suggestions:${searchQuery}:${Math.max(1, Math.min(parseInt(limit as string) || 10, 20))}`;
     const cached = suggestionCache.get(cacheKey);
