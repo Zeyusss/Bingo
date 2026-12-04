@@ -13,6 +13,7 @@ import toast from "react-hot-toast";
 import InterestedInCard from "./InterestedInCard";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
+import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
 
 const CartPage = () => {
   const router = useRouter();
@@ -204,20 +205,20 @@ const CartPage = () => {
                 <>
                   <div className="flex justify-between items-center mb-2">
                     <p className="text-sm font-medium text-orange-600">
-                      Free shipping at $5,000
+                      Free shipping at {formatEgp(FREE_SHIPPING_THRESHOLD_EGP)}
                     </p>
                     <p className="text-sm font-medium text-orange-800">
-                      ${(5000 - subtotal).toFixed(2)} to go
+                      {formatEgp(FREE_SHIPPING_THRESHOLD_EGP - subtotal)} to go
                     </p>
                   </div>
                   <div className="h-2 bg-orange-100 rounded-full overflow-hidden">
                     <div 
                       className="h-full bg-orange-400 rounded-full transition-all duration-300"
-                      style={{ width: `${Math.min((subtotal / 5000) * 100, 100)}%` }}
+                      style={{ width: `${Math.min((subtotal / FREE_SHIPPING_THRESHOLD_EGP) * 100, 100)}%` }}
                     />
                   </div>
                   <p className="text-xs text-orange-600 mt-2">
-                    Add ${(5000 - subtotal).toFixed(2)} more to your cart for free shipping
+                    Add {formatEgp(FREE_SHIPPING_THRESHOLD_EGP - subtotal)} more to your cart for free shipping
                   </p>
                 </>
               )}
@@ -294,7 +295,7 @@ const CartPage = () => {
                       {/* Price */}
                       <td className="px-6 py-6 text-center">
                         <div className="font-semibold text-gray-900 text-lg">
-                          ${(item.price || item.sale_price || item.regular_price || 0).toFixed(2)}
+                          {formatEgp(item.price || item.sale_price || item.regular_price || 0)}
                         </div>
                         <div className="text-xs text-gray-500 mt-1">per item</div>
                       </td>
@@ -334,7 +335,7 @@ const CartPage = () => {
                       {/* Subtotal */}
                       <td className="px-6 py-6 text-right">
                         <div className="font-bold text-orange-500 text-lg">
-                          ${(item.quantity * (item.price || item.sale_price || item.regular_price || 0)).toFixed(2)}
+                          {formatEgp(item.quantity * (item.price || item.sale_price || item.regular_price || 0))}
                         </div>
                       </td>
                     </tr>
@@ -367,7 +368,7 @@ const CartPage = () => {
                   {/* Cart Summary */}
                   <div className="text-right">
                     <div className="text-sm text-gray-600">Cart Total</div>
-                    <div className="text-2xl font-bold text-gray-900">${subtotal.toFixed(2)}</div>
+                    <div className="text-2xl font-bold text-gray-900">{formatEgp(subtotal)}</div>
                   </div>
                 </div>
 
@@ -425,12 +426,12 @@ const CartPage = () => {
               <h2 className="font-bold text-lg mb-4">Cart Totals</h2>
               <div className="flex justify-between mb-2">
                 <span>Subtotal</span>
-                <span>${subtotal.toFixed(2)}</span>
+                <span>{formatEgp(subtotal)}</span>
               </div>
               <div className="flex justify-between mb-2">
                 <span>Shipping</span>
-                <span className={subtotal >= 5000 ? "text-green-600 font-medium" : ""}>
-                  {subtotal >= 5000 ? "Free shipping" : "Calculated at checkout"}
+                <span className={subtotal >= FREE_SHIPPING_THRESHOLD_EGP ? "text-green-600 font-medium" : ""}>
+                  {subtotal >= FREE_SHIPPING_THRESHOLD_EGP ? "Free shipping" : "Calculated at checkout"}
                 </span>
               </div>
               <div className="text-sm text-gray-500 mb-2">
@@ -458,7 +459,7 @@ const CartPage = () => {
               <div className="flex justify-between text-lg font-semibold">
                 <span>Total</span>
                 <span className="text-orange-500">
-                  ${(subtotal - discountAmount).toFixed(2)}
+                  {formatEgp(Math.max(0, subtotal - discountAmount))}
                 </span>
               </div>
               <button
