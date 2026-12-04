@@ -308,6 +308,8 @@ await check("seed: shop, product, blog", async () => {
 
 // ---------- search ----------
 await check("product search finds the seeded product", async () => {
+  // public search only lists shops of verified sellers (#259)
+  await prisma.sellers.update({ where: { id: state.sellerId }, data: { isVerified: true } });
   const r = await call("GET", "/product/api/search-advanced?query=mug&page=1&limit=20");
   expectStatus(r, [200], "search-advanced");
   expect(JSON.stringify(r.json).includes(state.productA.id), "the seeded product is not in the results");
@@ -385,7 +387,9 @@ const makeOrder = async (product, quantity) => {
     },
   });
   await redis.set(`payment-session:${sessionId}`, JSON.stringify({
-    userId: state.userId, shippingAddressId: "addr", sellers: [], totalAmount: order.total, cart: [],
+    userId: state.userId, shippingAddressId: "addr", sellers: [], totalAmount: order.total,
+    // the confirm re-prices the session from this cart, so it has to hold the line the order was made from
+    cart: [{ id: product.id, quantity, selectedOptions: {} }],
   }), "EX", 600);
   return { sessionId, order };
 };
@@ -470,7 +474,7 @@ await check("review needs a purchase and allows one per user", async () => {
   await prisma.orders.create({
     data: {
       shopId: reviewShop.id, userId: state.userId, products: [bought.id], total: 60,
-      status: "Paid", shippingAddressId: "addr",
+      status: "Paid", deliveryStatus: "Delivered", refundStatus: "none", shippingAddressId: "addr",
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: bought.id, quantity: 1, price: 60, selectedOptions: {} }] },
     },
@@ -631,7 +635,7 @@ await check("forgot password: right OTP resets, wrong and reused OTPs do not", a
   await prisma.users.create({ data: { name: "Otp User", email, phone: "201000000011", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
   const req1 = await call("POST", "/api/forget-password-user", { body: { email } });
   expect(req1.status === 200 && /If an account exists/.test(JSON.stringify(req1.json)), `forget-password: ${req1.status} ${req1.text}`);
-  const otp = await redis.get(`otp:${email}`);
+  const otp = await redis.get(`otp:password-reset:${email}`);
   expect(otp && otp.length >= 4, "no OTP in redis after forget-password");
   const badVerify = await call("POST", "/api/verify-password-user", { body: { email, otp: otp === "999999" ? "000000" : "999999" } });
   expect(badVerify.status >= 400 && badVerify.status < 500, `wrong OTP verify: ${badVerify.status}`);
@@ -685,6 +689,9 @@ await check("odd input stays 4xx: unicode, huge strings, empty bodies", async ()
 
 await check("chat websocket: bad token refused, a chat message reaches the seller", async () => {
   const WebSocket = require("ws");
+  // earlier checks rotate and revoke this user's session; the server closes a socket whose session is gone
+  const fresh = await call("POST", "/api/login-user", { jar: userJar, body: { email: user.email, password: user.password } });
+  expectStatus(fresh, [200], "login before the websocket check");
   const WS = GATEWAY.replace("8080", "6006").replace("http", "ws") + "/";
   const connect = (cookie) => new Promise((resolve) => {
     const w = new WebSocket(WS, { headers: { cookie } });
@@ -886,8 +893,9 @@ await check("a bad date filter on seller events answers 400, not a 500", async (
 
 await check("two parallel reviews of one product leave a single review", async () => {
   const paid = await prisma.orders.findFirst({ where: { userId: state.userId, shopId: state.shopId } });
-  const beforeStatus = paid.status;
-  await prisma.orders.update({ where: { id: paid.id }, data: { status: "Paid" } });
+  const before = { status: paid.status, deliveryStatus: paid.deliveryStatus, refundStatus: paid.refundStatus };
+  // a review needs a paid and delivered order (#262)
+  await prisma.orders.update({ where: { id: paid.id }, data: { status: "Paid", deliveryStatus: "Delivered", refundStatus: "none" } });
   const both = await Promise.all([
     call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 5, reviews: "great" } }),
     call("POST", "/product/api/create-review", { jar: userJar, body: { productId: state.productA.id, rating: 4, reviews: "good" } }),
@@ -896,7 +904,7 @@ await check("two parallel reviews of one product leave a single review", async (
   const count = await prisma.productReviews.count({ where: { userId: state.userId, productsId: state.productA.id } });
   expect(count === 1, `review count is ${count}`);
   // leave the order as it was, a paid order would block the shop-deletion check below
-  await prisma.orders.update({ where: { id: paid.id }, data: { status: beforeStatus } });
+  await prisma.orders.update({ where: { id: paid.id }, data: before });
 });
 
 await check("two parallel follows of one shop leave a single follow", async () => {
