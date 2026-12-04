@@ -76,13 +76,41 @@ describe("uploadVerificationDocument", () => {
   it("stores the path and the fileId, never the public URL", async () => {
     await call("idFront");
 
+    // Null-or-absent, not just null: a row written before the fileId columns
+    // existed has the field absent, and Prisma on Mongo does not match null
+    // against an absent field.
     expect(db.sellers.updateMany).toHaveBeenCalledWith({
-      where: { id: "seller-1", idFrontFileId: null },
+      where: {
+        id: "seller-1",
+        OR: [{ idFrontFileId: null }, { idFrontFileId: { isSet: false } }],
+      },
       data: {
         idFrontImage: "/seller_verification/verification_idFront_seller-1_1",
         idFrontFileId: "file-new",
       },
     });
+  });
+
+  it("replaces a legacy document whose fileId field is absent", async () => {
+    // Exactly the rows the purge script forces to re-upload: written before the
+    // fileId columns existed, so the field is not there at all. The update used
+    // to match nothing and every upload from such a seller was refused.
+    db.sellers.findUnique.mockResolvedValue({
+      verificationStatus: "None",
+      idFrontImage: "/seller_verification/old",
+    });
+
+    await call("idFront");
+
+    expect(db.sellers.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "seller-1",
+          OR: [{ idFrontFileId: null }, { idFrontFileId: { isSet: false } }],
+        },
+      }),
+    );
+    expect(db.sellers.updateMany.mock.results.length).toBe(1);
   });
 
   it("returns no URL at all", async () => {
