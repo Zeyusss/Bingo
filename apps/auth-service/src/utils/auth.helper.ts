@@ -16,7 +16,9 @@ export const phoneRegex = /^\+?[1-9]\d{6,14}$/;
 export const normalizePhone = (value: unknown): string | null => {
   if (typeof value !== "string") return null;
   const v = value.trim();
-  const local = v.match(/^0?(1[0125]\d{8})$/);
+  // 01012345678, 1012345678, +201012345678, 201012345678, and the typo
+  // +2001012345678 (a 0 left in after the country code) are all the same number.
+  const local = v.match(/^(?:\+?200?|0)?(1[0125]\d{8})$/);
   if (local) return "+20" + local[1];
   return phoneRegex.test(v) ? v : null;
 };
@@ -70,7 +72,7 @@ export const validateRegistrationData = (
     throw new ValidationError("Invalid phone number format");
   }
 
-  if (userType === "seller" && phone_number && !phoneRegex.test(phone_number)) {
+  if (userType === "seller" && phone_number && normalizePhone(phone_number) === null) {
     throw new ValidationError("Invalid phone number format");
   }
 };
