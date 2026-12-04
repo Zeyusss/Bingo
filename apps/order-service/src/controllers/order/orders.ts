@@ -172,7 +172,9 @@ export const createOrder = async (
             const { processRefund } = require("../../utils/processRefund");
             const result = await processRefund({
               id: `replaced-session-${sessionId}`,
-              paymentMethod: "Credit Card",
+              // The order's real method: a non-Stripe payment must never be
+              // sent to the Stripe refund API.
+              paymentMethod: abandonedOrders[0]?.paymentMethod ?? null,
               paymentIntentId: paymentIntent.id,
               total: 0,
             });
@@ -224,7 +226,7 @@ export const createOrder = async (
           const { processRefund } = require("../../utils/processRefund");
           const result = await processRefund({
             id: `seller-unavailable-${sessionId}`,
-            paymentMethod: "Credit Card",
+            paymentMethod: orders[0]?.paymentMethod ?? null,
             paymentIntentId: paymentIntent.id,
             total: 0,
           });
@@ -1477,7 +1479,7 @@ const notifyCancellation = async (
     refund === "refunded"
       ? `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`
       : refund === "pending"
-        ? `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day, a person takes it over.`
+        ? `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
         : `Order ${order.id} was cancelled and the stock is back. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`;
 
   try {
@@ -1515,6 +1517,36 @@ const notifyCancellation = async (
   } catch (notifyError) {
     logger.error(
       `Order ${order.id} was cancelled but the buyer was not notified: ${(notifyError as Error)?.message}`,
+    );
+  }
+};
+
+// A refund that has to be settled by hand is otherwise invisible: the
+// reconciliation job only scans "pending", so an order that lands in "manual"
+// sits there with nobody told. Whichever provider took the money, the admin
+// hears about it.
+const alertAdminsRefundNeedsManual = async (
+  order: { id: string; total: number; paymentMethod?: string | null },
+  reason?: string,
+) => {
+  try {
+    const adminUser = await prisma.users.findFirst({
+      where: { role: "admin" },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    await prisma.notifications.create({
+      data: {
+        title: "Cancelled order refund needs manual settling",
+        message: `Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told a person is on it.`,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/orders`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(
+      `Order ${order.id} needs a manual refund but the admin was not notified: ${(notifyError as Error)?.message}`,
     );
   }
 };
@@ -1722,14 +1754,19 @@ export const cancelOrder = async (
       // cancellation stands and the success path below marks it refunded.
     }
 
+    const refundStatus = refundResult?.refunded ? "refunded" : "manual";
     await prisma.orders
-      .update({
-        where: { id: orderId },
-        data: { refundStatus: refundResult?.refunded ? "refunded" : "manual" },
-      })
+      .update({ where: { id: orderId }, data: { refundStatus } })
       .catch((e: any) =>
         logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
       );
+
+    // Cash on delivery has nothing to refund, so it is not a manual refund. A
+    // card (or any other provider) order that could not be refunded
+    // automatically is, and a person has to hear about it.
+    if (refundStatus === "manual" && !isCashOnDelivery) {
+      await alertAdminsRefundNeedsManual(order, refundResult?.message);
+    }
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
