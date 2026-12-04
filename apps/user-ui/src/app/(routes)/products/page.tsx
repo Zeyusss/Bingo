@@ -4,7 +4,7 @@ import ProductCard from "apps/user-ui/src/shared/components/cards/product-card";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import React, { useEffect, useState, useMemo, Suspense } from "react";
+import React, { useEffect, useState, Suspense } from "react";
 
 import { useSearchParams } from "next/navigation";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
@@ -299,40 +299,10 @@ const PageContent = () => {
     fetchFilteredProducts();
   }, [debouncedProductSearch]);
 
-  const displayedProducts = useMemo(() => {
-    let filtered = [...products];
-
-    if (debouncedProductSearch.trim().length > 0) {
-      filtered = filtered.filter((product: any) =>
-        product.title
-          .toLowerCase()
-          .includes(debouncedProductSearch.toLowerCase())
-      );
-    }
-
-    switch (sortOption) {
-      case "price-low":
-        filtered.sort((a, b) => a.sale_price - b.sale_price);
-        break;
-      case "price-high":
-        filtered.sort((a, b) => b.sale_price - a.sale_price);
-        break;
-      case "newest":
-        filtered.sort(
-          (a, b) =>
-            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        );
-        break;
-      case "average":
-      default:
-        filtered.sort(
-          (a, b) => (b.averageRating ?? 0) - (a.averageRating ?? 0)
-        );
-        break;
-    }
-
-    return filtered;
-  }, [debouncedProductSearch, products, sortOption]);
+  // The list the API returned, in the order the API sorted it. Re-sorting or
+  // title-filtering here only ever touched the rows of the current page, so a
+  // buyer sorting by price got the cheapest of twelve arbitrary products.
+  const displayedProducts = products;
 
   const { data, isLoading } = useQuery({
     queryKey: ["categories"],
