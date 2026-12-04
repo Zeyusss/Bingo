@@ -371,25 +371,32 @@ export const completeOrders = async (
           // No reservation row for this line: a session from before the table
           // existed, or one whose counter had nothing left to convert. Take
           // the units the old way, and only while enough are left.
-          const converted = await tx.products.updateMany({
-            where: {
-              id: item.productId,
-              reservedStock: { gte: item.quantity },
-            },
+          //
+          // Stock first, reservedStock only when stock is short. An abandoned
+          // order can still be paid, and the sweep released its hold when it
+          // abandoned it, so those units are back in stock. Taking from
+          // reservedStock first would spend another buyer's hold and, when no
+          // row stood behind it, leave units stranded in reservedStock with
+          // nothing to release them.
+          const taken = await tx.products.updateMany({
+            where: { id: item.productId, stock: { gte: item.quantity } },
             data: {
-              reservedStock: { decrement: item.quantity },
+              stock: { decrement: item.quantity },
               totalSales: { increment: item.quantity },
             },
           });
-          if (converted.count === 0) {
-            const taken = await tx.products.updateMany({
-              where: { id: item.productId, stock: { gte: item.quantity } },
+          if (taken.count === 0) {
+            const converted = await tx.products.updateMany({
+              where: {
+                id: item.productId,
+                reservedStock: { gte: item.quantity },
+              },
               data: {
-                stock: { decrement: item.quantity },
+                reservedStock: { decrement: item.quantity },
                 totalSales: { increment: item.quantity },
               },
             });
-            if (taken.count === 0) {
+            if (converted.count === 0) {
               throw new OutOfStockError(item.productId);
             }
           }

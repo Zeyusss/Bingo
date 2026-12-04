@@ -8,7 +8,7 @@ jest.mock("node-cron", () => ({
 
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { orders: { findMany: jest.fn(), updateMany: jest.fn() } },
+  default: { orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() } },
 }));
 
 jest.mock("@packages/libs/cron-lock", () => ({
@@ -38,7 +38,9 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   RESERVATION_MS: 15 * 60 * 1000,
 }));
 
-import { abandonOrder } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { abandonOrder, sweepAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import prisma from "@packages/libs/prisma";
+import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 
 const order = {
   sessionId: "session-1",
@@ -149,5 +151,64 @@ describe("abandonOrder", () => {
     await expect(abandonOrder("order-1", order, deps as any)).resolves.toBe(false);
     expect(deps.releaseReservation).not.toHaveBeenCalled();
     expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+  });
+});
+
+// The sweep is a page of fifty, so an order it cannot process yet must not sit
+// at the head of that page forever. Every skip stamps the order, and the page
+// is ordered by that stamp.
+describe("sweepAbandonedOrders", () => {
+  const orders = (prisma as any).orders;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    orders.findMany.mockResolvedValue([]);
+    orders.updateMany.mockResolvedValue({ count: 1 });
+    orders.count.mockResolvedValue(0);
+  });
+
+  it("orders the page by how long ago each order was last tried", async () => {
+    await sweepAbandonedOrders();
+
+    expect(orders.findMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        orderBy: [{ sweepAttemptedAt: "asc" }, { checkoutExpiresAt: "asc" }],
+      }),
+    );
+  });
+
+  it("stamps an order whose intent is still alive, so it drops down the page", async () => {
+    orders.findMany.mockResolvedValueOnce([
+      { id: "order-1", paymentIntentId: "pi_1", sessionId: "session-1", items: [] },
+    ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "processing" });
+
+    await sweepAbandonedOrders();
+
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+    expect(orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: "abandoned" } }),
+    );
+  });
+
+  it("stamps an order it could not check at Stripe", async () => {
+    orders.findMany.mockResolvedValueOnce([
+      { id: "order-1", paymentIntentId: "pi_1", sessionId: "session-1", items: [] },
+    ]);
+    (stripe as any).paymentIntents.retrieve.mockRejectedValue(new Error("stripe down"));
+
+    await sweepAbandonedOrders();
+
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+    expect(orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: "abandoned" } }),
+    );
   });
 });

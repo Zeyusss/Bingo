@@ -170,7 +170,15 @@ export const abandonOrder = async (
   }
 };
 
-const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_abandoned', async () => {
+export const sweepAbandonedOrders = async () => {
+  // Stamp the order as looked at, so the next run's page starts past it. A skip
+  // writes nothing else, and an unordered or never-changing sort key lets the
+  // same unprocessable rows hold the page of fifty every run.
+  const markSweepAttempt = (orderId: string) =>
+    prisma.orders.updateMany({
+      where: { id: orderId },
+      data: { sweepAttemptedAt: new Date() },
+    });
   try {
     if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
@@ -195,7 +203,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
       // cannot be processed would otherwise sit in that page forever and
       // starve every order behind it. Orders written before the field existed
       // have no expiry and sort first, which is where they belong.
-      orderBy: { checkoutExpiresAt: 'asc' },
+      orderBy: [{ sweepAttemptedAt: 'asc' }, { checkoutExpiresAt: 'asc' }],
       take: 50,
     });
 
@@ -206,12 +214,17 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
           const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
           if (LIVE_INTENT_STATUSES.has(intent.status)) {
             logger.warning(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}. The webhook completes these orders.`);
+            // Leave a trace so this order drops to the back of the page. A skip
+            // writes nothing otherwise, so its sort key never moves and it
+            // would hold the head of the fifty every run.
+            await markSweepAttempt(order.id);
             continue;
           }
         } catch (checkError) {
           // Stripe unreachable: leave the order for the next run rather than
           // abandoning a checkout that may already be paid.
           logger.error(`[order-lifecycle] Could not check payment intent for order ${order.id}; skipping this run: ${checkError}`);
+          await markSweepAttempt(order.id);
           continue;
         }
       }
@@ -237,10 +250,10 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
     const staleIntentOrders = await prisma.orders.findMany({
       where: { status: 'abandoned', paymentIntentId: { not: null } },
       select: { id: true, paymentIntentId: true, sessionId: true },
-      // Oldest first, for the same reason as the candidate page above: the
-      // intents that cannot be settled yet (money already moving) would
-      // otherwise hold the whole page and the rest would never be reached.
-      orderBy: { updatedAt: 'asc' },
+      // The order that was looked at longest ago goes first, so an intent that
+      // cannot be settled yet (money already moving) does not hold the head of
+      // the page forever.
+      orderBy: [{ sweepAttemptedAt: 'asc' }, { updatedAt: 'asc' }],
       take: 50,
     });
     for (const stale of staleIntentOrders) {
@@ -250,11 +263,13 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
         if (LIVE_INTENT_STATUSES.has(intent.status)) {
           // Money is moving or moved; the webhook owns this order and will
           // reopen it. Leave the reference for refunds and reconciliation.
+          await markSweepAttempt(stale.id);
           continue;
         }
         // A sibling of this order may still be pending: they share the intent,
         // so it stays alive until the last of them is abandoned.
         if ((await countPendingSiblings({ prisma, logger }, stale.sessionId)) > 0) {
+          await markSweepAttempt(stale.id);
           continue;
         }
         if (intent.status !== 'canceled') {
@@ -267,6 +282,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
         });
       } catch (sweepError) {
         logger.warning(`[order-lifecycle] Could not settle payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}; next run retries: ${sweepError}`);
+        await markSweepAttempt(stale.id);
       }
     }
 
@@ -275,7 +291,9 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
     logger.error(`[order-lifecycle] markAbandonedJob failed: ${error}`);
     throw error;
   }
-}));
+};
+
+const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_abandoned', sweepAbandonedOrders));
 
 // ─── Job 2: Send recovery emails for abandoned orders ────────────────────────
 // Runs every 30 minutes. Finds abandoned orders where no recovery email has been
