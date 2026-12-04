@@ -278,6 +278,27 @@ async function main() {
     expect(!broken, "the dashboard shows an error page");
   });
 
+  // Signed out, and a blocked/demoted account (403), must still land on login: the
+  // retry state is only for failures a retry could fix.
+  await flow("signed out: seller dashboard lands on login, admin dashboard lands on the admin login", browser, async (p) => {
+    await p.goto(`${SELLER_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => /\/login/.test(u.pathname), { timeout: 60000 });
+    await p.goto(`${ADMIN_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => u.pathname === "/", { timeout: 60000 });
+    expect(!(await p.getByRole("button", { name: /try again/i }).first().isVisible().catch(() => false)), "a signed-out admin got a retry button");
+  });
+
+  await flow("a 403 on the session check (blocked seller, demoted admin) goes to login, not a retry", browser, async (p) => {
+    const forbidden = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ message: "forbidden" }) });
+    await p.route("**/api/logged-in-seller*", forbidden);
+    await p.goto(`${SELLER_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => /\/login/.test(u.pathname), { timeout: 60000 });
+    await p.unroute("**/api/logged-in-seller*");
+    await p.route("**/api/logged-in-admin*", forbidden);
+    await p.goto(`${ADMIN_UI}/dashboard`, { waitUntil: "domcontentloaded", timeout: 90000 });
+    await p.waitForURL((u) => u.pathname === "/", { timeout: 60000 });
+  });
+
   await flow("seller: a failing session check shows a retry, not the login page", browser, async (p) => {
     await login(p, `${SELLER_UI}/login`, "Enter your email", "Enter your password", seller.email, seller.password);
     await open(p, `${SELLER_UI}/dashboard`);

@@ -7,12 +7,13 @@ export const setAdminLoggingOut = (value: boolean) => {
   isLoggingOut = value;
 };
 
-// Signed out (400/401 from the logged-in check, or a logout in progress) versus
-// any other failure (network, 5xx), which must not look like being signed out.
+// Signed out (400/401 from the logged-in check, 403 for a demoted or blocked
+// admin, or a logout in progress) versus any other failure (network, 5xx),
+// which must not look like being signed out. A retry cannot fix a 403.
 export const isAdminAuthFailure = (error: any): boolean => {
   if (isLoggingOut) return true;
   const status = error?.response?.status;
-  return status === 400 || status === 401;
+  return status === 400 || status === 401 || status === 403;
 };
 
 const fetchAdmin = async ()=> {
