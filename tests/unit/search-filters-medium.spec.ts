@@ -32,6 +32,7 @@ const makeRes = () => {
   res.status = jest.fn().mockReturnValue(res);
   res.json = jest.fn().mockReturnValue(res);
   res.set = jest.fn().mockReturnValue(res);
+  res.locals = {};
   return res;
 };
 
@@ -125,5 +126,22 @@ describe("search suggestions", () => {
     const res = makeRes();
     await getSearchSuggestions({ query: { q: "lamp'; drop" } } as any, res, next);
     expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+describe("price sorting", () => {
+  it("ranks by what the buyer pays, not by a missing sale price", async () => {
+    db.products.findMany.mockResolvedValue([
+      { id: "full", title: "Lamp", short_description: "", category: "Home Decor", tags: [], sale_price: null, regular_price: 80, totalSales: 0, ratings: 0, createdAt: new Date("2026-01-01") },
+      { id: "sale", title: "Lamp sale", short_description: "", category: "Home Decor", tags: [], sale_price: 120, regular_price: 200, totalSales: 0, ratings: 0, createdAt: new Date("2026-01-01") },
+    ]);
+    const res = makeRes();
+    await searchAdvanced(
+      { query: { query: "lamp", sortBy: "price_low", inStock: "false" } } as any,
+      res,
+      next,
+    );
+    const body = res.json.mock.calls[0][0];
+    // 80 (no sale price) comes before 120 (on sale), instead of 0 before 120.
+    expect(body.products.map((p: any) => p.id)).toEqual(["full", "sale"]);
   });
 });

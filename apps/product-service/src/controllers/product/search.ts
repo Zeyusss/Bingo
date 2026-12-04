@@ -160,12 +160,18 @@ export const searchAdvanced = async (
     //    relevance scoring ranks them, and pagination slices the ranked list.
     const hasTextQuery = searchQuery.trim().length > 0;
 
+    // The price a buyer pays is the sale price, or the regular price when the
+    // product has none. Comparing on sale_price alone treated a full-price
+    // product as free and floated it to the top of "price: low to high".
+    const effectivePrice = (product: any) =>
+      typeof product.sale_price === "number" ? product.sale_price : product.regular_price || 0;
+
     const sortProducts = (list: any[]) => {
       switch (sortBy) {
         case "price_low":
-          return list.sort((a, b) => (a.sale_price || 0) - (b.sale_price || 0));
+          return list.sort((a, b) => effectivePrice(a) - effectivePrice(b));
         case "price_high":
-          return list.sort((a, b) => (b.sale_price || 0) - (a.sale_price || 0));
+          return list.sort((a, b) => effectivePrice(b) - effectivePrice(a));
         case "newest":
           return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         case "popular":
