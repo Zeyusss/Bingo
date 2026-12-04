@@ -43,6 +43,15 @@ Two unique indexes fail to build if old data already breaks them. Run this step 
 
    An empty result means the unique index on `orders (sessionId, shopId)` will build. If it returns groups, close the extra orders or backfill their `sessionId` before the push. The check matches the constraint: orders with no session collide per shop as well, because MongoDB treats a missing `sessionId` as null in a unique index.
 
+## 2a. Backfill legacy defaults
+
+Run this after any schema change that adds a required field with a default (and once for the current schema). A row written before the default existed has the field absent, and Prisma does not match an absent required field in a `where`, so those rows drop out of filters and counters. The script sets the default on rows where the field is absent or null, and leaves every row that already has a value alone:
+
+    node scripts/backfill-legacy-defaults.mjs            # dry run, prints a count per collection
+    node scripts/backfill-legacy-defaults.mjs --apply    # writes
+
+Back up the database first. It covers `productReviews.hidden` and `shopReviws.hidden` (set to false, which makes legacy reviews public again) and `discount_codes.usedCount` (set to 0). Running it twice is safe. When a new required-with-default field is added, add its collection and field to the `targets` list in the script.
+
 ## 2b. Old verification documents
 
 Before this release, seller ID documents were uploaded as public files and the

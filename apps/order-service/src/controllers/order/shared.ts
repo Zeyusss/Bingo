@@ -5,6 +5,7 @@ import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
+import { couponUsedCountIsAbsent } from "../../utils/coupon-data";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -298,12 +299,19 @@ export const completeOrders = async (
           const capReached =
             coupon?.maxUses != null && (coupon?.usedCount ?? 0) >= coupon.maxUses;
           let counted = false;
+          let couponDataError = false;
           if (coupon && !capReached) {
             const redeemed = await tx.discount_codes.updateMany({
               where: { id: couponId, usedCount: coupon.usedCount },
               data: { usedCount: { increment: 1 } },
             });
             counted = redeemed.count === 1;
+            if (!counted && (await couponUsedCountIsAbsent(couponId))) {
+              // Not a usage cap: the coupon row has no usedCount, so the
+              // compare-and-set can never match it.
+              couponDataError = true;
+              logger.error(`Coupon ${couponId} (${order.couponCode}) has no usedCount on its row, so redeeming it updated 0 rows (order ${order.id}). This is a data error, not a usage cap: run scripts/backfill-legacy-defaults.mjs. The discount was honored but not counted.`);
+            }
           }
           if (counted && coupon?.perUserLimit != null) {
             // Per-user re-check inside the claim transaction: the check at
@@ -327,7 +335,7 @@ export const completeOrders = async (
             await tx.coupon_redemptions.create({
               data: { couponId, userId, orderId: order.id },
             });
-          } else if (coupon?.perUserLimit == null || capReached) {
+          } else if (!couponDataError && (coupon?.perUserLimit == null || capReached)) {
             // The order still completes: the buyer already paid the discounted
             // price and cannot be un-charged here. Flag it instead of quietly
             // recording past the cap.
