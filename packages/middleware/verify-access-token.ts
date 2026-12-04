@@ -7,6 +7,9 @@ export interface DecodedAccessToken {
   // Seconds since the epoch, straight from the token. A long-lived connection
   // (a chat socket) needs it to know when the token it opened with expired.
   exp?: number;
+  // Seconds since the epoch the token was issued, to tell a login after a
+  // revocation from a token the revocation was meant to kill.
+  iat?: number;
 }
 
 function parseCookies(cookieHeader: string): Record<string, string> {
