@@ -63,10 +63,11 @@ export const retryBudgetFor = (
   return mayRepeat(method, error, false) ? defaultRetries : 0;
 };
 
-// Whether this request may be sent again after this failure. A POST or a
-// DELETE that the server answered must not be repeated - a retried create can
-// make two products - so a non-idempotent request only retries when its caller
-// asked for retries itself.
+// Whether this request may be sent again by default. The policy is by method
+// only: a POST or a DELETE must not be repeated - a retried create can make two
+// products, a retried delete answers "not found" - so a non-idempotent request
+// only retries when its caller asked for retries itself. The error is not
+// consulted; the parameter is kept so call sites read the same.
 //
 // There is no "the request never left" allowance on purpose. This manager runs
 // in the browser, where a request that never reached the server and one that
@@ -75,13 +76,19 @@ export const retryBudgetFor = (
 // its write is safe to repeat passes retries explicitly.
 export const mayRepeat = (
   method: string | undefined,
-  error: any,
+  _error: unknown,
   explicitRetries: boolean,
 ): boolean => {
   const verb = String(method ?? 'GET').toUpperCase();
   if (IDEMPOTENT_METHODS.includes(verb)) return true;
   return explicitRetries;
 };
+
+// How many times a 429 may be retried. A 429 means the request was refused, not
+// carried out, so one retry is safe for any method, including a POST, when the
+// caller did not choose a count. A caller that chose one (even 0) gets its own.
+export const rateLimitRetryLimit = (options: { retries?: number; explicitRetries?: boolean }): number =>
+  Math.max(options.retries ?? 0, options.explicitRetries ? 0 : 1);
 
 export const resolveRetries = (
   config: { method?: string } | undefined,
@@ -325,10 +332,7 @@ class RequestManager {
         // A 429 means the request was refused, not carried out, so repeating it
         // is safe whatever the method.
         // A caller that asked for no retries at all still gets none.
-        if (
-          request.retryCount <
-          Math.max(request.options.retries ?? 0, request.options.explicitRetries ? 0 : 1)
-        ) {
+        if (request.retryCount < rateLimitRetryLimit(request.options)) {
           request.retryCount++;
           const delay = this.calculateBackoffDelay(request.retryCount);
           setTimeout(() => {

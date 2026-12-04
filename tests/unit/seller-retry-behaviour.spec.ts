@@ -74,4 +74,11 @@ describe("which failures a request may be repeated after", () => {
     expect(retryBudgetFor({}, "POST", { code: "ERR_NETWORK" }, 3)).toBe(0);
     expect(retryBudgetFor({}, "GET", { response: { status: 503 } }, 3)).toBe(3);
   });
+
+  it("allows one retry of a 429 for any method unless the caller chose a count", () => {
+    const { rateLimitRetryLimit } = require("../../apps/seller-ui/src/utils/requestManager");
+    expect(rateLimitRetryLimit({})).toBe(1);
+    expect(rateLimitRetryLimit({ retries: 3, explicitRetries: true })).toBe(3);
+    expect(rateLimitRetryLimit({ retries: 0, explicitRetries: true })).toBe(0);
+  });
 });

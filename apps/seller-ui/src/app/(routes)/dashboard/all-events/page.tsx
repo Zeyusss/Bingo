@@ -71,9 +71,7 @@ const SellerEvents = () => {
 
   const deleteProductMutation = useMutation({
     mutationFn: async (productId: string) => {
-      const res = await axiosInstance.delete(`/product/api/delete-product/${productId}`, {
-        requestOptions: { retries: 3 },
-      });
+      const res = await axiosInstance.delete(`/product/api/delete-product/${productId}`);
       return res.data;
     },
     onSuccess: () => {
