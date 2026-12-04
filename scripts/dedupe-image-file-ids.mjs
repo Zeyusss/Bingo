@@ -23,9 +23,10 @@ const apply = process.argv.includes("--apply");
 const prisma = new PrismaClient();
 
 try {
+  // Every column, not a chosen few: the backup is what a merge is undone from,
+  // and a row restored without its url, position or timestamps is not the row.
   const raw = await prisma.images.findMany({
-    select: {
-      id: true, file_id: true, shopId: true, userId: true, productsId: true,
+    include: {
       products: { select: { shopId: true } },
       shopAvatars: { select: { id: true } },
       userAvatars: { select: { id: true } },
@@ -52,7 +53,12 @@ try {
   } else if (plan.merges.length === 0) {
     console.log("\nNothing to merge.");
   } else {
-    const byId = new Map(raw.map((r) => [r.id, r]));
+    // Relations are derived; the scalar columns are the row.
+    const rowOf = (r) => {
+      const { products, shopAvatars, userAvatars, ...row } = r;
+      return row;
+    };
+    const byId = new Map(raw.map((r) => [r.id, rowOf(r)]));
     const backup = plan.merges.flatMap((m) => m.deleteRowIds.map((id) => byId.get(id)));
     const file = `dedupe-image-file-ids.${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
     writeFileSync(file, JSON.stringify({ merges: plan.merges, deletedRows: backup }, null, 2));
