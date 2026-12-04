@@ -9,9 +9,11 @@
 
 import prisma from "@packages/libs/prisma";
 
-const notDeleted = () => ({
-  OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
-});
+// `isDeleted: { not: true }` is the whole test. An earlier version also asked
+// `isSet: false`, which Prisma refuses on sellers.isDeleted because that column
+// is not optional - so every endpoint using this filter answered 500 against a
+// real database while the unit tests, which mock Prisma, passed.
+const notDeleted = () => ({ isDeleted: { not: true } });
 
 export const visibleShopIds = async (): Promise<string[]> => {
   const sellers = await prisma.sellers.findMany({
