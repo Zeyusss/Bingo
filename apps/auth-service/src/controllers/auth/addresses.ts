@@ -1,6 +1,7 @@
 import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
+import { phoneRegex } from "../../utils/auth.helper";
 import { pathParam } from "@packages/middleware/params";
 
 const ADDRESS_LABELS = ["Home", "Work", "Other"];
@@ -32,6 +33,9 @@ export function checkAddressInput(body: any, requireAll: boolean): string | null
     // form that left one input empty wiped the address it was editing.
     if (value.trim().length === 0) {
       return `Address ${field} can't be empty.`;
+    }
+    if (field === "phone" && !phoneRegex.test(value)) {
+      return "Invalid phone number format";
     }
   }
   return null;
