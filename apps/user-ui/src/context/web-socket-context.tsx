@@ -17,31 +17,71 @@ export const WebSocketProvider =({
 
     useEffect(()=>{
     if(!user?.id) return;
-    const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
-    wsRef.current = ws;
 
-    ws.onopen = ()=>{
-        setWsReady(true);
-    }
+    // The socket closes on its own: the access token behind it lives 15 minutes,
+    // the server closes it when the session ends, and a restart of the chat
+    // service drops it. Without a reconnect the tab went dead and stayed dead
+    // until a reload.
+    let closedByUs = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
 
-    ws.onmessage = (event)=>{
-        const data = JSON.parse(event.data);
-        
-        if(data.type === "UNSEEN_COUNT_UPDATE"){
-            const {conversationId,count} = data.payload;
-            setUnreadCounts((prev:any)=> ({...prev,[conversationId]: count}));
-        }
-        
-    }
+    const connect = () => {
+      const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
+      wsRef.current = ws;
+
+      ws.onopen = ()=>{
+          attempts = 0;
+          setWsReady(true);
+      }
+
+      ws.onmessage = (event)=>{
+          const data = JSON.parse(event.data);
+
+          if(data.type === "UNSEEN_COUNT_UPDATE"){
+              const {conversationId,count} = data.payload;
+              setUnreadCounts((prev:any)=> ({...prev,[conversationId]: count}));
+          }
+
+      }
+
+      // onerror is always followed by onclose, which drives the retry.
+      ws.onerror = ()=>{};
+
+      ws.onclose = async ()=>{
+          setWsReady(false);
+          if (closedByUs) return;
+
+          // Get a fresh access token first: an expired one is the usual reason
+          // the socket closed, and reconnecting with it is refused again.
+          try {
+            await fetch(`${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
+              method: "POST",
+              credentials: "include",
+            });
+          } catch {
+            // Offline, or the refresh failed; the backoff below still applies.
+          }
+
+          const delay = Math.min(30000, 1000 * 2 ** attempts);
+          attempts++;
+          retryTimer = setTimeout(connect, delay);
+      }
+    };
+
+    connect();
+
     return ()=>{
-        ws.close()
+        closedByUs = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        wsRef.current?.close();
     }
     },[user?.id])
 
-    if(!wsReady) return null;
-
+    // The app never waits on the socket. `if (!wsReady) return null` used to sit
+    // here, so a chat outage blanked the whole shop, dashboard and order pages.
     return (
-        <WebSocketContext.Provider value={{ws:wsRef.current,unreadCounts}}>
+        <WebSocketContext.Provider value={{ws:wsRef.current,wsReady,unreadCounts}}>
         {children}
     </WebSocketContext.Provider>
     )
