@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
 import { retireSeller } from "./seller-retirement";
+import { auditAdminAction } from "../../utils/admin-audit";
 
 //get all admins
 export const getAllAdmins = async (
@@ -54,6 +55,12 @@ export const addNewAdmin = async (
       },
     });
 
+    await auditAdminAction(req, "admin.role_change", {
+      type: "admin",
+      id: updateRole.id,
+      label: updateRole.email,
+    }, { newRole: role });
+
     res.status(200).json({
       success: true,
       updateRole,
@@ -101,6 +108,12 @@ export const promoteSellerToAdmin = async (
       },
     });
     await retireSeller(sellerId, { purgeProducts: false });
+    await auditAdminAction(req, "seller.promote_admin", {
+      type: "seller",
+      id: sellerId,
+      label: seller.email,
+    }, { newAdminId: user.id });
+
     res
       .status(200)
       .json({ success: true, message: "Seller promoted to admin", user });
