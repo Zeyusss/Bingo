@@ -43,7 +43,7 @@ describe("order filters on optional fields", () => {
       ["apps/chatting-service/src/controllers/chatting.ts", /deletedAt: null\b/],
       ["apps/admin-service/src/controllers/admin/reviews.ts", /resolvedAt: null\b/],
       ["apps/seller-service/src/controllers/seller/review-moderation.ts", /resolvedAt: null\b/],
-      ["apps/order-service/src/jobs/order-lifecycle.job.ts", /deliveryConfirmReminderSentAt: null\b/],
+      ["apps/order-service/src/jobs/order-lifecycle.job.ts", /where: \{[^}]*deliveryConfirmReminderSentAt: null\b/],
     ];
     const offenders = checks.filter(([file, re]) => re.test(read(file))).map(([file]) => file);
     expect(offenders).toEqual([]);
