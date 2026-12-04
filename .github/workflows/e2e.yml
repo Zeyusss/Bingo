@@ -33,6 +33,9 @@ jobs:
       ENABLE_COD: "true"
       STRIPE_SECRET_KEY: sk_test_dummy
       STRIPE_WEBHOOK_SECRET: whsec_dummy
+      # No broker in CI: with Kafka on, the chat consumer cannot start and the
+      # chatting service now (correctly) exits.
+      KAFKA_ENABLED: "false"
       KAFKA_API_KEY: dummy
       KAFKA_API_SECRET: dummy
       IMAGEKIT_PUBLIC_KEY: dummy
