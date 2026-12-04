@@ -1,5 +1,6 @@
 import React from "react";
 import { ResponsiveLine } from "@nivo/line";
+import { formatEgp } from "@/utils/format-currency";
 import {
   Card,
   CardContent,
@@ -144,7 +145,7 @@ const RevenueChart: React.FC = () => {
               Revenue Trends
             </CardTitle>
             <CardDescription className="font-Roboto">
-              Last 6 months • Total: ${totalRevenue.toLocaleString()}
+              Last 6 months • Total: {formatEgp(totalRevenue)}
             </CardDescription>
           </div>
         </div>
