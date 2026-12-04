@@ -279,12 +279,32 @@ export const restoreSeller = async (
       throw error;
     }
     if (seller.shop) {
+      // The moment the shop was retired, captured before it is cleared: the
+      // products hidden by that retirement carry the same deletedAt.
+      const retiredAt = seller.shop.deletedAt;
       await prisma.shops.update({
         where: { id: seller.shop.id },
         data: { isDeleted: false, deletedAt: null },
       });
+      // Only the products the retirement hid come back. Products the seller
+      // deleted on purpose carry their own deletedAt and stay deleted.
+      //
+      // A retirement writes the timestamp onto the products only when it also
+      // purges them; a plain retire (and every retire before that stamp
+      // existed) leaves them with no date, so the date alone would restore an
+      // empty shop. Matching a missing date is safe because the seller's own
+      // delete always stamps one.
+      const hiddenByRetirement = [
+        { deletedAt: null },
+        { deletedAt: { isSet: false } },
+        ...(retiredAt ? [{ deletedAt: retiredAt }] : []),
+      ];
       await prisma.products.updateMany({
-        where: { shopId: seller.shop.id },
+        where: {
+          shopId: seller.shop.id,
+          isDeleted: true,
+          OR: hiddenByRetirement,
+        },
         data: { isDeleted: false, deletedAt: null },
       });
     }
