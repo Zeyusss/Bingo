@@ -35,6 +35,14 @@ describe("resolveCartFromDb", () => {
     expect(subtotal).toBe(100);
   });
 
+  it("charges the regular price when a stale sale price is above it", async () => {
+    // A row left behind by a lowered regular price: 100 in sale_price, 80 regular.
+    db.products.findMany.mockResolvedValue([{ ...product, sale_price: 100, regular_price: 80 }]);
+    const { cart, subtotal } = await resolveCartFromDb([{ id: "product-1", quantity: 1 }]);
+    expect(cart[0].sale_price).toBe(80);
+    expect(subtotal).toBe(80);
+  });
+
   it("accepts ordinary selectedOptions and personalizationData", async () => {
     const { cart } = await resolveCartFromDb([
       {
