@@ -134,3 +134,58 @@ describe("updateDeliveryStatus", () => {
     expect(res.status).toHaveBeenCalledWith(409);
   });
 });
+
+// The admin order screen calls the same controller through an admin-only route.
+// Before that route existed every admin got "Access Denied ! You are not a
+// seller." and the status control did nothing.
+describe("updateDeliveryStatus as an admin", () => {
+  const adminReq = (deliveryStatus = "Delivered") => ({
+    params: { orderId: oid },
+    body: { deliveryStatus },
+    role: "admin",
+    admin: { id: "admin-1" },
+  });
+
+  it("moves any shop's order without looking up a seller shop", async () => {
+    db.orders.findUnique
+      .mockResolvedValueOnce(codOrder)
+      .mockResolvedValueOnce({ ...codOrder, deliveryStatus: "Delivered" });
+    const res = makeRes();
+    await updateDeliveryStatus(adminReq() as any, res as any, next);
+    expect(db.shops.findUnique).not.toHaveBeenCalled();
+    expect(db.orders.findFirst).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("still refuses a cancelled order", async () => {
+    db.orders.findUnique.mockResolvedValueOnce({
+      ...codOrder,
+      status: "Cancelled",
+      deliveryStatus: "Cancelled",
+    });
+    const res = makeRes();
+    await updateDeliveryStatus(adminReq() as any, res as any, next);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("still refuses to move a delivered order backwards", async () => {
+    db.orders.findUnique.mockResolvedValueOnce({
+      ...codOrder,
+      deliveryStatus: "Delivered",
+    });
+    const res = makeRes();
+    await updateDeliveryStatus(adminReq("Packed") as any, res as any, next);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("answers 404 for an order that does not exist", async () => {
+    db.orders.findUnique.mockResolvedValueOnce(null);
+    const res = makeRes();
+    await updateDeliveryStatus(adminReq() as any, res as any, next);
+    expect(next).toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
