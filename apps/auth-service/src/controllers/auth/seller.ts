@@ -1,3 +1,4 @@
+import { normalizePhone } from "../../utils/auth.helper";
 import { signAccessToken } from "../../utils/access-token";
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
 import {
@@ -23,6 +24,11 @@ import {
   summarizeStripeAccount,
 } from "../../utils/stripe-connect-status";
 
+// Sellers are stored by digits only. An Egyptian local number (010...) is
+// first turned into its +20 form so the same phone is one record.
+const sellerPhoneDigits = (value: unknown): string =>
+  (normalizePhone(value) ?? String(value ?? "")).replace(/[^0-9]/g, "");
+
 // register a new seller
 export const registerSeller = async (
   req: Request,
@@ -42,7 +48,7 @@ export const registerSeller = async (
     });
     // Compare the same canonical digit-only form verifySeller stores, or a
     // formatted duplicate slips past this check.
-    const normalizedPhone = String(req.body.phone_number ?? "").replace(/[^0-9]/g, "");
+    const normalizedPhone = sellerPhoneDigits(req.body.phone_number);
     const phoneInUse = existingSeller
       ? null
       : await prisma.sellers.findFirst({
@@ -94,7 +100,7 @@ export const verifySeller = async (
     }
     // phone numbers come in with or without the leading + and with spacing;
     // compare and store one canonical digit-only form
-    const normalizedPhone = String(phone_number).replace(/[^0-9]/g, "");
+    const normalizedPhone = sellerPhoneDigits(phone_number);
     const phoneInUse = await prisma.sellers.findFirst({
       where: { phone_number: { in: [phone_number, normalizedPhone] } },
       select: { id: true },

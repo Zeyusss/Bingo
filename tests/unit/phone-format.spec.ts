@@ -6,7 +6,7 @@ jest.mock("@packages/libs/imagekit", () => ({ imagekit: {} }));
 import { normalizePhone, phoneRegex } from "../../apps/auth-service/src/utils/auth.helper";
 import { checkAddressInput } from "../../apps/auth-service/src/controllers/auth/addresses";
 
-it.each(["201012345678", "+201012345678", "1234567", "123456789012345"])("accepts %s", (v) => {
+it.each(["+441234567890", "+14155552671", "1234567", "123456789012345"])("accepts %s", (v) => {
   expect(phoneRegex.test(v)).toBe(true);
   expect(normalizePhone(v)).toBe(v);
 });
@@ -16,6 +16,10 @@ it.each([
   ["1012345678", "+201012345678"],
   ["+201012345678", "+201012345678"],
   ["01512345678", "+201512345678"],
+  ["+2001012345678", "+201012345678"],
+  ["2001012345678", "+201012345678"],
+  ["201212345678", "+201212345678"],
+  ["201012345678", "+201012345678"],
 ])("normalises %s to %s", (input, out) => {
   expect(normalizePhone(input)).toBe(out);
 });
@@ -31,4 +35,11 @@ it("the address check accepts the local Egyptian form and refuses junk", () => {
   const base = { label: "Home", name: "A", street: "s", city: "c", state: "x", zip: "1", country: "EG" };
   expect(checkAddressInput({ ...base, phone: "01012345678" }, true)).toBeNull();
   expect(checkAddressInput({ ...base, phone: "junk" }, true)).toBe("Invalid phone number format");
+});
+
+it("seller registration accepts the local form and refuses junk", () => {
+  const { validateRegistrationData } = require("../../apps/auth-service/src/utils/auth.helper");
+  const base = { email: "s@x.com", password: "Passw0rdOk", name: "S", country: "EG" };
+  expect(() => validateRegistrationData({ ...base, phone_number: "01012345678" }, "seller")).not.toThrow();
+  expect(() => validateRegistrationData({ ...base, phone_number: "12" }, "seller")).toThrow(/phone/i);
 });

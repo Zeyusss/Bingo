@@ -184,7 +184,8 @@ export const updateUser = async (
         .status(400)
         .json({ status: "error", message: "You can't change your own role." });
     }
-    const VALID_ROLES = ["admin", "user", "seller"];
+    // the role column only knows these two (a seller is a separate account type)
+    const VALID_ROLES = ["admin", "user"];
     if (role !== undefined && !VALID_ROLES.includes(role)) {
       return res
         .status(400)
