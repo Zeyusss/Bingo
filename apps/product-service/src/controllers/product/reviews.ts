@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { recalculateProductRating } from "../../utils/ratings/recalculateProductRating";
 import { STANDING_ORDER_WHERE } from "@packages/libs/ratings/standing-reviews";
+import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 
 export const getProductReviews = async (
   req: Request,
@@ -22,7 +23,8 @@ export const getProductReviews = async (
 
     const [reviews, total] = await Promise.all([
       prisma.productReviews.findMany({
-        where: { productsId: req.params.id },
+        // Hidden by an admin: off the page, still on record.
+        where: { productsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
@@ -37,7 +39,7 @@ export const getProductReviews = async (
         },
       }),
       prisma.productReviews.count({
-        where: { productsId: req.params.id },
+        where: { productsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
       }),
     ]);
 

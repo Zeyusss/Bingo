@@ -38,6 +38,10 @@ import {
   reviewVerification,
   getVerificationStats,
   getVerificationHistory,
+  getReportedReviews,
+  getHiddenReviews,
+  hideReview,
+  deleteReviewAsAdmin,
   getAllNotifications,
   getUserNotifications,
   markNotificationAsRead,
@@ -77,6 +81,12 @@ router.get(
   getResourceMonitor,
 );
 router.get("/get-all-products", isAuthenticated, isAdmin, getAllProducts);
+// Review moderation: a seller's report never hides a review by itself; an admin
+// hides it (out of the list and the rating, still on record) or deletes it.
+router.get("/reviews/reported", isAuthenticated, isAdmin, getReportedReviews);
+router.get("/reviews/hidden", isAuthenticated, isAdmin, getHiddenReviews);
+router.post("/reviews/hide", isAuthenticated, isAdmin, hideReview);
+router.post("/reviews/delete", isAuthenticated, isAdmin, deleteReviewAsAdmin);
 router.get("/get-all-events", isAuthenticated, isAdmin, getAllEvents);
 router.get("/get-all-admins", isAuthenticated, isAdmin, getAllAdmins);
 router.post("/add-new-admin", isAuthenticated, isAdmin, addNewAdmin);

@@ -48,7 +48,8 @@ export const standingProductReviews = async (
   productsId: string,
 ): Promise<Array<{ userId: string; rating: number }>> => {
   const reviews = await prisma.productReviews.findMany({
-    where: { productsId },
+    // An admin-hidden review never counts, whatever its order says.
+    where: { productsId, hidden: { not: true } },
     select: { userId: true, rating: true },
   });
   if (reviews.length === 0) return [];
@@ -72,7 +73,7 @@ export const standingShopReviews = async (
   shopsId: string,
 ): Promise<Array<{ userId: string; rating: number }>> => {
   const reviews = await prisma.shopReviws.findMany({
-    where: { shopsId },
+    where: { shopsId, hidden: { not: true } },
     select: { userId: true, rating: true },
   });
   if (reviews.length === 0) return [];
