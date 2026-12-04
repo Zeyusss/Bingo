@@ -10,6 +10,14 @@ describe("formatEgp", () => {
     expect(formatEgp(1234567)).toBe("1,234,567.00 EGP");
   });
 
+  it("keeps the thousands separator when the amount is over 999.99", () => {
+    // A pre-formatted string like "1,234.5" used to reach formatEgp and read
+    // as NaN, so every dashboard total over 999.99 printed 0.00 EGP.
+    expect(formatEgp(1234.5)).toBe("1,234.50 EGP");
+    expect(formatEgp(999.99)).toBe("999.99 EGP");
+    expect(formatEgp(1000)).toBe("1,000.00 EGP");
+  });
+
   it("takes a string, the way an API sends it", () => {
     expect(formatEgp("120.456")).toBe("120.46 EGP");
     expect(formatEgp("5000")).toBe("5,000.00 EGP");

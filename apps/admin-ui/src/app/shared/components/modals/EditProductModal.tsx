@@ -285,7 +285,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                 <div className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Regular Price * ($)
+                      Regular Price * (EGP)
                     </label>
                     <Input
                       type="number"
@@ -307,7 +307,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                   
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Sale Price * ($)
+                      Sale Price * (EGP)
                     </label>
                     <Input
                       type="number"

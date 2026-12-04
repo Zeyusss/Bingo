@@ -7,7 +7,7 @@ import useDeviceTracking from "../../../hooks/useDeviceTracking";
 import { X, ShoppingBag, Plus, Minus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { formatEgp } from "@packages/utils/currency";
+import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
 
 interface SideCartProps {
   isOpen: boolean;
@@ -231,7 +231,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                       </div>
                       
                       <div className="bg-white rounded-lg p-3 border">
-                        {totalPrice >= 5000 ? (
+                        {totalPrice >= FREE_SHIPPING_THRESHOLD_EGP ? (
                           <div className="flex items-center gap-2">
                             <div className="w-3 h-3 bg-green-500 rounded-full"></div>
                             <span className="text-sm font-medium text-green-700">
@@ -241,15 +241,15 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                         ) : (
                           <div className="space-y-2">
                             <div className="flex justify-between items-center">
-                              <span className="text-sm text-gray-600">Free shipping at $5,000</span>
+                              <span className="text-sm text-gray-600">Free shipping at {formatEgp(FREE_SHIPPING_THRESHOLD_EGP)}</span>
                               <span className="text-sm font-medium text-gray-900">
-                                {formatEgp(Math.max(0, 5000 - totalPrice))} to go
+                                {formatEgp(Math.max(0, FREE_SHIPPING_THRESHOLD_EGP - totalPrice))} to go
                               </span>
                             </div>
                             <div className="w-full bg-gray-200 rounded-full h-2">
                               <div 
                                 className="bg-orange-500 h-2 rounded-full transition-all duration-300"
-                                style={{ width: `${Math.min((totalPrice / 5000) * 100, 100)}%` }}
+                                style={{ width: `${Math.min((totalPrice / FREE_SHIPPING_THRESHOLD_EGP) * 100, 100)}%` }}
                               ></div>
                             </div>
                           </div>

@@ -258,7 +258,7 @@ const page = () => {
           <p>
             <span className="font-semibold">Discount Applied :</span>{" "}
             <span className="text-green-700">
-              -${order.discountAmount.toFixed(2)}(
+              -{formatEgp(order.discountAmount)}(
               {order.couponCode?.discountType === "percentage"
                 ? `${order.couponCode.discountValue}`
                 : `${order.couponCode.discountValue} EGP`}{" "}

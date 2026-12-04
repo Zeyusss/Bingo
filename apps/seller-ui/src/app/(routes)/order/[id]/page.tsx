@@ -314,14 +314,14 @@ const Page = () => {
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-gray-700 font-[Work Sans]">Total Paid:</span>
                 <span className="font-bold text-orange-600 font-[Work Sans]">
-                  {formatEgp(order.total.toFixed(2))}
+                  {formatEgp(order.total)}
                 </span>
               </div>
               {order.discountAmount > 0 && (
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-gray-700 font-[Work Sans]">Discount:</span>
                   <span className="text-green-600 font-semibold font-[Work Sans]">
-                    -${order.discountAmount.toFixed(2)} (
+                    -{formatEgp(order.discountAmount)} (
                     {order.couponCode?.discountType === "percentage"
                       ? `${order.couponCode.discountValue}%`
                       : `${order.couponCode?.discountValue} EGP`}{" "}
@@ -428,7 +428,7 @@ const Page = () => {
                 </div>
                 <div className="text-right">
                   <p className="text-lg font-bold text-orange-600 font-[Work Sans]">
-                    {formatEgp(item.price.toFixed(2))}
+                    {formatEgp(item.price)}
                   </p>
                 </div>
               </div>

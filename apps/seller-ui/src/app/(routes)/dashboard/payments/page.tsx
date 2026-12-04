@@ -101,7 +101,7 @@ const SellerPayments = () => {
           const sellerShare = row.original.total - adminFee;
           return (
             <span className="text-orange-600 font-semibold">
-              {sellerShare.toFixed(2)} EGP
+              {formatEgp(sellerShare)}
             </span>
           );
         },
@@ -117,7 +117,7 @@ const SellerPayments = () => {
             : Math.floor(row.original.total * 100 * 0.1) / 100;
           return (
             <span className="text-gray-600 font-semibold">
-              {isCashOnDelivery ? 'None (cash)' : `${adminFee.toFixed(2)} EGP`}
+              {isCashOnDelivery ? 'None (cash)' : formatEgp(adminFee)}
             </span>
           );
         },

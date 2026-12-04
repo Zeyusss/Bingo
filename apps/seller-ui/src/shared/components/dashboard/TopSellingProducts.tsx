@@ -142,7 +142,7 @@ export default function TopSellingProducts() {
                 </span>
               </div>
               <div className="text-xl font-bold text-orange-900">
-                {formatEgp(totalRevenue.toLocaleString())}
+                {formatEgp(totalRevenue)}
               </div>
             </div>
             <div className="bg-gradient-to-r from-green-50 to-emerald-50 p-4 rounded-lg">
@@ -222,7 +222,7 @@ export default function TopSellingProducts() {
                   </div>
                   <div className="text-sm text-gray-500">sold</div>
                   <div className="text-sm font-medium text-green-600">
-                    {formatEgp(product.revenue.toLocaleString())}
+                    {formatEgp(product.revenue)}
                   </div>
                 </div>
 
@@ -231,7 +231,7 @@ export default function TopSellingProducts() {
                     {product.totalSold.toLocaleString()} sold
                   </div>
                   <div className="text-sm font-medium text-green-600">
-                    {formatEgp(product.revenue.toLocaleString())}
+                    {formatEgp(product.revenue)}
                   </div>
                 </div>
               </motion.div>
@@ -249,7 +249,7 @@ export default function TopSellingProducts() {
                 </div>
                 <div className="text-right">
                   <div className="text-lg font-bold text-blue-900">
-                    {formatEgp(data[0].revenue.toLocaleString())}
+                    {formatEgp(data[0].revenue)}
                   </div>
                   <div className="text-sm text-blue-600">
                     Best seller revenue

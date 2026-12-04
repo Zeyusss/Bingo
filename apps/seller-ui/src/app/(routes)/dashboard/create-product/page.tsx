@@ -708,24 +708,23 @@ const Page = () => {
                                   %):
                                 </span>
                                 <span className="text-red-600">
-                                  -$
-                                  {(
+                                  -
+                                  {formatEgp(
                                     (regularPrice *
                                       watch("event_discount_percentage")) /
-                                    100
-                                  ).toFixed(2)}
+                                      100
+                                  )}
                                 </span>
                               </div>
                               <div className="flex justify-between font-semibold text-green-700 border-t border-green-300 pt-1">
                                 <span>Event Price:</span>
                                 <span>
-                                  $
-                                  {(
+                                  {formatEgp(
                                     regularPrice -
-                                    (regularPrice *
-                                      watch("event_discount_percentage")) /
-                                      100
-                                  ).toFixed(2)}
+                                      (regularPrice *
+                                        watch("event_discount_percentage")) /
+                                        100
+                                  )}
                                 </span>
                               </div>
                             </div>

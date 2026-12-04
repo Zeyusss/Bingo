@@ -165,7 +165,7 @@ const RecentOrdersTable: React.FC = () => {
                     </td>
                     <td className="py-3 px-4">
                       <span className="font-semibold text-gray-900">
-                        {formatEgp((order.total || 0).toLocaleString())}
+                        {formatEgp(order.total || 0)}
                       </span>
                     </td>
                     <td className="py-3 px-4">
@@ -218,7 +218,7 @@ const RecentOrdersTable: React.FC = () => {
                       {order.customerName || "Unknown Customer"}
                     </div>
                     <div className="text-sm text-gray-600">
-                      {formatEgp((order.total || 0).toLocaleString())}
+                      {formatEgp(order.total || 0)}
                     </div>
                     <div className="text-xs text-gray-500">
                       {order.createdAt
