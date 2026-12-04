@@ -64,7 +64,7 @@ describe("runShopDeletion", () => {
     await runShopDeletion(deps as any);
 
     expect(tx.products.updateMany).toHaveBeenCalledWith({
-      where: { shopId: "shop-1", isDeleted: false },
+      where: { shopId: "shop-1", AND: [{ OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] }] },
       data: { isDeleted: true, deletedAt: expect.any(Date) },
     });
   });

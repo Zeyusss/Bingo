@@ -150,7 +150,7 @@ describe("deals search", () => {
   it("matches every word of a search, in the description too", async () => {
     await getTodaysDeals({ query: { search: "vintage lamp" } } as any, makeRes(), next);
     const where = db.products.findMany.mock.calls[0][0].where;
-    expect(where.AND).toHaveLength(2);
+    expect(where.AND).toHaveLength(3);
     const flat = JSON.stringify(where.AND);
     expect(flat).toContain('"contains":"vintage"');
     expect(flat).toContain("detailed_description");

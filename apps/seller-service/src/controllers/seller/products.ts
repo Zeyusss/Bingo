@@ -1,6 +1,7 @@
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // get seller products (public preview)
 export const getSellerProducts = async (
@@ -19,13 +20,12 @@ const skip = (page - 1) * limit;
 
     const [products, total] = await Promise.all([
        prisma.products.findMany({
-         where: {
-           isDeleted: { not: true },
+         where: withProductNotDeleted({
            status: "Active",
            // an unwritten optional date is absent on Mongo, not null
            OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
            shopId: req.params.id!,
-        },
+        }),
         skip,
         take: limit,
         orderBy: {
@@ -47,12 +47,11 @@ const skip = (page - 1) * limit;
         },
       }),
       prisma.products.count({
-        where: {
-          isDeleted: { not: true },
+        where: withProductNotDeleted({
           status: "Active",
           OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
           shopId: req.params.id!,
-        },
+        }),
       }),
     ]);
 

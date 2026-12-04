@@ -5,6 +5,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { CATEGORY_OPTIONS, resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
+import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // The price slider's ceiling: the highest price actually listed, so the most
 // expensive item can always be reached. A fixed number hid every product above
@@ -16,11 +17,10 @@ export const getPriceCeiling = async (
 ) => {
   try {
     const ceiling = await prisma.products.aggregate({
-      where: {
-        isDeleted: false,
+      where: withProductNotDeleted({
         status: "Active",
         shopId: { in: await visibleShopIds() },
-      },
+      }),
       _max: { sale_price: true },
     });
 
@@ -51,12 +51,11 @@ export const searchProducts = async (
     // somewhere in the title or description, not the phrase as typed.
     const tokens = tokenizeSearch(query.slice(0, 200));
     const products = await prisma.products.findMany({
-      where: {
-        isDeleted: { not: true },
+      where: withProductNotDeleted({
         status: "Active",
         ...(await visibleProductShopFilter()),
         AND: buildSearchClause(tokens),
-      },
+      }),
       select: {
         id: true,
         title: true,
@@ -99,7 +98,6 @@ export const searchAdvanced = async (
     const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {
-      isDeleted: false,
       status: "Active",
       ...(await visibleProductShopFilter()),
     };
@@ -228,7 +226,7 @@ export const searchAdvanced = async (
       // (scoring in the database) does not exist on MongoDB through Prisma.
       const TEXT_MATCH_CAP = 500;
       const matches = await prisma.products.findMany({
-        where: whereClause,
+        where: withProductNotDeleted(whereClause),
         include,
         take: TEXT_MATCH_CAP,
       });
@@ -287,8 +285,8 @@ export const searchAdvanced = async (
         : { createdAt: "desc" as const };
 
       const [products, count] = await Promise.all([
-        prisma.products.findMany({ where: whereClause, include, orderBy, skip, take: limitNum }),
-        prisma.products.count({ where: whereClause }),
+        prisma.products.findMany({ where: withProductNotDeleted(whereClause), include, orderBy, skip, take: limitNum }),
+        prisma.products.count({ where: withProductNotDeleted(whereClause) }),
       ]);
       totalCount = count;
       cleanProducts = products;
@@ -435,9 +433,7 @@ export const getSearchSuggestions = async (
               },
             ],
           },
-          {
-            isDeleted: false,
-          },
+          notDeletedOptional,
           {
             status: "Active",
           },
@@ -593,11 +589,10 @@ export const getSearchFilters = async (
     const facetShopIds = await visibleShopIds();
 
     const priceRange = await prisma.products.aggregate({
-      where: {
-        isDeleted: false,
+      where: withProductNotDeleted({
         status: "Active",
         shopId: { in: facetShopIds },
-      },
+      }),
       _min: {
         sale_price: true,
       },
@@ -607,14 +602,13 @@ export const getSearchFilters = async (
     });
 
     const productsWithTags = await prisma.products.findMany({
-      where: {
-        isDeleted: false,
+      where: withProductNotDeleted({
         status: "Active",
         shopId: { in: facetShopIds },
         tags: {
           isEmpty: false,
         },
-      },
+      }),
       select: {
         tags: true,
       },

@@ -9,6 +9,7 @@ import { NextFunction, Request, Response } from "express";
 import { createProductSchema } from "../../schemas/product.schemas";
 import { Prisma } from "@prisma/client";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 //create product
 export const createProduct = async (
@@ -540,12 +541,11 @@ export const getProductDetails = async (
     // A direct link to a product whose shop is hidden must 404 like the shop
     // page does, or the product stays reachable and buyable from a URL.
     const product = await prisma.products.findFirst({
-      where: {
+      where: withProductNotDeleted({
         slug,
-        isDeleted: { not: true },
         status: "Active",
         shopId: { in: await visibleShopIds() },
-      },
+      }),
       include: {
         images: true,
         Shop: {
@@ -593,7 +593,6 @@ export const getShopProducts = async (
 
     const whereClause: any = {
       shopId: req?.seller?.shop?.id,
-      isDeleted: false,
     };
 
     if (search) {
@@ -650,11 +649,11 @@ export const getShopProducts = async (
     orderBy[actualSortField] = sortOrder === "asc" ? "asc" : "desc";
 
     const totalProducts = await prisma.products.count({
-      where: whereClause,
+      where: withProductNotDeleted(whereClause),
     });
 
     const products = await prisma.products.findMany({
-      where: whereClause,
+      where: withProductNotDeleted(whereClause),
       include: {
         images: true,
         Shop: {
@@ -724,10 +723,9 @@ export const getSellerProductCategories = async (
     }
 
     const categories = await prisma.products.findMany({
-      where: {
+      where: withProductNotDeleted({
         shopId: sellerId,
-        isDeleted: { not: true },
-      },
+      }),
       select: {
         category: true,
       },

@@ -1,6 +1,7 @@
 import { recommendProducts } from "./../services/recommendationService";
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Response } from "express";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 const MAX_PRODUCTS_TO_SCORE = 2000;
 
@@ -21,7 +22,7 @@ export const getRecommendedProducts = async (
 
     if (!userAnalytics) {
       const fallback = await prisma.products.findMany({
-        where: { isDeleted: false, status: "Active" },
+        where: withProductNotDeleted({ status: "Active" }),
         include: { images: true, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
@@ -47,7 +48,7 @@ export const getRecommendedProducts = async (
 
     if (hoursDiff < 3 && recommendations.length > 0) {
       const cached = await prisma.products.findMany({
-        where: { id: { in: recommendations }, isDeleted: false, status: "Active" },
+        where: withProductNotDeleted({ id: { in: recommendations }, status: "Active" }),
         include: { images: true, Shop: true },
       });
       return res.status(200).json({ success: true, recommendations: cached });
@@ -55,7 +56,7 @@ export const getRecommendedProducts = async (
 
     if (actions.length < 10) {
       const fallback = await prisma.products.findMany({
-        where: { isDeleted: false, status: "Active" },
+        where: withProductNotDeleted({ status: "Active" }),
         include: { images: true, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
@@ -64,7 +65,7 @@ export const getRecommendedProducts = async (
     }
 
     const allProducts = await prisma.products.findMany({
-      where: { isDeleted: false, status: "Active" },
+      where: withProductNotDeleted({ status: "Active" }),
       select: {
         id: true,
         shopId: true,
@@ -81,7 +82,7 @@ export const getRecommendedProducts = async (
     const recommendedIds = await recommendProducts(userId, allProducts);
 
     const recommended = await prisma.products.findMany({
-      where: { id: { in: recommendedIds }, isDeleted: false, status: "Active" },
+      where: withProductNotDeleted({ id: { in: recommendedIds }, status: "Active" }),
       include: { images: true, Shop: true },
     });
 
