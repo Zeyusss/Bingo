@@ -20,6 +20,17 @@ export const uploadProductImage = async (
       });
     }
 
+    const shopId = (req as any).seller?.shop?.id;
+
+    // A file with no shop behind it has no owner and could never be deleted by
+    // anyone, so it is not accepted in the first place.
+    if (!shopId) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a seller with a shop can upload product images.",
+      });
+    }
+
     const response = await imagekit.upload({
       file: fileName,
       fileName: `product-${Date.now()}.webp`,
@@ -30,7 +41,7 @@ export const uploadProductImage = async (
       data: {
         file_id: response.fileId,
         url: response.url,
-        shopId: (req as any).seller?.shop?.id ?? null,
+        shopId,
       },
     });
     res.status(201).json({
@@ -70,7 +81,10 @@ export const deleteProductImage = async (
       return res.status(404).json({ status: "error", message: "Image not found" });
     }
 
-    const owned = images.some(
+    // Every row for the file must belong to this shop. A duplicate row written
+    // by another shop (a product that reused the file id) must not become
+    // permission to delete a file that shop is still showing.
+    const owned = images.every(
       (image) => (image.products?.shopId ?? image.shopId) === shopId,
     );
     if (!owned) {
@@ -79,7 +93,14 @@ export const deleteProductImage = async (
 
     const response = await imagekit.deleteFile(fileId);
 
-    await prisma.images.deleteMany({ where: { file_id: fileId } });
+    // Only this shop's rows go: another shop's record of the same file id is
+    // not this request's to delete.
+    await prisma.images.deleteMany({
+      where: {
+        file_id: fileId,
+        OR: [{ shopId }, { products: { shopId } }],
+      },
+    });
 
     res.status(200).json({
       success: true,
