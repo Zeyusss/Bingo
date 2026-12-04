@@ -220,7 +220,7 @@ const SliderManagement = () => {
       } else {
         toast.error("Failed to load sliders");
       }
-    } catch (error: any) {
+    } catch {
       toast.error("Failed to fetch sliders");
     } finally {
       setLoading(false);
@@ -259,7 +259,7 @@ const SliderManagement = () => {
       } else {
         throw new Error('Upload failed');
       }
-    } catch (error) {
+    } catch {
       toast.error('Failed to upload image. Using preview for now.');
     } finally {
       setImageUpload(prev => ({ ...prev, uploading: false }));
@@ -309,7 +309,7 @@ const SliderManagement = () => {
       setIsModalOpen(false);
       resetForm();
       fetchSliders();
-    } catch (error) {
+    } catch {
       toast.error("Failed to save slider");
     } finally {
       setLoading(false);
@@ -326,7 +326,7 @@ const SliderManagement = () => {
       setIsDeleteModalOpen(false);
       setSliderToDelete(null);
       fetchSliders();
-    } catch (error) {
+    } catch {
       toast.error("Failed to delete slider");
     } finally {
       setLoading(false);
@@ -341,7 +341,7 @@ const SliderManagement = () => {
       });
       toast.success(`Slider ${!slider.isActive ? "activated" : "deactivated"}`);
       fetchSliders();
-    } catch (error) {
+    } catch {
       toast.error("Failed to update slider status");
     }
   };
@@ -400,7 +400,7 @@ const SliderManagement = () => {
       await axiosInstance.put('/admin/api/sliders/reorder', { sliderIds });
       
       toast.success('Slider order updated successfully');
-    } catch (error) {
+    } catch {
       toast.error('Failed to update slider order');
       fetchSliders();
     } finally {

@@ -163,7 +163,7 @@ const CreateEventPage = () => {
     setIsSubmitting(true);
     try {
       await createEventMutation.mutateAsync(formData);
-    } catch (error) {
+    } catch {
     } finally {
       setIsSubmitting(false);
     }

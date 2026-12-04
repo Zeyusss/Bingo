@@ -20,7 +20,6 @@ import {
   useSensor,
   useSensors,
   DragEndEvent,
-  DragStartEvent,
 } from "@dnd-kit/core";
 import {
   arrayMove,
@@ -333,7 +332,7 @@ const CustomizationPage: React.FC = () => {
       );
 
       setCategories(transformedCategories);
-    } catch (e) {
+    } catch {
       setCategories([]);
       setError("Failed to fetch from API.");
     } finally {
@@ -353,7 +352,7 @@ const CustomizationPage: React.FC = () => {
       )
   );
 
-  const handleDragStart = (event: DragStartEvent) => {
+  const handleDragStart = () => {
     // Handle drag start
   };
 
@@ -480,7 +479,7 @@ const CustomizationPage: React.FC = () => {
           }
         }
       }
-    } catch (error) {
+    } catch {
       await fetchCategories();
       toast.error("Failed to save changes. Please try again.");
     } finally {

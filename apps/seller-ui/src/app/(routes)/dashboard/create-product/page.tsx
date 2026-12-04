@@ -52,7 +52,7 @@ const Page = () => {
       try {
         const res = await axiosInstance.get("/product/api/get-categories");
         return res.data;
-      } catch (error) {
+      } catch {
         return { categories: [], subCategories: {} };
       }
     },

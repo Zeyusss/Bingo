@@ -333,7 +333,7 @@ export async function fetchShopWorldActivity(sellerId: string) {
           }
         }
       }
-    } catch (error) {
+    } catch {
       console.warn("Invalid shipping address data for order:", order.id);
     }
   });

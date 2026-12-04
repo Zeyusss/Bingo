@@ -61,7 +61,7 @@ const useLocationTracking = ()=> {
                 }
                 setLocation(fallbackLocation);
             }
-        }).catch((error)=> {
+        }).catch(()=> {
             const fallbackLocation = {
                 country: "Unknown",
                 city: "Location Not Available",

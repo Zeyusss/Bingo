@@ -3,7 +3,6 @@ import { CheckCircle, Loader2, XCircle } from 'lucide-react';
 import React, { useState } from 'react'
 
 const CheckoutForm = ({
-  clientSecret,
   cartItems,
   coupon,
   sessionId,

@@ -156,7 +156,7 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
 
     req.role = decoded.role;
     return next();
-  } catch (error) {
+  } catch {
     return res.status(401).json({ message: "Unauthorized ! Token Invalid." });
   }
 };

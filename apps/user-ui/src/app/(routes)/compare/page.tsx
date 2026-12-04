@@ -163,7 +163,7 @@ const ComparePage: React.FC = () => {
           text: 'Check out this product comparison',
           url: shareUrl
         });
-      } catch (error) {
+      } catch {
         navigator.clipboard.writeText(shareUrl);
         alert('Comparison link copied to clipboard!');
       }
