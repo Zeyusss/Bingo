@@ -13,6 +13,10 @@ import { releaseReservation, reserveCartStock, RESERVATION_MINUTES, RESERVATION_
 import { AuthenticatedRequest, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
 
+// An intent in one of these states has money moving or moved; the webhook owns
+// the order, so it is never closed as a replaced checkout.
+const LIVE_INTENT_STATUSES = new Set(["succeeded", "processing", "requires_capture"]);
+
 // create payment intent
 // A slow address form or a 3-D Secure detour must not expire a live checkout:
 // every read slides the hold forward, up to the cap. Best effort, because a
@@ -381,48 +385,6 @@ export const createPaymentSession = async (
       await redis.del(userSessionKey);
     }
 
-    // Whatever the pointer says, a buyer has one live checkout. When both
-    // redis keys expired (the buyer walked away mid-payment) there is no
-    // pointer to find the old session by, yet its pending orders stay
-    // payable until the cron's next sweep, and a late success on one would
-    // complete it next to this new session: a double charge. So the buyer's
-    // other pending orders are closed and their intents cancelled here, found
-    // by user, not by pointer. The intent id is stored on the orders.
-    const stalePending = await prisma.orders.findMany({
-      where: { userId, status: "pending_payment" },
-      select: {
-        id: true,
-        sessionId: true,
-        paymentIntentId: true,
-        items: { select: { productId: true, quantity: true } },
-      },
-    });
-    const staleIntents = new Set<string>();
-    for (const stale of stalePending) {
-      const claimed = await prisma.orders.updateMany({
-        where: { id: stale.id, status: "pending_payment" },
-        data: {
-          status: "abandoned",
-          updatedAt: new Date(),
-          recoveryEmailSentAt: new Date(),
-        },
-      });
-      if (claimed.count !== 1) continue;
-      if (stale.paymentIntentId) staleIntents.add(stale.paymentIntentId);
-      await releaseReservation({
-        sessionId: stale.sessionId,
-        items: stale.items,
-        reason: `session ${stale.sessionId} replaced (its keys had expired)`,
-      });
-    }
-    for (const intentId of staleIntents) {
-      try {
-        await stripe.paymentIntents.cancel(intentId);
-      } catch (error) {
-        console.error(`Could not cancel payment intent ${intentId} of a replaced session:`, error);
-      }
-    }
-
     // The id is minted first: the reservation rows are keyed by it, so a retry
     // of this checkout finds its own hold instead of reserving a second time.
     const sessionId = crypto.randomUUID();
@@ -687,6 +649,125 @@ export const createPaymentSession = async (
         success: false,
         message: "Could not start checkout. Please try again.",
       });
+    }
+
+    // Whatever the pointer says, a buyer has one live checkout. An old
+    // checkout whose window ran out (both redis keys expired, the buyer walked
+    // away mid-payment) still has payable orders, and a late success on one
+    // would complete it next to this new session: a double charge. So this
+    // buyer's stale pending orders are closed and their intents cancelled
+    // here, found by user, not by pointer.
+    //
+    // Only orders past their checkout window are touched. An order still
+    // inside its window belongs to a checkout that may be open in another tab
+    // and mid-payment, and closing it would kill a live purchase. The window
+    // (checkoutExpiresAt, slid forward on every session read, falling back to
+    // the reservation window for orders written before it existed) is the same
+    // rule the abandonment cron applies. An intent that is already moving
+    // money is skipped for the same reason: the webhook owns those orders.
+    //
+    // This runs after the new session is written and the pointer is set, and
+    // it skips the new session's own orders. Closing the old checkout first
+    // would leave the buyer with none when the new one then fails (out of
+    // stock, a price change): the old orders would already be abandoned and
+    // their stock released. With this order, a payment that lands on an old
+    // intent after the pointer moved is refunded by the webhook, because it
+    // sees pending orders and a newer live session.
+    //
+    // A sweep failure is logged, not raised: the checkout the buyer just
+    // started is already valid, and the cron still closes the old orders.
+    try {
+      const staleCutoff = new Date(Date.now() - RESERVATION_MS);
+      const stalePending = await prisma.orders.findMany({
+        where: {
+          userId,
+          status: "pending_payment",
+          sessionId: { not: sessionId },
+          OR: [
+            { checkoutExpiresAt: { lt: new Date() } },
+            // Orders written before the sliding window existed carry no expiry.
+            { AND: [unset("checkoutExpiresAt")], createdAt: { lt: staleCutoff } },
+          ],
+        },
+        select: {
+          id: true,
+          sessionId: true,
+          paymentIntentId: true,
+          items: { select: { productId: true, quantity: true } },
+        },
+        take: 50,
+      });
+      // Intent id to the order it belongs to, so a failed cancel can name the
+      // order the retry marker lives on.
+      const staleIntents = new Map<string, string>();
+      const staleSessions = new Set<string>();
+      for (const stale of stalePending) {
+        if (stale.paymentIntentId) {
+          try {
+            const intent = await stripe.paymentIntents.retrieve(stale.paymentIntentId);
+            if (LIVE_INTENT_STATUSES.has(intent.status)) {
+              // Money is moving or has moved: the webhook owns this order.
+              continue;
+            }
+          } catch (intentError) {
+            // Stripe unreachable: leave it pending rather than close an order
+            // that may already be paid.
+            console.error(
+              `Could not check payment intent ${stale.paymentIntentId} of stale order ${stale.id}; leaving it pending:`,
+              intentError,
+            );
+            continue;
+          }
+        }
+        const claimed = await prisma.orders.updateMany({
+          where: { id: stale.id, status: "pending_payment" },
+          data: {
+            status: "abandoned",
+            updatedAt: new Date(),
+            recoveryEmailSentAt: new Date(),
+          },
+        });
+        if (claimed.count !== 1) continue;
+        if (stale.paymentIntentId) staleIntents.set(stale.paymentIntentId, stale.id);
+        if (stale.sessionId) staleSessions.add(stale.sessionId);
+        await releaseReservation({
+          sessionId: stale.sessionId,
+          items: stale.items,
+          reason: `session ${stale.sessionId} replaced (its window ran out)`,
+        });
+      }
+      for (const [intentId, orderId] of staleIntents) {
+        try {
+          await stripe.paymentIntents.cancel(intentId);
+        } catch (error) {
+          // The order keeps its intent id, and that is the marker the
+          // abandonment job's intent sweep reads every 15 minutes: it retries
+          // the cancel and clears the id once the intent is dead.
+          console.error(
+            `Could not cancel payment intent ${intentId} of stale order ${orderId}; the intent sweep will retry:`,
+            error,
+          );
+        }
+      }
+      // The old checkout page still holds its session id. Without this its
+      // verify call loads a session whose orders are now abandoned, so the
+      // page looks live and paying it does nothing. Cleared here so it reads
+      // as expired instead.
+      for (const staleSessionId of staleSessions) {
+        try {
+          await redis.del(`payment-session:${staleSessionId}`);
+        } catch (error) {
+          console.error(
+            `Could not clear the stored session ${staleSessionId} of a replaced checkout:`,
+            error,
+          );
+        }
+      }
+    } catch (error) {
+      console.error(
+        `Could not close the replaced checkouts of user ${userId} after session ${sessionId} was stored; the lifecycle cron will:`,
+        error,
+      );
     }
 
     return res.status(201).json({ sessionId });
