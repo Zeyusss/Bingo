@@ -1913,6 +1913,7 @@ export const cancelOrder = async (
         // Held in an object because the transaction callback sets it: a plain
         // let is narrowed to its initial value by the compiler across closures.
         const undoState: { outcome: "reverted" | "changed-elsewhere" | "blocked" } = { outcome: "blocked" };
+        const claim = { lost: false };
         try {
           await prisma.$transaction(async (tx) => {
             const reverted = await tx.orders.updateMany({
@@ -1925,7 +1926,7 @@ export const cancelOrder = async (
               },
             });
             if (reverted.count !== 1) {
-              undoState.outcome = "changed-elsewhere";
+              claim.lost = true;
               return;
             }
             for (const item of items) {
@@ -1985,13 +1986,24 @@ export const cancelOrder = async (
                 },
               });
             }
-            undoState.outcome = "reverted";
           });
+          // Set after the transaction returned, not inside it: a commit-time
+          // write conflict rolls the whole thing back, and inside the callback
+          // the outcome was already "reverted" by then, so the buyer was told the
+          // order was put back when it was still Cancelled.
+          undoState.outcome = claim.lost ? "changed-elsewhere" : "reverted";
         } catch (revertError) {
+          undoState.outcome = "blocked";
           // The transaction rolled back: the order is still Cancelled with
-          // refundStatus "pending", so it can be found and settled by hand.
+          // refundStatus "pending", which the reconciliation job retries and only
+          // hands to a person after 24 hours. Nobody is watching that clock, so
+          // the admin hears now.
           logger.error(
             `Could not undo the cancellation of order ${order.id} after a failed refund: ${(revertError as Error)?.message}. The order stays Cancelled with a pending refund for manual settling.`,
+          );
+          await alertAdminsRefundNeedsManual(
+            order,
+            "The refund failed and the cancellation could not be undone, so the refund cannot settle itself.",
           );
         }
         if (undoState.outcome === "reverted") {

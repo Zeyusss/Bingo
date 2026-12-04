@@ -220,6 +220,47 @@ describe("cancelOrder", () => {
     );
   });
 
+  it("does not claim the order was put back when the commit itself fails", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    // The callback runs to the end and then the commit fails: the outcome must
+    // not have been recorded as reverted before the transaction returned.
+    // The claim commits; the undo's commit is the one that fails.
+    db.$transaction
+      .mockImplementationOnce(async (fn: any) => fn(tx))
+      .mockImplementationOnce(async (fn: any) => {
+        await fn(tx);
+        throw new Error("WriteConflict: commit failed");
+      });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(res.json.mock.calls[0][0].message).toMatch(/stays cancelled/i);
+    expect(res.json.mock.calls[0][0].message).not.toMatch(/was not cancelled/i);
+  });
+
+  it("alerts an admin when the undo is blocked, instead of waiting on the retry clock", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    // The claim commits; the undo's commit is the one that fails.
+    db.$transaction
+      .mockImplementationOnce(async (fn: any) => fn(tx))
+      .mockImplementationOnce(async (fn: any) => {
+        await fn(tx);
+        throw new Error("WriteConflict: commit failed");
+      });
+
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: expect.stringMatching(/manual settling/i),
+        message: expect.stringContaining(baseOrder.id),
+      }),
+    });
+  });
+
   it("keeps the cancellation when the provider already has the refund despite a lost response", async () => {
     processRefund.mockRejectedValue(new Error("timeout after refund"));
     refundAlreadyIssued.mockResolvedValue(true);
