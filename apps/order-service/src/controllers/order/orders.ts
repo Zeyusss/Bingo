@@ -2063,7 +2063,7 @@ export const cancelOrder = async (
                 // either, so usedCount stays one high for this order until
                 // somebody reconciles it: this line is what they find.
                 logger.warning(
-                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) took another use while the undo was running (usedCount was ${code.usedCount}), so its use was not given back and usedCount is one high for this order.`,
+                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) took another use while the undo was running (usedCount read ${code.usedCount}, this order's use would have made it ${code.usedCount + 1}), so its use was not given back and usedCount is one high for this order.`,
                 );
                 continue;
               }
