@@ -219,9 +219,10 @@ describe("cancelOrder", () => {
     expect(tx.discount_codes.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: { usedCount: { increment: 1 } } }),
     );
-    // The drift is on the record with the code and the order, not left silent.
+    // The drift is on the record with the code and the order, not left silent:
+    // the restored order holds a discount that is not counted.
     expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
-      expect.stringContaining("usedCount is one high for this order"),
+      expect.stringContaining("usedCount is one low for this code"),
     );
   });
 
@@ -240,13 +241,14 @@ describe("cancelOrder", () => {
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
 
     expect(res.status).toHaveBeenCalledWith(502);
-    // No redemption row is recreated, so the counter is one high from here on.
+    // No redemption row is recreated, so this order's use is not counted and
+    // the code has a use to spare, not one burnt.
     expect(tx.coupon_redemptions.create).not.toHaveBeenCalled();
     expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("SAVE10"),
     );
     expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
-      expect.stringContaining("usedCount is one high for this order"),
+      expect.stringContaining("usedCount is one low for this code"),
     );
   });
 

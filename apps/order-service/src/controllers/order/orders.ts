@@ -2043,10 +2043,9 @@ export const cancelOrder = async (
                 // Another order took the last use while this cancellation was
                 // being undone. Taking one back would put the code over its own
                 // limit, so it stays spent and a person decides. Until then the
-                // counter is one high for this order: this line is the record of
-                // it.
+                // counter is one low for this code: this line is the record of it.
                 logger.error(
-                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) is at its limit (used ${code.usedCount} of ${code.maxUses}), so the buyer's code stays spent and usedCount is one high for this order.`,
+                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) is at its limit (used ${code.usedCount} of ${code.maxUses}), so the buyer's code stays spent and this order's use is not counted: usedCount is one low for this code.`,
                 );
                 continue;
               }
@@ -2060,10 +2059,11 @@ export const cancelOrder = async (
               if (claimedUse.count !== 1) {
                 // A use landed between the read and the write, so this undo did
                 // not take its use back. The redemption row is not recreated
-                // either, so usedCount stays one high for this order until
-                // somebody reconciles it: this line is what they find.
+                // either, so this order's use stays uncounted and usedCount is
+                // one low for the code until somebody reconciles it: this line
+                // is what they find.
                 logger.warning(
-                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) took another use while the undo was running (usedCount read ${code.usedCount}, this order's use would have made it ${code.usedCount + 1}), so its use was not given back and usedCount is one high for this order.`,
+                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) took another use while the undo was running (usedCount read ${code.usedCount}, this order's use would have made it ${code.usedCount + 1}), so its use was not given back and this order's use is not counted: usedCount is one low for this code.`,
                 );
                 continue;
               }
