@@ -146,5 +146,33 @@ describe("charge.dispute.closed", () => {
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("disputed");
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback lost");
   });
+
+  it("unblocks shipping when an inquiry closes as warning_closed", async () => {
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "warning_closed",
+      amount: 25000,
+    });
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { paymentIntentId: "pi_1", refundStatus: "disputed" },
+      data: { refundStatus: null, updatedAt: expect.any(Date) },
+    });
+    expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback won");
+  });
+
+  it("keeps the order blocked for any other closed status", async () => {
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "prevented",
+      amount: 25000,
+    });
+
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ paymentIntentId: "pi_1" });
+    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("disputed");
+    expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback closed");
+  });
 });
 
