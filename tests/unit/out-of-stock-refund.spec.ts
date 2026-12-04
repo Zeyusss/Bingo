@@ -8,6 +8,13 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     orders: { findMany: jest.fn(), updateMany: jest.fn() },
     products: { findUnique: jest.fn(), updateMany: jest.fn() },
+    stock_reservations: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     users: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
   },

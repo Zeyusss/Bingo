@@ -266,7 +266,11 @@ export const createOrder = async (
         }
 
         if (releasedItems.length > 0) {
-          await releaseReservation(releasedItems, `seller unavailable, session ${sessionId}`);
+          await releaseReservation({
+            sessionId,
+            items: releasedItems,
+            reason: `seller unavailable, session ${sessionId}`,
+          });
         }
 
         try {

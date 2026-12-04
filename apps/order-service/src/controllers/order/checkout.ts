@@ -131,15 +131,16 @@ export const confirmCashOnDelivery = async (
         data: { status: "Cancelled", updatedAt: new Date() },
       });
       if (claimed.count > 0) {
-        await releaseReservation(
-          orders.flatMap((order: any) =>
+        await releaseReservation({
+          sessionId,
+          items: orders.flatMap((order: any) =>
             order.items.map((item: any) => ({
               productId: item.productId,
               quantity: item.quantity,
             })),
           ),
-          `COD checkout with a blocked seller, session ${sessionId}`,
-        );
+          reason: `COD checkout with a blocked seller, session ${sessionId}`,
+        });
       }
       await redis.del(`payment-session:${sessionId}`);
       await redis.del(`payment-session-user:${req.user.id}`);
