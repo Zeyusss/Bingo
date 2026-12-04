@@ -19,6 +19,11 @@ function CheckoutContent() {
     const [error,setError] = useState<string | null>(null);
     const [cardUnavailable,setCardUnavailable] = useState(false);
     const [placingOrder,setPlacingOrder] = useState(false);
+    // A failed cash-on-delivery placement (a price change, a stock change) is
+    // shown on the page, not instead of it, so the buyer can try again or pay
+    // by card.
+    const [codError,setCodError] = useState<string | null>(null);
+    const [totalAmount,setTotalAmount] = useState<number | null>(null);
     const searchParams = useSearchParams();
     const router = useRouter();
 
@@ -42,6 +47,7 @@ function CheckoutContent() {
                 }
                 setCartItems(cart);
                 setCoupon(coupon);
+                setTotalAmount(totalAmount);
                 // Card payment can fail (e.g. the seller has no payment account yet).
                 // That should not block cash on delivery.
                 try {
@@ -105,11 +111,12 @@ Back to Cart
     }
   const placeCashOnDeliveryOrder = async () => {
     setPlacingOrder(true);
+    setCodError(null);
     try {
       await axiosInstance.post("/order/api/confirm-cod-order", { sessionId });
       router.push(`/payment-success?sessionId=${sessionId}&method=cod`);
     } catch (err: any) {
-      setError(err?.response?.data?.message || "Could not place the order.");
+      setCodError(err?.response?.data?.message || "Could not place the order. Please try again.");
     } finally {
       setPlacingOrder(false);
     }
@@ -127,6 +134,7 @@ Back to Cart
             cartItems = {cartItems}
             coupon = {coupon}
             sessionId= {sessionId}
+            totalAmount= {totalAmount}
           />
         </Elements>
       )}
@@ -134,6 +142,14 @@ Back to Cart
         <p>Card payment is not available for this order right now.</p>
       )}
       <div>
+        {codError && (
+          <p role="alert" className="mb-3 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+            {codError}{" "}
+            <button type="button" className="underline" onClick={() => router.push("/cart")}>
+              Back to cart
+            </button>
+          </p>
+        )}
         <button type="button" onClick={placeCashOnDeliveryOrder} disabled={placingOrder}>
           {placingOrder ? "Placing order..." : "Pay cash on delivery"}
         </button>
