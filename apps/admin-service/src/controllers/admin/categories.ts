@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { Prisma } from "@prisma/client";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // CATEGORY & SUBCATEGORY
 export const getConfig = async (
@@ -122,7 +123,7 @@ export const deleteCategory = async (
     // leave them pointing at a category that no longer exists: they vanish
     // from category pages and the filters break. Move them first.
     const stillUsed = await prisma.products.count({
-      where: { category: name, isDeleted: false },
+      where: withProductNotDeleted({ category: name, }),
     });
     if (stillUsed > 0) {
       return sendApiError(

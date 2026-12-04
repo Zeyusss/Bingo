@@ -2,6 +2,7 @@ import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { visibleProductShopFilter } from "../../utils/shop-visibility";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 export const getCategories = async (
   req: Request,
@@ -42,12 +43,11 @@ export const getCategoriesWithCount = async (
         // "Home Decor 0" next to a page full of home decor.
         const categoryValues = resolveCategoryValues(category);
         const count = await prisma.products.count({
-          where: {
+          where: withProductNotDeleted({
             category: categoryValues.length === 1 ? categoryValues[0] : { in: categoryValues },
-            isDeleted: false,
             status: "Active",
             ...(await visibleProductShopFilter()),
-          },
+          }),
         });
         return {
           name: category,
@@ -70,11 +70,10 @@ export const getColorsWithCount = async (
 ) => {
   try {
     const products = await prisma.products.findMany({
-      where: {
-        isDeleted: false,
+      where: withProductNotDeleted({
         status: "Active",
         ...(await visibleProductShopFilter()),
-      },
+      }),
       select: {
         colors: true,
       },

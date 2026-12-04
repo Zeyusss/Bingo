@@ -4,6 +4,7 @@ import { NotFoundError, AuthError, ForbiddenError, ValidationError } from "@pack
 import prisma from "@packages/libs/prisma";
 import { isValidSlug } from "@packages/utils/slug";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // An order the shop still has to deliver: paid, or cash on delivery that is still
 // pending, and not yet delivered or cancelled. Unpaid checkout sessions do not count.
@@ -87,7 +88,7 @@ export const deleteShop = async (
         },
       }),
       prisma.products.updateMany({
-        where: { shopId: seller.shop.id, isDeleted: false },
+        where: withProductNotDeleted({ shopId: seller.shop.id, }),
         // deletedAt as well as isDeleted: the product cleanup cron only
         // hard-deletes products whose deletedAt has passed, so a soft delete
         // without it leaves the product stuck forever.
@@ -293,23 +294,21 @@ export const getSellerInfo = async (
     });
 
     const productsCount = await prisma.products.count({
-      where: {
+      where: withProductNotDeleted({
         shopId: shop.id,
-        isDeleted: { not: true },
         status: "Active",
         OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
-      },
+      }),
     });
 
     const eventsCount = await prisma.products.count({
-      where: {
+      where: withProductNotDeleted({
         shopId: shop.id,
-        isDeleted: { not: true },
         status: "Active",
         starting_date: {
           not: null,
         },
-      },
+      }),
     });
 
     const shopWithDefaults = {

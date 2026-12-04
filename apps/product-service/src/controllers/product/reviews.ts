@@ -5,6 +5,7 @@ import { recalculateProductRating } from "../../utils/ratings/recalculateProduct
 import { STANDING_ORDER_WHERE } from "@packages/libs/ratings/standing-reviews";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 export const getProductReviews = async (
   req: Request,
@@ -26,7 +27,7 @@ export const getProductReviews = async (
     // 404: orphaned reviews must not stay readable on a page for a product
     // that is gone.
     const product = await prisma.products.findFirst({
-      where: { id: req.params.id, isDeleted: false },
+      where: withProductNotDeleted({ id: req.params.id, }),
       select: { id: true },
     });
     if (!product) {

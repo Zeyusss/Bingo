@@ -44,7 +44,7 @@ it("getSellerInfo counts only live Active products", async () => {
   await getSellerInfo({ params: { id: shopId } } as any, makeRes(), next);
   for (const call of db.products.count.mock.calls) {
     expect(call[0].where.status).toBe("Active");
-    expect(call[0].where.isDeleted).toEqual({ not: true });
+    expect(call[0].where.AND).toContainEqual({ OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] });
   }
 });
 

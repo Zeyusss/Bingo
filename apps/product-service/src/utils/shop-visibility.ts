@@ -8,8 +8,9 @@
 // the homepage category counts went to 500 while the unit tests passed.
 
 import prisma from "@packages/libs/prisma";
+import { notDeletedOptional } from "@packages/libs/mongo/unset";
 
-// `isDeleted: { not: true }` is the whole test. An earlier version also asked
+// For sellers `isDeleted: { not: true }` is the whole test. An earlier version also asked
 // `isSet: false`, which Prisma refuses on sellers.isDeleted because that column
 // is not optional - so every endpoint using this filter answered 500 against a
 // real database while the unit tests, which mock Prisma, passed.
@@ -29,7 +30,8 @@ export const visibleShopIds = async (): Promise<string[]> => {
   const shops = await prisma.shops.findMany({
     where: {
       sellerId: { in: sellers.map((seller) => seller.id) },
-      ...notDeleted(),
+      // shops.isDeleted is optional, so a shop written without it is absent.
+      ...notDeletedOptional,
     },
     select: { id: true },
   });
