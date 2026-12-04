@@ -295,8 +295,10 @@ const OrdersPage = () => {
           </TableBody>
         </Table>
       </div>
-      {/* Only show pagination if there are more orders than limit */}
-      {orders.length > limit && (
+      {/* Pagination follows the API's own totals: the rows on screen are one
+          page, so comparing their count against the limit never showed the
+          control and page 1 was the only reachable page. */}
+      {safeData.totalPages > 1 && (
         <div className="flex justify-center items-center gap-2 mt-4">
           <Button
             variant="outline"

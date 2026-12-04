@@ -465,8 +465,10 @@ const ProductsPage = () => {
           onClose={() => setShowViewModal(false)}
         />
       </div>
-      {/* Only show pagination if there are more products than limit */}
-      {(products.data?.length > limit) && (
+      {/* Pagination follows the API's own totals: the rows on screen are one
+          page, so comparing their count against the limit never showed the
+          control and page 1 was the only reachable page. */}
+      {((products.totalPages || 1) > 1) && (
         <div className="flex justify-center items-center gap-2 mt-4">
           <Button
             variant="outline"
