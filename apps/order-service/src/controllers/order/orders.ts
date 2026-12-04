@@ -255,6 +255,9 @@ export const createOrder = async (
               },
             });
             if (claimed.count !== 1) continue;
+            // An abandoned order gave its stock back when the cron closed it
+            // (the cron releases on that transition), so only a pending_payment
+            // order is still holding units here.
             if (order.status === "pending_payment") {
               releasedItems.push(
                 ...(order.items ?? []).map((item: any) => ({
