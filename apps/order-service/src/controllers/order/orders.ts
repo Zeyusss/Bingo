@@ -1037,27 +1037,83 @@ export const resolveDeliveryDispute = async (
     }
 
     const now = new Date();
-    const claimed = await prisma.orders.updateMany({
-      where: { id: orderId, deliveryDisputedAt: { not: null } },
-      data:
-        resolution === "delivered"
-          ? {
-              status: "Paid",
-              deliveryConfirmedAt: now,
-              deliveryDisputedAt: null,
-              updatedAt: now,
+    // Cancelling a delivered order for the buyer puts the goods back on sale and
+    // returns the coupon, exactly like the buyer's own cancel: the units are no
+    // longer sold, so leaving them out of stock loses them for good.
+    const items =
+      resolution === "cancel-refund"
+        ? await prisma.order_items.findMany({ where: { orderId: order.id } })
+        : [];
+    const claimAndRestock = () =>
+      prisma.$transaction(async (tx) => {
+        const result = await tx.orders.updateMany({
+          where: { id: orderId, deliveryDisputedAt: { not: null } },
+          data:
+            resolution === "delivered"
+              ? {
+                  status: "Paid",
+                  deliveryConfirmedAt: now,
+                  deliveryDisputedAt: null,
+                  updatedAt: now,
+                }
+              : {
+                  status: "Cancelled",
+                  deliveryStatus: "Cancelled",
+                  // A cash-on-delivery dispute has no card payment to reverse: the
+                  // cash is with the seller, so the refund is a manual one and is
+                  // recorded as such rather than pretending a refund was issued.
+                  refundStatus: order.paymentMethod === "Cash on Delivery" ? "manual" : "pending",
+                  deliveryDisputedAt: null,
+                  updatedAt: now,
+                },
+        });
+        if (result.count !== 1) return false;
+
+        if (resolution === "cancel-refund") {
+          for (const item of items) {
+            // updateMany, not update: a hard-deleted product makes update throw
+            // P2025, and restocking a product that no longer exists is a no-op.
+            await tx.products.updateMany({
+              where: { id: item.productId },
+              data: {
+                stock: { increment: item.quantity },
+                totalSales: { decrement: item.quantity },
+              },
+            });
+          }
+          // The coupon comes back too: a cancelled order must not burn the
+          // buyer's one-time code.
+          if (order.couponCode) {
+            const removed = await tx.coupon_redemptions.deleteMany({
+              where: { orderId: order.id, userId: order.userId },
+            });
+            if (removed.count > 0) {
+              await tx.discount_codes.updateMany({
+                where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
+                data: { usedCount: { decrement: removed.count } },
+              });
             }
-          : {
-              status: "Cancelled",
-              // A cash-on-delivery dispute has no card payment to reverse: the
-              // cash is with the seller, so the refund is a manual one and is
-              // recorded as such rather than pretending a refund was issued.
-              refundStatus: order.paymentMethod === "Cash on Delivery" ? "manual" : "pending",
-              deliveryDisputedAt: null,
-              updatedAt: now,
-            },
-    });
-    if (claimed.count === 0) {
+          }
+        }
+        return true;
+      });
+
+    const isWriteConflict = (e: any) =>
+      e?.code === "P2034" ||
+      /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
+    let claimed: boolean;
+    try {
+      claimed = await claimAndRestock();
+    } catch (e) {
+      if (!isWriteConflict(e)) throw e;
+      try {
+        claimed = await claimAndRestock();
+      } catch (e2) {
+        if (!isWriteConflict(e2)) throw e2;
+        claimed = false;
+      }
+    }
+    if (!claimed) {
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
 
