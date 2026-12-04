@@ -1,4 +1,4 @@
-import { normalizePhone } from "../../utils/auth.helper";
+import { normalizePhone, phoneVariants } from "../../utils/auth.helper";
 import { signAccessToken } from "../../utils/access-token";
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
 import {
@@ -49,13 +49,14 @@ export const registerSeller = async (
     const existingSeller = await prisma.sellers.findUnique({
       where: { email },
     });
-    // Compare the same canonical digit-only form verifySeller stores, or a
-    // formatted duplicate slips past this check.
-    const normalizedPhone = sellerPhoneDigits(req.body.phone_number);
+    // Compare every form the same number can already be stored in, not only the
+    // one this build writes: rows created before the Egyptian numbers were
+    // normalised kept the local 0-prefixed form, and a check that only looks for
+    // today's canonical form lets that number register a second account.
     const phoneInUse = existingSeller
       ? null
       : await prisma.sellers.findFirst({
-          where: { phone_number: { in: [req.body.phone_number, normalizedPhone] } },
+          where: { phone_number: { in: phoneVariants(req.body.phone_number) } },
           select: { id: true },
         });
     if (existingSeller || phoneInUse) {
@@ -102,10 +103,10 @@ export const verifySeller = async (
       return next(new ValidationError("Seller already exists with this email"));
     }
     // phone numbers come in with or without the leading + and with spacing;
-    // compare and store one canonical digit-only form
+    // compare every stored form and store the one canonical digit-only form
     const normalizedPhone = sellerPhoneDigits(phone_number);
     const phoneInUse = await prisma.sellers.findFirst({
-      where: { phone_number: { in: [phone_number, normalizedPhone] } },
+      where: { phone_number: { in: phoneVariants(phone_number) } },
       select: { id: true },
     });
     if (phoneInUse) {

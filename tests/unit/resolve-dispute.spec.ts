@@ -207,4 +207,39 @@ describe("a card order cancelled for the buyer", () => {
 
     expect(mockProcessRefund).not.toHaveBeenCalled();
   });
+
+  it("tells an admin when the refund lands in manual", async () => {
+    // "manual" is never rescanned by the reconcile job, so the admin alert is the
+    // only thing that puts this order in front of a person.
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
+    await run("cancel-refund", { ...card, paymentIntentId: null });
+
+    const admin = db.notifications.create.mock.calls
+      .map((c: any) => c[0].data)
+      .find((d: any) => d.receiverId === "admin-1");
+    expect(admin.title).toBe("Cancelled order refund needs manual settling");
+    expect(admin.message).toContain("no payment intent");
+  });
+
+  it("does not alert an admin when the refund went through", async () => {
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    await run("cancel-refund", card);
+
+    const admin = db.notifications.create.mock.calls
+      .map((c: any) => c[0].data)
+      .find((d: any) => d.receiverId === "admin-1");
+    expect(admin).toBeUndefined();
+  });
+});
+
+describe("a cash order written in another form", () => {
+  it("is treated as cash, not as a card, so no refund is attempted", async () => {
+    await run("cancel-refund", { ...disputed, paymentMethod: "COD" });
+
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+    expect(db.orders.update).not.toHaveBeenCalled();
+    const message = db.notifications.create.mock.calls[0][0].data.message as string;
+    expect(message).toContain("cash refund is settled by hand");
+  });
 });

@@ -174,4 +174,58 @@ describe("cancelOrder", () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(tx.products.updateMany).not.toHaveBeenCalled();
   });
+
+  it("tells the buyer a person is settling a card refund that did not go through", async () => {
+    processRefund.mockResolvedValue({ refunded: false, message: "the provider refused the refund" });
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    const buyer = db.notifications.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .find((d: any) => d.receiverId === "user-1");
+    expect(buyer.title).toBe("A person is settling your refund");
+    expect(buyer.message).toContain("a person is settling it by hand");
+    // No promise of automatic checking: the reconcile job only scans "pending",
+    // so a "manual" order is never looked at again.
+    expect(buyer.message).not.toMatch(/keep checking|will tell you when it clears/i);
+    // The toast says the same thing as the notification.
+    expect(res.json.mock.calls[0][0].message).toContain("a person is settling it by hand");
+  });
+
+  it("does not tell a card buyer nothing was paid when the refund needs a person", async () => {
+    processRefund.mockResolvedValue({ refunded: false, message: "No paymentIntentId on record." });
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: null,
+    });
+    const buyer = db.notifications.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .find((d: any) => d.receiverId === "user-1");
+    expect(buyer.message).not.toContain("Nothing was paid online");
+    expect(res.json.mock.calls[0][0].message).not.toContain("Nothing was paid online");
+  });
+
+  it("records no refund status for a cash on delivery order", async () => {
+    const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+    expect(db.orders.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { refundStatus: null } }),
+    );
+    expect(res.json.mock.calls[0][0].message).toContain("Nothing was paid online");
+  });
+
+  it("says the payment was refunded in the toast when the refund went through", async () => {
+    processRefund.mockResolvedValue({ refunded: true, message: "ok" });
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    expect(res.json.mock.calls[0][0].message).toBe("Order cancelled and the payment refunded.");
+  });
 });
