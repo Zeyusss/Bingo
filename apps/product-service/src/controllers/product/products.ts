@@ -616,7 +616,7 @@ export const getShopProducts = async (
         { detailed_description: { contains: searchRx, mode: "insensitive" } },
         { category: { contains: searchRx, mode: "insensitive" } },
         { tags: { has: search } },
-        { brand: { contains: search, mode: "insensitive" } },
+        { brand: { contains: searchRx, mode: "insensitive" } },
       ];
 
       whereClause.OR = searchConditions;

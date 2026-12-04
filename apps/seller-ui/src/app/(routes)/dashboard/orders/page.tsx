@@ -11,6 +11,7 @@ import { Button, Table, TableBody, TableCell, TableHead, TableHeader, TableRow }
 import Pagination from 'apps/seller-ui/src/shared/components/pagination/Pagination'
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
+import { formatEgp } from "@packages/utils/currency";
 
 const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
@@ -87,7 +88,7 @@ const OrdersTable = () => {
     {
       accessorKey: "total",
       header: "Total",
-      cell: ({ row }: any) => <span className="font-medium text-gray-900 font-[Work Sans]">${row.original.total}</span>
+      cell: ({ row }: any) => <span className="font-medium text-gray-900 font-[Work Sans]">{formatEgp(row.original.total)}</span>
     },
     {
       accessorKey: "status",
