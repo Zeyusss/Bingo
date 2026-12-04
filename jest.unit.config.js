@@ -4,11 +4,12 @@ module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/tests/unit"],
   transform: {
-    "^.+\\.ts$": [
+    // .tsx too: the address picker and other UI components need a render test
+    "^.+\\.tsx?$": [
       "ts-jest",
       {
         diagnostics: false,
-        tsconfig: { isolatedModules: true, importHelpers: false },
+        tsconfig: { isolatedModules: true, importHelpers: false, jsx: "react-jsx" },
       },
     ],
     // sanitize-html 2.18 pulls htmlparser2 12, which is ESM-only; compile it for Jest
@@ -24,5 +25,8 @@ module.exports = {
   transformIgnorePatterns: ["^((?!htmlparser2).)*node_modules((?!htmlparser2).)*$"],
   moduleNameMapper: {
     "^@packages/(.*)$": "<rootDir>/packages/$1",
+    // UI code imports its own modules as "apps/user-ui/...", which only the Next
+    // build resolves; map it so a UI component can be rendered in a test.
+    "^apps/(.*)$": "<rootDir>/apps/$1",
   },
 };

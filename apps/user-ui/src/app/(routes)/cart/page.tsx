@@ -167,8 +167,10 @@ const CartPage = () => {
         }
       );
       router.push(`/checkout?sessionId=${res.data.sessionId}`);
-    } catch {
-      toast.error("Something went wrong.");
+    } catch (error: any) {
+      // Say what the server said. "Something went wrong" left the buyer with no
+      // idea whether the address, the coupon or the stock was the problem.
+      toast.error(error?.response?.data?.message || "Could not start checkout. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -514,9 +516,15 @@ const CartPage = () => {
                 <X className="w-5 h-5" />
               </button>
               <ShippingAddressSection
-                onSelectAddress={(id:any) => {
+                selectedAddressId={selectedAddressId}
+                onSelectAddress={(id: any) => {
                   setSelectedAddressId(id);
-                  setShowAddressModal(false); 
+                  setShowAddressModal(false);
+                }}
+                onAddressDeleted={(id: string) => {
+                  // Drop the selection when the address it points at is gone,
+                  // instead of failing later with a generic message.
+                  setSelectedAddressId((current) => (current === id ? "" : current));
                 }}
               />
             </div>
