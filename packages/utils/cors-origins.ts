@@ -29,10 +29,13 @@ export const parseCorsOrigins = (
     .filter(Boolean);
 
   // " , ," is not empty: it has a non-blank character, so it got past the
-  // check above, split into nothing, and came back as []. Callers that ask
-  // "is the list empty" then read that as "no restriction at all", which is
-  // how a production gateway booted with every origin allowed. A list with no
-  // usable entries is the same misconfiguration as an unset one.
+  // check above, split into nothing, and came back as []. What that empty list
+  // then meant depended on the caller, and both answers were wrong: the gateway
+  // passed it to cors(), which refuses every cross-origin read (a deploy that
+  // booted but could not serve the UIs), and the logger socket's check skipped
+  // the Origin test entirely when the list was empty, which let any site open
+  // an authenticated log socket. A list with no usable entries is the same
+  // misconfiguration as an unset one.
   if (origins.length === 0) return unset();
 
   for (const entry of origins) {

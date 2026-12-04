@@ -20,7 +20,27 @@ export const retireSeller = async (
   await prisma.$transaction(async (tx) => {
     await tx.sellers.update({
       where: { id: sellerId },
-      data: { isDeleted: true, deletedAt: when },
+      data: {
+        isDeleted: true,
+        deletedAt: when,
+        // The identity documents are deleted below, so the row must stop
+        // pointing at them. Restoring a retired seller used to bring back a
+        // verified account holding signed URLs to files that no longer exist,
+        // with no way to tell that the verification was based on documents
+        // nobody could look at any more.
+        idFrontImage: null,
+        idFrontFileId: null,
+        idBackImage: null,
+        idBackFileId: null,
+        personalImage: null,
+        personalFileId: null,
+        contractSignedImage: null,
+        contractFileId: null,
+        isVerified: false,
+        verificationStatus: "None",
+        verificationSubmittedAt: null,
+        verificationReviewedAt: null,
+      },
     });
     if (!seller.shop) return;
 
