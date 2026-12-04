@@ -18,23 +18,33 @@ const ACCESS_COOKIES = [
   "admin_access_token",
 ] as const;
 
+export type LogoutBumpResult = {
+  // Accounts whose session generation moved: tokens issued before this moment
+  // no longer work.
+  bumped: number;
+  // Accounts the bump was due for and could not be written for.
+  failed: number;
+};
+
 export const bumpTokenVersionFromCookies = async (
   cookies: Record<string, string | undefined> | undefined,
-) => {
+): Promise<LogoutBumpResult> => {
   const secret = process.env.ACCESS_TOKEN_SECRET as string;
   const seen = new Set<string>();
+  const result: LogoutBumpResult = { bumped: 0, failed: 0 };
 
   for (const name of ACCESS_COOKIES) {
     const token = cookies?.[name];
     if (!token) continue;
 
-    let payload: { id?: string; role?: string };
+    let payload: { id?: string; role?: string; tv?: number };
     try {
       // Expired is fine: the browser is dropping this session either way, and an
       // expired token still names the account whose version has to move.
       payload = jwt.verify(token, secret, { ignoreExpiration: true }) as {
         id?: string;
         role?: string;
+        tv?: number;
       };
     } catch {
       continue; // not a token we signed
@@ -43,31 +53,55 @@ export const bumpTokenVersionFromCookies = async (
     if (!payload?.id || !payload?.role || seen.has(payload.id)) continue;
     seen.add(payload.id);
 
+    const isSeller = payload.role === "seller";
     try {
-      if (payload.role === "seller") {
-        const seller = await prisma.sellers.findUnique({
-          where: { id: payload.id },
-          select: { tokenVersion: true },
-        });
-        if (!seller) continue;
-        await prisma.sellers.update({
-          where: { id: payload.id },
-          data: { tokenVersion: (seller.tokenVersion ?? 0) + 1 },
-        });
+      const row = isSeller
+        ? await prisma.sellers.findUnique({
+            where: { id: payload.id },
+            select: { tokenVersion: true },
+          })
+        : await prisma.users.findUnique({
+            where: { id: payload.id },
+            select: { tokenVersion: true },
+          });
+      if (!row) continue;
+
+      // Only the session a token belongs to may end it. A token from before the
+      // account's last logout or password change is already dead, and bumping for
+      // it again would let anyone holding any token ever issued for the account -
+      // expired ones included, since they verify above - keep killing its live
+      // sessions from anywhere, forever.
+      const current = Number(row.tokenVersion ?? 0);
+      if (Number(payload.tv ?? 0) !== current) continue;
+
+      // Conditional on the version this call read: a password change or another
+      // logout that moved it first wins, and this write matches nothing rather
+      // than writing an older generation back over the newer one. Matching
+      // nothing is not a failure here - the session it was asked to end is dead.
+      const guard =
+        row.tokenVersion === null || row.tokenVersion === undefined
+          ? { tokenVersion: null }
+          : { tokenVersion: current };
+      const data = { tokenVersion: current + 1 };
+      if (isSeller) {
+        await prisma.sellers.updateMany({ where: { id: payload.id, ...guard }, data });
       } else {
-        const user = await prisma.users.findUnique({
-          where: { id: payload.id },
-          select: { tokenVersion: true },
-        });
-        if (!user) continue;
-        await prisma.users.update({
-          where: { id: payload.id },
-          data: { tokenVersion: (user.tokenVersion ?? 0) + 1 },
-        });
+        await prisma.users.updateMany({ where: { id: payload.id, ...guard }, data });
       }
-    } catch {
-      // Account gone or the write failed: logout still clears the cookies, and
-      // the refresh token is already revoked, so the session cannot be renewed.
+      result.bumped += 1;
+    } catch (error) {
+      // The cookies are cleared and the refresh token is already revoked, but the
+      // access token keeps working until it expires. The caller reports that
+      // instead of a logout that ended nothing.
+      result.failed += 1;
+      console.error(
+        "Logout could not end the session for",
+        payload.role,
+        payload.id,
+        error instanceof Error ? error.message : "unknown error",
+      );
     }
   }
+
+  return result;
 };

@@ -41,7 +41,7 @@ import {
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 import isAuthenticatedFresh from '@packages/middleware/isAuthenticatedFresh';
 import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
-import { changePasswordLimiter, loginRateLimiter, otpRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
+import { changePasswordLimiter, loginRateLimiter, logoutLimiter, otpRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 import { accountAttemptGate } from '../middleware/accountAttemptLimiter';
 
 
@@ -75,8 +75,8 @@ router.post("/change-password",isAuthenticatedFresh,changePasswordLimiter,hasUse
 router.post("/change-password-seller",isAuthenticatedFresh,changePasswordLimiter,isSeller,updateSellerPassword)
 router.post("/login-admin", loginRateLimiter, accountAttemptGate, loginAdmin);
 router.get("/logged-in-admin", isAuthenticated, getLoggedInAdmin);
-router.post("/logout-user", logoutUser);
-router.post("/logout-seller", logoutSeller);
+router.post("/logout-user", logoutLimiter, logoutUser);
+router.post("/logout-seller", logoutLimiter, logoutSeller);
 router.post("/upload-user-image", isAuthenticated, hasUserAccount, uploadUserImage);
 router.get("/profile-picture-eligibility", isAuthenticated, hasUserAccount, getProfilePictureEligibility);
 router.put("/update-profile-picture", isAuthenticatedFresh, hasUserAccount, updateUserProfilePicture);
