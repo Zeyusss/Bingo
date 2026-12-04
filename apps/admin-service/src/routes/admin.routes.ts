@@ -39,6 +39,8 @@ import {
   getVerificationStats,
   getVerificationHistory,
   getReportedReviews,
+  getAdminChats,
+  getAdminChatMessages,
   getAuditLogs,
   getHiddenReviews,
   hideReview,
@@ -85,6 +87,8 @@ router.get("/get-all-products", isAuthenticated, isAdmin, getAllProducts);
 // Review moderation: a seller's report never hides a review by itself; an admin
 // hides it (out of the list and the rating, still on record) or deletes it.
 router.get("/reviews/reported", isAuthenticated, isAdmin, getReportedReviews);
+router.get("/chats", isAuthenticated, isAdmin, getAdminChats);
+router.get("/chats/:conversationId/messages", isAuthenticated, isAdmin, getAdminChatMessages);
 router.get("/audit-logs", isAuthenticated, isAdmin, getAuditLogs);
 router.get("/reviews/hidden", isAuthenticated, isAdmin, getHiddenReviews);
 router.post("/reviews/hide", isAuthenticated, isAdmin, hideReview);
