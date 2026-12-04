@@ -67,5 +67,7 @@ jobs:
       # Prepend any command with "nx-cloud record --" to record its logs to Nx Cloud
       # - run: npx nx-cloud record -- echo Hello World
       # Nx Affected runs only tasks affected by the changes in this PR/commit. Learn more: https://nx.dev/ci/features/affected
-      - run: npx nx affected -t lint build
+      # No lint target: @nx/eslint/plugin was never registered, so `nx affected -t lint`
+      # runs nothing. Lint runs in the direct `npx eslint .` step above; this line only builds.
+      - run: npx nx affected -t build
       - run: npx nx affected -t test --exclude="*-e2e,@auth-service/*-e2e"
