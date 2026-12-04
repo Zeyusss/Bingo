@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import CheckoutForm from "apps/user-ui/src/shared/components/checkout/checkoutForm";
+import OrderSummary from "apps/user-ui/src/shared/components/checkout/orderSummary";
 
 
 const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLIC_KEY!);
@@ -122,37 +123,61 @@ Back to Cart
     }
   };
 
+  // The summary, the total and the cash on delivery option are outside the card
+  // branch on purpose. They used to live inside it, so a seller who cannot take
+  // card payment (no Stripe Connect account, or Stripe unreachable) left the
+  // buyer on a page with two lines of text and no way to see what they were
+  // buying. Card is now one option among the ones the page offers.
   return (
-    <div>
-      {clientSecret && (
-        <Elements
-          stripe={stripePromise}
-          options={{clientSecret,appearance}}
-        >
-          <CheckoutForm
-            clientSecret = {clientSecret}
-            cartItems = {cartItems}
-            coupon = {coupon}
-            sessionId= {sessionId}
-            totalAmount= {totalAmount}
-          />
-        </Elements>
-      )}
-      {cardUnavailable && (
-        <p>Card payment is not available for this order right now.</p>
-      )}
-      <div>
-        {codError && (
-          <p role="alert" className="mb-3 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700">
-            {codError}{" "}
-            <button type="button" className="underline" onClick={() => router.push("/cart")}>
-              Back to cart
-            </button>
-          </p>
+    <div className="flex justify-center items-start min-h-[80vh] px-4 my-10">
+      <div className="bg-white w-full max-w-lg p-8 rounded-md shadow space-y-6">
+        <h2 className="text-3xl font-bold text-center mb-2">
+          Secure Payment Checkout
+        </h2>
+
+        <OrderSummary cartItems={cartItems} coupon={coupon} totalAmount={totalAmount} />
+
+        {clientSecret ? (
+          <Elements
+            stripe={stripePromise}
+            options={{clientSecret,appearance}}
+          >
+            <CheckoutForm
+              clientSecret = {clientSecret}
+              sessionId= {sessionId}
+            />
+          </Elements>
+        ) : (
+          cardUnavailable && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+              Card payment is not available for this order right now. Cash on delivery is still available.
+            </p>
+          )
         )}
-        <button type="button" onClick={placeCashOnDeliveryOrder} disabled={placingOrder}>
-          {placingOrder ? "Placing order..." : "Pay cash on delivery"}
-        </button>
+
+        <div className="space-y-3 border-t border-gray-200 pt-4">
+          <p className="text-sm font-semibold text-gray-700">
+            {clientSecret ? "Or cash on delivery" : "Cash on delivery"}
+          </p>
+          {codError && (
+            <p role="alert" className="mb-3 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+              {codError}{" "}
+              <button type="button" className="underline" onClick={() => router.push("/cart")}>
+                Back to cart
+              </button>
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={placeCashOnDeliveryOrder}
+            disabled={placingOrder}
+            className={`w-full flex items-center justify-center gap-2 transition duration-200 py-2 rounded-lg font-semibold text-white ${
+              placingOrder ? "bg-blue-400 cursor-not-allowed" : "bg-blue-600 hover:bg-blue-700"
+            }`}
+          >
+            {placingOrder ? "Placing order..." : "Pay cash on delivery"}
+          </button>
+        </div>
       </div>
     </div>
   )

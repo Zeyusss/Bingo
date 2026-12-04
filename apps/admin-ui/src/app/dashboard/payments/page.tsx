@@ -207,7 +207,7 @@ const PaymentsPage = () => {
               <TableHead className="text-center">Shop</TableHead>
               <TableHead className="text-center">Buyer</TableHead>
               <TableHead className="text-center">Seller Earning</TableHead>
-              <TableHead className="text-center">Admin Fee (10%)</TableHead>
+              <TableHead className="text-center">Admin Fee</TableHead>
               <TableHead className="text-center">Status</TableHead>
               <TableHead className="text-center">Date</TableHead>
             </TableRow>

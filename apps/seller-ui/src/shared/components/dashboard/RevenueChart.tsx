@@ -10,6 +10,7 @@ import {
 import { Skeleton } from "./ui/Skeleton";
 import { useRevenueData } from "../../../hooks/useDashboardData";
 import { TrendingUp, DollarSign } from "lucide-react";
+import { formatEgp, formatEgpCompact } from "@packages/utils/currency";
 
 const RevenueChart: React.FC = () => {
   const { data, isLoading, error } = useRevenueData();
@@ -65,7 +66,7 @@ const RevenueChart: React.FC = () => {
               Revenue Trends
             </CardTitle>
             <CardDescription>
-              Last 6 months • Total: ${totalRevenue.toLocaleString()}
+              Last 6 months • Total: {formatEgp(totalRevenue)}
             </CardDescription>
           </div>
           <div className="flex items-center gap-1 text-sm text-green-600">
@@ -86,7 +87,7 @@ const RevenueChart: React.FC = () => {
               stacked: false,
               reverse: false,
             }}
-            yFormat=" >-$,.0f"
+            yFormat={(value) => formatEgpCompact(value)}
             curve="monotoneX"
             lineWidth={3}
             axisTop={null}
@@ -94,7 +95,9 @@ const RevenueChart: React.FC = () => {
             axisBottom={{
               tickSize: 0,
               tickPadding: 8,
-              tickRotation: 0,
+              // Six month labels at zero rotation ran into each other on a narrow
+              // card, which is what made the axis unreadable.
+              tickRotation: -35,
               legend: "Month",
               legendOffset: 40,
               legendPosition: "middle",
@@ -106,7 +109,7 @@ const RevenueChart: React.FC = () => {
               legend: "Revenue",
               legendOffset: -60,
               legendPosition: "middle",
-              format: " >-$,.0f",
+              format: (value: number) => formatEgpCompact(value),
             }}
             pointSize={10}
             pointColor={{ from: "color" }}
@@ -188,7 +191,7 @@ const RevenueChart: React.FC = () => {
                       />
                       <span className="text-sm text-gray-600">Revenue:</span>
                       <span className="text-sm font-semibold text-gray-900">
-                        ${point.data.yFormatted}
+                        {point.data.yFormatted}
                       </span>
                     </div>
                   ))}
