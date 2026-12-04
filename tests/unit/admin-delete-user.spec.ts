@@ -54,7 +54,7 @@ describe("deleteUser", () => {
 });
 
 describe("restoreUser", () => {
-  it("still restores orders that an earlier delete had hidden", async () => {
+  it("restores the user and leaves their orders exactly as they are", async () => {
     const res = makeRes();
     await restoreUser({ params: { userId: uid } } as any, res, jest.fn());
 
@@ -62,9 +62,8 @@ describe("restoreUser", () => {
       where: { id: uid },
       data: { isDeleted: false, deletedAt: null },
     });
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { userId: uid },
-      data: { isDeleted: false, deletedAt: null },
-    });
+    // An unfiltered restore used to bring back the abandoned orders the
+    // lifecycle cron had retired.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 });
