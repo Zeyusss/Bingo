@@ -166,11 +166,18 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
   try {
     const thresholdDate = new Date(Date.now() - hoursThreshold * 60 * 60 * 1000);
 
+    // Only lines a buyer could still act on: a product that was deleted,
+    // unpublished or sold out is not something to remind anyone about.
     const abandonedCartItems = await prisma.cart_items.findMany({
       where: {
         updatedAt: {
           lt: thresholdDate
-        }
+        },
+        product: {
+          isDeleted: { not: true },
+          status: "Active",
+          stock: { gt: 0 },
+        },
       },
       include: {
         product: {
@@ -184,6 +191,22 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
         }
       }
     });
+
+    // A buyer who already placed an order since they last touched the cart has
+    // not abandoned anything.
+    const cartUserIds = [...new Set(abandonedCartItems.map((item) => item.userId))];
+    const liveOrderUserIds = new Set<string>();
+    if (cartUserIds.length > 0) {
+      const liveOrders = await prisma.orders.findMany({
+        where: {
+          userId: { in: cartUserIds },
+          status: { in: ["Paid", "Pending"] },
+          createdAt: { gte: thresholdDate },
+        },
+        select: { userId: true },
+      });
+      for (const order of liveOrders) liveOrderUserIds.add(order.userId);
+    }
 
     // Group cart items by user for processing
 
@@ -201,6 +224,7 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
 
     
     for (const [userId, items] of cartsByUser) {
+      if (liveOrderUserIds.has(userId)) continue;
       try {
         const user = await prisma.users.findUnique({
           where: { id: userId },
