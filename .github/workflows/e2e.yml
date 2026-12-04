@@ -16,6 +16,7 @@ on:
       - "!apps/seller-ui/**"
       - "!apps/user-ui/**"
       - "packages/**"
+      - "!packages/ui/**"
       - "prisma/**"
       - "package.json"
       - "package-lock.json"
