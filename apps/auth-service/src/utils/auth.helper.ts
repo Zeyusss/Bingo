@@ -23,6 +23,27 @@ export const normalizePhone = (value: unknown): string | null => {
   return phoneRegex.test(v) ? v : null;
 };
 
+// Every form the same number can already be stored in. Rows written before the
+// Egyptian numbers were canonicalised kept the local 0-prefixed form, so a
+// duplicate check that only looks for today's canonical form lets the same
+// number register twice.
+export const phoneVariants = (value: unknown): string[] => {
+  const raw = typeof value === "string" ? value.trim() : "";
+  const forms = new Set<string>();
+  if (raw) forms.add(raw);
+  const canonical = normalizePhone(value);
+  if (!canonical) return [...forms];
+  forms.add(canonical);
+  forms.add(canonical.replace(/[^0-9]/g, ""));
+  const egyptian = canonical.match(/^\+20(1[0125]\d{8})$/);
+  if (egyptian) {
+    // 01012345678, which older builds stored, and 1012345678 without either prefix.
+    forms.add(`0${egyptian[1]}`);
+    forms.add(egyptian[1]);
+  }
+  return [...forms];
+};
+
 // One password rule for sign up, reset and change: a string of 8 to 128
 // characters with an uppercase letter, a lowercase letter and a number.
 // (The cap also keeps a huge body from being fed to bcrypt.)
