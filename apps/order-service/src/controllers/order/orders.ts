@@ -1893,6 +1893,12 @@ export const cancelOrder = async (
       if (refundState === false) {
         // definitely no refund at the provider: undo the cancellation so the
         // order stays exactly as it was
+        // What the undo did, so the answer can say something true: it put the
+        // order back, it found the order already moved on, or it could not
+        // finish and rolled back.
+        // Held in an object because the transaction callback sets it: a plain
+        // let is narrowed to its initial value by the compiler across closures.
+        const undoState: { outcome: "reverted" | "changed-elsewhere" | "blocked" } = { outcome: "blocked" };
         try {
           await prisma.$transaction(async (tx) => {
             const reverted = await tx.orders.updateMany({
@@ -1904,7 +1910,10 @@ export const cancelOrder = async (
                 updatedAt: new Date(),
               },
             });
-            if (reverted.count !== 1) return;
+            if (reverted.count !== 1) {
+              undoState.outcome = "changed-elsewhere";
+              return;
+            }
             for (const item of items) {
               // Give the stock back only as far as there is stock to take: a
               // sale between the cancel and this undo can leave less than this
@@ -1916,22 +1925,44 @@ export const cancelOrder = async (
                   : { stock: { decrement: item.quantity } },
               });
               if (undo.count === 0) {
-                logger.error(
-                  `Undoing the cancellation of order ${order.id}: product ${item.productId} no longer has ${item.quantity} in stock to take back; its stock was left as it is.`,
+                // The stock this order put back is gone to a sale that happened
+                // after the cancel, so this undo cannot be complete. Throwing
+                // rolls the whole thing back instead of leaving a reverted
+                // order whose stock never came back: the order stays Cancelled
+                // with a pending refund, which is a state a person can find and
+                // settle by hand.
+                throw new Error(
+                  `product ${item.productId} no longer has ${item.quantity} in stock to take back`,
                 );
               }
             }
+            undoState.outcome = "reverted";
           });
         } catch (revertError) {
-          // The order stays Cancelled with refundStatus "pending" so it can be found and settled by hand.
+          // The transaction rolled back: the order is still Cancelled with
+          // refundStatus "pending", so it can be found and settled by hand.
           logger.error(
-            `Could not undo the cancellation of order ${order.id} after a failed refund: ${(revertError as Error)?.message}`,
+            `Could not undo the cancellation of order ${order.id} after a failed refund: ${(revertError as Error)?.message}. The order stays Cancelled with a pending refund for manual settling.`,
+          );
+        }
+        if (undoState.outcome === "reverted") {
+          return sendApiError(
+            res,
+            502,
+            "The refund could not be processed, so the order was not cancelled. Please try again or contact support.",
+          );
+        }
+        if (undoState.outcome === "changed-elsewhere") {
+          return sendApiError(
+            res,
+            502,
+            "The refund could not be processed and the order was changed in the meantime, so it was left as it is. Please contact support.",
           );
         }
         return sendApiError(
           res,
           502,
-          "The refund could not be processed, so the order was not cancelled. Please try again or contact support.",
+          "The refund could not be processed and the cancellation could not be undone. The order stays cancelled with the refund marked for manual settling; please contact support and we will finish it by hand.",
         );
       }
       // refundState === true: the refund exists at the provider, so the
