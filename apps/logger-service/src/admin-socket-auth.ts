@@ -4,6 +4,12 @@ type AdminLookup = (id: string) => Promise<
   { role?: string; isBlocked?: boolean; isDeleted?: boolean } | null
 >;
 
+export type AdminSocketIdentity = {
+  userId: string;
+  // When the token itself stops being valid. The socket must not outlive it.
+  tokenExpiresAtMs: number;
+};
+
 const readCookie = (header: string | undefined, name: string) => {
   if (!header) return undefined;
   for (const part of header.split(";")) {
@@ -16,30 +22,45 @@ const readCookie = (header: string | undefined, name: string) => {
   return undefined;
 };
 
-// Only a logged in admin may watch the log stream.
-export const isAdminSocketRequest = async (
+// Only a logged in admin may watch the log stream. Returns who it is and when
+// their token dies, so the connection can be re-checked later instead of
+// trusting this one check forever.
+export const adminSocketIdentity = async (
   headers: { cookie?: string; origin?: string },
   findUser: AdminLookup,
   allowedOrigins: string[] = [],
-) => {
+): Promise<AdminSocketIdentity | null> => {
   if (allowedOrigins.length > 0 && headers.origin) {
-    if (!allowedOrigins.includes(headers.origin)) return false;
+    if (!allowedOrigins.includes(headers.origin)) return null;
   }
 
   const secret = process.env.ACCESS_TOKEN_SECRET;
   const token = readCookie(headers.cookie, "admin_access_token");
-  if (!secret || !token) return false;
+  if (!secret || !token) return null;
 
-  let payload: { id?: string; role?: string };
+  let payload: { id?: string; role?: string; exp?: number };
   try {
-    payload = jwt.verify(token, secret) as { id?: string; role?: string };
+    payload = jwt.verify(token, secret) as { id?: string; role?: string; exp?: number };
   } catch {
-    return false;
+    return null;
   }
-  if (!payload?.id || payload.role !== "admin") return false;
+  if (!payload?.id || payload.role !== "admin") return null;
 
   const user = await findUser(payload.id);
-  return Boolean(
-    user && user.role === "admin" && !user.isBlocked && !user.isDeleted,
-  );
+  if (!user || user.role !== "admin" || user.isBlocked || user.isDeleted) {
+    return null;
+  }
+
+  // Every admin access token is issued with a 15 minute expiry, so one without
+  // an exp was not issued by this app: a socket that can never be revalidated
+  // is not accepted at all.
+  if (typeof payload.exp !== "number") return null;
+
+  return { userId: payload.id, tokenExpiresAtMs: payload.exp * 1000 };
 };
+
+export const isAdminSocketRequest = async (
+  headers: { cookie?: string; origin?: string },
+  findUser: AdminLookup,
+  allowedOrigins: string[] = [],
+) => (await adminSocketIdentity(headers, findUser, allowedOrigins)) !== null;
