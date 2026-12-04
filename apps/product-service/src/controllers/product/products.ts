@@ -195,6 +195,9 @@ export const deleteProduct = async (
         .json({ status: "error", message: "Invalid productId format" });
     }
     const sellerId = req.seller?.shop?.id;
+    // An admin moderating a listing is not the shop owner: the ownership check
+    // below is for sellers. Admins reach this only through the admin-* routes.
+    const isAdmin = req.role === "admin";
 
     const product = await prisma.products.findUnique({
       where: { id: productId },
@@ -203,7 +206,7 @@ export const deleteProduct = async (
     if (!product) {
       return next(new ValidationError("Product not found"));
     }
-    if (product.shopId !== sellerId) {
+    if (!isAdmin && product.shopId !== sellerId) {
       return res.status(403).json({ message: "Forbidden" });
     }
     if (product.isDeleted) {
@@ -283,12 +286,15 @@ export const updateProduct = async (
       return next(new ValidationError("ending_date is not a valid date"));
     }
 
-    const whereCondition = {
-      id: productId,
-      Shop: {
-        sellerId: req.seller.id,
-      },
-    };
+    const isAdmin = req.role === "admin";
+    const whereCondition = isAdmin
+      ? { id: productId }
+      : {
+          id: productId,
+          Shop: {
+            sellerId: req.seller?.id,
+          },
+        };
 
     const existingProduct = await prisma.products.findFirst({
       where: whereCondition,
@@ -401,6 +407,7 @@ export const restoreProduct = async (
         .json({ status: "error", message: "Invalid productId format" });
     }
     const sellerId = req.seller?.shop?.id;
+    const isAdmin = req.role === "admin";
 
     const product = await prisma.products.findUnique({
       where: {
@@ -412,7 +419,7 @@ export const restoreProduct = async (
       return next(new ValidationError("Product not found"));
     }
 
-    if (product.shopId !== sellerId) {
+    if (!isAdmin && product.shopId !== sellerId) {
       return res.status(403).json({ message: "Forbidden" });
     }
 
