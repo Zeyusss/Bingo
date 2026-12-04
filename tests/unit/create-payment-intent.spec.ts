@@ -46,7 +46,7 @@ jest.mock("@packages/libs/prisma", () => ({
       findMany: jest.fn(),
       update: jest.fn(),
     },
-    cart_items: { deleteMany: jest.fn() },
+    cart_items: { findMany: jest.fn().mockResolvedValue([]), delete: jest.fn(), update: jest.fn(), deleteMany: jest.fn() },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: {
       findUnique: jest.fn(),

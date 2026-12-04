@@ -26,7 +26,7 @@ jest.mock("@packages/libs/prisma", () => ({
       create: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
-    cart_items: { deleteMany: jest.fn() },
+    cart_items: { findMany: jest.fn().mockResolvedValue([]), delete: jest.fn(), update: jest.fn(), deleteMany: jest.fn() },
     discount_codes: { findUnique: jest.fn(), updateMany: jest.fn() },
     coupon_redemptions: { count: jest.fn(), create: jest.fn() },
     productAnalytics: { upsert: jest.fn() },
@@ -138,11 +138,37 @@ describe("payment_intent.succeeded webhook", () => {
       where: { id: "product-1", reservedStock: { gte: 2 } },
       data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
-    expect(db.cart_items.deleteMany).toHaveBeenCalledWith({
+    expect(db.cart_items.findMany).toHaveBeenCalledWith({
       where: { userId: "user-1", productId: { in: ["product-1"] } },
+      select: { id: true, productId: true, quantity: true },
     });
     expect(sendEmail).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("takes only the bought units out of the cart, not the whole line", async () => {
+    db.cart_items.findMany.mockResolvedValue([
+      { id: "cart-1", productId: "product-1", quantity: 3 },
+    ]);
+
+    await run();
+
+    expect(db.cart_items.update).toHaveBeenCalledWith({
+      where: { id: "cart-1" },
+      data: { quantity: { decrement: 2 } },
+    });
+    expect(db.cart_items.delete).not.toHaveBeenCalled();
+  });
+
+  it("drops the cart line when the order takes all of it", async () => {
+    db.cart_items.findMany.mockResolvedValue([
+      { id: "cart-1", productId: "product-1", quantity: 2 },
+    ]);
+
+    await run();
+
+    expect(db.cart_items.delete).toHaveBeenCalledWith({ where: { id: "cart-1" } });
+    expect(db.cart_items.update).not.toHaveBeenCalled();
   });
 
   it("answers 500 and leaves the event unprocessed when no order exists at all", async () => {

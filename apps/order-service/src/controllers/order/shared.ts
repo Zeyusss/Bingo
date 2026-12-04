@@ -384,18 +384,35 @@ export const completeOrders = async (
 
         // Bought items leave the cart in the same transaction, so a completed
         // checkout never leaves the products it just bought sitting in the
-        // buyer's cart.
-        const boughtProductIds = [
-          ...new Set(
-            done.flatMap((order) =>
-              (order.items ?? []).map((item: any) => item.productId as string),
-            ),
-          ),
-        ];
-        if (boughtProductIds.length > 0) {
-          await tx.cart_items.deleteMany({
-            where: { userId, productId: { in: boughtProductIds } },
+        // buyer's cart. Only what was actually bought comes out: a buyer with
+        // three of a product in the cart who checks out one keeps the other
+        // two, where deleting the row would silently empty their cart of the
+        // units they still want.
+        const boughtByProduct = new Map<string, number>();
+        for (const order of done) {
+          for (const item of order.items ?? []) {
+            boughtByProduct.set(
+              item.productId,
+              (boughtByProduct.get(item.productId) ?? 0) + item.quantity,
+            );
+          }
+        }
+        if (boughtByProduct.size > 0) {
+          const cartRows = await tx.cart_items.findMany({
+            where: { userId, productId: { in: [...boughtByProduct.keys()] } },
+            select: { id: true, productId: true, quantity: true },
           });
+          for (const row of cartRows) {
+            const quantityBought = boughtByProduct.get(row.productId) ?? 0;
+            if (row.quantity <= quantityBought) {
+              await tx.cart_items.delete({ where: { id: row.id } });
+            } else {
+              await tx.cart_items.update({
+                where: { id: row.id },
+                data: { quantity: { decrement: quantityBought } },
+              });
+            }
+          }
         }
 
         return done;
