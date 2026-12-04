@@ -21,6 +21,9 @@ on:
       - "package.json"
       - "package-lock.json"
       - "Dockerfile.service"
+      - "nx.json"
+      - "tsconfig*.json"
+      - "migrations.json"
   push:
     branches: [master]
   workflow_dispatch:
