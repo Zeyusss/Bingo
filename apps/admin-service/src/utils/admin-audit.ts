@@ -8,6 +8,7 @@ export type AdminAuditAction =
   | "user.unblock"
   | "user.delete"
   | "user.restore"
+  | "user.update"
   | "user.promote_seller"
   | "seller.block"
   | "seller.unblock"

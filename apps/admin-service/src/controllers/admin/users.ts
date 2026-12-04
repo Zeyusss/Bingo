@@ -170,6 +170,13 @@ export const updateUser = async (
         .json({ status: "error", message: "Invalid role value" });
     }
 
+    // What it was before, so the audit entry can say what changed. A role
+    // change to admin is the one that must never go unrecorded.
+    const before = await prisma.users.findUnique({
+      where: { id: userId },
+      select: { name: true, email: true, role: true },
+    });
+
     let user;
     try {
       user = await prisma.users.update({
@@ -190,6 +197,21 @@ export const updateUser = async (
       }
       throw error;
     }
+
+    // Field names for name and email (the values are personal data and live
+    // on the user), the actual before and after for the role.
+    const changed = (["name", "email", "role"] as const).filter(
+      (field) => before && req.body[field] !== undefined && before[field] !== req.body[field],
+    );
+    await auditAdminAction(
+      req,
+      "user.update",
+      { type: "user", id: userId, label: user.email },
+      {
+        changedFields: changed,
+        ...(changed.includes("role") ? { roleFrom: before?.role, roleTo: role } : {}),
+      },
+    );
 
     res.status(200).json({
       success: true,
