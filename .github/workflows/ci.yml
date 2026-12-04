@@ -63,7 +63,8 @@ jobs:
       - run: |
           set -e
           UNCHECKED=" admin-service api-gateway auth-service blog-service chatting-service logger-service product-service seller-service "
-          for dir in apps/*-service apps/api-gateway; do
+          for dir in apps/*; do
+            case "$dir" in *-ui) continue ;; esac
             name=$(basename "$dir")
             cfg="$dir/tsconfig.typecheck.json"
             if [ -e "$cfg" ]; then
