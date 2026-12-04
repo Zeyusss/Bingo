@@ -12,6 +12,7 @@ Copy `.env.example` and fill every value that has no default. Required in produc
 - `IMAGEKIT_*`, `SMTP_*`
 - `KAFKA_API_KEY`, `KAFKA_API_SECRET` (and `KAFKA_BROKERS` if not the default)
 - `CORS_ORIGINS`: the real UI origins, comma separated, each as scheme://host[:port] with no path, no trailing slash, no default port (`:443`, `:80`) and lower case. **Required in production for the gateway only** - it refuses to boot without it (the localhost default would break login for every user and leave the cross-site request check allowlisting nothing real). Every other service (auth, product, order, seller, blog, admin, chatting) reads the same variable: unset, it keeps its localhost fallback; set, it is checked at boot and the service refuses to start on `*`, a non-URL, or an entry with a path or a default port. Set it on all of them in production.
+- `API_GATEWAY_URL`: where the three UIs proxy `/api/*` calls (default `http://localhost:8080`). Read when the Next config loads, so set it at build time for a production build.
 - `COOKIE_SAME_SITE`: goes with `CORS_ORIGINS`. Leave it unset (SameSite=Lax) while the UIs and the API share one site. If the UIs and API are ever deployed on different sites (e.g. `shop.example.com` calling `api.example.com`), set `COOKIE_SAME_SITE=none` so the browser sends auth cookies cross-site; SameSite=None requires Secure, which production already turns on.
 - `NEXT_PUBLIC_*` URLs for the apps (these are baked in at build time, so rebuild after changing them)
 

@@ -6,6 +6,10 @@ const { composePlugins, withNx } = require("@nx/next");
 /**
  * @type {import('@nx/next/plugins/with-nx').WithNxOptions}
  **/
+// Where the UI dev/prod server proxies /api calls. Read when the Next config
+// loads (build time for a production build), so set it before `next build`.
+const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || "http://localhost:8080").replace(/\/+$/, "");
+
 const nextConfig = {
   // Basic security headers for every page. No CSP yet: the inline scripts
   // and third party widgets in use need a nonce setup first.
@@ -48,31 +52,31 @@ const nextConfig = {
     return [
       {
         source: "/api/:path*",
-        destination: "http://localhost:8080/api/:path*",
+        destination: `${API_GATEWAY_URL}/api/:path*`,
       },
       {
         source: "/product/api/:path*",
-        destination: "http://localhost:8080/product/api/:path*",
+        destination: `${API_GATEWAY_URL}/product/api/:path*`,
       },
       {
         source: "/seller/api/:path*",
-        destination: "http://localhost:8080/seller/api/:path*",
+        destination: `${API_GATEWAY_URL}/seller/api/:path*`,
       },
       {
         source: "/order/api/:path*",
-        destination: "http://localhost:8080/order/api/:path*",
+        destination: `${API_GATEWAY_URL}/order/api/:path*`,
       },
       {
         source: "/admin/api/:path*",
-        destination: "http://localhost:8080/admin/api/:path*",
+        destination: `${API_GATEWAY_URL}/admin/api/:path*`,
       },
       {
         source: "/chatting/api/:path*",
-        destination: "http://localhost:8080/chatting/api/:path*",
+        destination: `${API_GATEWAY_URL}/chatting/api/:path*`,
       },
       {
         source: "/recommendation/api/:path*",
-        destination: "http://localhost:8080/recommendation/api/:path*",
+        destination: `${API_GATEWAY_URL}/recommendation/api/:path*`,
       },
     ];
   },
