@@ -1,4 +1,5 @@
 import { sendLog } from "@packages/libs/logs/send-logs";
+import { safeAuditMetadata, writeAuditLog } from "@packages/libs/audit/audit-log";
 
 // Every admin action that changes someone else's account or content leaves an
 // entry here. Until now nothing did: a blocked seller, a deleted user or a
@@ -36,6 +37,17 @@ export const auditAdminAction = async (
   metadata: Record<string, any> = {},
 ): Promise<void> => {
   const adminId = req?.admin?.id ?? req?.user?.id ?? null;
+  // The durable record first; the log stream below is a copy. The durable row
+  // keeps ids and fixed words only: no emails, notes or other free text.
+  await writeAuditLog({
+    actorType: "admin",
+    actorId: adminId,
+    action,
+    targetType: target.type,
+    targetId: target.id,
+    metadata: safeAuditMetadata(metadata),
+    requestId: req?.requestId,
+  });
   try {
     await sendLog({
       type: "info",

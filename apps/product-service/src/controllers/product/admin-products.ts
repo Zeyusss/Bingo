@@ -6,6 +6,7 @@ import { NextFunction, Response } from "express";
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sendLog } from "@packages/libs/logs/send-logs";
+import { safeAuditMetadata, writeAuditLog } from "@packages/libs/audit/audit-log";
 import {
   applyProductUpdate,
   removeProduct,
@@ -14,13 +15,22 @@ import {
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
-const audit = (
+const audit = async (
   req: any,
   action: string,
   productId: string,
   extra: Record<string, any> = {},
-) =>
-  sendLog({
+) => {
+  await writeAuditLog({
+    actorType: "admin",
+    actorId: req.admin?.id ?? req.user?.id,
+    action: `product.${action}`,
+    targetType: "product",
+    targetId: productId,
+    metadata: safeAuditMetadata(extra),
+    requestId: req.requestId,
+  });
+  return sendLog({
     type: "info",
     message: `Admin ${action} product`,
     source: "product-service",
@@ -28,6 +38,7 @@ const audit = (
     userId: req.admin?.id ?? req.user?.id,
     metadata: { action, productId, adminId: req.admin?.id ?? req.user?.id, ...extra },
   }).catch((err) => console.error(`Failed to write admin audit log (${action}):`, err));
+};
 
 export const adminDeleteProduct = async (
   req: any,

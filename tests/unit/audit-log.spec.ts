@@ -1,0 +1,92 @@
+// The durable audit trail: seller mutations and admin actions leave a row.
+import { EventEmitter } from "events";
+
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { audit_logs: { create: jest.fn() } } }));
+
+import { auditRoute, safeAuditMetadata, writeAuditLog } from "../../packages/libs/audit/audit-log";
+
+const makeDb = () => ({ audit_logs: { create: jest.fn().mockResolvedValue({}) } });
+
+const run = (mw: any, req: any, status: number, payload?: any) => {
+  const res: any = new EventEmitter();
+  res.statusCode = status;
+  res.json = (p: any) => p;
+  mw(req, res, jest.fn());
+  if (payload !== undefined) res.json(payload);
+  res.emit("finish");
+};
+
+describe("writeAuditLog", () => {
+  it("writes the row", async () => {
+    const db = makeDb();
+    await writeAuditLog({ actorType: "admin", actorId: "a1", action: "user.block", targetType: "user", targetId: "u1" }, db);
+    expect(db.audit_logs.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ actorType: "admin", actorId: "a1", action: "user.block", targetType: "user", targetId: "u1", shopId: null }),
+    });
+  });
+
+  it("swallows a database failure so the action it describes is not turned into a 500", async () => {
+    const db = makeDb();
+    db.audit_logs.create.mockRejectedValue(new Error("db down"));
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    await expect(writeAuditLog({ actorType: "seller", action: "x", targetType: "y" }, db)).resolves.toBeUndefined();
+  });
+});
+
+describe("auditRoute", () => {
+  const seller = { id: "sel1", shop: { id: "shop1" } };
+
+  it("records who, what and the NAMES of the fields sent, never their values", async () => {
+    const db = makeDb();
+    run(auditRoute("product.update", "product", { idParam: "productId" }, db),
+      { seller, params: { productId: "p1" }, body: { title: "secret title", stock: 5 } }, 200, { ok: true });
+    await new Promise((r) => setImmediate(r));
+    const data = db.audit_logs.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ actorType: "seller", actorId: "sel1", shopId: "shop1", action: "product.update", targetType: "product", targetId: "p1" });
+    expect(data.metadata).toEqual({ fields: ["title", "stock"] });
+    expect(JSON.stringify(data)).not.toContain("secret title");
+  });
+
+  it("takes the target id and label from the response on a create", async () => {
+    const db = makeDb();
+    run(auditRoute("product.create", "product", { bodyKey: "product", labelField: "title" }, db),
+      { seller, params: {}, body: {} }, 201, { product: { id: "new1", title: "Blue shirt" } });
+    await new Promise((r) => setImmediate(r));
+    expect(db.audit_logs.create.mock.calls[0][0].data).toMatchObject({ targetId: "new1", targetLabel: "Blue shirt" });
+  });
+
+  it("uses the shop as the target of a shop action", async () => {
+    const db = makeDb();
+    run(auditRoute("shop.delete", "shop", {}, db), { seller, params: {}, body: {} }, 200, {});
+    await new Promise((r) => setImmediate(r));
+    expect(db.audit_logs.create.mock.calls[0][0].data).toMatchObject({ targetType: "shop", targetId: "shop1" });
+  });
+
+  it("writes nothing when the request failed", async () => {
+    const db = makeDb();
+    run(auditRoute("product.update", "product", { idParam: "productId" }, db),
+      { seller, params: { productId: "p1" }, body: {} }, 409, { message: "no" });
+    await new Promise((r) => setImmediate(r));
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("safeAuditMetadata", () => {
+  it("keeps ids, numbers, booleans, fixed words and field-name lists", () => {
+    expect(
+      safeAuditMetadata({
+        newRole: "admin",
+        newSellerId: "64b7f0f0f0f0f0f0f0f0f0f0",
+        page: 2,
+        flag: true,
+        changedFields: ["name", "role"],
+      }),
+    ).toEqual({ newRole: "admin", newSellerId: "64b7f0f0f0f0f0f0f0f0f0f0", page: 2, flag: true, changedFields: ["name", "role"] });
+  });
+
+  it("drops free text, emails and titles, and lists what was dropped", () => {
+    const out = safeAuditMetadata({ notes: "call me at a@b.com", title: "Blue shirt", reason: "spam", fields: ["a b"] });
+    expect(out).toEqual({ droppedKeys: ["notes", "title", "reason", "fields"] });
+    expect(JSON.stringify(out)).not.toContain("a@b.com");
+  });
+});

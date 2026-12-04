@@ -41,6 +41,7 @@ import {
   getReportedReviews,
   getAdminChats,
   getAdminChatMessages,
+  getAuditLogs,
   getHiddenReviews,
   hideReview,
   deleteReviewAsAdmin,
@@ -88,6 +89,7 @@ router.get("/get-all-products", isAuthenticated, isAdmin, getAllProducts);
 router.get("/reviews/reported", isAuthenticated, isAdmin, getReportedReviews);
 router.get("/chats", isAuthenticated, isAdmin, getAdminChats);
 router.get("/chats/:conversationId/messages", isAuthenticated, isAdmin, getAdminChatMessages);
+router.get("/audit-logs", isAuthenticated, isAdmin, getAuditLogs);
 router.get("/reviews/hidden", isAuthenticated, isAdmin, getHiddenReviews);
 router.post("/reviews/hide", isAuthenticated, isAdmin, hideReview);
 router.post("/reviews/delete", isAuthenticated, isAdmin, deleteReviewAsAdmin);
