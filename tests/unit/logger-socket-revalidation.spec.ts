@@ -52,13 +52,18 @@ describe("adminSocketIdentity", () => {
     );
 
     expect(identity).toBeNull();
-    expect(await isAdminSocketRequest({ cookie: cookieFor({ id: "a1", role: "admin" }) }, find)).toBe(false);
+    expect(
+      await isAdminSocketRequest({ cookie: cookieFor({ id: "a1", role: "admin" }) }, find, origins),
+    ).toBe(false);
   });
 
   it("refuses a blocked admin", async () => {
     find.mockResolvedValue({ ...adminUser, isBlocked: true });
+    // Without an origin list this returned null because the list was empty,
+    // not because the admin was blocked: it would have passed with the blocked
+    // check deleted.
     expect(
-      await adminSocketIdentity({ cookie: cookieFor({ id: "a1", role: "admin" }) }, find),
+      await adminSocketIdentity({ cookie: cookieFor({ id: "a1", role: "admin" }) }, find, origins),
     ).toBeNull();
   });
 });
