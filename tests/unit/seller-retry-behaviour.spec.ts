@@ -39,3 +39,37 @@ describe("seller UI retry behaviour", () => {
     expect(axiosInstance).toContain("lastServerErrorToastAt = currentTime;");
   });
 });
+
+describe("which failures a request may be repeated after", () => {
+  const { mayRepeat, retryBudgetFor } = require("../../apps/seller-ui/src/utils/requestManager");
+
+  it("repeats an idempotent method whatever the failure", () => {
+    expect(mayRepeat("GET", { response: { status: 500 } }, false)).toBe(true);
+    expect(mayRepeat("put", { response: { status: 500 } }, false)).toBe(true);
+  });
+
+  it("does not repeat a POST or DELETE the server answered", () => {
+    // A create that was carried out and then answered with a 500 must not be
+    // sent again: that is how one product becomes two.
+    expect(mayRepeat("POST", { response: { status: 500 } }, false)).toBe(false);
+    expect(mayRepeat("DELETE", { response: { status: 502 } }, false)).toBe(false);
+  });
+
+  it("does repeat a POST that never reached the server", () => {
+    expect(mayRepeat("POST", { code: "ECONNREFUSED" }, false)).toBe(true);
+    expect(mayRepeat("POST", { code: "ENOTFOUND" }, false)).toBe(true);
+    expect(mayRepeat("POST", { code: "EAI_AGAIN" }, false)).toBe(true);
+  });
+
+  it("honours a caller that chose its own retry count", () => {
+    expect(mayRepeat("POST", { response: { status: 500 } }, true)).toBe(true);
+    expect(retryBudgetFor({ retries: 2, explicitRetries: true }, "POST", { response: { status: 500 } }, 3)).toBe(2);
+    expect(retryBudgetFor({ retries: 0, explicitRetries: true }, "GET", { response: { status: 500 } }, 3)).toBe(0);
+  });
+
+  it("gives a POST no budget for an answered failure and a full one for an unsent request", () => {
+    expect(retryBudgetFor({}, "POST", { response: { status: 500 } }, 3)).toBe(0);
+    expect(retryBudgetFor({}, "POST", { code: "ECONNREFUSED" }, 3)).toBe(3);
+    expect(retryBudgetFor({}, "GET", { response: { status: 503 } }, 3)).toBe(3);
+  });
+});

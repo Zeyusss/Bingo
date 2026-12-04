@@ -48,8 +48,11 @@ describe("request manager wiring", () => {
     expect(source).toMatch(/\.\.\.options,\s*\/\/ After the spread[\s\S]*retries: resolveRetries\(config, options, this\.MAX_RETRIES\),/);
   });
 
-  it("compares against the resolved count, not against options.retries || MAX_RETRIES", () => {
-    expect(source).toContain("request.retryCount < (request.options.retries ?? 0)");
+  it("decides through the budget helper, not by comparing options.retries directly", () => {
+    // A wiring tripwire, not a pin on the wording: the decision has to go
+    // through retryBudgetFor, or an answered POST and a POST that never left
+    // get the same treatment again.
+    expect(source).toContain("retryBudgetFor(");
     expect(source).not.toContain("options.retries || this.MAX_RETRIES");
   });
 });

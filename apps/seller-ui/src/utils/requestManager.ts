@@ -3,6 +3,9 @@ export interface RequestOptions {
   retries?: number;
   timeout?: number;
   deduplicationKey?: string;
+  // Set by enqueue when the caller chose the retry count itself, which is how
+  // a non-idempotent request says it is safe to repeat.
+  explicitRetries?: boolean;
 }
 
 export interface QueuedRequest {
@@ -47,6 +50,37 @@ interface CircuitBreakerConfig {
 // issued - and sending it again duplicates the action, so retrying one is
 // something the caller has to ask for.
 export const IDEMPOTENT_METHODS = ['GET', 'HEAD', 'OPTIONS', 'PUT'];
+
+// A failure where the request provably never left: repeating it cannot carry
+// out a write twice.
+const UNSENT_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+// Whether this request may be sent again after this failure. A POST or a
+// DELETE that the server answered must not be repeated - a retried create can
+// make two products - so a non-idempotent request only retries a failure that
+// never reached the server, unless its caller asked for retries itself.
+// The retry budget for one failure: the caller's own number when it chose one,
+// the default when this failure may be repeated at all, none otherwise.
+export const retryBudgetFor = (
+  options: { retries?: number; explicitRetries?: boolean },
+  method: string | undefined,
+  error: any,
+  defaultRetries: number,
+): number => {
+  if (options.explicitRetries) return Math.max(0, options.retries ?? 0);
+  return mayRepeat(method, error, false) ? defaultRetries : 0;
+};
+
+export const mayRepeat = (
+  method: string | undefined,
+  error: any,
+  explicitRetries: boolean,
+): boolean => {
+  const verb = String(method ?? 'GET').toUpperCase();
+  if (IDEMPOTENT_METHODS.includes(verb)) return true;
+  if (explicitRetries) return true;
+  return UNSENT_ERROR_CODES.has(String(error?.code ?? ''));
+};
 export const resolveRetries = (
   config: { method?: string } | undefined,
   options: RequestOptions = {},
@@ -115,6 +149,7 @@ class RequestManager {
           ...options,
           // After the spread, so an explicit retries: 0 is not overwritten.
           retries: resolveRetries(config, options, this.MAX_RETRIES),
+          explicitRetries: options.retries !== undefined,
         },
         resolve,
         reject,
@@ -285,7 +320,9 @@ class RequestManager {
       if (error.response?.status === 429) {
         this.handleRateLimit(error.response);
         
-        if (request.retryCount < (request.options.retries ?? 0)) {
+        // A 429 means the request was refused, not carried out, so repeating it
+        // is safe whatever the method.
+        if (request.retryCount < Math.max(request.options.retries ?? 0, 1)) {
           request.retryCount++;
           const delay = this.calculateBackoffDelay(request.retryCount);
           setTimeout(() => {
@@ -296,7 +333,17 @@ class RequestManager {
         }
       }
       
-      if (this.isRetryableError(error) && request.retryCount < (request.options.retries ?? 0)) {
+      // The retry budget: the caller's own number when it chose one, the
+      // default when this failure may be repeated at all, none otherwise. A
+      // POST answered with a 500 is not repeated (the write may have landed);
+      // a POST that never reached the server is.
+      const retryBudget = retryBudgetFor(
+        request.options,
+        request.config?.method,
+        error,
+        this.MAX_RETRIES,
+      );
+      if (this.isRetryableError(error) && request.retryCount < retryBudget) {
         request.retryCount++;
         const delay = this.calculateBackoffDelay(request.retryCount);
         setTimeout(() => {

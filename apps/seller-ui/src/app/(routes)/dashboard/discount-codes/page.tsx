@@ -51,7 +51,10 @@ const Page = () => {
 
   const deleteDiscountCodeMutation = useMutation({
     mutationFn: async (discountId) => {
-      await axiosInstance.delete(`/product/api/delete-discount-code/${discountId}`);
+      await axiosInstance.delete(`/product/api/delete-discount-code/${discountId}`, {
+        // A code deleted twice is still deleted.
+        requestOptions: { retries: 3 },
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["shop-discounts"] });

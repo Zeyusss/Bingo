@@ -45,7 +45,10 @@ const fetchCategories = async () => {
 };
 
 const deleteProduct = async (productId: string) => {
-  await axiosInstance.delete(`/product/api/delete-product/${productId}`);
+  await axiosInstance.delete(`/product/api/delete-product/${productId}`, {
+    // Deleting twice is harmless: the second call finds nothing to delete.
+    requestOptions: { retries: 3 },
+  });
 };
 
 const restoreProduct = async (productId: string) => {
