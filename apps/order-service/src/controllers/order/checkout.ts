@@ -153,7 +153,7 @@ export const confirmCashOnDelivery = async (
     // Re-resolve prices before placing: a seller price edit since the session
     // started must not silently place the order at the old total.
     try {
-      await revalidateSessionTotal(session);
+      await revalidateSessionTotal(session, { userId: req.user.id });
     } catch (error) {
       if (error instanceof PriceChangedError) {
         return sendApiError(res, 409, error.message);
