@@ -34,6 +34,8 @@ export function createLoggingMiddleware(serviceName: string) {
       metadata: {
         method: req.method,
         url: redactUrl(req.originalUrl || req.url),
+        // Headers are not logged whole. If referer is ever added here it must
+        // go through redactUrl first: a referer can carry a token in its query.
         userAgent: req.headers["user-agent"],
         ip: req.ip || req.connection?.remoteAddress,
       },

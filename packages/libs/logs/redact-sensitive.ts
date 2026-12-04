@@ -27,6 +27,12 @@ const SENSITIVE_EXACT_KEYS = [
 
 const REDACTED = "[REDACTED]";
 
+// A value this big is a payload, not an identifier: a fileId or a URL is short,
+// and a base64 image is always long. Redacting by size as well as by key means
+// an upload sent under a key nobody listed (avatarFile, imageUpload, or a bare
+// array of strings) is still caught.
+const MAX_LOGGED_STRING_LENGTH = 8 * 1024;
+
 function isSensitiveKey(key: string): boolean {
   const lower = key.toLowerCase();
   if ((SENSITIVE_EXACT_KEYS as readonly string[]).includes(lower)) return true;
@@ -51,6 +57,10 @@ export function deepRedactSensitive<T>(value: T): T {
     return result as T;
   }
 
+  if (typeof value === "string" && value.length > MAX_LOGGED_STRING_LENGTH) {
+    return REDACTED as unknown as T;
+  }
+
   return value;
 }
 
@@ -60,6 +70,9 @@ export function deepRedactSensitive<T>(value: T): T {
  * path alone, so the log still says which endpoint failed.
  */
 export function redactUrl(url: string | undefined | null): string | undefined {
+  // Path segments are not redacted, on purpose: no route carries a token in a
+  // path today, and a rule for the future is cheaper than a broken link. Keep
+  // tokens in query parameters.
   if (!url) return url ?? undefined;
   const [path, queryString] = url.split("?");
   if (!queryString) return url;

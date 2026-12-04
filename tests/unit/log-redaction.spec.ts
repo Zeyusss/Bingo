@@ -38,6 +38,17 @@ describe("deepRedactSensitive", () => {
     expect(deepRedactSensitive({ photo: "AAA" })).toEqual({ photo: "[REDACTED]" });
   });
 
+  it("redacts any value large enough to be a payload, whatever its key", () => {
+    const big = "A".repeat(9 * 1024);
+    expect(deepRedactSensitive({ avatarFile: big })).toEqual({ avatarFile: "[REDACTED]" });
+    expect(deepRedactSensitive({ uploads: [big] })).toEqual({ uploads: ["[REDACTED]"] });
+  });
+
+  it("keeps a long-ish identifier readable, so the size rule does not eat ids", () => {
+    const longId = "f".repeat(200);
+    expect(deepRedactSensitive({ fileId: longId })).toEqual({ fileId: longId });
+  });
+
   it("keeps file ids and urls readable, which is what logs are read for", () => {
     const payload = { fileId: "file-123", file_url: "https://ik.example/a.webp" };
     expect(deepRedactSensitive(payload)).toEqual(payload);
