@@ -7,8 +7,12 @@ const fetchSeller = async () => {
   try {
     const response = await axiosInstance.get("/api/logged-in-seller", {
       requestOptions: {
-        priority: 'high', 
-        deduplicationKey: 'logged-in-seller'
+        priority: 'high',
+        deduplicationKey: 'logged-in-seller',
+        // One transport retry, not the manager's three: this call gates the whole
+        // page, and a dead server turned into ten seconds of spinner before the
+        // person was told anything.
+        retries: 1,
       }
     });
     return response.data.seller;
@@ -36,6 +40,7 @@ const useSeller = (options: UseSellerOptions = {}) => {
     data: seller,
     isLoading,
     isError,
+    error,
     refetch,
   } = useQuery({
     queryKey: createQueryKey("seller"),
@@ -70,7 +75,7 @@ const useSeller = (options: UseSellerOptions = {}) => {
     }
   };
   
-  return { seller, isLoading, isError, refetch, logout };
+  return { seller, isLoading, isError, error, refetch, logout };
 };
 
 export default useSeller;
