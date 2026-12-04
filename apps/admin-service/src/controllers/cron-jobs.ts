@@ -260,7 +260,6 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       message: "Failed to fetch cron jobs",
-      error: error.message,
     });
   }
 };
@@ -323,7 +322,6 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       message: "Failed to fetch cron job details",
-      error: error.message,
     });
   }
 };
@@ -344,7 +342,6 @@ export const getCronJobCategories = async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       message: "Failed to fetch categories",
-      error: error.message,
     });
   }
 };
@@ -390,7 +387,6 @@ export const getCronJobsStats = async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       message: "Failed to fetch stats",
-      error: error.message,
     });
   }
 };
