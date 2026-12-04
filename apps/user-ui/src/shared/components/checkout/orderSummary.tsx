@@ -1,5 +1,6 @@
 'use client'
 import React from 'react'
+import { formatEgp } from "@packages/utils/currency";
 
 // What the buyer is paying for. It sits on the page, not inside the card form:
 // when card payment cannot be offered, the summary and the total are still the
@@ -19,6 +20,10 @@ const OrderSummary = ({
   // What the server will charge, in EGP, instead of a sum worked out here,
   // which can differ (coupon rounding, a price change since the cart).
   const total = typeof totalAmount === 'number' ? totalAmount : subtotal - discount;
+  // The server caps a coupon at the cart total (resolve-coupon.ts: Math.min of
+  // the discount and the line total), so the page clamps too rather than
+  // printing a negative total when a stale coupon arrives with the session.
+  const payable = Math.max(0, total);
 
   return (
     <div className='bg-gray-100 p-4 rounded-md text-sm text-gray-700 space-y-2'>
@@ -27,18 +32,18 @@ const OrderSummary = ({
           <span>
             {item.quantity} * {item.title}
           </span>
-          <span>{(linePrice(item) * item.quantity).toFixed(2)} EGP</span>
+          <span>{formatEgp(linePrice(item) * item.quantity)}</span>
         </div>
       ))}
       {discount > 0 && (
         <div className='flex justify-between font-semibold pt-2 border-t border-t-gray-300'>
           <span>Discount</span>
-          <span className='text-green-600'>-{discount.toFixed(2)} EGP</span>
+          <span className='text-green-600'>-{formatEgp(discount)}</span>
         </div>
       )}
       <div className='flex justify-between font-semibold mt-2'>
         <span>Total</span>
-        <span>{total.toFixed(2)} EGP</span>
+        <span>{formatEgp(payable)}</span>
       </div>
     </div>
   );
