@@ -384,22 +384,6 @@ export const createPaymentSession = async (
     // of this checkout finds its own hold instead of reserving a second time.
     const sessionId = crypto.randomUUID();
 
-    // Hold the stock for this checkout before the session exists anywhere, so
-    // a card payment and a cash-on-delivery order cannot both take the same
-    // last unit. The conditional writes are the atomic guard and the
-    // transaction rolls a partial reservation back.
-    try {
-      await prisma.$transaction(async (tx) => {
-        await reserveCartStock(tx, resolvedCart, sessionId);
-      });
-    } catch (error) {
-      if (error instanceof ValidationError) {
-        return res
-          .status(409)
-          .json({ success: false, message: error.message });
-      }
-      throw error;
-    }
     const uniqueShopIds = [...new Set(resolvedCart.map((item) => item.shopId))];
     const shops = await prisma.shops.findMany({
       where: {
@@ -433,22 +417,6 @@ export const createPaymentSession = async (
       startedAt: new Date().toISOString(),
     };
 
-    await redis.setex(
-      `payment-session:${sessionId}`,
-      RESERVATION_MINUTES * 60,
-      JSON.stringify(sessionData)
-    );
-    await redis.setex(userSessionKey, RESERVATION_MINUTES * 60, sessionId);
-
-    // Create pending_payment orders now (one per shop), so the webhook
-    // only needs to update status — never silently drops a paid order
-    // due to Redis session expiry.
-    const cartByShop = resolvedCart.reduce((acc: Record<string, typeof resolvedCart>, item) => {
-      if (!acc[item.shopId]) acc[item.shopId] = [];
-      acc[item.shopId].push(item);
-      return acc;
-    }, {});
-
     let shippingAddressSnapshot: any = null;
     if (selectedAddressId) {
       try {
@@ -471,53 +439,138 @@ export const createPaymentSession = async (
       }
     }
 
-    for (const shopId in cartByShop) {
-      const shopItems = cartByShop[shopId];
+    // One pending_payment order per shop, so the webhook only has to update a
+    // status and never silently drops a paid order when the Redis session
+    // expires.
+    const cartByShop = resolvedCart.reduce(
+      (acc: Record<string, typeof resolvedCart>, item) => {
+        if (!acc[item.shopId]) acc[item.shopId] = [];
+        acc[item.shopId].push(item);
+        return acc;
+      },
+      {},
+    );
 
-      const orderTotalBeforeDiscount = shopItems.reduce(
-        (sum, p) => sum + p.quantity * p.sale_price,
-        0
-      );
-      // A coupon is stamped only on the order it actually discounted. Copied
-      // onto every shop's order, the confirmation email added the discount up
-      // once per shop and printed a subtotal higher than the cart ever was.
-      // The code discounts every eligible line in its own shop; other shops in
-      // the cart pay full price.
-      const discountedIds = new Set(validatedCoupon?.discountedProductIds ?? []);
-      const discountedTotalHere = shopItems
-        .filter((item) => discountedIds.has(item.id))
-        .reduce((sum, item) => sum + item.quantity * item.sale_price, 0);
-      const shopDiscount =
-        discountedTotalHere > 0
-          ? Math.min(validatedCoupon!.discountAmount || 0, discountedTotalHere)
-          : 0;
-      const orderTotal = Math.max(0, orderTotalBeforeDiscount - shopDiscount);
+    // Holding the stock and creating every order is one transaction. Reserved
+    // units with no order behind them are invisible to the abandonment cron,
+    // so a half-created session would hold stock forever. A failure in the
+    // second shop now takes the first shop's order and the whole reservation
+    // with it, and the buyer gets a clean 409 or 500 instead of a session that
+    // exists in pieces.
+    try {
+      await prisma.$transaction(
+        async (tx) => {
+          await reserveCartStock(tx, resolvedCart, sessionId);
 
-      await prisma.orders.create({
-        data: {
-          userId,
-          shopId,
-          total: orderTotal,
-          status: "pending_payment",
-          sessionId,
-          // The abandonment cron uses this instead of createdAt, so a buyer
-          // who keeps the checkout page open keeps their hold.
-          checkoutExpiresAt: new Date(Date.now() + RESERVATION_MS),
-          deliveryStatus: "Ordered",
-          shippingAddressId: selectedAddressId || null,
-          shippingAddressSnapshot,
-          couponCode: shopDiscount > 0 ? validatedCoupon!.code : null,
-          discountAmount: shopDiscount,
-          items: {
-            create: shopItems.map((item) => ({
-              productId: item.id,
-              quantity: item.quantity,
-              price: item.sale_price,
-              selectedOptions: item.selectedOptions as Prisma.InputJsonValue,
-              personalizationData: item.personalizationData || null,
-            })),
-          },
+          for (const shopId in cartByShop) {
+            const shopItems = cartByShop[shopId];
+
+            const orderTotalBeforeDiscount = shopItems.reduce(
+              (sum, p) => sum + p.quantity * p.sale_price,
+              0,
+            );
+            // A coupon is stamped only on the order it actually discounted.
+            // Copied onto every shop's order, the confirmation email added the
+            // discount up once per shop and printed a subtotal higher than the
+            // cart ever was. The code discounts every eligible line in its own
+            // shop; other shops in the cart pay full price.
+            const discountedIds = new Set(
+              validatedCoupon?.discountedProductIds ?? [],
+            );
+            const discountedTotalHere = shopItems
+              .filter((item) => discountedIds.has(item.id))
+              .reduce((sum, item) => sum + item.quantity * item.sale_price, 0);
+            const shopDiscount =
+              discountedTotalHere > 0
+                ? Math.min(
+                    validatedCoupon!.discountAmount || 0,
+                    discountedTotalHere,
+                  )
+                : 0;
+            const orderTotal = Math.max(
+              0,
+              orderTotalBeforeDiscount - shopDiscount,
+            );
+
+            await tx.orders.create({
+              data: {
+                userId,
+                shopId,
+                total: orderTotal,
+                status: "pending_payment",
+                sessionId,
+                // The abandonment cron uses this instead of createdAt, so a
+                // buyer who keeps the checkout page open keeps their hold.
+                checkoutExpiresAt: new Date(Date.now() + RESERVATION_MS),
+                deliveryStatus: "Ordered",
+                shippingAddressId: selectedAddressId || null,
+                shippingAddressSnapshot,
+                couponCode: shopDiscount > 0 ? validatedCoupon!.code : null,
+                discountAmount: shopDiscount,
+                items: {
+                  create: shopItems.map((item) => ({
+                    productId: item.id,
+                    quantity: item.quantity,
+                    price: item.sale_price,
+                    selectedOptions:
+                      item.selectedOptions as Prisma.InputJsonValue,
+                    personalizationData: item.personalizationData || null,
+                  })),
+                },
+              },
+            });
+          }
         },
+        // The interactive-transaction default is 5s, which a cart of several
+        // shops plus the conditional product writes can approach on a loaded
+        // database. Nothing in here talks to Stripe or Redis.
+        { maxWait: 5000, timeout: 15000 },
+      );
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        return res
+          .status(409)
+          .json({ success: false, message: error.message });
+      }
+      throw error;
+    }
+
+    // The session is written only after the commit. If Redis will not take it,
+    // the orders and the reservation exist but no checkout can resume them, so
+    // give both back here instead of waiting for the cron: a Redis outage must
+    // not leave units held.
+    try {
+      await redis.setex(
+        `payment-session:${sessionId}`,
+        RESERVATION_MINUTES * 60,
+        JSON.stringify(sessionData),
+      );
+      await redis.setex(userSessionKey, RESERVATION_MINUTES * 60, sessionId);
+    } catch (error) {
+      console.error(
+        `Could not store payment session ${sessionId}; releasing its reservation:`,
+        error,
+      );
+      await releaseReservation({
+        sessionId,
+        items: resolvedCart.map((item) => ({
+          productId: item.id,
+          quantity: item.quantity,
+        })),
+        reason: `session ${sessionId} could not be stored`,
+      });
+      await prisma.orders.updateMany({
+        where: { sessionId, status: "pending_payment" },
+        data: {
+          status: "abandoned",
+          updatedAt: new Date(),
+          // The buyer never got a session: no "you left something behind".
+          recoveryEmailSentAt: new Date(),
+        },
+      });
+      return res.status(500).json({
+        success: false,
+        message: "Could not start checkout. Please try again.",
       });
     }
 
