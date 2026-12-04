@@ -4,6 +4,7 @@ import {
   useAllBlogs,
   usePublishBlog,
   useRejectBlog,
+  useDeleteBlog,
   useCommentReports,
   useReviewCommentReport,
 } from "../../../hooks/useBlogs";
@@ -21,6 +22,7 @@ const AdminBlogReviewPage = () => {
   const { data: reports, isLoading: isLoadingReports } = useCommentReports(reportFilter);
   const { mutate: publishBlog, isPending: isPublishing } = usePublishBlog();
   const { mutate: rejectBlog, isPending: isRejecting } = useRejectBlog();
+  const { mutate: deleteBlog, isPending: isDeleting } = useDeleteBlog();
   const { mutate: reviewReport, isPending: isReviewing } = useReviewCommentReport();
   const [selectedBlog, setSelectedBlog] = useState<any>(null);
   const [selectedReport, setSelectedReport] = useState<any>(null);
@@ -224,26 +226,40 @@ const AdminBlogReviewPage = () => {
                           >
                             <Eye className="h-4 w-4" />
                           </button>
-                          {blog.status === "Pending" && (
-                            <>
-                              <button
-                                onClick={() => handlePublish(blog.id)}
-                                disabled={isPublishing || isRejecting}
-                                className="text-green-600 hover:text-green-900 disabled:text-gray-400 p-1 rounded hover:bg-green-50"
-                                title="Accept blog"
-                              >
-                                <Check className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => handleReject(blog.id)}
-                                disabled={isPublishing || isRejecting}
-                                className="text-red-600 hover:text-red-900 disabled:text-gray-400 p-1 rounded hover:bg-red-50"
-                                title="Reject blog"
-                              >
-                                <XCircle className="h-4 w-4" />
-                              </button>
-                            </>
+                          {/* Every status gets these now: a published post has to be
+                              takeable down and a rejected one has to be re-approvable. */}
+                          {blog.status !== "Accepted" && (
+                            <button
+                              onClick={() => handlePublish(blog.id)}
+                              disabled={isPublishing || isRejecting || isDeleting}
+                              className="text-green-600 hover:text-green-900 disabled:text-gray-400 p-1 rounded hover:bg-green-50"
+                              title={blog.status === "Rejected" ? "Approve again" : "Accept blog"}
+                            >
+                              <Check className="h-4 w-4" />
+                            </button>
                           )}
+                          {blog.status !== "Rejected" && (
+                            <button
+                              onClick={() => handleReject(blog.id)}
+                              disabled={isPublishing || isRejecting || isDeleting}
+                              className="text-red-600 hover:text-red-900 disabled:text-gray-400 p-1 rounded hover:bg-red-50"
+                              title={blog.status === "Accepted" ? "Unpublish blog" : "Reject blog"}
+                            >
+                              <XCircle className="h-4 w-4" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              if (window.confirm("Remove this blog post? It is soft-deleted, not erased.")) {
+                                deleteBlog(blog.id);
+                              }
+                            }}
+                            disabled={isPublishing || isRejecting || isDeleting}
+                            className="text-gray-500 hover:text-gray-800 disabled:text-gray-400 p-1 rounded hover:bg-gray-100"
+                            title="Remove blog"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         </div>
                       </td>
                     </tr>

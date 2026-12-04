@@ -117,6 +117,27 @@ export const useRejectBlog = () => {
 };
 
 
+const deleteBlog = async (blogId: string) => {
+  const { data } = await axios.delete(`${API_URL}/admin/${blogId}`, {
+    withCredentials: true,
+  });
+  return data;
+};
+
+export const useDeleteBlog = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: deleteBlog,
+    onSuccess: () => {
+      toast.success("Blog removed.");
+      queryClient.invalidateQueries({ queryKey: ["allBlogs"] });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || "Failed to remove blog.");
+    },
+  });
+};
+
 const fetchCommentReports = async (status?: string): Promise<CommentReport[]> => {
   const { data } = await axios.get(`${API_URL}/admin/reports`, {
     params: { status },

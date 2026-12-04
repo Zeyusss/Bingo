@@ -261,11 +261,13 @@ export const publishBlog = async (
       throw new AuthError("Unauthorized: Admin ID not found");
     }
 
+    // Pending is the normal case. A rejected post has to be re-approvable too:
+    // otherwise a rejection was final even when it was a mistake.
     const blog = await prisma.blog.findFirst({
-      where: { id: blogId, status: BlogStatus.Pending, isDeleted: false },
+      where: { id: blogId, status: { in: [BlogStatus.Pending, BlogStatus.Rejected] }, isDeleted: false },
     });
     if (!blog) {
-      throw new NotFoundError("Pending blog not found.");
+      throw new NotFoundError("Pending or rejected blog not found.");
     }
 
     await prisma.blog.update({
@@ -307,11 +309,13 @@ export const rejectBlog = async (
       throw new AuthError("Unauthorized: Admin ID not found");
     }
 
+    // Rejecting an accepted post is how an admin takes a published post down:
+    // there was no other path, so anything already live was permanent.
     const blog = await prisma.blog.findFirst({
-      where: { id: blogId, status: BlogStatus.Pending, isDeleted: false },
+      where: { id: blogId, status: { in: [BlogStatus.Pending, BlogStatus.Accepted] }, isDeleted: false },
     });
     if (!blog) {
-      throw new NotFoundError("Pending blog not found.");
+      throw new NotFoundError("Pending or accepted blog not found.");
     }
 
     await prisma.blog.update({
@@ -328,6 +332,98 @@ export const rejectBlog = async (
     return res.json({ state: true, message: "Blog rejected successfully." });
   } catch (error) {
      return next(error);
+  }
+};
+
+// An admin removing a post outright. Soft delete, like every other removal in
+// this app, and it works whatever the post's status: spam or a legal takedown
+// is not a moderation decision that waits on Pending.
+export const deleteBlogByAdmin = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    if (req.role !== UserRole.admin) {
+      throw new ForbiddenError("Access denied");
+    }
+
+    const { blogId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
+      return res.status(400).json({ status: "error", message: "Invalid blogId format" });
+    }
+
+    const adminId = req.user?.id;
+    if (!adminId) throw new AuthError("Unauthorized: Admin ID not found");
+
+    const blog = await prisma.blog.findFirst({
+      where: { id: blogId, isDeleted: false },
+      select: { id: true, status: true },
+    });
+    if (!blog) throw new NotFoundError("Blog not found");
+
+    await prisma.blog.update({
+      where: { id: blogId },
+      data: { isDeleted: true, deletedAt: new Date(), reviewedBy: adminId, reviewedAt: new Date() },
+    });
+
+    await req.logger?.logUserAction("Deleted blog (admin)", adminId, {
+      blogId,
+      previousStatus: blog.status,
+    });
+
+    return res.json({ state: true, message: "Blog removed." });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// An admin removing a comment directly. Until now a comment could only be
+// removed by its author or as part of reviewing someone's report, so an
+// obvious abuse with no report against it had to stay up.
+export const deleteCommentByAdmin = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    if (req.role !== UserRole.admin) {
+      throw new ForbiddenError("Access denied");
+    }
+
+    const { commentId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(commentId)) {
+      return res.status(400).json({ status: "error", message: "Invalid commentId format" });
+    }
+
+    const adminId = req.user?.id;
+    if (!adminId) throw new AuthError("Unauthorized: Admin ID not found");
+
+    const comment = await prisma.blogComment.findFirst({
+      where: { id: commentId, isDeleted: false },
+      select: { id: true, blogId: true },
+    });
+    if (!comment) throw new NotFoundError("Comment not found");
+
+    await prisma.blogComment.update({
+      where: { id: commentId },
+      data: { isDeleted: true, deletedAt: new Date() },
+    });
+
+    // Any open reports about it are settled by the removal.
+    await prisma.blogCommentReport.updateMany({
+      where: { commentId, status: "PENDING" },
+      data: { status: "REVIEWED", reviewedBy: adminId, reviewedAt: new Date() },
+    });
+
+    await req.logger?.logUserAction("Deleted comment (admin)", adminId, {
+      commentId,
+      blogId: comment.blogId,
+    });
+
+    return res.json({ success: true, message: "Comment deleted." });
+  } catch (error) {
+    return next(error);
   }
 };
 
