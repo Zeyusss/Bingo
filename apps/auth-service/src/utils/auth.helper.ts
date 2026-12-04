@@ -6,7 +6,8 @@ import { sendEmail } from "@packages/mail";
 import prisma from "@packages/libs/prisma";
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const phoneRegex = /^[+]?[1-9][\d]{0,15}$/;
+// 7 to 15 digits, optional leading +. The old pattern accepted a single digit.
+export const phoneRegex = /^\+?[1-9]\d{6,14}$/;
 
 // One password rule for sign up, reset and change: a string of 8 to 128
 // characters with an uppercase letter, a lowercase letter and a number.

@@ -302,7 +302,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                   placeholder="+1 (555) 123-4567"
                   {...register("phone", {
                     pattern: {
-                      value: /^[+]?[1-9][\d]{0,15}$/,
+                      value: /^\+?[1-9]\d{6,14}$/,
                       message: "Invalid phone number format",
                     },
                   })}
