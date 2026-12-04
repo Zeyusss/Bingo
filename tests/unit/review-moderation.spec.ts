@@ -166,7 +166,7 @@ it("an admin hide takes the review out of the list and the rating, and is audite
   });
   // the report that pointed at it is closed as "hidden"
   expect(db.reviewReports.updateMany).toHaveBeenCalledWith({
-    where: { reviewId, reviewType: "product", resolvedAt: null },
+    where: { reviewId, reviewType: "product", AND: [{ OR: [{ resolvedAt: null }, { resolvedAt: { isSet: false } }] }] },
     data: { resolvedAt: expect.any(Date), resolvedAction: "hidden" },
   });
   // the rating is recomputed without it
