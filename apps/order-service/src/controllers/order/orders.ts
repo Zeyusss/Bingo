@@ -1429,10 +1429,19 @@ export const cancelOrder = async (
           // updateMany, not update: a hard-deleted product makes update throw
           // P2025, which used to 500 the whole cancellation. Restocking a
           // product that no longer exists is a no-op; the cancel must proceed.
-          await tx.products.updateMany({
-            where: { id: item.productId },
+          // totalSales only comes down while it has something to come down
+          // from: an order placed before the counter existed would otherwise
+          // drive it negative. Stock is restored either way.
+          const restored = await tx.products.updateMany({
+            where: { id: item.productId, totalSales: { gte: item.quantity } },
             data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
           });
+          if (restored.count === 0) {
+            await tx.products.updateMany({
+              where: { id: item.productId },
+              data: { stock: { increment: item.quantity } },
+            });
+          }
         }
         // Give the coupon use back too: a cancelled order must not burn the
         // buyer's one-time code forever.
