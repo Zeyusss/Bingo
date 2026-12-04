@@ -42,8 +42,12 @@ const server = app.listen(port, () => {
 createWebSocketServer(server);
 
 //start kafka consum
+// Without the consumer, chat messages published to Kafka are never written to
+// the database while the service still looks healthy. If it cannot start, exit
+// so the orchestrator restarts the service instead of silently dropping chats.
 startConsumer().catch((error:any)=>{
-  console.log(error);
+  console.error("chatting-service: Kafka consumer failed to start, exiting.", error);
+  process.exit(1);
 })
 
 

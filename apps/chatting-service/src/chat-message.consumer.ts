@@ -37,6 +37,15 @@ export async function startConsumer(){
         return;
     }
     const consumer:Consumer = kafka.consumer({groupId:GROUP_ID});
+    // kafkajs restarts the consumer itself after most errors (restart: true).
+    // When it gives up, nothing writes chat messages any more, so exit and let
+    // the orchestrator restart the service.
+    consumer.on(consumer.events.CRASH, (event) => {
+        console.error("chat-message.consumer: crashed.", event.payload.error);
+        if (!event.payload.restart) {
+            process.exit(1);
+        }
+    });
     await consumer.connect();
     await consumer.subscribe({topic:TOPIC,fromBeginning : false});
     console.log(`Kafka consumer connected and subscribed to "${TOPIC}."`);
