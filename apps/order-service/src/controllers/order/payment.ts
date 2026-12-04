@@ -386,7 +386,14 @@ export const createPaymentSession = async (
             }
           }
           await redis.del(existingKey);
-          await redis.del(userSessionKey);
+          // The pointer still names this session unless a second tab started
+          // its own checkout while the order transaction ran: deleting it then
+          // would wipe that tab's id and leave its session unreachable. Same
+          // guard the Redis-failure path below uses.
+          const pointer = await redis.get(userSessionKey);
+          if (pointer === existingSessionId) {
+            await redis.del(userSessionKey);
+          }
         };
       }
     }

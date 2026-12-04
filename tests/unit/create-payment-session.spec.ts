@@ -401,6 +401,46 @@ describe("createPaymentSession", () => {
       expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
     });
 
+    it("leaves a pointer that a second tab has already moved on", async () => {
+      // The pointer names the old session when this checkout reads it, and a
+      // second tab's id by the time the replaced session is closed.
+      let pointerReads = 0;
+      mockedRedis.get.mockImplementation(async (key: string) => {
+        if (key === "payment-session-user:user-1") {
+          pointerReads += 1;
+          return pointerReads === 1 ? "old-session" : "other-session";
+        }
+        if (key === "payment-session:old-session") return JSON.stringify(oldSession);
+        return null;
+      });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+      expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session-user:user-1");
+    });
+
+    it("lets the buyer re-checkout the last unit their old session still holds", async () => {
+      // The shelf is empty and the only unit is the one this buyer holds in the
+      // session they are replacing. Their own hold has to count as available to
+      // them, or re-checking-out the same cart fails on stock they own.
+      let available = 0;
+      const ownHeld = 1;
+      db.products.updateMany.mockImplementation(async (args: any) => {
+        const wanted = args?.where?.stock?.gte;
+        if (typeof wanted !== "number") return { count: 1 };
+        const usable = available + ownHeld;
+        if (usable < wanted) return { count: 0 };
+        available = usable - wanted;
+        return { count: 1 };
+      });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+    });
+
     it("keeps the old hold when the new reservation fails", async () => {
       db.products.updateMany.mockResolvedValue({ count: 0 });
 
