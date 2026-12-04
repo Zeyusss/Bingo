@@ -86,12 +86,15 @@ export const createProduct = async (
         select: {
           file_id: true,
           shopId: true,
+          productsId: true,
           products: { select: { shopId: true } },
         },
       });
+      // One row per file: a file already on a product (this shop's or not) is
+      // not an upload that can be attached again.
       const foreign = existingRows.find((row) => {
         const owner = row.products?.shopId ?? row.shopId;
-        return owner != null && owner !== shopId;
+        return row.productsId != null || (owner != null && owner !== shopId);
       });
       if (foreign) {
         return next(new ValidationError("Invalid image."));
@@ -165,6 +168,10 @@ export const createProduct = async (
       // Two requests can pass the slug check together; the unique constraint
       // lets only one through, and the other lands here.
       if (error?.code === "P2002") {
+        // The unique index on images.file_id can also be what trips here.
+        if (String(error?.meta?.target ?? "").includes("file_id")) {
+          return next(new ValidationError("Invalid image."));
+        }
         return next(
           new ValidationError("Slug already exist! Please use a different slug!"),
         );

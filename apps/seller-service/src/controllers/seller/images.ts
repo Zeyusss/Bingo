@@ -133,6 +133,8 @@ export const updateProfilePictures = async (
       });
     } else {
       let imageRecord;
+      // file_id is unique: a file another row already uses is not this seller's to wear.
+      try {
 
       if (shop.avatar) {
         imageRecord = await prisma.images.update({
@@ -155,6 +157,10 @@ export const updateProfilePictures = async (
           where: { id: shop.id },
           data: { avatarId: imageRecord.id },
         });
+      }
+      } catch (error: any) {
+        if (error?.code === "P2002") return next(new ValidationError("Invalid image."));
+        throw error;
       }
 
       const updatedShop = await prisma.shops.findUnique({

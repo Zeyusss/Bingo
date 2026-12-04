@@ -9,7 +9,8 @@ datasource db {
 
 model images {
   id           String    @id @default(auto()) @map("_id") @db.ObjectId
-  file_id      String
+  // one row per ImageKit file; scripts/dedupe-image-file-ids.mjs merges old duplicates first
+  file_id      String    @unique
   url          String
   userId       String?   @db.ObjectId
   shopId       String?   @db.ObjectId
