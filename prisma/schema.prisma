@@ -499,6 +499,10 @@ model message {
   attachments    String[]
   status         String   @default("sent")
   createdAt      DateTime @default(now())
+  // The sender took the message back: it is hidden from both sides of the
+  // conversation and kept in the database, where an admin can still see it.
+  deletedAt      DateTime?
+  deletedBy      String?  @db.ObjectId
 
   @@unique([conversationId, senderId, content, createdAt])
 
