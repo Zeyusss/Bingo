@@ -42,9 +42,10 @@ jobs:
       - name: Lint
         run: |
           npx nx show projects > /dev/null
-          npx eslint . -f json -o eslint-report.json 2> eslint-stderr.txt || true
-          cat eslint-stderr.txt
-          if grep -q "No cached ProjectGraph" eslint-stderr.txt; then
+          npx eslint . -f json -o eslint-report.json > eslint-stdout.txt 2> eslint-stderr.txt || true
+          cat eslint-stdout.txt eslint-stderr.txt
+          # the Nx plugin prints this warning on stdout; check both streams
+          if grep -q "No cached ProjectGraph" eslint-stdout.txt eslint-stderr.txt; then
             echo "lint: the Nx project graph was not available, module-boundaries did not run"
             exit 1
           fi

@@ -77,3 +77,4 @@ HANDOFF.md
 .nx/migrate-runs
 eslint-report.json
 eslint-stderr.txt
+eslint-stdout.txt
