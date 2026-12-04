@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { NextFunction, Request, Response } from "express";
 
-import Stripe from "stripe";
+import { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { ValidationError } from "@packages/error-handler";
