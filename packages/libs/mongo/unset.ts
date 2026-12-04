@@ -12,3 +12,25 @@
 export const unset = (field: string) => ({
   OR: [{ [field]: null }, { [field]: { isSet: false } }],
 });
+
+// products.isDeleted is optional (Boolean?), so older rows have it absent.
+// `isDeleted: false` and `{ not: true }` both skip those rows, and so does
+// `NOT: { isDeleted: true }`. Only this two-arm OR keeps false and absent rows
+// and drops true. Do not use unset("isDeleted") for it: that matches null and
+// absent but misses every row with a plain false.
+// Sellers, shops, orders and users have a required isDeleted, where
+// `{ not: true }` is correct.
+export const productNotDeleted = {
+  OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
+};
+
+// Adds the not-deleted clause to a products where. The clause goes into the
+// where's AND list, so it cannot collide with an OR the where already has, and
+// the where's own keys stay at the top level. An existing AND (array or single
+// object) is kept. An undefined where is fine; Prisma rejects an undefined
+// element in an AND array, so none is ever put there.
+export const withProductNotDeleted = (where?: Record<string, any>) => {
+  const { AND, ...rest } = where ?? {};
+  const existing = AND === undefined ? [] : Array.isArray(AND) ? AND : [AND];
+  return { ...rest, AND: [productNotDeleted, ...existing] };
+};

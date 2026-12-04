@@ -2,6 +2,7 @@ import prisma from "@packages/libs/prisma";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import cron from "node-cron";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 
 
@@ -64,7 +65,7 @@ export const runShopDeletion = async (
                         });
 
                         await tx.products.updateMany({
-                            where: { shopId: shop.id, isDeleted: false },
+                            where: withProductNotDeleted({ shopId: shop.id, }),
                             // deletedAt too: the product cleanup cron only
                             // hard-deletes products whose deletedAt has passed.
                             data: { isDeleted: true, deletedAt: now },

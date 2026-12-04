@@ -23,17 +23,38 @@ describe("order filters on optional fields", () => {
   ];
   const optional = ["deliveryDisputedAt", "paymentIntentId", "recoveryEmailSentAt", "checkoutExpiresAt", "refundStatus"];
 
+  // Multi-line aware: a lone `paymentIntentId: null,` inside a where that spans
+  // several lines is caught too. A line is a filter unless it sits in a data
+  // write (data: { ... }) or is wrapped in unset().
   it("never filter with a bare null", () => {
     const offenders: string[] = [];
     for (const file of files) {
-      read(file).split("\n").forEach((line, i) => {
-        for (const field of optional) {
-          // `where`-style filter: "field: null" inside an object that is not a data write
-          if (new RegExp(`\\b${field}: null\\b`).test(line) && /where|status:|\{ id:|AND/.test(line) && !/data:|unset\(/.test(line)) {
-            offenders.push(`${file}:${i + 1}: ${line.trim()}`);
+      const src = read(file);
+      for (const field of optional) {
+        const re = new RegExp(`\\b${field}: null\\b`, "g");
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(src))) {
+          // walk back to the opening brace of the object this key is in, then
+          // read the key in front of that object
+          let depth = 0;
+          let i = m.index - 1;
+          while (i >= 0 && !(src[i] === "{" && depth === 0)) {
+            if (src[i] === "}") depth++;
+            else if (src[i] === "{") depth--;
+            i--;
           }
+          const before = src.slice(Math.max(0, i - 40), i);
+          const line = src.slice(0, m.index).split("\n").length;
+          const text = src.split("\n")[line - 1] ?? "";
+          if (/^\s*(\/\/|\*)/.test(text)) continue;
+          // inside a write: a data:/create: value, also behind a ternary
+          const ctx = src.slice(Math.max(0, i - 700), i);
+          const lastWrite = Math.max(ctx.lastIndexOf("data:"), ctx.lastIndexOf("create:"), ctx.lastIndexOf("set:"));
+          if (lastWrite > ctx.lastIndexOf("where:")) continue;
+          if (/unset\($/.test(before)) continue;
+          offenders.push(`${file}:${line}: ${field}`);
         }
-      });
+      }
     }
     expect(offenders).toEqual([]);
   });

@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE, stockFilterFromQuery } from "./shared";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { visibleShopIds } from "../../utils/shop-visibility";
+import { productNotDeleted, withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // top shops
 export const topShops = async (
@@ -75,13 +76,12 @@ export const getBestSellersByCategory = async (
     const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 8, 100));
 
     const products = await prisma.products.findMany({
-      where: {
-        isDeleted: false,
+      where: withProductNotDeleted({
         status: "Active",
         // A product is only public when its shop is (same rule as the listings).
         shopId: { in: await visibleShopIds() },
         ...(category && category !== "All" ? { category: category } : {}),
-      },
+      }),
       orderBy: {
         totalSales: "desc",
       },
@@ -109,11 +109,10 @@ export const getThreeProducts = async (
 ) => {
   try {
     const products = await prisma.products.findMany({
-      where: {
-        isDeleted: false,
+      where: withProductNotDeleted({
         status: "Active",
         shopId: { in: await visibleShopIds() },
-      },
+      }),
       take: 3,
       orderBy: {
         createdAt: "desc",
@@ -143,14 +142,13 @@ export const getNewProducts = async (
     const { category, limit = 10 } = req.query;
 
     const products = await prisma.products.findMany({
-      where: {
-        isDeleted: false,
+      where: withProductNotDeleted({
         status: "Active",
         shopId: { in: await visibleShopIds() },
         ...(category && category !== "All"
           ? { category: category as string }
           : {}),
-      },
+      }),
       orderBy: {
         createdAt: "desc",
       },
@@ -231,7 +229,6 @@ export const getTrendingProducts = async (
     });
 
     const filterConditions: any = {
-      isDeleted: false,
     };
 
     // Repeated query params arrive as arrays; String() joins them back with
@@ -311,7 +308,7 @@ export const getTrendingProducts = async (
     } as const;
 
     const totalProducts = await prisma.products.count({
-      where: filterConditions,
+      where: withProductNotDeleted(filterConditions),
     });
 
     const isTrendingSort = sort === "trending" || sort === "popular";
@@ -319,7 +316,7 @@ export const getTrendingProducts = async (
 
     if (isTrendingSort) {
       const matching = await prisma.products.findMany({
-        where: filterConditions,
+        where: withProductNotDeleted(filterConditions),
         select: {
           id: true,
           createdAt: true,
@@ -371,7 +368,7 @@ export const getTrendingProducts = async (
       }
 
       pageProducts = await prisma.products.findMany({
-        where: filterConditions,
+        where: withProductNotDeleted(filterConditions),
         include: productInclude,
         skip: offset,
         take: limitNum,
@@ -398,7 +395,7 @@ export const getTrendingProducts = async (
     const totalPages = Math.ceil(totalProducts / limitNum);
 
     const matchingIds = await prisma.products.findMany({
-      where: filterConditions,
+      where: withProductNotDeleted(filterConditions),
       select: { id: true },
     });
     const trendingCount = matchingIds.filter(
@@ -419,7 +416,7 @@ export const getTrendingProducts = async (
       topTrendingIds.length > 0
         ? await prisma.products.findMany({
             where: {
-              AND: [filterConditions, { id: { in: topTrendingIds } }],
+              AND: [productNotDeleted, filterConditions, { id: { in: topTrendingIds } }],
             },
             select: { id: true, title: true },
           })

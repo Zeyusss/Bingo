@@ -54,7 +54,7 @@ describe("getProductReviews", () => {
     await getProductReviews({ params: { id: productId }, query: {} } as any, res, jest.fn());
 
     expect(db.products.findFirst).toHaveBeenCalledWith({
-      where: { id: productId, isDeleted: false },
+      where: { id: productId, AND: [{ OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] }] },
       select: { id: true },
     });
     expect(res.status).toHaveBeenCalledWith(200);

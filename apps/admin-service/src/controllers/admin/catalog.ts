@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // get all products
 export const getAllProducts = async (
@@ -21,7 +22,7 @@ export const getAllProducts = async (
     };
     const where = showDeleted
       ? { isDeleted: true, ...noDates }
-      : { isDeleted: false, ...noDates };
+      : withProductNotDeleted(noDates);
 
     const [products, totalProducts] = await Promise.all([
       prisma.products.findMany({
@@ -84,7 +85,7 @@ export const getAllEvents = async (
     const showDeleted = req.query.showDeleted === "true";
     const where = showDeleted
       ? { isDeleted: true, starting_date: { not: null } }
-      : { isDeleted: false, starting_date: { not: null } };
+      : withProductNotDeleted({ starting_date: { not: null } });
 
     const [events, totalEvents] = await Promise.all([
       prisma.products.findMany({

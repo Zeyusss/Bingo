@@ -10,6 +10,7 @@ import { visibleProductShopFilter } from "../../utils/shop-visibility";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
+import { productNotDeleted, withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // get All Products
 export const getAllProducts = async (
@@ -27,10 +28,10 @@ export const getAllProducts = async (
     // and a plain null filter matches nothing (same lesson as the shop restore),
     // which would hide every non-event product from the main listing.
     const baseFilter = {
-      isDeleted: false,
       status: "Active",
       ...(await visibleProductShopFilter()),
       AND: [
+        productNotDeleted,
         { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
         { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
       ],
@@ -111,7 +112,7 @@ export const getAllEvents = async (
       AND: [
         { starting_date: { not: null } },
         { ending_date: { not: null } },
-        { isDeleted: { not: true } },
+        productNotDeleted,
         { status: "Active" },
       ],
     };
@@ -184,7 +185,6 @@ export const getFilteredProducts = async (
 
     const filters: Record<string, any> = {
       ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
-      isDeleted: false,
       status: "Active",
       ...(await visibleProductShopFilter()),
     };
@@ -215,7 +215,7 @@ export const getFilteredProducts = async (
 
     const [products, total] = await Promise.all([
       prisma.products.findMany({
-        where: filters,
+        where: withProductNotDeleted(filters),
         skip,
         take: parsedLimit,
         orderBy: buildProductSortOrder(sort),
@@ -228,7 +228,7 @@ export const getFilteredProducts = async (
           },
         },
       }),
-      prisma.products.count({ where: filters }),
+      prisma.products.count({ where: withProductNotDeleted(filters) }),
     ]);
 
     const totalPages = Math.ceil(total / parsedLimit);
@@ -277,7 +277,6 @@ export const getFilteredEvents = async (
     const skip = (parsedPage - 1) * parsedLimit;
 
     const filters: Record<string, any> = {
-      isDeleted: { not: true },
       status: "Active",
       ...(await visibleProductShopFilter()),
       ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
@@ -313,7 +312,7 @@ export const getFilteredEvents = async (
 
     const [products, total] = await Promise.all([
       prisma.products.findMany({
-        where: filters,
+        where: withProductNotDeleted(filters),
         skip,
         take: parsedLimit,
         orderBy: buildProductSortOrder(sort),
@@ -326,7 +325,7 @@ export const getFilteredEvents = async (
           },
         },
       }),
-      prisma.products.count({ where: filters }),
+      prisma.products.count({ where: withProductNotDeleted(filters) }),
     ]);
 
     const totalPages = Math.ceil(total / parsedLimit);
@@ -375,7 +374,6 @@ export const getTodaysDeals = async (
     const skip = (parsedPage - 1) * parsedLimit;
 
     const baseQuery: any = {
-      isDeleted: false,
       status: "Active",
       ...(await visibleProductShopFilter()),
     };
@@ -410,7 +408,7 @@ export const getTodaysDeals = async (
     // Comparing sale_price to regular_price cannot be done by the database, so
     // the filter runs here, but on small rows instead of full products.
     const allProducts = await prisma.products.findMany({
-      where: baseQuery,
+      where: withProductNotDeleted(baseQuery),
       select: {
         id: true,
         sale_price: true,
