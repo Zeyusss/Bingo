@@ -1,8 +1,13 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
-import { priceRangeFilter, stockFilterFromQuery } from "./shared";
+import {
+  listFromQuery,
+  priceRangeFilter,
+  stockFilterFromQuery,
+} from "./shared";
 import { visibleProductShopFilter } from "../../utils/shop-visibility";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 
@@ -196,18 +201,13 @@ export const getFilteredProducts = async (
       filters.AND = buildSearchClause(searchTokens);
     }
 
-    if (colors && (colors as string[]).length > 0) {
-      const colorArray = Array.isArray(colors)
-        ? colors
-        : String(colors).split(",");
-      filters.colors = {
-        hasSome: colorArray,
-      };
+    const colorValues = listFromQuery(colors);
+    if (colorValues.length > 0) {
+      filters.colors = { hasSome: colorValues };
     }
-    if (sizes && (sizes as string[]).length > 0) {
-      filters.sizes = {
-        hasSome: Array.isArray(sizes) ? sizes : [sizes],
-      };
+    const sizeValues = listFromQuery(sizes);
+    if (sizeValues.length > 0) {
+      filters.sizes = { hasSome: sizeValues };
     }
 
     const stockFilter = stockFilterFromQuery(status);
@@ -299,15 +299,13 @@ export const getFilteredEvents = async (
       filters.AND = buildSearchClause(searchTokens);
     }
 
-    if (colors && (colors as string[]).length > 0) {
-      filters.colors = {
-        hasSome: Array.isArray(colors) ? colors : [colors],
-      };
+    const colorValues = listFromQuery(colors);
+    if (colorValues.length > 0) {
+      filters.colors = { hasSome: colorValues };
     }
-    if (sizes && (sizes as string[]).length > 0) {
-      filters.sizes = {
-        hasSome: Array.isArray(sizes) ? sizes : [sizes],
-      };
+    const sizeValues = listFromQuery(sizes);
+    if (sizeValues.length > 0) {
+      filters.sizes = { hasSome: sizeValues };
     }
 
     const stockFilter = stockFilterFromQuery(status);
@@ -387,19 +385,14 @@ export const getTodaysDeals = async (
       baseQuery.category = { in: dealCategoryValues };
     }
 
-    if (colors && (colors as string[]).length > 0) {
-      const colorArray = Array.isArray(colors)
-        ? colors
-        : String(colors).split(",");
-      baseQuery.colors = {
-        hasSome: colorArray,
-      };
+    const dealColorValues = listFromQuery(colors);
+    if (dealColorValues.length > 0) {
+      baseQuery.colors = { hasSome: dealColorValues };
     }
 
-    if (sizes && (sizes as string[]).length > 0) {
-      baseQuery.sizes = {
-        hasSome: Array.isArray(sizes) ? sizes : [sizes],
-      };
+    const dealSizeValues = listFromQuery(sizes);
+    if (dealSizeValues.length > 0) {
+      baseQuery.sizes = { hasSome: dealSizeValues };
     }
 
     const dealsStockFilter = stockFilterFromQuery(status);
@@ -564,19 +557,33 @@ export const getFilteredShops = async (
       };
     }
 
+    // The shops page offers eight choices; six of them used to fall through to
+    // the default, so "highest rated" quietly returned newest-first.
     let orderBy: any = {};
     switch (sortBy) {
       case "oldest":
         orderBy = { createdAt: "asc" };
         break;
       case "name":
+      case "name_asc":
         orderBy = { name: "asc" };
         break;
+      case "name_desc":
+        orderBy = { name: "desc" };
+        break;
       case "rating":
+      case "rating_high":
         orderBy = { ratings: "desc" };
         break;
+      case "rating_low":
+        orderBy = { ratings: "asc" };
+        break;
       case "followers":
+      case "followers_high":
         orderBy = { followers: { _count: "desc" } };
+        break;
+      case "followers_low":
+        orderBy = { followers: { _count: "asc" } };
         break;
       case "newest":
       default:
