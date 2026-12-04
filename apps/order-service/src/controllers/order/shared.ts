@@ -420,7 +420,11 @@ export const completeOrders = async (
         break;
       } catch (e) {
         if (e instanceof OutOfStockError) throw e;
-        if (!isWriteConflict(e) || attempt === 2) throw e;
+        if (!isWriteConflict(e) || attempt === 4) throw e;
+        // Two parallel confirms that retry at once collide again in lockstep
+        // (one flows run answered 500 after three immediate retries). A short
+        // randomized wait breaks that tie.
+        await new Promise((resolve) => setTimeout(resolve, 20 + Math.random() * 60 * (attempt + 1)));
       }
     }
 
