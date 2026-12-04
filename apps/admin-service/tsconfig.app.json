@@ -1,5 +1,5 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": "../../tsconfig.service.json",
   "compilerOptions": {
     "outDir": "dist",
     "types": [
@@ -13,7 +13,6 @@
     "src/**/*.ts",
     "../../packages/**/*.ts"
   ],
-  "exclude": [],
   "references": [
   ]
 }

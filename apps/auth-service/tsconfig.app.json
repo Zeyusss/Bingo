@@ -1,5 +1,5 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": "../../tsconfig.service.json",
   "compilerOptions": {
     "outDir": "out-tsc/auth-service",
     "types": [
@@ -18,6 +18,10 @@
     "dist",
     "jest.config.ts",
     "src/**/*.spec.ts",
-    "src/**/*.test.ts"
+    "src/**/*.test.ts",
+    // Repeat the browser packages tsconfig.service.json leaves out: a service
+    // that lists its own exclude replaces that list rather than adding to it.
+    "../../packages/ui/**",
+    "../../packages/utils/convertToWebP.ts"
   ]
 }

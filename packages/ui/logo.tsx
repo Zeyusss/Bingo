@@ -1,5 +1,3 @@
-import * as React from "react";
-
 const Logo = () => {
   return (
     <div className="border border-slate-800 h-[45px] flex items-center w-[45px] rounded">
