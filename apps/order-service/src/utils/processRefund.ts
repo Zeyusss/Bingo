@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { isCashOnDelivery } from "./payment-method";
 
 const logger = createLogger("order-service");
 
@@ -59,12 +60,14 @@ export const processRefund = async (order: {
   paymentIntentId: string | null;
   total: number;
 }): Promise<{ refunded: boolean; message: string }> => {
-  const method = order.paymentMethod?.toLowerCase() ?? "";
-
-  if (method === "cod" || method === "cash_on_delivery" || method === "cash on delivery") {
+  // One test for "is this a cash order", shared with the controllers: a label
+  // written by an older build ("COD", "Cash-on-Delivery") is still cash, and a
+  // cash order must never reach the card refund call.
+  if (isCashOnDelivery(order.paymentMethod)) {
     return { refunded: false, message: "COD order — no payment to refund." };
   }
 
+  const method = order.paymentMethod?.toLowerCase() ?? "";
   if (method === "paymob") {
     // TODO: implement Paymob refund when Paymob is integrated
     return {
@@ -115,7 +118,7 @@ export const refundAlreadyIssued = async (order: {
   total?: number;
 }): Promise<boolean | null> => {
   const method = order.paymentMethod?.toLowerCase() ?? "";
-  if (method === "cod" || method === "cash_on_delivery" || method === "cash on delivery") {
+  if (isCashOnDelivery(order.paymentMethod)) {
     return false;
   }
   if (method === "paymob" || !order.paymentIntentId) {
