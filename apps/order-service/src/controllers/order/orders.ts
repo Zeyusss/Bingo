@@ -547,6 +547,9 @@ export const createOrder = async (
       return res.status(200).json({ received: true });
     }
 
+    // Acknowledged so Stripe stops retrying, but not silently: an event type
+    // nothing here handles is how a new kind of failure goes unnoticed.
+    logger.info(`Stripe event ${event.id} of type ${eventType} has no handler; acknowledged without action.`);
     return res.status(200).json({ received: true });
   } catch (error) {
 
