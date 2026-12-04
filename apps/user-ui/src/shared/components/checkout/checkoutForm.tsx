@@ -6,12 +6,16 @@ const CheckoutForm = ({
   clientSecret,
   cartItems,
   coupon,
-  sessionId
+  sessionId,
+  totalAmount
 }:{
     clientSecret:string;
   cartItems:any[];
   coupon:any;
   sessionId:string|null;
+  // What the server will charge, in EGP. Shown as the total instead of a sum
+  // worked out here, which can differ (coupon rounding, price changes).
+  totalAmount:number|null;
 }) => {
   const stripe = useStripe();
   const elements = useElements();
@@ -47,9 +51,10 @@ const CheckoutForm = ({
   }
 
   const discount = typeof coupon?.discountAmount === 'number' ? coupon.discountAmount : 0;
-  const total = cartItems.reduce(
+  const subtotal = cartItems.reduce(
     (sum,item)=> sum + item.sale_price * item.quantity,0
   )
+  const total = typeof totalAmount === 'number' ? totalAmount : subtotal - discount
 
   return (
     <div className='flex justify-center items-center min-h-[80vh] px-4 my-10'>
@@ -68,7 +73,7 @@ const CheckoutForm = ({
             {item.quantity} * {item.title}
           </span>
           <span>
-            ${(item.quantity * item.sale_price).toFixed(2)}
+            {(item.quantity * item.sale_price).toFixed(2)} EGP
           </span>
           </div>
         ))}
@@ -79,7 +84,7 @@ const CheckoutForm = ({
         <>
         <span>Discount</span>
         <span className='text-green-600'>
-        ${discount.toFixed(2)}
+        -{discount.toFixed(2)} EGP
         </span>
         </>
       )}
@@ -88,7 +93,7 @@ const CheckoutForm = ({
       
       <div className='flex justify-between font-semibold mt-2'>
       <span>Total</span>
-      <span>${(total - discount).toFixed(2)}</span>
+      <span>{total.toFixed(2)} EGP</span>
       </div>
       </div>
 
