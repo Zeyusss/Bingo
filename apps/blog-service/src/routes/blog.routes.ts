@@ -21,6 +21,8 @@ import {
   reportComment,
   getCommentReports,
   reviewCommentReport,
+  deleteBlogByAdmin,
+  deleteCommentByAdmin,
   uploadBlogImage,
 } from "../controllers/blog"; 
 
@@ -63,6 +65,12 @@ router.put("/admin/:blogId/publish", isAuthenticated, isAdmin, publishBlog);
 
 // Reject a pending blog post
 router.put("/admin/:blogId/reject", isAuthenticated, isAdmin, rejectBlog);
+
+// Remove an accepted or rejected post outright (soft delete)
+router.delete("/admin/:blogId", isAuthenticated, isAdmin, deleteBlogByAdmin);
+
+// Remove a comment directly, without waiting for a report against it
+router.delete("/admin/comments/:commentId", isAuthenticated, isAdmin, deleteCommentByAdmin);
 
 // Comment report management routes
 router.get("/admin/reports", isAuthenticated, isAdmin, getCommentReports);
