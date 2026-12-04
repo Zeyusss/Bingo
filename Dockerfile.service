@@ -23,5 +23,21 @@ WORKDIR /app
 COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/prisma ./prisma
 COPY --from=build /repo/apps/${SERVICE}/dist ./
+# Each service has its own default port when PORT is not set; the healthcheck
+# below has to ask the same one.
+RUN case "${SERVICE}" in \
+      auth-service) p=6001;; product-service) p=6002;; seller-service) p=6003;; \
+      order-service) p=6004;; admin-service) p=6005;; chatting-service) p=6006;; \
+      recommendation-service) p=6007;; logger-service) p=6008;; blog-service) p=6009;; *) p=8080;; \
+    esac; echo "$p" > /app/.default-port
 USER node
+# A container that is up but cannot reach MongoDB or Redis is not healthy.
+# The backend services answer GET /ready with 503 when a dependency is down.
+# A service with no /ready (the api-gateway) answers 404 there, so the check
+# falls back to its plain /health; a service with neither (the logger) counts
+# as healthy while it answers at all.
+# kafka-service listens on no port (it only consumes), so build it with a
+# different command or skip the healthcheck for it; this check would fail.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD node -e "const b='http://127.0.0.1:'+(process.env.PORT||require('fs').readFileSync('/app/.default-port','utf8').trim());fetch(b+'/ready').then(r=>r.status===404?fetch(b+'/health'):r).then(r=>process.exit(r.ok||r.status===404?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "main.js"]
