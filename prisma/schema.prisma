@@ -535,13 +535,21 @@ model cart_items {
   userId    String   @db.ObjectId
   productId String   @db.ObjectId
   quantity  Int      @default(1)
+  // Which variant of the product this line is: the options the buyer picked
+  // ({ color, size }) and their canonical form, for example "color=Red|size=M".
+  // "" means no options, which is every product without sizes or colors and
+  // every line written before variants existed. Run
+  // scripts/backfill-cart-variant-key.mjs so old rows carry the "".
+  // Stock is still counted per product, not per variant.
+  variantKey      String   @default("")
+  selectedOptions Json?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
   user      users    @relation(fields: [userId], references: [id], onDelete: Cascade)
   product   products @relation(fields: [productId], references: [id], onDelete: Cascade)
   
-  @@unique([userId, productId])
+  @@unique([userId, productId, variantKey])
 }
 
 model wishlist_items {
