@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
@@ -12,6 +12,7 @@ type OrdersApiResponse = {
   orders: any[];
   currentPage: number;
   totalPages: number;
+  total?: number;
 };
 
 const OrdersPage = () => {
@@ -111,20 +112,35 @@ const OrdersPage = () => {
     }
   ];
 
+  // What the admin is typing, and what the server has been asked for. The input
+  // is debounced so a fast typist does not send a request per keystroke.
+  const [searchInput, setSearchInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
   const limit = 10;
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchTerm(searchInput.trim());
+      // The page reset happens in the same timer as the term: in a later effect
+      // it let one request go out carrying the new search and the old page
+      // number before the page-1 request landed.
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
   const { data, isLoading } = useQuery<
     OrdersApiResponse,
     Error,
     OrdersApiResponse
   >({
-    queryKey: ["admin-orders", page, limit],
+    queryKey: ["admin-orders", page, limit, searchTerm, statusFilter],
     queryFn: async () => {
-      const res = await axiosInstance.get(
-        `/order/api/get-admin-orders?page=${page}&limit=${limit}`
-      );
+      const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+      if (searchTerm) params.set("q", searchTerm);
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      const res = await axiosInstance.get(`/order/api/get-admin-orders?${params.toString()}`);
       return res.data;
     },
     staleTime: 1000 * 60 * 5,
@@ -134,13 +150,9 @@ const OrdersPage = () => {
       ? data
       : { orders: [], currentPage: 1, totalPages: 1 };
   const orders = safeData.orders;
-  const filteredOrders = orders.filter(
-    (order: any) =>
-      (statusFilter === "all" || order.status === statusFilter) &&
-      (order.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        order.shop?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        order.user?.name?.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  // The search and the status filter are the server's now: filtering here only
+  // ever saw the ten rows of the current page.
+  const filteredOrders = orders;
   return (
     <div className="p-6 space-y-6">
       <div className="bg-white border-b border-gray-200 mb-6 shadow-sm rounded-md">
@@ -154,7 +166,7 @@ const OrdersPage = () => {
         </div>
         <div className="flex items-center gap-4">
           <div className="text-sm text-gray-500">
-            {filteredOrders.length} orders
+            {safeData.total ?? filteredOrders.length} orders
           </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
@@ -167,9 +179,9 @@ const OrdersPage = () => {
       <div className="flex flex-col sm:flex-row gap-4">
         <div className="relative flex-1">
           <Input
-            placeholder="Search orders by ID, shop, or buyer..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search by full order ID, shop, or buyer..."
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             className="pl-10"
           />
         </div>
@@ -180,7 +192,11 @@ const OrdersPage = () => {
           <select
             id="status-filter"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              // A new status is a new result set: back to its first page.
+              setPage(1);
+            }}
             className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="all">All</option>
