@@ -4,9 +4,28 @@ name: E2E flows
 # then runs tests/e2e/flows.mjs. Test data only, no payment provider is called.
 on:
   pull_request:
+    # This suite starts the real backend services, so it has to run when any of
+    # them, a shared package or the schema changes. Until now it only ran on
+    # edits to its own files, so a green CI on an app PR did not mean it ran.
+    # The three UIs do not take part, so they are left out.
     paths:
       - ".github/workflows/e2e.yml"
       - "tests/e2e/**"
+      - "apps/**"
+      - "!apps/admin-ui/**"
+      - "!apps/seller-ui/**"
+      - "!apps/user-ui/**"
+      - "packages/**"
+      - "!packages/ui/**"
+      - "prisma/**"
+      - "package.json"
+      - "package-lock.json"
+      - "Dockerfile.service"
+      - "nx.json"
+      - "tsconfig*.json"
+      - "migrations.json"
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
