@@ -8,7 +8,12 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    products: { findMany: jest.fn(), count: jest.fn(), aggregate: jest.fn() },
+    products: {
+      findMany: jest.fn(),
+      count: jest.fn(),
+      aggregate: jest.fn(),
+      findFirst: jest.fn(),
+    },
     sellers: { findMany: jest.fn() },
     shops: { findMany: jest.fn() },
     order_items: { findMany: jest.fn() },
@@ -35,6 +40,16 @@ import {
   getCategoriesWithCount,
   getColorsWithCount,
 } from "../../apps/product-service/src/controllers/product/categories";
+import {
+  getSearchSuggestions,
+  getSearchFilters,
+} from "../../apps/product-service/src/controllers/product/search";
+import { getProductDetails } from "../../apps/product-service/src/controllers/product/products";
+import {
+  getThreeProducts,
+  getNewProducts,
+  getBestSellersByCategory,
+} from "../../apps/product-service/src/controllers/product/home";
 
 const db = prisma as any;
 const next = jest.fn();
@@ -51,6 +66,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.products.findMany.mockResolvedValue([]);
   db.products.count.mockResolvedValue(0);
+  db.products.aggregate.mockResolvedValue({ _min: { sale_price: 0 }, _max: { sale_price: 500 } });
   db.sellers.findMany.mockResolvedValue([{ id: "seller-1" }]);
   db.shops.findMany.mockResolvedValue([{ id: "shop-1" }]);
 });
@@ -144,5 +160,51 @@ describe("deals search", () => {
     await getTodaysDeals({ query: { categories: "home_decor" } } as any, makeRes(), next);
     const where = db.products.findMany.mock.calls[0][0].where;
     expect(where.category).toEqual({ in: ["Home Decor"] });
+  });
+
+describe("the rest of the public surface", () => {
+  it("autocomplete suggestions", async () => {
+    await getSearchSuggestions({ query: { q: "lamp" } } as any, makeRes(), next);
+    const where = db.products.findMany.mock.calls[0][0].where;
+    expect(shopIdsIn(where)).toEqual(["shop-1"]);
+  });
+
+  it("the sidebar facets (price ceiling and tags)", async () => {
+    await getSearchFilters({ query: {} } as any, makeRes(), next);
+    expect(shopIdsIn(db.products.aggregate.mock.calls[0][0].where)).toEqual(["shop-1"]);
+    const tagQuery = db.products.findMany.mock.calls[0][0].where;
+    expect(shopIdsIn(tagQuery)).toEqual(["shop-1"]);
+  });
+
+  it("the product page itself", async () => {
+    db.products.findFirst.mockResolvedValue({
+      id: "p1",
+      slug: "lamp",
+      title: "Lamp",
+      detailed_description: "",
+      Shop: { id: "shop-1", avatar: null },
+      images: [],
+    });
+    await getProductDetails({ params: { slug: "lamp" } } as any, makeRes(), next);
+    const where = db.products.findFirst.mock.calls[0][0].where;
+    expect(where.slug).toBe("lamp");
+    expect(shopIdsIn(where)).toEqual(["shop-1"]);
+  });
+
+  it("the homepage strips", async () => {
+    await getThreeProducts({ query: {} } as any, makeRes(), next);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
+    jest.clearAllMocks();
+    db.sellers.findMany.mockResolvedValue([{ id: "seller-1" }]);
+    db.shops.findMany.mockResolvedValue([{ id: "shop-1" }]);
+    db.products.findMany.mockResolvedValue([]);
+    await getNewProducts({ query: {} } as any, makeRes(), next);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
+    jest.clearAllMocks();
+    db.sellers.findMany.mockResolvedValue([{ id: "seller-1" }]);
+    db.shops.findMany.mockResolvedValue([{ id: "shop-1" }]);
+    db.products.findMany.mockResolvedValue([]);
+    await getBestSellersByCategory({ query: {} } as any, makeRes(), next);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
 });

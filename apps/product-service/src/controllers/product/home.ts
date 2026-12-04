@@ -3,6 +3,7 @@ import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE, stockFilterFromQuery } from "./shared";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { visibleShopIds } from "../../utils/shop-visibility";
 
 // top shops
 export const topShops = async (
@@ -77,6 +78,8 @@ export const getBestSellersByCategory = async (
       where: {
         isDeleted: false,
         status: "Active",
+        // A product is only public when its shop is (same rule as the listings).
+        shopId: { in: await visibleShopIds() },
         ...(category && category !== "All" ? { category: category } : {}),
       },
       orderBy: {
@@ -109,6 +112,7 @@ export const getThreeProducts = async (
       where: {
         isDeleted: false,
         status: "Active",
+        shopId: { in: await visibleShopIds() },
       },
       take: 3,
       orderBy: {
@@ -142,6 +146,7 @@ export const getNewProducts = async (
       where: {
         isDeleted: false,
         status: "Active",
+        shopId: { in: await visibleShopIds() },
         ...(category && category !== "All"
           ? { category: category as string }
           : {}),

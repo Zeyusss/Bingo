@@ -4,7 +4,7 @@ import { calculateSimilarity, expandQueryWithSynonyms } from "./search-helpers";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { CATEGORY_OPTIONS, resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildSearchClause, tokenizeSearch } from "../../utils/product-query";
-import { visibleProductShopFilter } from "../../utils/shop-visibility";
+import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
 
 // search Products
 export const searchProducts = async (
@@ -363,8 +363,13 @@ export const getSearchSuggestions = async (
     const maxLimit = Math.max(1, Math.min(parseInt(limit as string) || 10, 20));
     const productLimit = Math.floor(maxLimit / 2) || 5;
 
+    // Autocomplete is public too: a hidden shop's titles and prices must not
+    // appear in it.
+    const visibleShopIdsForSuggestions = await visibleShopIds();
+
     const productSuggestions = await prisma.products.findMany({
       where: {
+        shopId: { in: visibleShopIdsForSuggestions },
         AND: [
           {
             OR: [
@@ -416,6 +421,7 @@ export const getSearchSuggestions = async (
 
     const categories = await prisma.products.findMany({
       where: {
+        shopId: { in: visibleShopIdsForSuggestions },
         category: {
           contains: searchQuery,
           mode: "insensitive",
@@ -430,6 +436,7 @@ export const getSearchSuggestions = async (
 
     const brands = await prisma.products.findMany({
       where: {
+        shopId: { in: visibleShopIdsForSuggestions },
         Shop: {
           name: {
             contains: searchQuery,
@@ -533,10 +540,15 @@ export const getSearchFilters = async (
     // display names.
     const predefinedCategories = CATEGORY_OPTIONS;
 
+    // The sidebar's price ceiling and tag counts describe the catalogue a buyer
+    // can actually reach; hidden shops must not stretch the slider or add tags.
+    const facetShopIds = await visibleShopIds();
+
     const priceRange = await prisma.products.aggregate({
       where: {
         isDeleted: false,
         status: "Active",
+        shopId: { in: facetShopIds },
       },
       _min: {
         sale_price: true,
@@ -550,6 +562,7 @@ export const getSearchFilters = async (
       where: {
         isDeleted: false,
         status: "Active",
+        shopId: { in: facetShopIds },
         tags: {
           isEmpty: false,
         },
