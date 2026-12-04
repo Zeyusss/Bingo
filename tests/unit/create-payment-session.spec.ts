@@ -46,7 +46,7 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn(),
     address: { findFirst: jest.fn() },
     shops: { findMany: jest.fn() },
-    orders: { create: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    orders: { create: jest.fn(), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
@@ -277,5 +277,95 @@ describe("createPaymentSession", () => {
     expect(mockedRedis.del).toHaveBeenCalledWith(
       expect.stringContaining("payment-session:"),
     );
+  });
+
+  it("closes the buyer's old pending orders, cancels their intent and clears the old session when its window ran out", async () => {
+    // No pointer, no session data: the old orders can only be found by user.
+    mockedRedis.get.mockResolvedValue(null);
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      status: "requires_payment_method",
+    });
+    db.orders.findMany.mockResolvedValueOnce([
+      {
+        id: "old-order",
+        sessionId: "old-session",
+        paymentIntentId: "pi_old",
+        items: [{ productId: "product-a", quantity: 2 }],
+      },
+    ]);
+
+    await call();
+
+    // Only orders past their checkout window, and never this session's own.
+    expect(db.orders.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: "user-1",
+          status: "pending_payment",
+          sessionId: { not: expect.any(String) },
+          OR: expect.arrayContaining([
+            { checkoutExpiresAt: { lt: expect.any(Date) } },
+          ]),
+        }),
+      }),
+    );
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "old-order", status: "pending_payment" },
+        data: expect.objectContaining({ status: "abandoned" }),
+      }),
+    );
+    expect((globalThis as any).__stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_old");
+    // The old checkout page still holds this id; without the delete its
+    // verify call would load a session whose orders are already abandoned.
+    expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+  });
+
+  it("leaves an old order alone while its intent is already moving money", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      status: "processing",
+    });
+    db.orders.findMany.mockResolvedValueOnce([
+      {
+        id: "old-order",
+        sessionId: "old-session",
+        paymentIntentId: "pi_old",
+        items: [{ productId: "product-a", quantity: 2 }],
+      },
+    ]);
+
+    await call();
+
+    // The webhook owns an intent that is mid-payment; closing the order here
+    // would abandon a purchase the buyer is completing right now.
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "old-order", status: "pending_payment" } }),
+    );
+    expect((globalThis as any).__stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session:old-session");
+  });
+
+  it("leaves an old order pending when its intent cannot be read", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockRejectedValue(
+      new Error("stripe unreachable"),
+    );
+    db.orders.findMany.mockResolvedValueOnce([
+      {
+        id: "old-order",
+        sessionId: "old-session",
+        paymentIntentId: "pi_old",
+        items: [{ productId: "product-a", quantity: 2 }],
+      },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "old-order", status: "pending_payment" } }),
+    );
+    expect((globalThis as any).__stripe.paymentIntents.cancel).not.toHaveBeenCalled();
   });
 });
