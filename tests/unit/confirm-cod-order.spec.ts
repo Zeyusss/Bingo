@@ -265,11 +265,31 @@ describe("confirmCashOnDelivery", () => {
       where: { id: "order-1", status: { in: ["pending_payment"] } },
       data: { status: "Pending", paymentMethod: "Cash on Delivery" },
     });
+    // Stock first: this line has no reservation row behind it, and its units
+    // are in stock (an abandoned order releases its hold).
     expect(mockedPrisma.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", reservedStock: { gte: 2 } },
-      data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
+      where: { id: "product-1", stock: { gte: 2 } },
+      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:session-1");
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session-user:user-1");
+  });
+
+  it("falls back to reservedStock when stock is short", async () => {
+    mockedPrisma.products.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(mockedPrisma.products.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: "product-1", stock: { gte: 2 } },
+      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
+    });
+    expect(mockedPrisma.products.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: "product-1", reservedStock: { gte: 2 } },
+      data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
+    });
   });
 });

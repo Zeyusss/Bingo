@@ -134,15 +134,32 @@ describe("payment_intent.succeeded webhook", () => {
       where: { id: "order-1", status: { in: ["pending_payment", "abandoned"] } },
       data: { status: "Paid", paymentIntentId: "pi_1" },
     });
+    // Stock first, because no reservation row stands behind this line.
     expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", reservedStock: { gte: 2 } },
-      data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
+      where: { id: "product-1", stock: { gte: 2 } },
+      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
     expect(db.cart_items.findMany).toHaveBeenCalledWith({
       where: { userId: "user-1", productId: { in: ["product-1"] } },
       select: { id: true, productId: true, quantity: true },
     });
     expect(sendEmail).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("falls back to reservedStock when stock is short", async () => {
+    db.products.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+
+    const { res } = await run();
+
+    expect(db.products.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: "product-1", stock: { gte: 2 } },
+      data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
+    });
+    expect(db.products.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: "product-1", reservedStock: { gte: 2 } },
+      data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
+    });
     expect(res.status).toHaveBeenCalledWith(200);
   });
 

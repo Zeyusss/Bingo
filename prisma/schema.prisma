@@ -403,6 +403,11 @@ model orders {
   // existed read as "never tried".
   refundAttempts          Int?
   refundLastAttemptAt     DateTime?
+  // When the abandonment sweep last looked at this order and left it alone,
+  // because its payment intent was still live. Without it the sweep page
+  // never rotates: a skipped order is skipped without a write, so its sort
+  // key never changes and it holds the head of the page every run.
+  sweepAttemptedAt        DateTime?
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
