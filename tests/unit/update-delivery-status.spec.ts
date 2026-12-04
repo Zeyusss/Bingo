@@ -91,7 +91,33 @@ describe("updateDeliveryStatus", () => {
     const res = makeRes();
     await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ id: oid, status: "Paid" });
+    // The same status, the same delivery step and no refund: two sellers (or a
+    // seller and the admin) writing at once used to let Delivered go backwards.
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
+      id: oid,
+      status: "Paid",
+      AND: [
+        { deliveryStatus: "Ordered" },
+        { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+      ],
+    });
+  });
+
+  it("refuses to ship a disputed cash on delivery order", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, refundStatus: "disputed" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next.mock.calls[0][0].message).toContain("refunded or is under a payment dispute");
+  });
+
+  it("ships a cash order whose label is the legacy COD", async () => {
+    // The guard compared the literal "Cash on Delivery", so a row that says
+    // "COD" was treated as a card order and could never ship.
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, paymentMethod: "COD" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 
   it("does not change the payment status of a card order", async () => {
