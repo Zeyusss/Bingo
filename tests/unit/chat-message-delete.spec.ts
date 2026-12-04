@@ -2,7 +2,10 @@
 // kept in the database for an admin reviewing a dispute.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { message: { findUnique: jest.fn(), update: jest.fn() } },
+  default: {
+    message: { findUnique: jest.fn(), update: jest.fn() },
+    conversationGroup: { findUnique: jest.fn() },
+  },
 }));
 
 jest.mock("@packages/libs/redis/message.redis", () => ({
@@ -19,6 +22,7 @@ jest.mock("@packages/error-handler", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { registerLiveSender } from "../../apps/chatting-service/src/live-events";
 import { deleteMessage } from "../../apps/chatting-service/src/controllers/chatting";
 
 const db = prisma as any;
@@ -34,6 +38,7 @@ const makeRes = () => {
 beforeEach(() => {
   jest.clearAllMocks();
   db.message.update.mockResolvedValue({});
+  db.conversationGroup.findUnique.mockResolvedValue({ participantIds: ["user-1", "seller-1"] });
 });
 
 describe("deleteMessage", () => {
@@ -145,6 +150,41 @@ describe("deleteMessage", () => {
     await deleteMessage({ params: { messageId }, seller: { id: "seller-1" } } as any, res, jest.fn());
 
     expect(db.message.update).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("tells both people's open sockets to drop the message", async () => {
+    const sent: { key: string; payload: any }[] = [];
+    registerLiveSender((key, payload) => sent.push({ key, payload: JSON.parse(payload) }));
+    db.message.findUnique.mockResolvedValue({
+      id: messageId,
+      conversationId: "conv-1",
+      senderId: "user-1",
+      deletedAt: null,
+    });
+
+    await deleteMessage({ params: { messageId }, user: { id: "user-1" } } as any, makeRes(), jest.fn());
+
+    const keys = sent.map((s) => s.key);
+    expect(keys).toEqual(expect.arrayContaining(["user_user-1", "seller_seller-1"]));
+    expect(sent[0].payload).toEqual({
+      type: "MESSAGE_DELETED",
+      payload: { conversationId: "conv-1", messageId },
+    });
+  });
+
+  it("still answers 200 when the push fails", async () => {
+    db.conversationGroup.findUnique.mockRejectedValue(new Error("db down"));
+    db.message.findUnique.mockResolvedValue({
+      id: messageId,
+      conversationId: "conv-1",
+      senderId: "user-1",
+      deletedAt: null,
+    });
+    const res = makeRes();
+
+    await deleteMessage({ params: { messageId }, user: { id: "user-1" } } as any, res, jest.fn());
+
     expect(res.status).toHaveBeenCalledWith(200);
   });
 });
