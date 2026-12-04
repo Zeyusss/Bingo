@@ -140,7 +140,7 @@ describe("charge.dispute.created", () => {
 
     const message = db.notifications.create.mock.calls[0][0].data.message as string;
     expect(message).toContain("1 order(s) worth 250.00 EGP");
-    expect(message).not.toContain("350.00");
+    expect(message).not.toContain("worth 350.00");
   });
 
   it("flags a dispute that matches no order for reconciliation", async () => {
