@@ -192,7 +192,7 @@ export const createPaymentIntent = async (
       {
         amount: customerAmount,
         currency: "EGP",
-        payment_method_types: ["card"],
+        allowed_payment_method_types: ["card"],
         application_fee_amount: platformFee,
         transfer_data: {
           destination: sellerStripeAccountId,

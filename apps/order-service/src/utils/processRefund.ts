@@ -1,8 +1,8 @@
 import Stripe from "stripe";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-  apiVersion: "2025-06-30.basil",
-});
+// No apiVersion on purpose: the SDK sends the API version it was built for,
+// so an upgrade moves both together instead of leaving a stale pin behind.
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
 // Stripe charges in minor units; the app stores floats. One place converts,
 // so a refund is always the same number the charge was.
