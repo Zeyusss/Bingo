@@ -73,6 +73,28 @@ export type AbandonOrderDeps = {
   logger: Pick<ReturnType<typeof createLogger>, 'error' | 'warning' | 'info'>;
 };
 
+// How many orders of this checkout session are still waiting to be paid. One
+// session's orders share a single payment intent, so this is what decides
+// whether that intent can be cancelled yet. An error counts as "still
+// pending": the intent survives a run and the sweep retries it, which is
+// better than cancelling under a buyer who is paying.
+const countPendingSiblings = async (
+  deps: Pick<AbandonOrderDeps, 'prisma' | 'logger'>,
+  sessionId: string | null,
+): Promise<number> => {
+  if (!sessionId) return 0;
+  try {
+    return await deps.prisma.orders.count({
+      where: { sessionId, status: 'pending_payment' },
+    });
+  } catch (error) {
+    deps.logger.error(
+      `[order-lifecycle] Could not check the other orders of session ${sessionId}; keeping its payment intent: ${error}`,
+    );
+    return 1;
+  }
+};
+
 export const abandonOrder = async (
   orderId: string,
   order:
@@ -117,13 +139,25 @@ export const abandonOrder = async (
     // intent stays open can still be paid later, which is a charge with no
     // live order behind it. Intents already past the point of cancelling
     // throw; the webhook owns those.
+    //
+    // A session's orders share one intent, so a sibling that is still pending
+    // keeps it alive: cancelling here would take the payment path away from an
+    // order the buyer can still complete. The sibling's own abandonment
+    // cancels it, or the sweep below does.
     if (order?.paymentIntentId) {
-      try {
-        await deps.stripe.paymentIntents.cancel(order.paymentIntentId);
-      } catch (cancelError) {
-        deps.logger.warning(
-          `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
+      const pendingSiblings = await countPendingSiblings(deps, order.sessionId);
+      if (pendingSiblings > 0) {
+        deps.logger.info(
+          `[order-lifecycle] Kept payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${pendingSiblings} order(s) of session ${order.sessionId ?? "none"} are still pending.`,
         );
+      } else {
+        try {
+          await deps.stripe.paymentIntents.cancel(order.paymentIntentId);
+        } catch (cancelError) {
+          deps.logger.warning(
+            `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
+          );
+        }
       }
     }
 
@@ -156,6 +190,12 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
         sessionId: true,
         items: { select: { productId: true, quantity: true } },
       },
+      // Most stale first: a batch of fifty is a page, and the head of an
+      // unordered one is whatever Mongo feels like returning. An order that
+      // cannot be processed would otherwise sit in that page forever and
+      // starve every order behind it. Orders written before the field existed
+      // have no expiry and sort first, which is where they belong.
+      orderBy: { checkoutExpiresAt: 'asc' },
       take: 50,
     });
 
@@ -196,7 +236,11 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
     // list converges instead of re-reading the same orders every run.
     const staleIntentOrders = await prisma.orders.findMany({
       where: { status: 'abandoned', paymentIntentId: { not: null } },
-      select: { id: true, paymentIntentId: true },
+      select: { id: true, paymentIntentId: true, sessionId: true },
+      // Oldest first, for the same reason as the candidate page above: the
+      // intents that cannot be settled yet (money already moving) would
+      // otherwise hold the whole page and the rest would never be reached.
+      orderBy: { updatedAt: 'asc' },
       take: 50,
     });
     for (const stale of staleIntentOrders) {
@@ -206,6 +250,11 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
         if (LIVE_INTENT_STATUSES.has(intent.status)) {
           // Money is moving or moved; the webhook owns this order and will
           // reopen it. Leave the reference for refunds and reconciliation.
+          continue;
+        }
+        // A sibling of this order may still be pending: they share the intent,
+        // so it stays alive until the last of them is abandoned.
+        if ((await countPendingSiblings({ prisma, logger }, stale.sessionId)) > 0) {
           continue;
         }
         if (intent.status !== 'canceled') {

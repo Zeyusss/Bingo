@@ -47,7 +47,12 @@ const order = {
 };
 
 const makeDeps = (overrides: any = {}) => ({
-  prisma: { orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } },
+  prisma: {
+    orders: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      count: jest.fn().mockResolvedValue(0),
+    },
+  },
   stripe: { paymentIntents: { cancel: jest.fn().mockResolvedValue({}) } },
   releaseReservation: jest.fn().mockResolvedValue(undefined),
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
@@ -71,6 +76,40 @@ describe("abandonOrder", () => {
       reason: "order order-1 abandoned",
     });
     expect(deps.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+  });
+
+  it("keeps the intent while a sibling order of the same session is still pending", async () => {
+    // One session's orders share a single payment intent: a multi-shop cart.
+    // Cancelling it here would take the payment path away from an order the
+    // buyer can still complete.
+    const deps = makeDeps();
+    deps.prisma.orders.count.mockResolvedValue(1);
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    expect(claimed).toBe(true);
+    expect(deps.prisma.orders.count).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", status: "pending_payment" },
+    });
+    expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    expect(deps.logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("Kept payment intent pi_1"),
+    );
+  });
+
+  it("keeps the intent when it cannot tell whether a sibling is pending", async () => {
+    const deps = makeDeps();
+    deps.prisma.orders.count.mockRejectedValue(new Error("db down"));
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    // The order still leaves pending_payment; the intent survives for the
+    // sweep to settle once the sibling question can be answered.
+    expect(claimed).toBe(true);
+    expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not check the other orders of session session-1"),
+    );
   });
 
   it("still abandons the order when its stock cannot be released, and names it", async () => {
