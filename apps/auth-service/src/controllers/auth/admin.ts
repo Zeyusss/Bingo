@@ -6,6 +6,7 @@ import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
+import { rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
@@ -45,6 +46,21 @@ export const loginAdmin = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
+    }
+
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now, after the restriction
+    // check: an account that is not being let in has nothing written for it. The
+    // write is conditional on the row still holding the hash this login verified,
+    // so a password change that landed in between is not undone by the old one.
+    const storedHash = user.password;
+    if (storedHash) {
+      await rehashPasswordOnLogin(storedHash, password, (hashed) =>
+        prisma.users.updateMany({
+          where: { id: user.id, password: storedHash },
+          data: { password: hashed },
+        }),
+      );
     }
 
     clearAuthCookies(res);

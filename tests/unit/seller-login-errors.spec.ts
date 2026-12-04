@@ -4,15 +4,16 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("bcryptjs", () => ({
   __esModule: true,
-  default: { compare: jest.fn(), hash: jest.fn() },
+  default: { compare: jest.fn(), hash: jest.fn(), getRounds: jest.fn() },
   compare: jest.fn(),
   hash: jest.fn(),
+  getRounds: jest.fn(),
 }));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    sellers: { findUnique: jest.fn(), update: jest.fn() },
-    users: { findUnique: jest.fn(), update: jest.fn() },
+    sellers: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    users: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   },
 }));
 jest.mock("@packages/libs/redis", () => ({
@@ -37,6 +38,10 @@ const run = async (email: string, password: string) => {
   const res: any = {};
   res.status = jest.fn().mockReturnValue(res);
   res.json = jest.fn().mockReturnValue(res);
+  // The success path clears and sets cookies; without these a login that gets
+  // all the way there would throw on the response mock instead.
+  res.clearCookie = jest.fn().mockReturnValue(res);
+  res.cookie = jest.fn().mockReturnValue(res);
   await loginSeller({ body: { email, password } } as any, res, next);
   return { next, res };
 };
@@ -70,5 +75,53 @@ describe("seller login failures", () => {
     expect(statusOf(unknown.next)).toBe(401);
     expect(wrong.next.mock.calls[0][0].message).toBe(unknown.next.mock.calls[0][0].message);
     expect(wrong.res.status).not.toHaveBeenCalled();
+  });
+});
+
+describe("rehashing the stored hash at the shared cost", () => {
+  const stored = "$2b$12$oldhash";
+  const sellerRow = {
+    id: "seller-1",
+    email: "seller@example.test",
+    password: stored,
+    isBlocked: false,
+    isDeleted: false,
+    tokenVersion: 0,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Reaching the success path signs tokens, which needs the secrets the service
+    // reads at call time.
+    process.env.ACCESS_TOKEN_SECRET = "test-secret";
+    process.env.REFRESH_TOKEN_SECRET = "test-refresh-secret";
+    (bcrypt as any).getRounds.mockReturnValue(12);
+    (bcrypt as any).hash.mockResolvedValue("$2b$10$newhash");
+    compare.mockResolvedValue(true);
+  });
+
+  it("writes only while the row still holds the hash it checked", async () => {
+    db.sellers.findUnique.mockResolvedValue(sellerRow);
+
+    const { res } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The password column in the where is the guard: a password change that
+    // landed between the read and this write makes the update match nothing,
+    // instead of putting the old password back.
+    expect(db.sellers.updateMany).toHaveBeenCalledWith({
+      where: { id: "seller-1", password: stored },
+      data: { password: "$2b$10$newhash" },
+    });
+  });
+
+  it("writes nothing for an account that is not being let in", async () => {
+    db.sellers.findUnique.mockResolvedValue({ ...sellerRow, isBlocked: true });
+
+    const { res } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+    expect((bcrypt as any).hash).not.toHaveBeenCalled();
   });
 });

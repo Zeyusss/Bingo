@@ -17,6 +17,7 @@ import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationDa
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
+import { hashPassword, rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 import { sendEmail } from "@packages/mail";
@@ -118,7 +119,7 @@ export const verifySeller = async (
     if (!countryCode) {
       return next(new ValidationError(`Unrecognized country: ${country}`));
     }
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await hashPassword(password);
     const seller = await prisma.sellers.create({
       data: { name, email, phone_number: normalizedPhone, country: countryCode, password: hashedPassword },
     });
@@ -433,6 +434,21 @@ export const loginSeller = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
+    }
+
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now, after the restriction
+    // check: an account that is not being let in has nothing written for it. The
+    // write is conditional on the row still holding the hash this login verified,
+    // so a password change that landed in between is not undone by the old one.
+    const storedHash = seller.password;
+    if (storedHash) {
+      await rehashPasswordOnLogin(storedHash, password, (hashed) =>
+        prisma.sellers.updateMany({
+          where: { id: seller.id, password: storedHash },
+          data: { password: hashed },
+        }),
+      );
     }
     clearAuthCookies(res);
 
