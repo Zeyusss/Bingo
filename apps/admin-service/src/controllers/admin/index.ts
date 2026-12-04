@@ -57,3 +57,5 @@ export { getAuditLogs } from "./audit-logs";
 export { getHiddenReviews } from "./reviews";
 export { hideReview } from "./reviews";
 export { deleteReviewAsAdmin } from "./reviews";
+
+export { getAdminChats, getAdminChatMessages } from "./chats";
