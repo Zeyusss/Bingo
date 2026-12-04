@@ -8,41 +8,56 @@ const ACCESS_TOKEN_COOKIE_NAMES = [
   "seller_access_token",
 ] as const;
 
+type Role = "user" | "admin" | "seller";
+
+type TokenPayload = { id: string; role: Role; tv?: number };
+
+// A signature-valid token and the version it was issued with.
+type Candidate = TokenPayload & { tv: number };
+
+// The fields this middleware reads off an account. The row itself is richer.
+type AccountLike = {
+  id?: string;
+  role?: string;
+  tokenVersion?: number | null;
+  isBlocked?: boolean;
+  isDeleted?: boolean;
+  deletedAt?: Date | string | null;
+};
+
+// What the old code answered a single token with, as a value instead of a
+// response, so a dead identity can be skipped instead of ending the request.
+type Rejection = { status: number; body: Record<string, unknown> };
+
 const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
   try {
-    // Token version each verified token was issued with, by account id. Old
+    // Token version each accepted identity was issued with, by account id. Old
     // tokens carry none, which counts as 0. Only the sensitive-route check reads it.
     req.tokenVersions = {} as Record<string, number>;
     const secret = process.env.ACCESS_TOKEN_SECRET as string;
     const bearerToken = req.headers.authorization?.split(" ")[1];
-    const candidates = [
+    const tokens = [
       ...ACCESS_TOKEN_COOKIE_NAMES.map((name) => req.cookies[name]),
       bearerToken,
     ].filter((value): value is string => Boolean(value));
 
-    let decoded: { id: string; role: "user" | "admin" | "seller" } | null = null;
-    // The version the accepted token was issued with. Compared against the
-    // account's current version below.
-    let decodedVersion = 0;
-
-    for (const token of candidates) {
+    // Every candidate is verified before any of them is trusted. A dead token
+    // can sit in front of a live one - an admin cookie next to a user cookie,
+    // or a cookie next to a fresh bearer - and stopping at the first
+    // signature-valid token refused the live session because of the dead one.
+    const candidates: Candidate[] = [];
+    for (const token of tokens) {
       try {
-        const payload = jwt.verify(token, secret) as {
-          id: string;
-          role: "user" | "admin" | "seller";
-        };
+        const payload = jwt.verify(token, secret) as TokenPayload;
         if (payload?.id && payload?.role) {
-          decoded = payload;
-          decodedVersion = Number((payload as any).tv ?? 0);
-          req.tokenVersions[payload.id] = decodedVersion;
-          break;
+          candidates.push({ ...payload, tv: Number(payload.tv ?? 0) });
         }
       } catch {
-        // Try next cookie (e.g. stale access_token vs valid admin_access_token)
+        // Not a usable token; try the next one.
       }
     }
 
-    if (!decoded) {
+    if (candidates.length === 0) {
       const hasAnyCookie = ACCESS_TOKEN_COOKIE_NAMES.some(
         (name) => req.cookies[name],
       );
@@ -53,50 +68,38 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
       });
     }
 
-    // A person can be logged in on several apps at once, and the apps share
-    // the browser's cookies. The first valid token stays the primary identity;
-    // the other roles' accounts load alongside so the role guards (isSeller,
-    // isUser, isAdmin) can switch to the identity their route needs instead of
-    // always acting as the first cookie in the list.
-    const otherPayloads: { id: string; role: "user" | "admin" | "seller" }[] = [];
-    for (const token of candidates) {
-      try {
-        const payload = jwt.verify(token, secret) as {
-          id: string;
-          role: "user" | "admin" | "seller";
-        };
-        if (
-          payload?.id &&
-          payload?.role &&
-          !(payload.id === decoded.id && payload.role === decoded.role)
-        ) {
-          otherPayloads.push(payload);
-          req.tokenVersions[payload.id] = Number((payload as any).tv ?? 0);
+    // One account read per distinct id, however many tokens point at it.
+    const loadedUsers = new Map<string, AccountLike | null>();
+    const loadedSellers = new Map<string, AccountLike | null>();
+    const loadAccount = async (payload: Candidate): Promise<AccountLike | null> => {
+      if (payload.role === "seller") {
+        if (!loadedSellers.has(payload.id)) {
+          loadedSellers.set(
+            payload.id,
+            (await prisma.sellers.findUnique({
+              where: { id: payload.id },
+              include: {
+                shop: {
+                  include: {
+                    avatar: {
+                      select: {
+                        id: true,
+                        url: true,
+                      },
+                    },
+                  },
+                },
+              },
+            })) as AccountLike | null,
+          );
         }
-      } catch {
-        // invalid extra token, ignored
+        return loadedSellers.get(payload.id) ?? null;
       }
-    }
-
-    let account;
-    if (decoded.role === "user" || decoded.role === "admin") {
-      account = await prisma.users.findUnique({
-        where: { id: decoded.id },
-        include: {
-          avatar: {
-            select: {
-              id: true,
-              url: true,
-            },
-          },
-        },
-      });
-      req.user = account;
-    } else if (decoded.role === "seller") {
-      account = await prisma.sellers.findUnique({
-        where: { id: decoded.id },
-        include: {
-          shop: {
+      if (!loadedUsers.has(payload.id)) {
+        loadedUsers.set(
+          payload.id,
+          (await prisma.users.findUnique({
+            where: { id: payload.id },
             include: {
               avatar: {
                 select: {
@@ -105,85 +108,105 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
                 },
               },
             },
+          })) as AccountLike | null,
+        );
+      }
+      return loadedUsers.get(payload.id) ?? null;
+    };
+
+    const inspect = async (
+      payload: Candidate,
+    ): Promise<{ account: AccountLike } | Rejection> => {
+      const account = await loadAccount(payload);
+      if (!account) {
+        return { status: 401, body: { message: "Forbidden ! User/Seller not found." } };
+      }
+      // The token version is the account's session generation: a password change,
+      // a reset or a logout bumps it. Old tokens carry no version and count as 0,
+      // which is what an account that was never bumped carries too.
+      if (payload.tv !== Number(account.tokenVersion ?? 0)) {
+        return {
+          status: 401,
+          body: {
+            message: "Your session has ended. Please sign in again.",
+            code: "SESSION_STALE",
           },
-        },
-      });
-      req.seller = account;
+        };
+      }
+      // An admin token only counts while the account is still an admin (a demoted admin loses access at once).
+      if (payload.role === "admin" && account.role !== "admin") {
+        return { status: 403, body: { message: "Forbidden" } };
+      }
+      if (account.isBlocked) {
+        return { status: 403, body: { message: "Forbidden" } };
+      }
+      if (account.isDeleted) {
+        return {
+          status: 401,
+          body: { message: "Account has been suspended or deleted." },
+        };
+      }
+      if (account.deletedAt && new Date() > new Date(account.deletedAt)) {
+        return {
+          status: 401,
+          body: {
+            message:
+              "Account deletion date has passed. Your account is no longer accessible.",
+          },
+        };
+      }
+      return { account };
+    };
+
+    // The first identity that is genuinely live becomes the request's identity.
+    let primary: { payload: Candidate; account: AccountLike } | null = null;
+    let firstRejection: Rejection | null = null;
+    for (const payload of candidates) {
+      const result = await inspect(payload);
+      if ("account" in result) {
+        primary = { payload, account: result.account };
+        break;
+      }
+      // With nothing live, answer with the first token's reason, which is what a
+      // request carrying only that token has always received.
+      if (!firstRejection) firstRejection = result;
     }
 
-    if (!account) {
-      return res
-        .status(401)
-        .json({ message: "Forbidden ! User/Seller not found." });
+    if (!primary) {
+      const rejection: Rejection = firstRejection ?? {
+        status: 401,
+        body: { message: "Unauthorized ! Token Invalid." },
+      };
+      return res.status(rejection.status).json(rejection.body);
     }
 
-    // The token version is the account's session generation: a password change,
-    // a reset or a logout bumps it. This is checked here, on every route, not
-    // only on the sensitive ones, so a token issued before that moment stops
-    // working at once instead of surviving up to 15 more minutes. Old tokens
-    // carry no version and count as 0, which is what an account that was never
-    // bumped carries too.
-    if (decodedVersion !== Number((account as any).tokenVersion ?? 0)) {
-      return res.status(401).json({
-        message: "Your session has ended. Please sign in again.",
-        code: "SESSION_STALE",
-      });
-    }
+    const { payload: primaryPayload, account: primaryAccount } = primary;
+    if (primaryPayload.role === "seller") req.seller = primaryAccount;
+    else req.user = primaryAccount;
+    req.tokenVersions[primaryPayload.id] = primaryPayload.tv;
 
-    // An admin token only counts while the account is still an admin (a demoted admin loses access at once).
-    if (decoded.role === "admin" && (account as any).role !== "admin") {
-      return res.status(403).json({ message: "Forbidden" });
-    }
-
-    if (account.isBlocked) {
-      return res.status(403).json({ message: "Forbidden" });
-    }
-
-    if (account.isDeleted) {
-      return res
-        .status(401)
-        .json({ message: "Account has been suspended or deleted." });
-    }
-
-    if (account.deletedAt && new Date() > new Date(account.deletedAt)) {
-      return res.status(401).json({
-        message:
-          "Account deletion date has passed. Your account is no longer accessible.",
-      });
-    }
-
-    for (const payload of otherPayloads) {
-      const other =
-        payload.role === "seller"
-          ? await prisma.sellers.findUnique({
-              where: { id: payload.id },
-              include: {
-                shop: {
-                  include: { avatar: { select: { id: true, url: true } } },
-                },
-              },
-            })
-          : await prisma.users.findUnique({
-              where: { id: payload.id },
-              include: { avatar: { select: { id: true, url: true } } },
-            });
-      // An account that is gone, blocked, deleted or demoted does not get an identity.
-      if (!other || other.isBlocked || other.isDeleted) continue;
-      if (other.deletedAt && new Date() > new Date(other.deletedAt)) continue;
-      if (payload.role === "admin" && (other as any).role !== "admin") continue;
-      // A role identity carried by a token older than the account's current
-      // session is not a live session either.
+    // A person can be logged in on several apps at once, and the apps share the
+    // browser's cookies. The other roles' accounts load alongside so the role
+    // guards (isSeller, isUser, isAdmin) can switch to the identity their route
+    // needs instead of always acting as the first cookie in the list. Only live
+    // ones load: a token older than the account's session is not a session, and
+    // it must not record its own version over the primary's either.
+    for (const payload of candidates) {
       if (
-        Number((payload as any).tv ?? 0) !==
-        Number((other as any).tokenVersion ?? 0)
+        payload.id === primaryPayload.id &&
+        payload.role === primaryPayload.role
       )
         continue;
+      const result = await inspect(payload);
+      if (!("account" in result)) continue;
+      const other = result.account;
       if (payload.role === "seller") req.seller = req.seller ?? other;
       else if (payload.role === "admin") req.admin = other;
       else req.user = req.user ?? other;
+      req.tokenVersions[payload.id] = payload.tv;
     }
 
-    req.role = decoded.role;
+    req.role = primaryPayload.role;
     return next();
   } catch {
     return res.status(401).json({ message: "Unauthorized ! Token Invalid." });
