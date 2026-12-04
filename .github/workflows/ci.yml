@@ -53,33 +53,55 @@ jobs:
 
       # `nx build` runs the webpack service builds, which do not type-check the
       # shared packages; a real bug (logger.warn, a wrong Prisma include) has
-      # twice reached master green. Every service with a tsconfig.typecheck.json
-      # is type-checked here, so that class fails at PR time instead.
-      # A service with no tsconfig.typecheck.json used to be skipped without a
-      # word, so only order-service was ever checked. Now every backend service
-      # must either have the config or be named in UNCHECKED below, which is the
-      # known backlog (each has type errors today). A new service with neither
-      # fails the build instead of passing unchecked.
+      # twice reached master green. Every backend service not named in UNCHECKED
+      # below is type-checked here from its own tsconfig.app.json, so that class
+      # fails at PR time instead.
+      # A service used to be skipped without a word, so only order-service was
+      # ever checked, and the check ran against tsconfig.json, which is a
+      # solution file with no files: it compiled nothing and always passed. The
+      # listFiles assertion below is what makes that impossible now. UNCHECKED is
+      # the known backlog (each has type errors today); a new service with
+      # neither a clean project nor a place in that list fails the build.
       - run: |
           set -e
           UNCHECKED=" blog-service chatting-service logger-service product-service "
           for dir in apps/*; do
             case "$dir" in *-ui) continue ;; esac
             name=$(basename "$dir")
-            cfg="$dir/tsconfig.typecheck.json"
-            if [ -e "$cfg" ]; then
-              case "$UNCHECKED" in
-                *" $name "*) echo "::warning::$name has a typecheck config but is still listed in UNCHECKED; remove it from the list" ;;
-              esac
-              echo "type-checking $cfg"
-              npx tsc -p "$cfg"
-            elif [[ "$UNCHECKED" == *" $name "* ]]; then
+            cfg="$dir/tsconfig.app.json"
+            if [[ "$UNCHECKED" == *" $name "* ]]; then
               echo "::warning::$name is not type-checked (known backlog)"
-            else
-              echo "::error::$dir has no tsconfig.typecheck.json and is not in UNCHECKED"
-              exit 1
+              continue
             fi
+            echo "type-checking $cfg"
+            npx tsc -p "$cfg" --noEmit --listFiles > "$RUNNER_TEMP/typecheck-$name.txt" || {
+              echo "::error::$name has type errors"
+              grep "error TS" "$RUNNER_TEMP/typecheck-$name.txt" | head -20 || true
+              exit 1
+            }
+            # A config that compiles nothing exits 0 and looks exactly like a
+            # clean project: `tsc -p apps/<name>/tsconfig.json` did that here for
+            # months, because that file is a solution file with no files. So the
+            # program has to be shown to contain this project's own source.
+            grep -q "/apps/$name/src/" "$RUNNER_TEMP/typecheck-$name.txt" || {
+              echo "::error::$name type-check covered no source files"
+              exit 1
+            }
           done
+        shell: bash
+      # The two browser packages no service compiles: tsconfig.service.json
+      # leaves packages/ui (React, needs --jsx) and packages/utils/convertToWebP.ts
+      # (needs the DOM lib) out of every service project. They are checked by
+      # their own projects here, so leaving them out of a service does not mean
+      # leaving them unchecked. packages/ui had six errors nobody had seen
+      # before this ran, in the package every UI imports.
+      - name: Type-check the browser packages
+        run: |
+          set -e
+          npx tsc -p packages/ui/tsconfig.json --listFiles > "$RUNNER_TEMP/ui-files.txt"
+          grep -q "/packages/ui/logo.tsx" "$RUNNER_TEMP/ui-files.txt" || { echo "::error::packages/ui type-check covered no files"; exit 1; }
+          npx tsc -p packages/utils/tsconfig.browser.json --listFiles > "$RUNNER_TEMP/webp-files.txt"
+          grep -q "/packages/utils/convertToWebP.ts" "$RUNNER_TEMP/webp-files.txt" || { echo "::error::convertToWebP type-check covered no files"; exit 1; }
         shell: bash
       - uses: nrwl/nx-set-shas@v4
 

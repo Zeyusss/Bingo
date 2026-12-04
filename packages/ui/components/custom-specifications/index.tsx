@@ -1,4 +1,3 @@
-import React from 'react'
 import { Controller, useFieldArray } from 'react-hook-form'
 import Input from '../inputs'
 import { PlusCircle, Trash2 } from 'lucide-react'
