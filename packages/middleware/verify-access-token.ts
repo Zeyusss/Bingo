@@ -4,6 +4,9 @@ import prisma from "@packages/libs/prisma";
 export interface DecodedAccessToken {
   id: string;
   role: "user" | "seller" | "admin";
+  // Seconds since the epoch, straight from the token. A long-lived connection
+  // (a chat socket) needs it to know when the token it opened with expired.
+  exp?: number;
 }
 
 function parseCookies(cookieHeader: string): Record<string, string> {
