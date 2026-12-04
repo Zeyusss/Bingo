@@ -8,6 +8,7 @@ import express from 'express';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
 import { mountHealthRoutes } from "@packages/middleware/health";
+import prisma from "@packages/libs/prisma";
 import { createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import router from './routes/recommendation.routes';
 
@@ -17,7 +18,7 @@ app.use(express.json({limit:"1mb"}))
 app.use(express.urlencoded({limit:"1mb",extended:true}))
 app.use(cookieParser())
 
-mountHealthRoutes(app, "recommendation-service", { database: true, redis: false });
+mountHealthRoutes(app, "recommendation-service", { database: prisma });
 app.use(checkInternalToken);
 
 app.get('/', (req, res) => {

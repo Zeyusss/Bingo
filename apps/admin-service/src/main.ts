@@ -9,6 +9,7 @@ import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
 import { mountHealthRoutes } from "@packages/middleware/health";
+import prisma from "@packages/libs/prisma";
 import cookieParser  from 'cookie-parser';
 import cors from 'cors';
 
@@ -28,7 +29,7 @@ app.use(express.urlencoded({ limit: '10mb', extended: true }));
 app.use(cookieParser());
 
 // Add logging middleware
-mountHealthRoutes(app, "admin-service", { database: true, redis: false });
+mountHealthRoutes(app, "admin-service", { database: prisma });
 app.use(createLoggingMiddleware('admin-service'));
 
 app.use(checkInternalToken);
