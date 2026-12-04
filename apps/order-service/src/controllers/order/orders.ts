@@ -182,18 +182,42 @@ export const createOrder = async (
       const abandonedOrders = orders.filter((order: any) => order.status === "abandoned");
       if (abandonedOrders.length > 0) {
         const activeSessionId = await redis.get(`payment-session-user:${userId}`);
-        if (activeSessionId && activeSessionId !== sessionId) {
+        // The key alone is not proof: it can outlive a cancelled checkout. The
+        // newer session must hold orders that are still live (pending payment
+        // or already paid), otherwise this is the buyer's only payment and it
+        // completes below.
+        const newerLiveOrder =
+          activeSessionId && activeSessionId !== sessionId
+            ? await prisma.orders.findFirst({
+                where: {
+                  sessionId: activeSessionId,
+                  status: { notIn: ["abandoned", "Cancelled"] },
+                },
+                select: { id: true },
+              })
+            : null;
+        if (activeSessionId && activeSessionId !== sessionId && newerLiveOrder) {
           logger.error(
             `Payment ${paymentIntent.id} succeeded for replaced session ${sessionId}; the buyer is now checking out in ${activeSessionId}. Refunding instead of completing both carts.`
           );
+          // One card payment covers the whole session, so its orders share a
+          // method; if they ever disagree, say so rather than pick silently.
+          if (new Set(orders.map((o: any) => o.paymentMethod ?? null)).size > 1) {
+            logger.error(
+              `Orders of session ${sessionId} disagree on payment method; refunding payment ${paymentIntent.id} by the first order's method.`
+            );
+          }
           let refunded = false;
           try {
             const { processRefund } = require("../../utils/processRefund");
             const result = await processRefund({
-              id: `replaced-session-${sessionId}`,
+              // A real order id, so a refund that reached Stripe before an error is
+              // found by the reconcile job (refundAlreadyIssued matches on the
+              // orderId metadata) instead of being issued again.
+              id: orders[0].id,
               // The order's real method: a non-Stripe payment must never be
               // sent to the Stripe refund API.
-              paymentMethod: abandonedOrders[0]?.paymentMethod ?? null,
+              paymentMethod: orders[0]?.paymentMethod ?? null,
               paymentIntentId: paymentIntent.id,
               total: 0,
             });
@@ -203,23 +227,69 @@ export const createOrder = async (
               `Replaced-session refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
             );
           }
-          const amount = abandonedOrders.reduce(
-            (sum: number, order: any) => sum + Number(order.total ?? 0),
-            0,
+          // The refund returns the whole intent, so every order in the session
+          // is cancelled, not only the abandoned ones, and the amount told to
+          // the buyer is the whole intent. A pending_payment order left behind
+          // would stay pending, hold its stock and be abandoned later with the
+          // buyer already refunded in full.
+          // What Stripe took is what went back: the intent's own amount, in
+          // minor units. The order totals are only the fallback when the event
+          // carries none.
+          const intentMinor = Number(
+            (paymentIntent as any).amount_received ?? (paymentIntent as any).amount,
           );
+          const amount =
+            Number.isFinite(intentMinor) && intentMinor > 0
+              ? intentMinor / 100
+              : orders.reduce((sum: number, order: any) => sum + Number(order.total ?? 0), 0);
+          // Each order is claimed on its own current status; only the run that
+          // wins releases stock, and only for an order still holding it.
+          const releasedItems: Array<{ productId: string; quantity: number }> = [];
+          for (const order of orders) {
+            const claimed = await prisma.orders.updateMany({
+              where: { id: order.id, status: order.status },
+              data: {
+                status: "Cancelled",
+                refundStatus: refunded ? "refunded" : "pending",
+                paymentIntentId: paymentIntent.id,
+              },
+            });
+            if (claimed.count !== 1) continue;
+            // An abandoned order gave its stock back when the cron closed it
+            // (the cron releases on that transition), so only a pending_payment
+            // order is still holding units here.
+            if (order.status === "pending_payment") {
+              releasedItems.push(
+                ...(order.items ?? []).map((item: any) => ({
+                  productId: item.productId,
+                  quantity: item.quantity,
+                })),
+              );
+            }
+          }
+          // An order the cron moved to abandoned between the read and the claim
+          // lost that claim; it is still unrefunded in the books, so close it
+          // here. A pending order the cron has not touched cannot lose here.
           await prisma.orders.updateMany({
-            where: { sessionId, status: "abandoned" },
+            where: { sessionId, status: "abandoned", id: { in: orders.map((o: any) => o.id) } },
             data: {
               status: "Cancelled",
               refundStatus: refunded ? "refunded" : "pending",
               paymentIntentId: paymentIntent.id,
             },
           });
+          if (releasedItems.length > 0) {
+            await releaseReservation({
+              sessionId,
+              items: releasedItems,
+              reason: `replaced session ${sessionId}`,
+            });
+          }
           try {
             await tellBuyerAboutTheRefund({
               userId,
               productId: "",
-              orderIds: abandonedOrders.map((order: any) => order.id),
+              orderIds: orders.map((order: any) => order.id),
               amount,
               refunded,
             });

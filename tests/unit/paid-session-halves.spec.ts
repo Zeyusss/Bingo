@@ -97,6 +97,8 @@ describe("a paid session that is half pending and half abandoned", () => {
 describe("a success on a session the buyer already replaced", () => {
   beforeEach(() => {
     db.orders.findMany.mockResolvedValue([abandoned]);
+    // The newer session holds a live order, so the old payment really is late.
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
     cache.get.mockImplementation(async (key: string) =>
       key.startsWith("payment-session-user:") ? "session-2" : null,
     );
@@ -116,7 +118,7 @@ describe("a success on a session the buyer already replaced", () => {
     await run();
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: "session-1", status: "abandoned" },
+      where: { id: "o2", status: "abandoned" },
       data: { status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" },
     });
     expect(tellBuyerAboutTheRefund).toHaveBeenCalled();
