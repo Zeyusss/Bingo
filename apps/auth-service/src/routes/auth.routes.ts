@@ -38,6 +38,7 @@ import {
   getUserFollowedShops,
 } from '../controllers/auth';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
+import isAuthenticatedFresh from '@packages/middleware/isAuthenticatedFresh';
 import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
 import { changePasswordLimiter, loginRateLimiter, otpRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 
@@ -64,20 +65,20 @@ router.post("/forget-password-seller", otpRateLimiter, sellerForgetPassword);
 router.post("/verify-password-seller", otpRateLimiter, verifySellerForgetPasswordOtp);
 router.post("/reset-password-seller", sensitiveRouteLimiter, sellerResetPassword);
 router.get("/shipping-addresses",isAuthenticated,hasUserAccount,getUserAddresses)
-router.post("/add-address",isAuthenticated,hasUserAccount,addUserAddress)
-router.delete("/delete-address/:addressId",isAuthenticated,hasUserAccount,deleteUserAddress)
-router.put("/set-default-address/:addressId",isAuthenticated,hasUserAccount,setDefaultUserAddress)
-router.put("/edit-address/:addressId",isAuthenticated,hasUserAccount,editUserAddress)
-router.post("/change-password",isAuthenticated,changePasswordLimiter,hasUserAccount,updateUserPassword)
+router.post("/add-address",isAuthenticatedFresh,hasUserAccount,addUserAddress)
+router.delete("/delete-address/:addressId",isAuthenticatedFresh,hasUserAccount,deleteUserAddress)
+router.put("/set-default-address/:addressId",isAuthenticatedFresh,hasUserAccount,setDefaultUserAddress)
+router.put("/edit-address/:addressId",isAuthenticatedFresh,hasUserAccount,editUserAddress)
+router.post("/change-password",isAuthenticatedFresh,changePasswordLimiter,hasUserAccount,updateUserPassword)
 router.post("/login-admin", loginRateLimiter, loginAdmin);
 router.get("/logged-in-admin", isAuthenticated, getLoggedInAdmin);
 router.post("/logout-user", logoutUser);
 router.post("/logout-seller", logoutSeller);
 router.post("/upload-user-image", isAuthenticated, hasUserAccount, uploadUserImage);
 router.get("/profile-picture-eligibility", isAuthenticated, hasUserAccount, getProfilePictureEligibility);
-router.put("/update-profile-picture", isAuthenticated, hasUserAccount, updateUserProfilePicture);
-router.put("/update-profile-phone", isAuthenticated, hasUserAccount, updateUserProfilePhone);
-router.put("/update-user-profile", isAuthenticated, hasUserAccount, updateUserProfile);
+router.put("/update-profile-picture", isAuthenticatedFresh, hasUserAccount, updateUserProfilePicture);
+router.put("/update-profile-phone", isAuthenticatedFresh, hasUserAccount, updateUserProfilePhone);
+router.put("/update-user-profile", isAuthenticatedFresh, hasUserAccount, updateUserProfile);
 router.post("/follow-shop", isAuthenticated, hasUserAccount, followShop);
 router.post("/unfollow-shop", isAuthenticated, hasUserAccount, unfollowShop);
 router.get("/user-followed-shops", isAuthenticated, hasUserAccount, getUserFollowedShops);

@@ -6,7 +6,20 @@ import { sendEmail } from "@packages/mail";
 import prisma from "@packages/libs/prisma";
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const phoneRegex = /^[+]?[1-9][\d]{0,15}$/;
+// 7 to 15 digits, optional leading +. The old pattern accepted a single digit.
+export const phoneRegex = /^\+?[1-9]\d{6,14}$/;
+
+// Egyptian mobile numbers (010, 011, 012, 015) are written locally with a
+// leading 0, or without it. Both are stored as +20 followed by the 10 digits.
+// Anything else must pass the strict international check unchanged.
+// Returns the number to store, or null when it is not a phone number.
+export const normalizePhone = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  const local = v.match(/^0?(1[0125]\d{8})$/);
+  if (local) return "+20" + local[1];
+  return phoneRegex.test(v) ? v : null;
+};
 
 // One password rule for sign up, reset and change: a string of 8 to 128
 // characters with an uppercase letter, a lowercase letter and a number.
@@ -53,7 +66,7 @@ export const validateRegistrationData = (
 
   validatePasswordStrength(password);
 
-  if (userType === "user" && phone && !phoneRegex.test(phone)) {
+  if (userType === "user" && phone && normalizePhone(phone) === null) {
     throw new ValidationError("Invalid phone number format");
   }
 

@@ -42,6 +42,7 @@ import {
   bulkDeleteReadNotifications,
 } from "../controllers/seller";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
+import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 
 import { auditRoute } from "@packages/libs/audit/audit-log";
@@ -50,12 +51,12 @@ const router: Router = express.Router();
 
 // debug endpoint removed in cleanup
 
-router.delete("/delete", isAuthenticated, isSeller, auditRoute("shop.delete", "shop"), deleteShop);
-router.put("/restore", isAuthenticated, isSeller, auditRoute("shop.restore", "shop"), restoreShop);
+router.delete("/delete", isAuthenticatedFresh, isSeller, auditRoute("shop.delete", "shop"), deleteShop);
+router.put("/restore", isAuthenticatedFresh, isSeller, auditRoute("shop.restore", "shop"), restoreShop);
 router.post("/upload-image", isAuthenticated, isSeller, uploadImage);
-router.put("/update-image", isAuthenticated, isSeller, auditRoute("shop.image_update", "shop"), updateProfilePictures);
-router.put("/edit-profile", isAuthenticated, isSeller, auditRoute("seller.profile_update", "seller"), editSellerProfile);
-router.put("/update-shop-slug", isAuthenticated, isSeller, auditRoute("shop.slug_update", "shop"), updateShopSlug);
+router.put("/update-image", isAuthenticatedFresh, isSeller, auditRoute("shop.image_update", "shop"), updateProfilePictures);
+router.put("/edit-profile", isAuthenticatedFresh, isSeller, auditRoute("seller.profile_update", "seller"), editSellerProfile);
+router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, auditRoute("shop.slug_update", "shop"), updateShopSlug);
 router.get("/get-seller/:id", getSellerInfo);
 router.get("/get-seller-products/:id", getSellerProducts);
 router.get("/get-seller-events/:id", getSellerEvents);
@@ -153,19 +154,19 @@ router.get(
 );
 router.post(
   "/verification/upload-document",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isSeller,
   uploadVerificationDocument,
 );
 router.post(
   "/verification/accept-terms",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isSeller,
   acceptTerms,
 );
 router.post(
   "/verification/submit",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isSeller,
   submitVerification,
 );

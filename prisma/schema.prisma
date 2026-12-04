@@ -31,6 +31,8 @@ enum UserRole {
 
 model users {
   id          String       @id @default(auto()) @map("_id") @db.ObjectId
+  // Bumped on every password change or reset; an access token carries the value it was issued with.
+  tokenVersion Int?
   name        String
   email       String       @unique
   password    String
@@ -135,6 +137,7 @@ enum VerificationStatus {
 
 model sellers {
   id           String    @id @default(auto()) @map("_id") @db.ObjectId
+  tokenVersion Int?
   name         String
   email        String    @unique
   phone_number String   @unique
