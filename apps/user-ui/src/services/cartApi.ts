@@ -5,8 +5,10 @@ import axios from '../utils/axiosInstance';
 const cartError = (error: any, fallback: string): Error => {
   const wrapped = new Error(error?.response?.data?.message || fallback) as Error & {
     status?: number;
+    code?: string;
   };
   wrapped.status = error?.response?.status;
+  wrapped.code = error?.response?.data?.code;
   return wrapped;
 };
 
@@ -22,6 +24,9 @@ export interface CartItem {
   stock: number;
   slug: string;
   cartItemId: string;
+  /** With id, names the line: one product can be several lines. "" means no options. */
+  variantKey: string;
+  selectedOptions: { color?: string; size?: string };
   createdAt: string;
 }
 
@@ -49,11 +54,16 @@ export const getCartItems = async (): Promise<CartResponse> => {
 };
 
 
-export const addToCart = async (productId: string, quantity = 1): Promise<CartActionResponse> => {
+export const addToCart = async (
+  productId: string,
+  quantity = 1,
+  selectedOptions?: { color?: string | null; size?: string | null },
+): Promise<CartActionResponse> => {
   try {
     const response = await axios.post('/product/api/cart/add', {
       productId,
-      quantity
+      quantity,
+      selectedOptions
     });
     return response.data;
   } catch (error: any) {
@@ -63,11 +73,16 @@ export const addToCart = async (productId: string, quantity = 1): Promise<CartAc
 };
 
 
-export const updateCartItemQuantity = async (productId: string, quantity: number): Promise<CartActionResponse> => {
+export const updateCartItemQuantity = async (
+  productId: string,
+  quantity: number,
+  variantKey = '',
+): Promise<CartActionResponse> => {
   try {
     const response = await axios.put('/product/api/cart/update', {
       productId,
-      quantity
+      quantity,
+      variantKey
     });
     return response.data;
   } catch (error: any) {
@@ -77,9 +92,12 @@ export const updateCartItemQuantity = async (productId: string, quantity: number
 };
 
 
-export const removeFromCart = async (productId: string): Promise<CartActionResponse> => {
+// With a variantKey, that one line goes. Without, every line of the product.
+export const removeFromCart = async (productId: string, variantKey?: string): Promise<CartActionResponse> => {
   try {
-    const response = await axios.delete(`/product/api/cart/remove/${productId}`);
+    const response = await axios.delete(`/product/api/cart/remove/${productId}`, {
+      params: variantKey === undefined ? undefined : { variantKey }
+    });
     return response.data;
   } catch (error: any) {
     console.error('Error removing from cart:', error);
