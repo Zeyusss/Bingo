@@ -417,7 +417,10 @@ export const loginSeller = async (
     const isMatch = await bcrypt.compare(password, seller.password!);
     if (!isMatch) {
       await recordAccountFailure(email);
-      return next(new ValidationError("Invalid email or password"));
+      // AuthError, not ValidationError: a 400 here and a 401 for an unknown
+      // email would tell the caller which addresses have accounts, which is the
+      // one thing the two branches must not differ on.
+      return next(new AuthError("Invalid email or password"));
     }
     await clearAccountFailures(email);
     // Only someone who proved the password hears the account is restricted:
