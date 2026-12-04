@@ -8,8 +8,11 @@
   // projects instead: packages/ui/tsconfig.json and
   // packages/utils/tsconfig.browser.json.
   //
-  // A service extends this file and keeps its own include. Do not put
-  // "exclude": [] in a service config: that would drop this list.
+  // A service extends this file and keeps its own include. The trap is
+  // exclude: tsc replaces an inherited exclude rather than merging it, so any
+  // service that writes its own exclude loses this list and gets the jsx and
+  // DOM errors back. auth-service is the only one that does, and it repeats
+  // both entries below its own patterns. The other ten inherit.
   "extends": "./tsconfig.base.json",
   "exclude": ["packages/ui/**", "packages/utils/convertToWebP.ts"]
 }
