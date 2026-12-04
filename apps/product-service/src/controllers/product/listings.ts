@@ -7,7 +7,6 @@ import {
   stockFilterFromQuery,
 } from "./shared";
 import { visibleProductShopFilter } from "../../utils/shop-visibility";
-import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";

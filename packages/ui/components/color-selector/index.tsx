@@ -14,7 +14,7 @@ const defaultColors = [
   "#800080", // Purple
 ];
 
-const ColorSelector = ({control,errors}: any) =>{
+const ColorSelector = ({control}: any) =>{
     const [customColors,setCustomColors] = useState<string[]>([]);
     const [showColorPicker,setShowColorPicker] = useState(false);
     const [newColor,setNewColor] = useState("#ffffff");

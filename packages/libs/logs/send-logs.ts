@@ -106,7 +106,7 @@ class LoggerService {
                     timestamp: Date.now().toString()
                 }],
             });
-        } catch (error) {
+        } catch {
             this.isConnected = false;
             this.retryAfter = Date.now() + this.cooldownMs;
             console.warn('[Logger] Kafka is not reachable, logging to the console for now');

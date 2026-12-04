@@ -44,7 +44,7 @@ const Login = () => {
       );
       return response.data;
     },
-    onSuccess: async (data) => {
+    onSuccess: async () => {
       setServerError(null);
       
       // Invalidate and refetch seller data to detect the new login state

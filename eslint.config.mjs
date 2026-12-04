@@ -71,6 +71,23 @@ export default [
         }
     },
     {
+        // The usual conventions for "intentionally unused": a leading underscore
+        // (arguments whose position matters, like Express's 4-argument error
+        // handler) and the omit idiom `const { password, ...rest } = x`.
+        files: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"],
+        rules: {
+            "@typescript-eslint/no-unused-vars": [
+                "warn",
+                {
+                    argsIgnorePattern: "^_",
+                    varsIgnorePattern: "^_",
+                    caughtErrorsIgnorePattern: "^_",
+                    ignoreRestSiblings: true
+                }
+            ]
+        }
+    },
+    {
         // `var` inside `declare global` is how a global is declared in TypeScript;
         // `let` there would not create a property on globalThis.
         files: ["packages/libs/prisma/index.ts"],

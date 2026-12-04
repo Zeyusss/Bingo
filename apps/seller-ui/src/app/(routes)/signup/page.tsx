@@ -95,7 +95,7 @@ const verifyOtpMutation = useMutation({
 
     return response.data;
   },
-  onSuccess: (data) => {
+  onSuccess: () => {
     setActiveStep(2);
   }
 });

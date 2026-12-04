@@ -237,7 +237,7 @@ const ProductsPage = () => {
       );
       return response.data;
     },
-    onSuccess: (data) => {
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["all-products"] });
       setShowEditModal(false);
       setSelectedProduct(null);

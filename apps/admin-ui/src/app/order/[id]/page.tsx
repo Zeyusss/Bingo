@@ -105,7 +105,7 @@ const Page = () => {
     try {
       const res = await axiosInstance.get(`/order/api/get-order-details/${orderId}`);
       setOrder(res.data.order);
-    } catch (error) {
+    } catch {
       setError("Failed to fetch order details.");
       setOrder(null);
     } finally {
@@ -122,7 +122,7 @@ const Page = () => {
       await axiosInstance.put(`/order/api/update-status/${order?.id}`, { deliveryStatus: newStatus });
       await fetchOrder(); 
       setToast({ message: 'Status updated successfully!', type: 'success' });
-    } catch (error) {
+    } catch {
       setError("Failed to update status.");
       setToast({ message: 'Failed to update status.', type: 'error' });
     } finally {

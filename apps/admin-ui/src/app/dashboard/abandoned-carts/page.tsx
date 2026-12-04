@@ -110,7 +110,7 @@ export default function AbandonedCartsPage() {
     }
   };
 
-  const sendRecoveryEmail = async (userId: string, userEmail: string) => {
+  const sendRecoveryEmail = async (userId: string, _userEmail: string) => {
     try {
       const response = await fetch(`/product/api/abandoned-cart/admin/force-trigger/${userId}`, {
         method: "POST",
