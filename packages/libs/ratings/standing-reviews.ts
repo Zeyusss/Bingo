@@ -1,3 +1,5 @@
+import { unset } from "../mongo/unset";
+
 // A review only counts while the order behind it still stands.
 //
 // The policy: a buyer may review what they have actually taken delivery of, and
@@ -7,18 +9,26 @@
 // its stars forever.
 
 // The order states a review may be written on and keep counting under.
-export const STANDING_ORDER_WHERE: {
-  status: string;
-  deliveryStatus: string;
-  isDeleted: boolean;
-  deliveryDisputedAt: null;
-  refundStatus: { notIn: string[] };
-} = {
+//
+// deliveryDisputedAt and refundStatus are optional, and checkout writes an
+// order without them. On Mongo, Prisma does not match `null` or `notIn`
+// against a field that is absent, so a plain `deliveryDisputedAt: null` or
+// `refundStatus: { notIn }` matched no order checkout ever created, and nobody
+// could review anything. Each is spelled out to accept null and absent.
+export const STANDING_ORDER_WHERE = {
   status: "Paid",
   deliveryStatus: "Delivered",
   isDeleted: false,
-  deliveryDisputedAt: null,
-  refundStatus: { notIn: ["refunded", "disputed", "pending"] },
+  AND: [
+    unset("deliveryDisputedAt"),
+    {
+      OR: [
+        { refundStatus: { isSet: false } },
+        { refundStatus: null },
+        { refundStatus: { notIn: ["refunded", "disputed", "pending"] } },
+      ],
+    },
+  ],
 };
 
 // The same rule as a plain predicate, for rows already in hand.

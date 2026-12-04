@@ -6,6 +6,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 import { releaseReservation } from "../../utils/stock-reservation";
+import { unset } from "@packages/libs/mongo/unset";
 
 // create order
 export const createOrder = async (
@@ -1217,7 +1218,7 @@ export const disputeDelivery = async (
     }
 
     const claimed = await prisma.orders.updateMany({
-      where: { id: orderId, status: "Pending", deliveryStatus: "Delivered", deliveryDisputedAt: null },
+      where: { id: orderId, status: "Pending", deliveryStatus: "Delivered", AND: [unset("deliveryDisputedAt")] },
       data: {
         deliveryDisputedAt: new Date(),
         ...(note ? { deliveryDisputeNote: note } : {}),
