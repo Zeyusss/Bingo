@@ -286,17 +286,27 @@ export const restoreSeller = async (
         where: { id: seller.shop.id },
         data: { isDeleted: false, deletedAt: null },
       });
-      // Only the products the shop deletion hid come back. Products the seller
-      // deleted on purpose have their own deletedAt and stay deleted, and so do
-      // products deleted before the deletion path recorded a timestamp: an
-      // admin can put those back one at a time, but a restore must not undo a
-      // seller's own choice.
-      if (retiredAt) {
-        await prisma.products.updateMany({
-          where: { shopId: seller.shop.id, deletedAt: retiredAt },
-          data: { isDeleted: false, deletedAt: null },
-        });
-      }
+      // Only the products the retirement hid come back. Products the seller
+      // deleted on purpose carry their own deletedAt and stay deleted.
+      //
+      // A retirement writes the timestamp onto the products only when it also
+      // purges them; a plain retire (and every retire before that stamp
+      // existed) leaves them with no date, so the date alone would restore an
+      // empty shop. Matching a missing date is safe because the seller's own
+      // delete always stamps one.
+      const hiddenByRetirement = [
+        { deletedAt: null },
+        { deletedAt: { isSet: false } },
+        ...(retiredAt ? [{ deletedAt: retiredAt }] : []),
+      ];
+      await prisma.products.updateMany({
+        where: {
+          shopId: seller.shop.id,
+          isDeleted: true,
+          OR: hiddenByRetirement,
+        },
+        data: { isDeleted: false, deletedAt: null },
+      });
     }
     await auditAdminAction(req, "seller.restore", {
       type: "seller",

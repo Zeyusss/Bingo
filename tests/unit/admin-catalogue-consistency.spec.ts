@@ -61,12 +61,22 @@ describe("restoreSeller", () => {
     await restoreSeller({ params: { sellerId: sid } } as any, makeRes(), jest.fn());
 
     expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { shopId: "shop-1", deletedAt: retiredAt },
+      where: {
+        shopId: "shop-1",
+        isDeleted: true,
+        OR: [
+          { deletedAt: null },
+          { deletedAt: { isSet: false } },
+          { deletedAt: retiredAt },
+        ],
+      },
       data: { isDeleted: false, deletedAt: null },
     });
   });
 
-  it("leaves every product alone when the shop recorded no deletion time", async () => {
+  it("still restores the products when the shop recorded no deletion time", async () => {
+    // A plain retire (purgeProducts false) and every retire from before the
+    // stamp existed leave the products hidden with no date of their own.
     db.sellers.update.mockResolvedValue({
       id: sid,
       email: "s@example.com",
@@ -75,8 +85,16 @@ describe("restoreSeller", () => {
 
     await restoreSeller({ params: { sellerId: sid } } as any, makeRes(), jest.fn());
 
-    expect(db.products.updateMany).not.toHaveBeenCalled();
+    expect(db.products.updateMany).toHaveBeenCalledWith({
+      where: {
+        shopId: "shop-1",
+        isDeleted: true,
+        OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+      },
+      data: { isDeleted: false, deletedAt: null },
+    });
   });
+
 });
 
 describe("deleteCategory", () => {
