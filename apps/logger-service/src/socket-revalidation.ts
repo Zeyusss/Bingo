@@ -1,0 +1,30 @@
+// The log stream authenticates once, at upgrade. A socket that was allowed then
+// must not keep receiving logs after its token expires, or after the admin is
+// blocked, demoted or deleted. These are the two reasons to hang up, kept
+// separate from the socket so the decision is testable.
+
+export type AdminSocketState = {
+  tokenExpiresAtMs: number;
+  // The user as the database has them now, or null when the row is gone.
+  user: { role?: string; isBlocked?: boolean; isDeleted?: boolean } | null;
+};
+
+export const LOG_SOCKET_CLOSE_EXPIRED = 4401;
+export const LOG_SOCKET_CLOSE_REVOKED = 4403;
+
+/**
+ * Null when the socket may stay open, otherwise the close code to send.
+ */
+export const adminSocketCloseCode = (
+  state: AdminSocketState,
+  nowMs: number,
+): number | null => {
+  if (!state.tokenExpiresAtMs || nowMs >= state.tokenExpiresAtMs) {
+    return LOG_SOCKET_CLOSE_EXPIRED;
+  }
+  const user = state.user;
+  if (!user || user.role !== "admin" || user.isBlocked || user.isDeleted) {
+    return LOG_SOCKET_CLOSE_REVOKED;
+  }
+  return null;
+};

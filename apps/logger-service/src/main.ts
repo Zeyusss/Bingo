@@ -8,7 +8,8 @@ import WebSocket from "ws";
 import http from "http"
 import prisma from "@packages/libs/prisma";
 import { consumeKafkaMessages } from './logger-consumer';
-import { isAdminSocketRequest } from './admin-socket-auth';
+import { adminSocketIdentity } from './admin-socket-auth';
+import { adminSocketCloseCode } from './socket-revalidation';
 const app = express();
 
 
@@ -35,30 +36,61 @@ const allowedOrigins = (process.env.CORS_ORIGINS || "")
   .map((origin) => origin.trim())
   .filter(Boolean);
 
+// Who a socket belongs to, and when its token dies. The upgrade check alone
+// would let a socket watch the log stream forever.
+const socketState = new WeakMap<WebSocket, { userId: string; tokenExpiresAtMs: number }>();
+
+const loadAdmin = (id: string) =>
+  prisma.users.findUnique({
+    where: { id },
+    select: { role: true, isBlocked: true, isDeleted: true },
+  });
+
 server.on("upgrade", async (request, socket, head) => {
-  let allowed = false;
+  let identity: { userId: string; tokenExpiresAtMs: number } | null = null;
   try {
-    allowed = await isAdminSocketRequest(
+    identity = await adminSocketIdentity(
       { cookie: request.headers.cookie, origin: request.headers.origin },
-      (id) =>
-        prisma.users.findUnique({
-          where: { id },
-          select: { role: true, isBlocked: true, isDeleted: true },
-        }),
+      loadAdmin,
       allowedOrigins,
     );
   } catch (error) {
     console.error("Logger socket auth failed", error);
   }
-  if (!allowed) {
+  if (!identity) {
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
     socket.destroy();
     return;
   }
+  const accepted = identity;
   wsServer.handleUpgrade(request, socket, head, (ws) => {
+    socketState.set(ws, accepted);
     wsServer.emit("connection", ws, request);
   });
 })
+
+// A connected socket is re-checked every minute: an expired token, a blocked or
+// deleted admin, or a lost admin role closes it. A database error is not a
+// reason to drop every admin watching logs, so it is skipped until the next pass.
+const REVALIDATE_INTERVAL_MS = 60 * 1000;
+setInterval(async () => {
+  for (const ws of clients) {
+    const state = socketState.get(ws);
+    if (!state) continue;
+    let user: { role?: string; isBlocked?: boolean; isDeleted?: boolean } | null = null;
+    try {
+      user = await loadAdmin(state.userId);
+    } catch (error) {
+      console.error("Logger socket revalidation failed", error);
+      continue;
+    }
+    const code = adminSocketCloseCode({ ...state, user }, Date.now());
+    if (code !== null) {
+      clients.delete(ws);
+      ws.close(code, code === 4401 ? "token expired" : "session ended");
+    }
+  }
+}, REVALIDATE_INTERVAL_MS).unref?.();
 
 server.listen(process.env.PORT || 6008 , ()=>{
   console.log(`Logger ServiceListening at http://localhost:6008/api`)
