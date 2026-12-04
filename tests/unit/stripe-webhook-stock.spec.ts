@@ -57,6 +57,7 @@ const order = {
   id: "order-1",
   shopId: "shop-1",
   sessionId: "session-1",
+  status: "pending_payment",
   userId: "user-1",
   total: 200,
   discountAmount: 0,
