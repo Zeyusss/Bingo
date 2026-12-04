@@ -31,7 +31,13 @@ const ChangePassword = () => {
       // whose next protected request would fail.
       setMessage("Password updated. Please sign in again.");
       reset();
-      setTimeout(() => {
+      setTimeout(async () => {
+        // clear the cookies first so the login page does not show the header as signed in
+        try {
+          await axiosInstance.post("/api/logout-user");
+        } catch {
+          // the session is already dead; the redirect below is what matters
+        }
         useStore.getState().clearSessionData();
         runRedirectToLogin();
       }, 1500);
