@@ -10,11 +10,12 @@ import { unset } from "../mongo/unset";
 
 // The order states a review may be written on and keep counting under.
 //
-// deliveryDisputedAt and refundStatus are optional, and checkout writes an
-// order without them. On Mongo, Prisma does not match `null` or `notIn`
-// against a field that is absent, so a plain `deliveryDisputedAt: null` or
-// `refundStatus: { notIn }` matched no order checkout ever created, and nobody
-// could review anything. Each is spelled out to accept null and absent.
+// deliveryDisputedAt and refundStatus are optional. Checkout now writes both as
+// null, but orders created before that have them absent. On Mongo, Prisma does
+// not match `null` or `notIn` against an absent field, so both forms have to be
+// accepted: null (new orders) and absent (older ones). A plain
+// `deliveryDisputedAt: null` or `refundStatus: { notIn }` alone would skip every
+// older order and nobody could review it.
 export const STANDING_ORDER_WHERE = {
   status: "Paid",
   deliveryStatus: "Delivered",

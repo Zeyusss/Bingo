@@ -399,8 +399,13 @@ export const createOrder = async (
         return res.status(200).json({ received: true });
       }
 
-      const won = event.type === "charge.dispute.closed" && dispute.status === "won";
-      const lost = event.type === "charge.dispute.closed" && dispute.status !== "won";
+      // Stripe closes an inquiry (a warning, no chargeback) as warning_closed:
+      // no money was taken, so it unblocks like a win. Only "lost" is a loss.
+      // Any other closed status (for example prevented) is not a clear outcome
+      // and stays blocked, which is the safe default.
+      const closed = event.type === "charge.dispute.closed";
+      const won = closed && (dispute.status === "won" || dispute.status === "warning_closed");
+      const lost = closed && dispute.status === "lost";
 
       // "disputed" is a refundStatus the shipping guard already refuses to
       // ship on, so the goods stop moving without a new column. A won dispute
@@ -413,11 +418,13 @@ export const createOrder = async (
       });
 
       const total = disputedOrders.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
-      const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : "Chargeback opened";
+      const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
       const detail = won
         ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
         : lost
           ? `The dispute on payment ${intentId} was lost and the money is gone. ${changed.count} order(s) stay blocked from shipping; settle the rest by hand.`
+          : closed
+            ? `The dispute on payment ${intentId} closed with status "${dispute.status}", which is not a clear win. ${changed.count} order(s) stay blocked from shipping until you check it in Stripe.`
           : `The buyer's bank opened a chargeback on payment ${intentId} (${dispute.reason ?? "no reason given"}, ${(dispute.amount / 100).toFixed(2)} ${String(dispute.currency ?? "").toUpperCase()}). ${changed.count} order(s) worth ${total.toFixed(2)} EGP are blocked from shipping until it is resolved.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
