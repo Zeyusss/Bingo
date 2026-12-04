@@ -45,6 +45,8 @@ const fetchCategories = async () => {
 };
 
 const deleteProduct = async (productId: string) => {
+  // Not retried: if the first call succeeded and only its response was lost, a
+  // second one answers "Product not found" and the modal would stay open.
   await axiosInstance.delete(`/product/api/delete-product/${productId}`);
 };
 
