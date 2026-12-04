@@ -21,6 +21,12 @@
       "@packages/*": ["./packages/*"],
       "apps/*": ["./apps/*"],
       "packages/*": ["./packages/*"]
-    }
+    },
+    "noUncheckedSideEffectImports": false,
+    "types": [
+      "*"
+    ],
+    "esModuleInterop": true,
+    "ignoreDeprecations": "6.0"
   }
 }
