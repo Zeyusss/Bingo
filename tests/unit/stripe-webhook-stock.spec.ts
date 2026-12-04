@@ -27,6 +27,8 @@ jest.mock("@packages/libs/prisma", () => ({
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     cart_items: { deleteMany: jest.fn() },
+    discount_codes: { findUnique: jest.fn(), updateMany: jest.fn() },
+    coupon_redemptions: { count: jest.fn(), create: jest.fn() },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
     shops: { findMany: jest.fn() },
@@ -109,6 +111,10 @@ beforeEach(() => {
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
   db.$transaction.mockImplementation((work: any) => work(db));
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.discount_codes.findUnique.mockResolvedValue(null);
+  db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  db.coupon_redemptions.count.mockResolvedValue(0);
+  db.coupon_redemptions.create.mockResolvedValue({ id: "redemption-1" });
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.products.findMany.mockResolvedValue([{ id: "product-1", title: "Mug" }]);
   db.productAnalytics.upsert.mockResolvedValue({});
@@ -217,5 +223,28 @@ describe("payment_intent.succeeded webhook", () => {
     expect(db.products.updateMany).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
+  });
+  it("counts a coupon through the claim transaction, so a failed claim burns nothing", async () => {
+    // The counter and the redemption row are written on the transaction
+    // handle: if the claim rolls back, the coupon goes with it.
+    const tx = {
+      ...db,
+      discount_codes: {
+        findUnique: jest.fn().mockResolvedValue({ id: "code-1", usedCount: 0, maxUses: 5, perUserLimit: null }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      coupon_redemptions: { count: jest.fn().mockResolvedValue(0), create: jest.fn() },
+    };
+    db.$transaction.mockImplementation((work: any) => work(tx));
+    db.discount_codes.findUnique.mockResolvedValue({ id: "code-1" });
+    db.orders.findMany.mockResolvedValue([{ ...order, couponCode: "SAVE10", discountAmount: 20 }]);
+
+    await run();
+
+    expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
+      where: { id: "code-1", usedCount: 0 },
+      data: { usedCount: { increment: 1 } },
+    });
+    expect(tx.coupon_redemptions.create).toHaveBeenCalled();
   });
 });
