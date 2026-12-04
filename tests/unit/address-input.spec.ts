@@ -14,3 +14,8 @@ it("on edit, an omitted label is fine", () => {
   const { label, ...rest } = ok;
   expect(checkAddressInput(rest, false)).toBeNull();
 });
+
+it("refuses an empty text field, which used to blank a saved value", () => {
+  expect(checkAddressInput({ ...ok, street: "" }, true)).toMatch(/street/);
+  expect(checkAddressInput({ ...ok, name: "   " }, false)).toMatch(/name/);
+});

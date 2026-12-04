@@ -203,6 +203,17 @@ export const updateUserProfilePicture = async (
       throw new ValidationError("Invalid image.");
     }
 
+    // The pair must not already be somebody else's picture. The URL check only
+    // proves the file lives on our storage; without this, a copied URL and file
+    // id let one account wear another user's image.
+    const alreadyUsed = await prisma.images.findFirst({
+      where: { OR: [{ file_id: fileId }, { url: imageUrl }] },
+      select: { id: true, userId: true },
+    });
+    if (alreadyUsed?.userId && alreadyUsed.userId !== userId) {
+      throw new ValidationError("Invalid image.");
+    }
+
     await requestLogger.info("User profile picture update started", {
       metadata: { userId, imageUrl, fileId },
     });
