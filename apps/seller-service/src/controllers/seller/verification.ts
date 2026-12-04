@@ -1,6 +1,11 @@
 import { NextFunction, Response } from "express";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
+import {
+  deleteVerificationFile,
+  signedVerificationUrl,
+  VERIFICATION_FOLDER,
+} from "@packages/libs/imagekit/verification";
 import prisma from "@packages/libs/prisma";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 
@@ -35,9 +40,17 @@ export const getVerificationStatus = async (
       return next(new NotFoundError("Seller not found"));
     }
 
+    // Signed at read time: the stored value is a private file's path, and the
+    // link the seller gets expires.
     res.status(200).json({
       success: true,
-      verification: seller,
+      verification: {
+        ...seller,
+        idFrontImage: signedVerificationUrl(seller.idFrontImage),
+        idBackImage: signedVerificationUrl(seller.idBackImage),
+        personalImage: signedVerificationUrl(seller.personalImage),
+        contractSignedImage: signedVerificationUrl(seller.contractSignedImage),
+      },
     });
   } catch (error) {
     return next(error);
@@ -74,7 +87,17 @@ export const uploadVerificationDocument = async (
 
     const seller = await prisma.sellers.findUnique({
       where: { id: sellerId },
-      select: { verificationStatus: true },
+      select: {
+        verificationStatus: true,
+        idFrontImage: true,
+        idBackImage: true,
+        personalImage: true,
+        contractSignedImage: true,
+        idFrontFileId: true,
+        idBackFileId: true,
+        personalFileId: true,
+        contractFileId: true,
+      },
     });
     if (!seller) {
       return next(new NotFoundError("Seller not found"));
@@ -97,38 +120,48 @@ export const uploadVerificationDocument = async (
       );
     }
 
+    // An ID document is PII: it goes up private, so its plain URL answers 401
+    // and only a signed link minted for a reviewer can read it.
     const uploadResponse = await imagekit.upload({
       file: imageData,
       fileName: `verification_${documentType}_${sellerId}_${Date.now()}`,
-      folder: "/seller_verification",
+      folder: VERIFICATION_FOLDER,
+      isPrivateFile: true,
     });
 
-    
-    const updateData: any = {};
-    switch (documentType) {
-      case "idFront":
-        updateData.idFrontImage = uploadResponse.url;
-        break;
-      case "idBack":
-        updateData.idBackImage = uploadResponse.url;
-        break;
-      case "contract":
-        updateData.contractSignedImage = uploadResponse.url;
-        break;
-      case "personal":
-        updateData.personalImage = uploadResponse.url;
-        break;
-    }
+    const fieldByType: Record<string, { path: string; fileId: string }> = {
+      idFront: { path: "idFrontImage", fileId: "idFrontFileId" },
+      idBack: { path: "idBackImage", fileId: "idBackFileId" },
+      contract: { path: "contractSignedImage", fileId: "contractFileId" },
+      personal: { path: "personalImage", fileId: "personalFileId" },
+    };
+    const fields = fieldByType[documentType];
+    const previousFileId = (seller as any)[fields.fileId] as string | null;
 
     await prisma.sellers.update({
       where: { id: sellerId },
-      data: updateData,
+      data: {
+        [fields.path]: uploadResponse.filePath,
+        [fields.fileId]: uploadResponse.fileId,
+      } as any,
     });
 
+    // The document this one replaces stops existing, so a rejected attempt
+    // cannot leave an earlier copy of a national ID live on the CDN.
+    if (previousFileId && previousFileId !== uploadResponse.fileId) {
+      const removed = await deleteVerificationFile(previousFileId);
+      if (!removed) {
+        console.error(
+          `Could not delete the previous ${documentType} document (${previousFileId}) of seller ${sellerId}; it needs removing by hand.`,
+        );
+      }
+    }
+
+    // No URL in the response: the file is private, and a link belongs to a
+    // reviewer who asked for it, not to the upload call.
     res.status(200).json({
       success: true,
       message: "Document uploaded successfully",
-      imageUrl: uploadResponse.url,
     });
   } catch (error) {
     return next(error);

@@ -1,3 +1,7 @@
+jest.mock("@packages/libs/imagekit", () => ({
+  imagekit: { upload: jest.fn(), deleteFile: jest.fn(), url: jest.fn() },
+}));
+
 // Admin verification lists clamp page/limit so a huge or garbage query
 // cannot force an unbounded database read.
 jest.mock("@packages/libs/prisma", () => ({

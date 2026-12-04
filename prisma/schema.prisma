@@ -142,10 +142,18 @@ model sellers {
 
   isVerified              Boolean             @default(false)
   verificationStatus      VerificationStatus  @default(None)
+  // The stored filePath, not a public URL: the file itself is private and is
+  // served through a signed URL minted at read time.
   idFrontImage            String?
   idBackImage             String?
   personalImage           String?
   contractSignedImage     String?
+  // ImageKit fileId of each document, so a re-upload can delete the file it
+  // replaces and a retirement can delete all of them.
+  idFrontFileId           String?
+  idBackFileId            String?
+  personalFileId          String?
+  contractFileId          String?
   termsAccepted           Boolean             @default(false)
   termsAcceptedAt         DateTime?
   verificationSubmittedAt DateTime?

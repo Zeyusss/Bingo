@@ -1,0 +1,152 @@
+// Seller verification documents: private files, signed links, and no copy left
+// behind when one is replaced.
+jest.mock("@packages/libs/imagekit", () => ({
+  imagekit: {
+    upload: jest.fn(),
+    deleteFile: jest.fn(),
+    url: jest.fn(),
+  },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    sellers: { findUnique: jest.fn(), update: jest.fn() },
+  },
+}));
+
+jest.mock("@packages/error-handler", () => ({
+  NotFoundError: class NotFoundError extends Error {},
+  ValidationError: class ValidationError extends Error {},
+}));
+
+jest.mock("@packages/libs/validation/validateImageBase64", () => ({
+  isValidImageBase64: () => true,
+}));
+
+import { imagekit } from "@packages/libs/imagekit";
+import prisma from "@packages/libs/prisma";
+import {
+  signedVerificationUrl,
+  VERIFICATION_URL_TTL_SECONDS,
+} from "../../packages/libs/imagekit/verification";
+import { uploadVerificationDocument } from "../../apps/seller-service/src/controllers/seller/verification";
+
+const mockedImagekit = imagekit as any;
+const db = prisma as any;
+
+const call = async (documentType: string) => {
+  const req: any = { body: { documentType, imageData: "data:image/png;base64,AAA" }, seller: { id: "seller-1" } };
+  const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  const next = jest.fn();
+  await uploadVerificationDocument(req, res, next);
+  return { res, next };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.sellers.findUnique.mockResolvedValue({
+    verificationStatus: "None",
+    idFrontFileId: null,
+    idBackFileId: null,
+    personalFileId: null,
+    contractFileId: null,
+  });
+  db.sellers.update.mockResolvedValue({});
+  mockedImagekit.upload.mockResolvedValue({
+    fileId: "file-new",
+    filePath: "/seller_verification/verification_idFront_seller-1_1",
+    url: "https://ik.imagekit.io/x/seller_verification/verification_idFront_seller-1_1",
+  });
+  mockedImagekit.deleteFile.mockResolvedValue({});
+  mockedImagekit.url.mockReturnValue("https://ik.imagekit.io/x/private?sig=1");
+});
+
+describe("uploadVerificationDocument", () => {
+  it("uploads the document as a private file", async () => {
+    await call("idFront");
+
+    expect(mockedImagekit.upload).toHaveBeenCalledWith(
+      expect.objectContaining({ isPrivateFile: true, folder: "/seller_verification" }),
+    );
+  });
+
+  it("stores the path and the fileId, never the public URL", async () => {
+    await call("idFront");
+
+    expect(db.sellers.update).toHaveBeenCalledWith({
+      where: { id: "seller-1" },
+      data: {
+        idFrontImage: "/seller_verification/verification_idFront_seller-1_1",
+        idFrontFileId: "file-new",
+      },
+    });
+  });
+
+  it("returns no URL at all", async () => {
+    const { res } = await call("idFront");
+
+    expect(res.json).toHaveBeenCalledWith({
+      success: true,
+      message: "Document uploaded successfully",
+    });
+    expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain("http");
+  });
+
+  it("deletes the document it replaces", async () => {
+    db.sellers.findUnique.mockResolvedValue({
+      verificationStatus: "Rejected",
+      idFrontFileId: "file-old",
+      idBackFileId: null,
+      personalFileId: null,
+      contractFileId: null,
+    });
+
+    await call("idFront");
+
+    expect(mockedImagekit.deleteFile).toHaveBeenCalledWith("file-old");
+  });
+
+  it("keeps the new document when the old one cannot be deleted", async () => {
+    db.sellers.findUnique.mockResolvedValue({
+      verificationStatus: "Rejected",
+      idFrontFileId: "file-old",
+      idBackFileId: null,
+      personalFileId: null,
+      contractFileId: null,
+    });
+    mockedImagekit.deleteFile.mockRejectedValue(new Error("gone"));
+
+    const { res, next } = await call("idFront");
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.sellers.update).toHaveBeenCalled();
+  });
+});
+
+describe("signedVerificationUrl", () => {
+  it("signs a stored path and gives it a short life", () => {
+    const url = signedVerificationUrl("/seller_verification/id-front");
+
+    expect(mockedImagekit.url).toHaveBeenCalledWith({
+      path: "/seller_verification/id-front",
+      signed: true,
+      expireSeconds: VERIFICATION_URL_TTL_SECONDS,
+    });
+    expect(url).toBe("https://ik.imagekit.io/x/private?sig=1");
+  });
+
+  it("refuses to hand back an old public URL", () => {
+    // Rows written before the files went private hold a full URL. Signing it
+    // is impossible, and returning it would be the leak this replaced.
+    expect(
+      signedVerificationUrl("https://ik.imagekit.io/x/seller_verification/old.jpg"),
+    ).toBeUndefined();
+  });
+
+  it("returns nothing for an empty field", () => {
+    expect(signedVerificationUrl(null)).toBeUndefined();
+    expect(signedVerificationUrl(undefined)).toBeUndefined();
+  });
+});
