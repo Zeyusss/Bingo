@@ -15,8 +15,15 @@ export const createDiscountCodes = async (
     if (!parsed.success) {
       return sendZodValidationError(res, parsed.error);
     }
-    const { public_name, discountType, discountValue, discountCode, expiresAt } =
-      parsed.data;
+    const {
+      public_name,
+      discountType,
+      discountValue,
+      discountCode,
+      expiresAt,
+      maxUses,
+      perUserLimit,
+    } = parsed.data;
 
     const isDiscountCodeExist = await prisma.discount_codes.findUnique({
       where: {
@@ -40,6 +47,9 @@ export const createDiscountCodes = async (
           discountValue,
           discountCode,
           ...(expiresAt ? { expiresAt } : {}),
+          // Null means unlimited; the checkout reads these two fields.
+          ...(maxUses ? { maxUses } : {}),
+          ...(perUserLimit ? { perUserLimit } : {}),
           sellerId: req.seller.id,
         },
       });
