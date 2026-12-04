@@ -1,4 +1,5 @@
-// Top shops: only paid orders count, soft-deleted shops stay hidden.
+// Top shops: only paid orders count, soft-deleted shops stay hidden, and so do
+// shops whose seller is not verified.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -31,9 +32,10 @@ it("counts only orders that were paid", async () => {
   });
 });
 
-it("excludes soft-deleted shops", async () => {
+it("excludes soft-deleted shops and unverified sellers", async () => {
   await topShops({ query: {} } as any, makeRes(), jest.fn());
   expect(db.shops.findMany.mock.calls[0][0].where.AND).toEqual([
     { OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] },
+    { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: false } } },
   ]);
 });
