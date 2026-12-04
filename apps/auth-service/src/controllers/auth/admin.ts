@@ -39,13 +39,6 @@ export const loginAdmin = async (
       return next(new AuthError("Invalid email or password"));
     }
     await clearAccountFailures(email);
-    // A hash written at another cost keeps this login's timing different from a
-    // miss, so it is rewritten at the shared one now.
-    if (user.password) {
-      await rehashPasswordOnLogin(user.password, password, (hashed) =>
-        prisma.users.update({ where: { id: user.id }, data: { password: hashed } }),
-      );
-    }
     // Only someone who proved the password hears the account is restricted.
     if (user.isBlocked || user.isDeleted) {
       return res.status(403).json({
@@ -53,6 +46,21 @@ export const loginAdmin = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
+    }
+
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now, after the restriction
+    // check: an account that is not being let in has nothing written for it. The
+    // write is conditional on the row still holding the hash this login verified,
+    // so a password change that landed in between is not undone by the old one.
+    const storedHash = user.password;
+    if (storedHash) {
+      await rehashPasswordOnLogin(storedHash, password, (hashed) =>
+        prisma.users.updateMany({
+          where: { id: user.id, password: storedHash },
+          data: { password: hashed },
+        }),
+      );
     }
 
     clearAuthCookies(res);

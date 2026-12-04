@@ -242,15 +242,6 @@ export const userLogin = async (
     // is or is not allowed to do next.
     await clearAccountFailures(email);
 
-    // A hash written at another cost keeps this login's timing different from a
-    // miss, so it is rewritten at the shared one now. Only the password column
-    // changes; the session that just proved itself is untouched.
-    if (user.password) {
-      await rehashPasswordOnLogin(user.password, password, (hashed) =>
-        prisma.users.update({ where: { id: user.id }, data: { password: hashed } }),
-      );
-    }
-
     // Only someone who proved the password hears the account is restricted.
     // Answering before the compare let anyone test an address for "exists but
     // blocked" with a single request and no password, which is the account
@@ -274,6 +265,21 @@ export const userLogin = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
+    }
+
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now, after the restriction
+    // check: an account that is not being let in has nothing written for it. The
+    // write is conditional on the row still holding the hash this login verified,
+    // so a password change that landed in between is not undone by the old one.
+    const storedHash = user.password;
+    if (storedHash) {
+      await rehashPasswordOnLogin(storedHash, password, (hashed) =>
+        prisma.users.updateMany({
+          where: { id: user.id, password: storedHash },
+          data: { password: hashed },
+        }),
+      );
     }
 
     await requestLogger.debug("Clearing existing authentication cookies");

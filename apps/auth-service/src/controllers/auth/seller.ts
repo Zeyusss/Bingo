@@ -424,13 +424,6 @@ export const loginSeller = async (
       return next(new AuthError("Invalid email or password"));
     }
     await clearAccountFailures(email);
-    // A hash written at another cost keeps this login's timing different from a
-    // miss, so it is rewritten at the shared one now.
-    if (seller.password) {
-      await rehashPasswordOnLogin(seller.password, password, (hashed) =>
-        prisma.sellers.update({ where: { id: seller.id }, data: { password: hashed } }),
-      );
-    }
     // Only someone who proved the password hears the account is restricted:
     // answering before the compare let anyone test an address for "exists but
     // blocked" without a password. admin.ts has always done it in this order.
@@ -440,6 +433,21 @@ export const loginSeller = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
+    }
+
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now, after the restriction
+    // check: an account that is not being let in has nothing written for it. The
+    // write is conditional on the row still holding the hash this login verified,
+    // so a password change that landed in between is not undone by the old one.
+    const storedHash = seller.password;
+    if (storedHash) {
+      await rehashPasswordOnLogin(storedHash, password, (hashed) =>
+        prisma.sellers.updateMany({
+          where: { id: seller.id, password: storedHash },
+          data: { password: hashed },
+        }),
+      );
     }
     clearAuthCookies(res);
 

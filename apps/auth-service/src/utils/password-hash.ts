@@ -25,6 +25,12 @@ export const passwordHashCost = (hash: string) => bcrypt.getRounds(hash);
  * owner signs in with the password that hash holds. Only the password column is
  * touched: the session generation is left alone, because this is the same
  * session that just proved itself.
+ *
+ * The caller's save must write only while the row still holds the hash this call
+ * read (an updateMany guarded on the password column), and it must run after the
+ * account has been found usable: a login racing a password change must not put
+ * the old password back, and nothing is written on behalf of an account that is
+ * not being let in.
  */
 export const rehashPasswordOnLogin = async (
   storedHash: string,
