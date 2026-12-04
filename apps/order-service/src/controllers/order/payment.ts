@@ -457,8 +457,19 @@ export const createPaymentSession = async (
     // second shop now takes the first shop's order and the whole reservation
     // with it, and the buyer gets a clean 409 or 500 instead of a session that
     // exists in pieces.
-    try {
-      await prisma.$transaction(
+    //
+    // Two buyers on a hot product collide on the same product document, and
+    // Mongo answers that with a transient write conflict rather than a lost
+    // update. The loser retries: the same cart either gets its hold or finds
+    // the stock gone, which is the 409 the buyer can act on.
+    const isWriteConflict = (error: any) =>
+      error?.code === "P2034" ||
+      /WriteConflict|TransientTransactionError/i.test(
+        String(error?.message ?? error),
+      );
+
+    const placeOrders = async () =>
+      prisma.$transaction(
         async (tx) => {
           await reserveCartStock(tx, resolvedCart, sessionId);
 
@@ -526,19 +537,44 @@ export const createPaymentSession = async (
         // database. Nothing in here talks to Stripe or Redis.
         { maxWait: 5000, timeout: 15000 },
       );
-    } catch (error) {
-      if (error instanceof ValidationError) {
-        return res
-          .status(409)
-          .json({ success: false, message: error.message });
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await placeOrders();
+        break;
+      } catch (error) {
+        if (error instanceof ValidationError) {
+          return res
+            .status(409)
+            .json({ success: false, message: error.message });
+        }
+        if (isWriteConflict(error)) {
+          if (attempt < 2) {
+            // A competing transaction holds the document for its whole
+            // length, so three immediate retries can all lose to one long
+            // checkout. A short, growing pause gives the other side time to
+            // finish instead of handing the buyer a 409 it did not need.
+            await new Promise((resolve) =>
+              setTimeout(resolve, 25 * (attempt + 1)),
+            );
+            continue;
+          }
+          // Still colliding after three tries: the same items are being
+          // checked out by someone else right now, which the buyer can retry.
+          return res.status(409).json({
+            success: false,
+            message:
+              "Someone else is checking out the same item right now. Please try again in a moment.",
+          });
+        }
+        throw error;
       }
-      throw error;
     }
 
     // The session is written only after the commit. If Redis will not take it,
     // the orders and the reservation exist but no checkout can resume them, so
-    // give both back here instead of waiting for the cron: a Redis outage must
-    // not leave units held.
+    // both are given back here instead of waiting for the cron: a Redis outage
+    // must not leave units held.
     try {
       await redis.setex(
         `payment-session:${sessionId}`,
@@ -548,26 +584,58 @@ export const createPaymentSession = async (
       await redis.setex(userSessionKey, RESERVATION_MINUTES * 60, sessionId);
     } catch (error) {
       console.error(
-        `Could not store payment session ${sessionId}; releasing its reservation:`,
+        `Could not store payment session ${sessionId}; closing its orders and releasing its reservation:`,
         error,
       );
-      await releaseReservation({
-        sessionId,
-        items: resolvedCart.map((item) => ({
-          productId: item.id,
-          quantity: item.quantity,
-        })),
-        reason: `session ${sessionId} could not be stored`,
-      });
-      await prisma.orders.updateMany({
-        where: { sessionId, status: "pending_payment" },
-        data: {
-          status: "abandoned",
-          updatedAt: new Date(),
-          // The buyer never got a session: no "you left something behind".
-          recoveryEmailSentAt: new Date(),
-        },
-      });
+      // The recovery email is stamped but the status is left alone. Closing
+      // the orders here would make the cron a dead end: the cron only looks at
+      // pending_payment, so a failed release below would leave the units held
+      // forever. Left pending_payment, job 1 still abandons them and releases
+      // their rows when the window runs out, and job 2 skips the email because
+      // of this stamp.
+      try {
+        await prisma.orders.updateMany({
+          where: { sessionId, status: "pending_payment" },
+          data: { recoveryEmailSentAt: new Date(), updatedAt: new Date() },
+        });
+      } catch (claimError) {
+        console.error(
+          `Could not suppress the recovery email of unstored session ${sessionId}:`,
+          claimError,
+        );
+      }
+      try {
+        await releaseReservation({
+          sessionId,
+          items: resolvedCart.map((item) => ({
+            productId: item.id,
+            quantity: item.quantity,
+          })),
+          reason: `session ${sessionId} could not be stored`,
+        });
+      } catch (releaseError) {
+        console.error(
+          `Could not release the reservation of unstored session ${sessionId}; the lifecycle cron will:`,
+          releaseError,
+        );
+      }
+      // A key that landed before the failure would point at a session with no
+      // order to claim for its whole window. The user pointer is only cleared
+      // when it still points here: a checkout that started in the meantime has
+      // already replaced it, and clearing it would leave that session alive
+      // but unreachable as "the current one".
+      try {
+        await redis.del(`payment-session:${sessionId}`);
+        const pointer = await redis.get(userSessionKey);
+        if (pointer === sessionId) {
+          await redis.del(userSessionKey);
+        }
+      } catch (cleanupError) {
+        console.error(
+          `Could not clear the keys of unstored session ${sessionId}:`,
+          cleanupError,
+        );
+      }
       return res.status(500).json({
         success: false,
         message: "Could not start checkout. Please try again.",
