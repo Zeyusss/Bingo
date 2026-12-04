@@ -1452,35 +1452,56 @@ export const getAdminOrders = async (
   }
 };
 
+// The toast the buyer sees when the cancel succeeds. It has to say the same
+// thing as their notification: "Order cancelled successfully" on an order whose
+// refund did not go through is the sentence that stops a person watching their
+// money.
+const cancelledMessage = (refund: "refunded" | "manual" | "none"): string =>
+  refund === "refunded"
+    ? "Order cancelled and the payment refunded."
+    : refund === "manual"
+      ? "Order cancelled. The refund did not go through automatically, so a person is settling it by hand."
+      : "Order cancelled. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.";
+
 // A cancellation that stands has to reach both sides, whichever way the refund
 // went: the seller's dashboard, stock and payout all changed without a word
 // from the buyer, and the buyer needs the truth about their money. Both notices
 // used to be skipped on the branch where the refund could not be confirmed.
 // "none" is a cash on delivery order: nothing was paid online, so the buyer must
-// not be told a refund is being sorted out.
+// not be told a refund is being sorted out. "manual" is a card order whose
+// refund did not go through and is now with a person, and it must not promise
+// automatic checking: the reconcile job only scans "pending", so a "manual"
+// order is never looked at again by any job.
 const notifyCancellation = async (
   order: { id: string; shopId: string; userId: string; total: number },
   creatorId: string,
-  refund: "refunded" | "pending" | "none",
+  refund: "refunded" | "pending" | "manual" | "none",
 ) => {
   const sellerRefundLine =
     refund === "refunded"
       ? "The payment was refunded."
       : refund === "pending"
         ? "Its refund is being settled."
-        : "Nothing was paid online.";
+        : refund === "manual"
+          ? "Its refund did not go through automatically and is being settled by hand."
+          : "Nothing was paid online.";
   const buyerTitle =
     refund === "refunded"
       ? "Your refund is on its way"
       : refund === "pending"
         ? "Your refund is still being sorted out"
-        : "Your order was cancelled";
+        : refund === "manual"
+          ? "A person is settling your refund"
+          : "Your order was cancelled";
   const buyerMessage =
     refund === "refunded"
       ? `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`
       : refund === "pending"
         ? `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
-        : `Order ${order.id} was cancelled and the stock is back. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`;
+        : refund === "manual"
+          ? `Order ${order.id} was cancelled and the stock is back. The refund did not go through automatically, so a person is settling it by hand.`
+          : `Order ${order.id} was cancelled and the stock is back. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`;
+
 
   try {
     const shop = await prisma.shops.findUnique({
@@ -1754,35 +1775,48 @@ export const cancelOrder = async (
       // cancellation stands and the success path below marks it refunded.
     }
 
-    const refundStatus = refundResult?.refunded ? "refunded" : "manual";
+    // A cash on delivery order has nothing to refund, so it records no refund
+    // status at all: "manual" on one of those reads as a refund a person still
+    // has to settle, and nothing was ever taken.
+    const refundStatus = isCashOnDelivery
+      ? null
+      : refundResult?.refunded
+        ? "refunded"
+        : "manual";
     await prisma.orders
       .update({ where: { id: orderId }, data: { refundStatus } })
       .catch((e: any) =>
         logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
       );
 
-    // Cash on delivery has nothing to refund, so it is not a manual refund. A
-    // card (or any other provider) order that could not be refunded
-    // automatically is, and a person has to hear about it.
-    if (refundStatus === "manual" && !isCashOnDelivery) {
+    // A card (or any other provider) order that could not be refunded
+    // automatically needs a person, and that person has to hear about it.
+    if (refundStatus === "manual") {
       await alertAdminsRefundNeedsManual(order, refundResult?.message);
     }
 
+    // What happened to the money decides both what is recorded above and what
+    // the buyer is told, in their notification and in the toast; the two used to
+    // disagree. A card refund that landed in "manual" was recorded as such and
+    // the admin was alerted, while the buyer was told we were still checking
+    // automatically, which no job does. "none" now means cash on delivery only:
+    // a card order with no intent on record still had a payment attempted from
+    // the buyer's side, and a person is settling it, so it is not "nothing was
+    // paid".
+    const outcome: "refunded" | "manual" | "none" =
+      refundStatus === "refunded"
+        ? "refunded"
+        : refundStatus === "manual"
+          ? "manual"
+          : "none";
+
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
-    await notifyCancellation(
-      order,
-      req.user.id,
-      refundResult?.refunded
-        ? "refunded"
-        : isCashOnDelivery || !order.paymentIntentId
-          ? "none"
-          : "pending",
-    );
+    await notifyCancellation(order, req.user.id, outcome);
 
     return res.status(200).json({
       success: true,
-      message: "Order cancelled successfully.",
+      message: cancelledMessage(outcome),
       refund: refundResult,
     });
   } catch (error) {
