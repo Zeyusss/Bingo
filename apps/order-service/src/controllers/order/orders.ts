@@ -416,11 +416,21 @@ export const createOrder = async (
       const changed = await prisma.orders.updateMany({
         where: won
           ? { paymentIntentId: intentId, refundStatus: "disputed" }
-          : { paymentIntentId: intentId },
+          : {
+              paymentIntentId: intentId,
+              // An order already refunded on this payment keeps that state;
+              // marking it "disputed" would overwrite the refund record. The
+              // clause accepts null and absent too: Prisma on Mongo does not
+              // match `not` against an absent refundStatus.
+              AND: [{ OR: [{ refundStatus: { not: "refunded" } }, { refundStatus: { isSet: false } }] }],
+            },
         data: { refundStatus: won ? null : "disputed", updatedAt: new Date() },
       });
 
-      const total = disputedOrders.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
+      // Only the orders this actually blocked: a refunded order is skipped above.
+      const total = disputedOrders
+        .filter((order) => order.refundStatus !== "refunded")
+        .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
       const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
       const detail = won
         ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
