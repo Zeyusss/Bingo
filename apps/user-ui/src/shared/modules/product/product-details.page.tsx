@@ -110,6 +110,8 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
     }
   };
 
+  // Every product now stores sale_price, so an undiscounted one has the two
+  // prices equal. Rounding that gives 0, and a "-0%" badge is worse than none.
   const discountPercentage = Math.round(
     ((productDetails.regular_price - productDetails.sale_price) /
       productDetails.regular_price) *
@@ -344,12 +346,13 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
             {/* Price */}
             <div className="space-y-2">
               <div className="text-4xl font-bold text-orange-500">
-                ${productDetails?.sale_price}
+                EGP {productDetails?.sale_price}
               </div>
-              {productDetails?.regular_price > productDetails?.sale_price && (
+              {productDetails?.regular_price > productDetails?.sale_price &&
+                discountPercentage > 0 && (
                 <div className="flex items-center space-x-2">
                   <span className="text-xl text-gray-400 line-through">
-                    ${productDetails?.regular_price}
+                    EGP {productDetails?.regular_price}
                   </span>
                   <span className="text-red-600 font-medium">
                     -{discountPercentage}%
