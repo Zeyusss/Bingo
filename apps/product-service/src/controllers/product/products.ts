@@ -71,6 +71,31 @@ export const createProduct = async (
       );
     }
 
+    // An image file belongs to the shop that uploaded it. Attaching a file id
+    // another shop already owns would put their picture on this product and,
+    // worse, leave both shops able to delete a file the other one is using.
+    const shopId = req.seller?.shop?.id;
+    const uploadedFileIds = (images ?? [])
+      .map((img: any) => img.fileId)
+      .filter(Boolean);
+    if (uploadedFileIds.length > 0) {
+      const existingRows = await prisma.images.findMany({
+        where: { file_id: { in: uploadedFileIds } },
+        select: {
+          file_id: true,
+          shopId: true,
+          products: { select: { shopId: true } },
+        },
+      });
+      const foreign = existingRows.find((row) => {
+        const owner = row.products?.shopId ?? row.shopId;
+        return owner != null && owner !== shopId;
+      });
+      if (foreign) {
+        return next(new ValidationError("Invalid image."));
+      }
+    }
+
     let newProduct;
     try {
       newProduct = await prisma.products.create({
@@ -113,9 +138,11 @@ export const createProduct = async (
       // Uploads were recorded when the files were sent; attach those rows to
       // the product. Rows that do not exist (older clients) are created.
       for (const img of images) {
+        // Claim the upload for this shop, including a row written before
+        // uploads were attributed, so the file always has an owner.
         const linked = await prisma.images.updateMany({
-          where: { file_id: img.fileId, shopId: req.seller?.shop?.id },
-          data: { productsId: newProduct.id },
+          where: { file_id: img.fileId, OR: [{ shopId }, { shopId: null }] },
+          data: { productsId: newProduct.id, shopId },
         });
         if (linked.count === 0) {
           await prisma.images.create({
@@ -123,6 +150,7 @@ export const createProduct = async (
               file_id: img.fileId,
               url: img.file_url,
               productsId: newProduct.id,
+              shopId,
             },
           });
         }
