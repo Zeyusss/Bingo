@@ -73,16 +73,31 @@ const final = plan.filter((p) => {
 
 console.log(`${rows.length} unowned rows, ${final.length} can be attributed, ${skipped.length} skipped.`);
 if (apply) {
+  // The plan is what the first pass saw. A row can stop matching in between
+  // (someone set its shop by hand, an upload raced us), and updateMany's own
+  // count is the only number that says what this run actually wrote.
+  let attributed = 0;
   for (const p of final) {
     // The where re-checks shopId is still empty so a concurrent upload is not overwritten.
-    await prisma.images.updateMany({ where: { id: p.id, OR: [{ shopId: null }, { shopId: { isSet: false } }] }, data: { shopId: p.shopId } });
+    const result = await prisma.images.updateMany({
+      where: { id: p.id, OR: [{ shopId: null }, { shopId: { isSet: false } }] },
+      data: { shopId: p.shopId },
+    });
+    attributed += result.count;
   }
-  console.log(`Attributed ${final.length} rows.`);
+  console.log(`Attributed ${attributed} of ${final.length} planned rows.`);
+  // Only a write run leaves a record to hand to a human; a dry run that wrote
+  // it too would overwrite the previous run's list with a plan that was never
+  // applied.
+  if (skipped.length) {
+    writeFileSync("attribute-legacy-product-images.skipped.json", JSON.stringify(skipped, null, 2));
+    console.log("Skipped rows written to attribute-legacy-product-images.skipped.json");
+  }
 } else {
   console.log("Dry run. Pass --apply to write.");
-}
-if (skipped.length) {
-  writeFileSync("attribute-legacy-product-images.skipped.json", JSON.stringify(skipped, null, 2));
-  console.log("Skipped rows written to attribute-legacy-product-images.skipped.json");
+  for (const row of skipped.slice(0, 20)) {
+    console.log(`  skipped ${row.id} (file ${row.file_id}): ${row.reason}`);
+  }
+  if (skipped.length > 20) console.log(`  ... and ${skipped.length - 20} more`);
 }
 await prisma.$disconnect();
