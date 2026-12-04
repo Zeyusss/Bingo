@@ -1114,6 +1114,70 @@ await check("the home page slider list respects each slider's schedule window", 
   await prisma.sliders.deleteMany({ where: { id: { in: [future.id, live.id] } } });
 });
 
+if (MODE === "main") {
+await check("backfill-legacy-defaults: absent and null hidden/usedCount become defaults, set values stay", async () => {
+  // Real mongod. productReviews has a unique (userId, productsId), so each row gets its own user id.
+  const { execFileSync } = await import("child_process");
+  const oid = () => ({ $oid: [...Array(24)].map(() => Math.floor(Math.random() * 16).toString(16)).join("") });
+  const productsId = oid();
+  const mk = (extra) => ({ userId: oid(), productsId, rating: 4, ...extra });
+  const rows = { absent: mk({}), isNull: mk({ hidden: null }), isFalse: mk({ hidden: false }), isTrue: mk({ hidden: true }) };
+  await prisma.$runCommandRaw({ insert: "productReviews", documents: Object.values(rows) });
+  const shopRow = { userId: oid(), shopsId: oid(), rating: 4 };
+  await prisma.$runCommandRaw({ insert: "shopReviws", documents: [shopRow] });
+  const couponAbsent = { discountCode: `LEGACY-A-${run}`, usedCount: undefined };
+  delete couponAbsent.usedCount;
+  const couponSet = { discountCode: `LEGACY-S-${run}`, usedCount: 7 };
+  await prisma.$runCommandRaw({ insert: "discount_codes", documents: [couponAbsent, couponSet] });
+  const idOf = (d) => d.userId.$oid;
+  const visible = async () =>
+    (await prisma.productReviews.findMany({ where: { productsId: productsId.$oid, hidden: { not: true } }, select: { userId: true } }))
+      .map((r) => r.userId).sort();
+  const ids = (...names) => names.map((n) => idOf(rows[n])).sort();
+  try {
+    // before: an absent field is not matched by { not: true }; false and null are
+    const before = await visible();
+    expect(JSON.stringify(before) === JSON.stringify(ids("isFalse", "isNull")),
+      `before the backfill the public filter returned ${before.length} rows, expected only the false and null ones`);
+    expect(!before.includes(idOf(rows.absent)), "the absent row was matched before the backfill");
+
+    // dry run writes nothing
+    const dry = execFileSync("node", ["scripts/backfill-legacy-defaults.mjs"], { encoding: "utf8" });
+    expect(/productReviews: [1-9]\d* rows have hidden absent or null/.test(dry), `dry run output: ${dry}`);
+    expect(/shopReviws: [1-9]\d* rows have hidden absent or null/.test(dry), `dry run output: ${dry}`);
+    expect(/discount_codes: [1-9]\d* rows have usedCount absent or null/.test(dry), `dry run output: ${dry}`);
+    expect(/Dry run/.test(dry), "dry run did not say so");
+    expect(JSON.stringify(await visible()) === JSON.stringify(before), "the dry run changed rows");
+
+    // apply, then again: the second run finds nothing
+    execFileSync("node", ["scripts/backfill-legacy-defaults.mjs", "--apply"], { encoding: "utf8" });
+    const second = execFileSync("node", ["scripts/backfill-legacy-defaults.mjs", "--apply"], { encoding: "utf8" });
+    expect(/productReviews: 0 rows/.test(second) && /shopReviws: 0 rows/.test(second) && /discount_codes: 0 rows/.test(second),
+      `second run was not a no-op: ${second}`);
+
+    // after: the legacy rows are visible, the hidden one is still hidden
+    const after = await visible();
+    expect(JSON.stringify(after) === JSON.stringify(ids("absent", "isFalse", "isNull")),
+      `after the backfill the public filter returned ${after.length} rows, expected the absent, false and null ones`);
+    expect(!after.includes(idOf(rows.isTrue)), "a hidden review became visible");
+
+    const hiddenOf = async (id) => {
+      const r = await prisma.$runCommandRaw({ find: "productReviews", filter: { userId: { $oid: id } }, limit: 1 });
+      return r.cursor.firstBatch[0].hidden;
+    };
+    expect((await hiddenOf(idOf(rows.isTrue))) === true, "the hidden:true row was changed");
+    const coupons = await prisma.$runCommandRaw({ find: "discount_codes", filter: { discountCode: { $in: [couponAbsent.discountCode, couponSet.discountCode] } } });
+    const byCode = Object.fromEntries(coupons.cursor.firstBatch.map((c) => [c.discountCode, c.usedCount]));
+    expect(byCode[couponAbsent.discountCode] === 0, `absent usedCount became ${byCode[couponAbsent.discountCode]}`);
+    expect(byCode[couponSet.discountCode] === 7, `an existing usedCount changed to ${byCode[couponSet.discountCode]}`);
+  } finally {
+    await prisma.$runCommandRaw({ delete: "productReviews", deletes: [{ q: { productsId }, limit: 0 }] });
+    await prisma.$runCommandRaw({ delete: "shopReviws", deletes: [{ q: { shopsId: shopRow.shopsId }, limit: 0 }] });
+    await prisma.$runCommandRaw({ delete: "discount_codes", deletes: [{ q: { discountCode: { $in: [couponAbsent.discountCode, couponSet.discountCode] } }, limit: 0 }] });
+  }
+});
+}
+
 // ---------- summary ----------
 const failed = results.filter((r) => !r.ok);
 const lines = [
