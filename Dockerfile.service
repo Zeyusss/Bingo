@@ -24,4 +24,11 @@ COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/prisma ./prisma
 COPY --from=build /repo/apps/${SERVICE}/dist ./
 USER node
+# A container that is up but cannot reach MongoDB or Redis is not healthy.
+# The backend services answer GET /ready with 503 when a dependency is down.
+# A service with no /ready (the api-gateway) answers 404 there, so the check
+# falls back to its plain /health; a service with neither (the logger) counts
+# as healthy while it answers at all.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD node -e "const b='http://127.0.0.1:'+(process.env.PORT||8080);fetch(b+'/ready').then(r=>r.status===404?fetch(b+'/health'):r).then(r=>process.exit(r.ok||r.status===404?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "main.js"]
