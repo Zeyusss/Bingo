@@ -163,7 +163,13 @@ class LoggerService {
         const plain = (value: any): any => {
             if (value instanceof Date) return value.toISOString();
             if (value instanceof Error) return { name: value.name, message: value.message };
-            if (Array.isArray(value)) return value.map(plain);
+            if (Array.isArray(value)) {
+                if (seen.has(value)) return '[Circular]';
+                seen.add(value);
+                const out = value.map(plain);
+                seen.delete(value);
+                return out;
+            }
             if (value && typeof value === 'object') {
                 if (seen.has(value)) return '[Circular]';
                 seen.add(value);
