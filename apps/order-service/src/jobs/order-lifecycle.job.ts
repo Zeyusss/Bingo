@@ -511,27 +511,47 @@ export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', async () => 
     if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return;
 
     const since = new Date(Date.now() - RATING_REFRESH_WINDOW_MS);
-    const changed = await prisma.orders.findMany({
-      where: {
-        updatedAt: { gte: since },
-        OR: [
-          { status: { not: 'Paid' } },
-          { refundStatus: { in: ['refunded', 'disputed', 'pending'] } },
-          { deliveryDisputedAt: { not: null } },
-        ],
-      },
-      select: { id: true },
-      take: 100,
-    });
+    const where = {
+      updatedAt: { gte: since },
+      OR: [
+        { status: { not: 'Paid' } },
+        { refundStatus: { in: ['refunded', 'disputed', 'pending'] } },
+        { deliveryDisputedAt: { not: null } },
+      ],
+    };
 
-    if (changed.length === 0) return;
+    // Page through the whole window. A single take:100 left everything past the
+    // first hundred orders unvisited, and their updatedAt had already moved out
+    // of the window by the next run, so a refunded buyer's review could stay
+    // counted for good.
+    let cursor: string | undefined;
+    let refreshed = 0;
+    for (let page = 0; page < 50; page++) {
+      const batch = await prisma.orders.findMany({
+        where,
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: 100,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
 
-    for (const order of changed) {
-      try {
-        await refreshRatingsForOrder(prisma, order.id);
-      } catch (orderError) {
-        logger.error(`[order-lifecycle] Could not refresh ratings for order ${order.id}: ${orderError}`);
+      if (batch.length === 0) break;
+
+      for (const order of batch) {
+        try {
+          await refreshRatingsForOrder(prisma, order.id);
+          refreshed++;
+        } catch (orderError) {
+          logger.error(`[order-lifecycle] Could not refresh ratings for order ${order.id}: ${orderError}`);
+        }
       }
+
+      cursor = batch[batch.length - 1].id;
+      if (batch.length < 100) break;
+    }
+
+    if (refreshed > 0) {
+      logger.info(`[order-lifecycle] Refreshed ratings for ${refreshed} changed order(s)`);
     }
   } catch (error) {
     logger.error(`[order-lifecycle] refreshStaleRatingsJob failed: ${error}`);
