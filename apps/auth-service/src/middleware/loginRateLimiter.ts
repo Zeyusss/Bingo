@@ -41,6 +41,22 @@ export const loginRateLimiter = rateLimit({
 });
 
 /**
+ * Logout carries no auth on purpose - it has to work from whatever cookies the
+ * browser still has - so anyone can send it. A live session may end itself once;
+ * this keeps one address from trying to end other people's in a loop.
+ */
+export const logoutLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many requests. Please try again later.",
+  },
+});
+
+/**
  * Forgot-password and OTP routes: every request counts, because a "successful"
  * forgot-password sends an email and must stay limited. Per IP and route.
  */
