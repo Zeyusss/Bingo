@@ -1,4 +1,5 @@
 "use client";
+import { PRICE_SLIDER_MAX } from "apps/user-ui/src/configs/price-range";
 import { useQuery } from "@tanstack/react-query";
 import ProductCard from "apps/user-ui/src/shared/components/cards/product-card";
 import ProductListAnimator from "apps/user-ui/src/shared/components/animations/ProductListAnimator";
@@ -15,14 +16,14 @@ import FilterButton from "apps/user-ui/src/shared/components/filters/FilterButto
 const PageContent = () => {
   const router = useRouter();
   const [isProductLoading, setIsProductLoading] = useState(false);
-  const [priceRange, setPriceRange] = useState([0, 1199]);
+  const [priceRange, setPriceRange] = useState([0, PRICE_SLIDER_MAX]);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
   const [selectedColors, setSelectedColors] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [products, setProducts] = useState<any[]>([]);
   const [totalPages, setTotalPages] = useState(1);
-  const [tempPriceRange, setTempPriceRange] = useState([0, 1199]);
+  const [tempPriceRange, setTempPriceRange] = useState([0, PRICE_SLIDER_MAX]);
   const [selectedStatus, setSelectedStatus] = useState<string[]>([]);
   const [productSearch, setProductSearch] = useState("");
   const [debouncedProductSearch, setDebouncedProductSearch] = useState("");
@@ -128,7 +129,7 @@ const PageContent = () => {
       if (selectedStatus.length > 0)
         query.set("status", selectedStatus.join(","));
       query.set("page", page.toString());
-      query.set("limit", "12");
+      query.set("limit", String(itemsToShow));
       if (sortOption) query.set("sort", sortOption);
       if (debouncedProductSearch) query.set("search", debouncedProductSearch);
 
@@ -220,7 +221,7 @@ const PageContent = () => {
       if (priceRangeParam) {
         query.set("priceRange", priceRangeParam);
       } else {
-        query.set("priceRange", "0,1199");
+        query.set("priceRange", [0, PRICE_SLIDER_MAX].join(","));
       }
       if (colorsParam) {
         query.set("colors", colorsParam);
@@ -237,7 +238,7 @@ const PageContent = () => {
         query.set("page", "1");
       }
 
-      query.set("limit", "12");
+      query.set("limit", String(itemsToShow));
       query.set("sort", sortOption);
 
       const apiUrl = `/product/api/get-trending-products?${query.toString()}`;
@@ -475,7 +476,7 @@ const PageContent = () => {
                       selectedColors.length +
                       selectedSizes.length +
                       selectedStatus.length +
-                      (priceRange[0] !== 0 || priceRange[1] !== 1199 ? 1 : 0) +
+                      (priceRange[0] !== 0 || priceRange[1] !== PRICE_SLIDER_MAX ? 1 : 0) +
                       (productSearch ? 1 : 0)
                     }
                   />
