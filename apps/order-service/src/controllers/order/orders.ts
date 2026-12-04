@@ -2029,13 +2029,24 @@ export const cancelOrder = async (
                 where: { id: row.couponId },
                 select: { usedCount: true, maxUses: true },
               });
-              if (!code) continue;
+              if (!code) {
+                // The code row is gone, so there is no counter to give a use
+                // back to and no redemption row to recreate. The buyer keeps a
+                // spent code that no longer exists; say so rather than skip it
+                // silently.
+                logger.warning(
+                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) no longer exists, so its use was not given back.`,
+                );
+                continue;
+              }
               if (code.maxUses != null && code.usedCount >= code.maxUses) {
                 // Another order took the last use while this cancellation was
                 // being undone. Taking one back would put the code over its own
-                // limit, so it stays spent and a person decides.
+                // limit, so it stays spent and a person decides. Until then the
+                // counter is one high for this order: this line is the record of
+                // it.
                 logger.error(
-                  `Undoing the cancellation of order ${order.id}: coupon ${row.couponId} has no use left to give back, so the buyer's code stays spent.`,
+                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) is at its limit (used ${code.usedCount} of ${code.maxUses}), so the buyer's code stays spent and usedCount is one high for this order.`,
                 );
                 continue;
               }
@@ -2046,7 +2057,16 @@ export const cancelOrder = async (
                 where: { id: row.couponId, usedCount: code.usedCount },
                 data: { usedCount: { increment: 1 } },
               });
-              if (claimedUse.count !== 1) continue;
+              if (claimedUse.count !== 1) {
+                // A use landed between the read and the write, so this undo did
+                // not take its use back. The redemption row is not recreated
+                // either, so usedCount stays one high for this order until
+                // somebody reconciles it: this line is what they find.
+                logger.warning(
+                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) took another use while the undo was running (usedCount was ${code.usedCount}), so its use was not given back and usedCount is one high for this order.`,
+                );
+                continue;
+              }
               await tx.coupon_redemptions.create({
                 data: {
                   couponId: row.couponId,

@@ -24,9 +24,11 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
-jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
-}));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  (globalThis as any).__logger = logger;
+  return { createLogger: () => logger };
+});
 const processRefund = jest.fn();
 const refundAlreadyIssued = jest.fn();
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
@@ -203,8 +205,7 @@ describe("cancelOrder", () => {
     });
   });
 
-  it("leaves the code spent when another order took its last use", async () => {
-    processRefund.mockRejectedValue(new Error("provider down"));
+  it("leaves the code spent when another order took its last use", async () => {    processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue(false);
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
@@ -217,6 +218,35 @@ describe("cancelOrder", () => {
     expect(tx.coupon_redemptions.create).not.toHaveBeenCalled();
     expect(tx.discount_codes.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: { usedCount: { increment: 1 } } }),
+    );
+    // The drift is on the record with the code and the order, not left silent.
+    expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("usedCount is one high for this order"),
+    );
+  });
+
+  it("records the drift when a use lands while the undo is taking its use back", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
+    // The cancel's decrement lands; the undo's compare-and-set loses to a use
+    // another order took in between.
+    tx.discount_codes.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    // No redemption row is recreated, so the counter is one high from here on.
+    expect(tx.coupon_redemptions.create).not.toHaveBeenCalled();
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("SAVE10"),
+    );
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("usedCount is one high for this order"),
     );
   });
 
