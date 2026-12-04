@@ -88,7 +88,10 @@ export const deleteShop = async (
       }),
       prisma.products.updateMany({
         where: { shopId: seller.shop.id, isDeleted: false },
-        data: { isDeleted: true },
+        // deletedAt as well as isDeleted: the product cleanup cron only
+        // hard-deletes products whose deletedAt has passed, so a soft delete
+        // without it leaves the product stuck forever.
+        data: { isDeleted: true, deletedAt },
       }),
     ]);
 
