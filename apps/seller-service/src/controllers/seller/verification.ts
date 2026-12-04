@@ -82,13 +82,17 @@ export const uploadVerificationDocument = async (
 
     // ID documents can only change while a verification is being put
     // together. Swapping them mid-review or after approval bypasses review.
+    // A rejection is a decision the seller has to be able to answer: leaving
+    // them stuck on "Rejected" with no way to re-upload made the only way back
+    // a brand-new account.
     if (
       seller.verificationStatus !== "None" &&
-      seller.verificationStatus !== "RequiresResubmission"
+      seller.verificationStatus !== "RequiresResubmission" &&
+      seller.verificationStatus !== "Rejected"
     ) {
       return next(
         new ValidationError(
-          "Documents can only be changed before submission or after a resubmission request"
+          "Documents can only be changed before submission, after a resubmission request, or after a rejection"
         )
       );
     }
@@ -231,11 +235,12 @@ export const submitVerification = async (
     
     if (
       seller.verificationStatus !== "None" &&
-      seller.verificationStatus !== "RequiresResubmission"
+      seller.verificationStatus !== "RequiresResubmission" &&
+      seller.verificationStatus !== "Rejected"
     ) {
       return next(
         new ValidationError(
-          "Verification can only be submitted when status is None or RequiresResubmission"
+          "Verification can only be submitted when status is None, RequiresResubmission, or Rejected"
         )
       );
     }

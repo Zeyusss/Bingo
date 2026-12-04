@@ -174,8 +174,12 @@ export const reviewVerification = async (
       });
     }
 
-    if (seller.verificationStatus !== "Pending") {
-      return next(new ValidationError("Verification is not pending review"));
+    // A decision is not necessarily final. An approved seller found to be
+    // fraudulent has to be revocable, and a rejection has to be reopenable
+    // without asking the seller to build a new account. Only a seller who has
+    // never submitted anything is out of scope here.
+    if (seller.verificationStatus === "None") {
+      return next(new ValidationError("This seller has not submitted a verification yet"));
     }
 
     if (action === "approve" && !seller.termsAccepted) {
