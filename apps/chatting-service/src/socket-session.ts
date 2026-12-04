@@ -16,16 +16,17 @@ export const isSessionAlive = async (params: {
   expected: SessionIdentity;
   // Re-reads the credentials the handshake carried; throws when they no longer
   // work (expired, blocked, deleted).
-  verify: () => Promise<{ id: string; role: string; exp?: number }>;
+  verify: () => Promise<{ id: string; role: string; exp?: number; iat?: number }>;
   // Whether the account's sessions were revoked since (logout of the last
   // session, password change or reset).
-  wasRevoked: (role: string, id: string) => Promise<boolean>;
+  // issuedAt is the token's issue time in seconds: a login after the revocation is fine.
+  wasRevoked: (role: string, id: string, issuedAt?: number) => Promise<boolean>;
 }): Promise<boolean> => {
   const { now, tokenExpiresAt, expected, verify, wasRevoked } = params;
 
   if (tokenExpiresAt !== null && now >= tokenExpiresAt) return false;
 
-  let fresh: { id: string; role: string; exp?: number };
+  let fresh: { id: string; role: string; exp?: number; iat?: number };
   try {
     fresh = await verify();
   } catch {
@@ -35,5 +36,5 @@ export const isSessionAlive = async (params: {
   // A token for somebody else must never keep this socket alive.
   if (fresh?.id !== expected.id || fresh?.role !== expected.role) return false;
 
-  return !(await wasRevoked(expected.role, expected.id));
+  return !(await wasRevoked(expected.role, expected.id, fresh.iat));
 };

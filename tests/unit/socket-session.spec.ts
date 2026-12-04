@@ -61,7 +61,7 @@ it("closes a socket when the sessions behind it were revoked", async () => {
       wasRevoked,
     }),
   ).resolves.toBe(false);
-  expect(wasRevoked).toHaveBeenCalledWith("user", "u1");
+  expect(wasRevoked).toHaveBeenCalledWith("user", "u1", undefined);
 });
 
 it("closes a socket that verified as somebody else", async () => {
@@ -73,7 +73,20 @@ it("closes a socket that verified as somebody else", async () => {
 
 it("writes the revocation marker with a 15 minute life", async () => {
   await markSessionsRevoked("user", "u1");
-  expect(redis.set).toHaveBeenCalledWith("sessions-revoked:user:u1", "1", "EX", 900);
+  expect(redis.set).toHaveBeenCalledWith("sessions-revoked:user:u1", expect.stringMatching(/^\d{10}$/), "EX", 900);
+});
+
+it("a login after the revocation is not revoked, a token from before it is", async () => {
+  redis.get.mockResolvedValue("1700000100");
+  await expect(sessionsWereRevoked("user", "u1", 1700000099)).resolves.toBe(true);
+  await expect(sessionsWereRevoked("user", "u1", 1700000100)).resolves.toBe(false);
+  await expect(sessionsWereRevoked("user", "u1", 1700000500)).resolves.toBe(false);
+  // no issue time, or an old bare flag: stay safe
+  await expect(sessionsWereRevoked("user", "u1")).resolves.toBe(true);
+  redis.get.mockResolvedValue("1");
+  await expect(sessionsWereRevoked("user", "u1", 1700000500)).resolves.toBe(true);
+  redis.get.mockResolvedValue(null);
+  await expect(sessionsWereRevoked("user", "u1", 1)).resolves.toBe(false);
 });
 
 it("reads the marker, and treats a Redis failure as not revoked", async () => {
