@@ -1009,9 +1009,89 @@ export const confirmDeliveryReceived = async (
   }
 };
 
+// An admin closes a delivery dispute one of two ways. The seller is a party to
+// the dispute, so only an admin can decide it, and the buyer cannot resolve
+// their own case. "delivered" pays the seller; "cancel-refund" cancels the
+// order and puts the money back in the buyer's hands.
+export const resolveDeliveryDispute = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { orderId } = req.params;
+    const resolution = String(req.body?.resolution ?? "");
+    if (resolution !== "delivered" && resolution !== "cancel-refund") {
+      return sendApiError(res, 400, 'resolution must be "delivered" or "cancel-refund".');
+    }
+
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      include: { shop: { select: { sellerId: true } } },
+    });
+    if (!order) {
+      return next(new ValidationError("Order not found."));
+    }
+    if (!order.deliveryDisputedAt) {
+      return next(new ValidationError("This order has no open dispute."));
+    }
+
+    const now = new Date();
+    const claimed = await prisma.orders.updateMany({
+      where: { id: orderId, deliveryDisputedAt: { not: null } },
+      data:
+        resolution === "delivered"
+          ? {
+              status: "Paid",
+              deliveryConfirmedAt: now,
+              deliveryDisputedAt: null,
+              updatedAt: now,
+            }
+          : {
+              status: "Cancelled",
+              // A cash-on-delivery dispute has no card payment to reverse: the
+              // cash is with the seller, so the refund is a manual one and is
+              // recorded as such rather than pretending a refund was issued.
+              refundStatus: order.paymentMethod === "Cash on Delivery" ? "manual" : "pending",
+              deliveryDisputedAt: null,
+              updatedAt: now,
+            },
+    });
+    if (claimed.count === 0) {
+      return sendApiError(res, 409, "The order changed. Reload and try again.");
+    }
+
+    const title = resolution === "delivered" ? "Delivery dispute closed" : "Delivery dispute: order cancelled";
+    const message =
+      resolution === "delivered"
+        ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
+        : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${order.paymentMethod === "Cash on Delivery" ? " and the cash refund is settled by hand" : " and the refund is being processed"}.`;
+    try {
+      const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
+      for (const receiverId of receivers) {
+        await prisma.notifications.create({
+          data: {
+            title,
+            message,
+            creatorId: req.user.id,
+            receiverId,
+            redirect_link: `/order/${order.id}`,
+          },
+        });
+      }
+    } catch (notifyError) {
+      logger.error(`Dispute on order ${order.id} resolved but a notification failed: ${(notifyError as Error)?.message}`);
+    }
+
+    return res.status(200).json({ success: true, message: title, resolution });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 // The buyer reports a problem with a delivered order instead of confirming
-// receipt. A dispute stops the 7-day auto-confirm; there is no dispute
-// management UI yet, so seller and admin are notified and settle it by hand.
+// receipt. A dispute stops the 7-day auto-confirm, and an admin resolves it
+// (see resolveDeliveryDispute).
 export const disputeDelivery = async (
   req: any,
   res: Response,
