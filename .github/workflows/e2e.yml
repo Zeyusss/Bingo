@@ -24,6 +24,7 @@ on:
       - "nx.json"
       - "tsconfig*.json"
       - "migrations.json"
+      - ".nvmrc"
   push:
     branches: [master]
   workflow_dispatch:
