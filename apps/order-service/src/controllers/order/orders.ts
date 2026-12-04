@@ -8,6 +8,7 @@ import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfSt
 import { releaseReservation } from "../../utils/stock-reservation";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
+import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 
 // create order
 export const createOrder = async (
@@ -1189,7 +1190,8 @@ export const resolveDeliveryDispute = async (
     // goods are back on the shelf); what changes is what the buyer is told and
     // what is recorded, so a refund that did not happen is never reported as one.
     let refundOutcome: "refunded" | "pending" | "manual" | null = null;
-    if (resolution === "cancel-refund" && order.paymentMethod !== "Cash on Delivery") {
+    let refundMessage: string | undefined;
+    if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
       const { processRefund, refundAlreadyIssued } = require("../../utils/processRefund");
       const refundOrder = {
         id: order.id,
@@ -1200,6 +1202,7 @@ export const resolveDeliveryDispute = async (
       try {
         const result = await processRefund(refundOrder);
         refundOutcome = result?.refunded ? "refunded" : "manual";
+        refundMessage = result?.message;
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
         // The call may have reached the provider even though no answer came back.
@@ -1218,11 +1221,17 @@ export const resolveDeliveryDispute = async (
             logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
           );
       }
+      if (refundOutcome === "manual") {
+        // The reconcile job only selects "pending", so a "manual" refund is
+        // never looked at again. The buyer and the seller were just told a person
+        // is settling it, and without this alert that person is never told.
+        await alertAdminsRefundNeedsManual(order, refundMessage);
+      }
     }
 
     const title = resolution === "delivered" ? "Delivery dispute closed" : "Delivery dispute: order cancelled";
     const refundSentence =
-      order.paymentMethod === "Cash on Delivery"
+      isCashOnDeliveryOrder(order.paymentMethod)
         ? " and the cash refund is settled by hand"
         : refundOutcome === "refunded"
           ? " and the payment was refunded"
@@ -1604,7 +1613,7 @@ export const cancelOrder = async (
     }
 
     // Paid orders can be cancelled, and so can cash on delivery orders that are still pending.
-    const isCashOnDelivery = /cash on delivery|cod/i.test(order.paymentMethod ?? "");
+    const isCashOnDelivery = isCashOnDeliveryOrder(order.paymentMethod);
     const canCancelStatus =
       order.status === "Paid" || (order.status === "Pending" && isCashOnDelivery);
     if (!canCancelStatus) {
