@@ -645,7 +645,9 @@ export const unsubscribeByLinkController = async (req: any, res: Response) => {
     await optOutOfCartEmails(userId);
     return done("You are unsubscribed from cart reminder emails.");
   } catch (error) {
-    console.error('unsubscribe-by-link error:', error);
+    // The caught error can carry the request, and console output is captured
+    // by the logger service: log the message, not the object.
+    console.error('unsubscribe-by-link error:', error?.message ?? 'unknown error');
     return done("Something went wrong. Please try again later.");
   }
 };
