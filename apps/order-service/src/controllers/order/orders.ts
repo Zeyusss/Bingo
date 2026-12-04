@@ -237,30 +237,36 @@ export const createOrder = async (
           (sum: number, order: any) => sum + Number(order.total ?? 0),
           0,
         );
-        await prisma.orders.updateMany({
-          where: { sessionId, status: { in: ["pending_payment", "abandoned"] } },
-          data: {
-            status: "Cancelled",
-            refundStatus: refunded ? "refunded" : "pending",
-            paymentIntentId: paymentIntent.id,
-          },
-        });
-
-        // Nobody is going to fulfil these, so the units go back on sale. Only
-        // the orders that were still pending_payment are released here: an
-        // abandoned one already gave its stock back when the lifecycle cron
-        // closed it, and releasing it twice would free another buyer's units.
-        const stillHeld = orders.filter((order: any) => order.status === "pending_payment");
-        if (stillHeld.length > 0) {
-          await releaseReservation(
-            stillHeld.flatMap((order: any) =>
-              (order.items ?? []).map((item: any) => ({
+        // Each order is claimed on its own current status, and only the run
+        // that wins the conditional update releases its stock. Reading the
+        // statuses first and updating afterwards is a race: the lifecycle cron
+        // can claim and release an order in between, and a release here would
+        // then land a second time on whatever reservation exists by then.
+        const releasedItems: Array<{ productId: string; quantity: number }> = [];
+        for (const order of orders) {
+          const claimedOrder = await prisma.orders.updateMany({
+            where: { id: order.id, status: order.status },
+            data: {
+              status: "Cancelled",
+              refundStatus: refunded ? "refunded" : "pending",
+              paymentIntentId: paymentIntent.id,
+            },
+          });
+          if (claimedOrder.count !== 1) continue;
+          // An abandoned order gave its stock back when the cron closed it;
+          // only a pending_payment one is still holding units.
+          if (order.status === "pending_payment") {
+            releasedItems.push(
+              ...(order.items ?? []).map((item: any) => ({
                 productId: item.productId,
                 quantity: item.quantity,
               })),
-            ),
-            `seller unavailable, session ${sessionId}`,
-          );
+            );
+          }
+        }
+
+        if (releasedItems.length > 0) {
+          await releaseReservation(releasedItems, `seller unavailable, session ${sessionId}`);
         }
 
         try {

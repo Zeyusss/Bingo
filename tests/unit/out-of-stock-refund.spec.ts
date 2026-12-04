@@ -34,7 +34,7 @@ beforeEach(() => {
     { id: "o1", total: 120, status: "pending_payment", items: [{ productId: "p1", quantity: 2 }] },
     { id: "o2", total: 80, status: "pending_payment", items: [{ productId: "p2", quantity: 1 }] },
   ]);
-  db.orders.updateMany.mockResolvedValue({ count: 2 });
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.findUnique.mockResolvedValue({ title: "Blue kettle" });
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
@@ -50,6 +50,10 @@ const details = {
 
 describe("handlePaidOrderOutOfStock", () => {
   it("closes abandoned orders, not just pending ones", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "abandoned", items: [{ productId: "p1", quantity: 2 }] },
+      { id: "o2", total: 80, status: "abandoned", items: [{ productId: "p2", quantity: 1 }] },
+    ]);
     await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
 
     expect(db.orders.findMany).toHaveBeenCalledWith({
@@ -61,8 +65,18 @@ describe("handlePaidOrderOutOfStock", () => {
         items: { select: { productId: true, quantity: true } },
       },
     });
+    // Each order is claimed on its own status, so only the run that closes an
+    // order releases its stock.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: "session-1", status: { in: ["abandoned"] } },
+      where: { id: "o1", status: "abandoned" },
+      data: {
+        status: "Cancelled",
+        refundStatus: "refunded",
+        paymentIntentId: "pi_1",
+      },
+    });
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "o2", status: "abandoned" },
       data: {
         status: "Cancelled",
         refundStatus: "refunded",
@@ -72,6 +86,10 @@ describe("handlePaidOrderOutOfStock", () => {
   });
 
   it("tells the buyer, with the amount that was owed", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "abandoned", items: [] },
+      { id: "o2", total: 80, status: "abandoned", items: [] },
+    ]);
     await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
 
     expect(db.notifications.create).toHaveBeenCalled();
@@ -92,9 +110,9 @@ describe("handlePaidOrderOutOfStock", () => {
   it("still defaults to pending_payment for the normal path", async () => {
     await handlePaidOrderOutOfStock(details);
 
-    expect(db.orders.updateMany.mock.calls[0][0].where.status).toEqual({
-      in: ["pending_payment"],
-    });
+    // Each order is claimed on its own status, so the first claim is for the
+    // order that was pending_payment.
+    expect(db.orders.updateMany.mock.calls[0][0].where.status).toBe("pending_payment");
   });
 });
 
@@ -116,6 +134,19 @@ it("does not release an abandoned order the cron already released", async () => 
     { id: "o1", total: 120, status: "abandoned", items: [{ productId: "p1", quantity: 2 }] },
   ]);
   await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+
+  expect(db.products.updateMany).not.toHaveBeenCalled();
+});
+
+it("does not release an order another run already claimed", async () => {
+  // The lifecycle cron closed and released o1 in between; the claim finds it
+  // gone, so this run must not release its stock a second time.
+  db.orders.findMany.mockResolvedValue([
+    { id: "o1", total: 120, status: "pending_payment", items: [{ productId: "p1", quantity: 2 }] },
+  ]);
+  db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+  await handlePaidOrderOutOfStock({ ...details, statuses: ["pending_payment"] });
 
   expect(db.products.updateMany).not.toHaveBeenCalled();
 });

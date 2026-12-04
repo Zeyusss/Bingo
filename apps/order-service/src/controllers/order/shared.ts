@@ -91,29 +91,37 @@ export const handlePaidOrderOutOfStock = async (details: {
   // Durable record either way: the orders close as cancelled, and an unrefunded
   // one keeps refundStatus "pending", which the refund reconciliation job picks
   // up and escalates to an admin if it never settles.
-  const closed = await prisma.orders.updateMany({
-    where: { sessionId: details.sessionId, status: { in: statuses } },
-    data: {
-      status: "Cancelled",
-      refundStatus: refunded ? "refunded" : "pending",
-      paymentIntentId: details.paymentReference,
-    },
-  });
+  // Each order is claimed on its own current status so the run that closes it
+  // is the run that releases its stock. A status-agnostic updateMany let the
+  // lifecycle cron claim and release an order in between, and the release here
+  // then landed a second time on another buyer's reservation.
+  const releasedItems: Array<{ productId: string; quantity: number }> = [];
+  let closedCount = 0;
+  for (const order of cancelled) {
+    const closed = await prisma.orders.updateMany({
+      where: { id: order.id, status: order.status ?? { in: statuses } },
+      data: {
+        status: "Cancelled",
+        refundStatus: refunded ? "refunded" : "pending",
+        paymentIntentId: details.paymentReference,
+      },
+    });
+    if (closed.count !== 1) continue;
+    closedCount += closed.count;
+    // The stock was reserved when the session was created and the commit is
+    // what just failed, so a pending_payment order still holds its units. An
+    // abandoned one gave them back when the cron closed it.
+    if (order.status === "pending_payment") {
+      releasedItems.push(...(order.items ?? []));
+    }
+  }
 
   // A repeated webhook finds nothing left to close, so it does not write a
   // second notification or send a second email.
-  if (closed.count === 0) return;
+  if (closedCount === 0) return;
 
-  // The stock was reserved when the session was created and the commit is what
-  // just failed, so the units are still held: give them back, or they stay
-  // unsellable while the buyer's money goes back. Orders the cron had already
-  // abandoned released theirs then, so only pending_payment ones are released.
-  const stillHeld = cancelled.filter((order) => order.status === "pending_payment");
-  if (stillHeld.length > 0) {
-    await releaseReservation(
-      stillHeld.flatMap((order) => order.items ?? []),
-      `out of stock, session ${details.sessionId}`,
-    );
+  if (releasedItems.length > 0) {
+    await releaseReservation(releasedItems, `out of stock, session ${details.sessionId}`);
   }
 
   await tellBuyerAboutTheRefund({
