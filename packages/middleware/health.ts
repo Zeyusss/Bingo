@@ -2,61 +2,57 @@ import { Request, Response } from "express";
 
 type Target = { get: (path: string, handler: (req: Request, res: Response) => unknown) => unknown };
 
-// A non-literal specifier keeps TypeScript from resolving these at compile
-// time: the service bundles them, and the type checker only needs them typed
-// loosely here.
-const loadModule = (name: string): Promise<any> => import(name);
+// The clients are passed in by each service instead of being looked up here.
+// A lookup by a computed module name is turned into a webpack context module
+// that cannot find the aliased packages at runtime, which made every /ready
+// answer 503 in the built services.
+type DatabaseClient = { $runCommandRaw: (command: any) => PromiseLike<unknown> };
+type RedisClient = { ping: () => Promise<unknown> };
 
-const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
-  Promise.race([
-    promise,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("timeout")), ms)),
-  ]);
+const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timeout")), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
 
 /**
  * Adds two routes to a service, before the internal token check so a load balancer can call them:
  *   GET /health  the process is up (no dependencies checked)
  *   GET /ready   MongoDB and Redis answer within 2 seconds
+ * Pass the clients the service uses; one that is not passed is not checked.
  */
 export const mountHealthRoutes = (
   app: Target,
   service: string,
-  deps: { database?: boolean; redis?: boolean } = { database: true, redis: true },
+  deps: { database?: DatabaseClient; redis?: RedisClient } = {},
 ) => {
   app.get("/health", (_req, res) => {
     res.status(200).json({ status: "ok", service, uptimeSeconds: Math.round(process.uptime()) });
   });
 
   app.get("/ready", async (_req, res) => {
-    // The two checks run side by side, each capped at 2 seconds, so the worst
-    // case is about 2 seconds and stays inside a 5 second healthcheck timeout.
+    // The checks run side by side, each capped at 2 seconds, so the worst case
+    // is about 2 seconds and stays inside a 5 second healthcheck timeout.
     const checks: Record<string, "ok" | "down"> = {};
+    const probe = async (name: string, run: () => PromiseLike<unknown>) => {
+      try {
+        await withTimeout(Promise.resolve(run()), 2000);
+        checks[name] = "ok";
+      } catch (error) {
+        console.error(`[${service}] /ready: ${name} check failed:`, error);
+        checks[name] = "down";
+      }
+    };
     const probes: Promise<void>[] = [];
     if (deps.database) {
-      probes.push(
-        (async () => {
-          try {
-            const { default: prisma } = await loadModule("@packages/libs/prisma");
-            await withTimeout((prisma as any).$runCommandRaw({ ping: 1 }), 2000);
-            checks.database = "ok";
-          } catch {
-            checks.database = "down";
-          }
-        })(),
-      );
+      const database = deps.database;
+      probes.push(probe("database", () => database.$runCommandRaw({ ping: 1 })));
     }
     if (deps.redis) {
-      probes.push(
-        (async () => {
-          try {
-            const { default: redis } = await loadModule("@packages/libs/redis");
-            await withTimeout(redis.ping(), 2000);
-            checks.redis = "ok";
-          } catch {
-            checks.redis = "down";
-          }
-        })(),
-      );
+      const redis = deps.redis;
+      probes.push(probe("redis", () => redis.ping()));
     }
     await Promise.all(probes);
     const ready = Object.values(checks).every((v) => v === "ok");
