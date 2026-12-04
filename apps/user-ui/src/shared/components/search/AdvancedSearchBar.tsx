@@ -1,4 +1,5 @@
 "use client";
+import { appendSearchFilters } from "apps/user-ui/src/utils/search-params";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Search, Mic, X, Clock, TrendingUp, Filter } from "lucide-react";
@@ -186,17 +187,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
       const params = new URLSearchParams();
       params.set("q", finalQuery);
 
-      Object.entries(finalFilters).forEach(([key, value]) => {
-        if (value && value !== "" && value !== "relevance") {
-          if (Array.isArray(value) && value.length > 0) {
-            params.set(key, value.join(","));
-          } else if (typeof value === "boolean") {
-            params.set(key, value.toString());
-          } else {
-            params.set(key, value.toString());
-          }
-        }
-      });
+      appendSearchFilters(params, finalFilters);
 
       router.push(`/search?${params.toString()}`);
     }

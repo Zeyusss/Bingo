@@ -1,4 +1,5 @@
 "use client";
+import { PRICE_SLIDER_MAX } from "apps/user-ui/src/configs/price-range";
 
 import React, { useEffect, useState } from "react";
 import axiosInstance from "../../../utils/axiosInstance";
@@ -31,7 +32,7 @@ const CategoryGrid = () => {
     const params = new URLSearchParams();
     params.set("categories", category);
     params.set("page", "1");
-    params.set("priceRange", "0,1199"); 
+    params.set("priceRange", [0, PRICE_SLIDER_MAX].join(",")); 
     
     router.push(`/products?${params.toString()}`);
   };
