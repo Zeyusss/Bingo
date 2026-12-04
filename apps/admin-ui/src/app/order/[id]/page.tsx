@@ -1,5 +1,5 @@
 'use client'
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useParams, useRouter } from 'next/navigation';
@@ -97,6 +97,7 @@ const Page = () => {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const router = useRouter();
+  const statusSelect = useRef<HTMLSelectElement>(null);
 
 
   const fetchOrder = async () => {
@@ -117,14 +118,19 @@ const Page = () => {
   const handleStatusChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newStatus = e.target.value;
     setUpdating(true);
-    setError(null);
     try {
       await axiosInstance.put(`/order/api/admin-update-status/${order?.id}`, { deliveryStatus: newStatus });
-      await fetchOrder(); 
+      await fetchOrder();
       setToast({ message: 'Status updated successfully!', type: 'success' });
-    } catch {
-      setError("Failed to update status.");
-      setToast({ message: 'Failed to update status.', type: 'error' });
+    } catch (err: any) {
+      // The route explains itself ("This order was cancelled...", "Cannot revert
+      // to a previous status"): show that, not a generic line that hides why.
+      const message = err?.response?.data?.message || 'Failed to update status.';
+      setToast({ message, type: 'error' });
+      // Nothing changed, so the select must not keep showing the status that was
+      // refused. The page-level error is left alone on purpose: it replaces the
+      // whole order view, and a refused status is not a reason to lose it.
+      if (statusSelect.current) statusSelect.current.value = order?.deliveryStatus ?? '';
     } finally {
       setUpdating(false);
     }
@@ -185,6 +191,7 @@ const Page = () => {
               </label>
               <select
                 id="status-select"
+                ref={statusSelect}
                 value={order.deliveryStatus}
                 onChange={handleStatusChange}
                 disabled={updating || isCancelled}
