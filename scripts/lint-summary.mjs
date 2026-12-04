@@ -29,6 +29,16 @@ const print = (title, map) => {
 print("Warnings by rule", counts[1]);
 print("Errors by rule", counts[2]);
 
+// The files with the most problems, to find where a jump comes from.
+const perFile = report
+  .map((f) => [f.filePath.replace(process.cwd() + "/", ""), f.messages.length])
+  .filter(([, n]) => n > 0)
+  .sort((a, b) => b[1] - a[1])
+  .slice(0, 8);
+console.log("\nFiles with the most problems:");
+for (const [file, n] of perFile) console.log(`  ${String(n).padStart(5)}  ${file}`);
+console.log(`Files linted: ${report.length}`);
+
 const errors = [...counts[2].values()].reduce((a, b) => a + b, 0);
 if (errors > 0) {
   console.error(`\nlint failed: ${errors} error(s)`);
