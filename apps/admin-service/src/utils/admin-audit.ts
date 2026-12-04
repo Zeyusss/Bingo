@@ -22,13 +22,14 @@ export type AdminAuditAction =
   | "verification.reject"
   | "verification.require_resubmission"
   | "review.hide"
-  | "review.delete";
+  | "review.delete"
+  | "chat.view";
 
 export const auditAdminAction = async (
   req: any,
   action: AdminAuditAction,
   target: {
-    type: "user" | "seller" | "admin" | "verification" | "review";
+    type: "user" | "seller" | "admin" | "verification" | "review" | "chat";
     id: string;
     label?: string | null;
   },
