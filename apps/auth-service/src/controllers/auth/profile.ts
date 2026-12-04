@@ -262,6 +262,9 @@ export const updateUserProfilePicture = async (
         data: {
           url: imageUrl,
           file_id: fileId,
+          // The row may predate ownership: an avatar row with no userId is not
+          // protected by the check above and could be worn by anyone.
+          userId: userId,
         },
       });
     } else {
