@@ -16,6 +16,10 @@ export const createOrder = async (
   res: Response,
   next: NextFunction
 ) => {
+  // Set once this delivery owns the event, so a failure below can hand it back.
+  // Stripe retries a 500 within seconds, and a claim that outlives the attempt
+  // would turn that retry into a 200: the paid event would never be handled.
+  let claimedEventKey: string | null = null;
   try {
     const stripeSignature = req.headers["stripe-signature"];
     if (!stripeSignature) {
@@ -48,6 +52,7 @@ export const createOrder = async (
     if (claimedEvent === null) {
       return res.status(200).json({ received: true });
     }
+    claimedEventKey = eventKey;
 
     if (event.type === "payment_intent.succeeded") {
       const paymentIntent = event.data.object as Stripe.PaymentIntent;
@@ -161,6 +166,10 @@ export const createOrder = async (
           return res.status(200).json({ received: true });
         }
         logger.error(`No orders found for paid session ${sessionId} (paymentIntent ${paymentIntent.id}); answering 500 so Stripe retries.`);
+        // Hand the claim back: Stripe's retry can arrive inside the minute the
+        // claim would otherwise hold, and it has to be handled, not acked.
+        await redis.del(eventKey);
+        claimedEventKey = null;
         return res.status(500).json({ received: false });
       }
 
@@ -335,6 +344,8 @@ export const createOrder = async (
       if (!user) {
         // Same reasoning: retry instead of dropping a paid order.
         logger.error(`User ${userId} not found while processing paid order for session ${sessionId}; answering 500 so Stripe retries.`);
+        await redis.del(eventKey);
+        claimedEventKey = null;
         return res.status(500).json({ received: false });
       }
 
@@ -596,7 +607,15 @@ export const createOrder = async (
     logger.info(`Stripe event ${event.id} of type ${eventType} has no handler; acknowledged without action.`);
     return res.status(200).json({ received: true });
   } catch (error) {
-
+    // The attempt died before it could finish: give the event back so the retry
+    // that follows a 500 is handled instead of being answered as a duplicate.
+    if (claimedEventKey) {
+      try {
+        await redis.del(claimedEventKey);
+      } catch (delError) {
+        logger.error(`Could not release the claim on ${claimedEventKey}: ${(delError as Error)?.message}`);
+      }
+    }
     return next(error);
   }
 };

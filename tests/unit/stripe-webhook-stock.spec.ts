@@ -178,10 +178,11 @@ describe("payment_intent.succeeded webhook", () => {
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(500);
-    // The claim was taken (that is what makes the delivery exclusive), but the
-    // event is not marked processed, so Stripe's retry is handled again once the
-    // one-minute claim expires.
+    // The claim was taken (that is what makes the delivery exclusive) and then
+    // handed straight back, so Stripe's retry - which can arrive within seconds
+    // - is handled again instead of being answered as a duplicate.
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processing", "EX", 60, "NX");
+    expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
     expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
   });
 
@@ -228,11 +229,18 @@ describe("payment_intent.succeeded webhook", () => {
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(500);
-    // The claim was taken (that is what makes the delivery exclusive), but the
-    // event is not marked processed, so Stripe's retry is handled again once the
-    // one-minute claim expires.
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processing", "EX", 60, "NX");
+    expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
     expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  });
+
+  it("hands the claim back when the handler throws, so the retry is not swallowed", async () => {
+    db.orders.findMany.mockRejectedValue(new Error("mongo is down"));
+
+    const { next } = await run();
+
+    expect(next).toHaveBeenCalled();
+    expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
   });
 
   it("does nothing when another delivery already holds the event", async () => {
