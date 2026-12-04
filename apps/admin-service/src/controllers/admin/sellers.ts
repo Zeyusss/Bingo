@@ -79,6 +79,10 @@ export const blockSeller = async (
       data: {
         isBlocked: !seller.isBlocked,
         blockedAt: !seller.isBlocked ? new Date() : null,
+        // A blocked seller must not keep showing a verified badge: the badge
+        // is the promise we made to buyers. Unblocking does not hand it back -
+        // an admin approves them again through the verification review.
+        ...(seller.isBlocked ? {} : { isVerified: false }),
       },
     });
     res.status(200).json({
