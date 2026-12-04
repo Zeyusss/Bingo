@@ -191,7 +191,7 @@ const RevenueChart: React.FC = () => {
                       />
                       <span className="text-sm text-gray-600">Revenue:</span>
                       <span className="text-sm font-semibold text-gray-900">
-                        ${point.data.yFormatted}
+                        {point.data.yFormatted}
                       </span>
                     </div>
                   ))}

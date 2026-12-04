@@ -157,7 +157,7 @@ Back to Cart
 
         <div className="space-y-3 border-t border-gray-200 pt-4">
           <p className="text-sm font-semibold text-gray-700">
-            {clientSecret ? "Or pay cash on delivery" : "Pay cash on delivery"}
+            {clientSecret ? "Or pay cash on delivery" : "Cash on delivery"}
           </p>
           {codError && (
             <p role="alert" className="mb-3 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700">
