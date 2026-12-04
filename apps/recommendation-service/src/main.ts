@@ -11,11 +11,13 @@ import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import { createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import router from './routes/recommendation.routes';
+import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 
 const app = express();
 app.use(express.json({limit:"1mb"}))
 app.use(express.urlencoded({limit:"1mb",extended:true}))
+applyExpress4Compat(app);
 app.use(cookieParser())
 
 mountHealthRoutes(app, "recommendation-service", { database: prisma });

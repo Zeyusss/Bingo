@@ -16,6 +16,7 @@ import cors from 'cors';
 import express from 'express';
 import router from './routes/admin.routes';
 import sliderRouter from './routes/slider.routes';
+import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 
@@ -26,6 +27,7 @@ app.use(cors({ origin: corsOrigins, allowedHeaders: ['Content-Type', 'Authorizat
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
+applyExpress4Compat(app);
 app.use(cookieParser());
 
 // Add logging middleware
