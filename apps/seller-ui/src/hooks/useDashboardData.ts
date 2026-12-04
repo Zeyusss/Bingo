@@ -81,7 +81,6 @@ export interface RecentOrdersData {
     price: number;
   }[];
 }
-[];
 
 export const QUERY_KEYS = {
   REVENUE: ["seller-dashboard", "revenue"] as const,
@@ -145,7 +144,7 @@ export function useTopSellingProducts() {
   });
 }
 
-export function useRecentOrders(limit: number = 5) {
+export function useRecentOrders(limit = 5) {
   return useQuery<RecentOrdersData[]>({
     queryKey: [...QUERY_KEYS.RECENT_ORDERS, limit],
     queryFn: () =>

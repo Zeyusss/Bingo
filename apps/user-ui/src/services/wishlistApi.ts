@@ -38,7 +38,7 @@ export const getWishlistItems = async (): Promise<WishlistResponse> => {
     return response.data;
   } catch (error: any) {
     console.error('Error fetching wishlist items:', error);
-    throw new Error(error.response?.data?.message || 'Failed to fetch wishlist items');
+    throw new Error(error.response?.data?.message || 'Failed to fetch wishlist items', { cause: error });
   }
 };
 
@@ -51,7 +51,7 @@ export const addToWishlist = async (productId: string): Promise<WishlistActionRe
     return response.data;
   } catch (error: any) {
     console.error('Error adding to wishlist:', error);
-    throw new Error(error.response?.data?.message || 'Failed to add item to wishlist');
+    throw new Error(error.response?.data?.message || 'Failed to add item to wishlist', { cause: error });
   }
 };
 
@@ -62,7 +62,7 @@ export const removeFromWishlist = async (productId: string): Promise<WishlistAct
     return response.data;
   } catch (error: any) {
     console.error('Error removing from wishlist:', error);
-    throw new Error(error.response?.data?.message || 'Failed to remove item from wishlist');
+    throw new Error(error.response?.data?.message || 'Failed to remove item from wishlist', { cause: error });
   }
 };
 
@@ -73,7 +73,7 @@ export const clearWishlist = async (): Promise<WishlistActionResponse> => {
     return response.data;
   } catch (error: any) {
     console.error('Error clearing wishlist:', error);
-    throw new Error(error.response?.data?.message || 'Failed to clear wishlist');
+    throw new Error(error.response?.data?.message || 'Failed to clear wishlist', { cause: error });
   }
 };
 
@@ -84,6 +84,6 @@ export const isInWishlist = async (productId: string): Promise<WishlistCheckResp
     return response.data;
   } catch (error: any) {
     console.error('Error checking wishlist status:', error);
-    throw new Error(error.response?.data?.message || 'Failed to check wishlist status');
+    throw new Error(error.response?.data?.message || 'Failed to check wishlist status', { cause: error });
   }
 };

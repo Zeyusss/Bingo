@@ -67,7 +67,6 @@ function PaymentSuccessContent() {
             return;
         }
         fetchOrder();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // Only a real success empties the cart and throws confetti.
