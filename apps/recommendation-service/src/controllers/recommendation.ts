@@ -3,6 +3,8 @@ import prisma from "@packages/libs/prisma";
 import { NextFunction, Response } from "express";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
+// Cap on how many products one request scores, so a big catalog cannot make a
+// recommendation request slow.
 const MAX_PRODUCTS_TO_SCORE = 2000;
 
 export const getRecommendedProducts = async (
