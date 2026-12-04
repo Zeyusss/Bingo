@@ -180,4 +180,72 @@ describe("createPaymentSession", () => {
       },
     });
   });
+  it("retries a transient write conflict and places the order on the next try", async () => {
+    const conflict: any = new Error("WriteConflict");
+    conflict.code = "P2034";
+    db.$transaction
+      .mockRejectedValueOnce(conflict)
+      .mockImplementation((work: any) => work(db));
+
+    const { res, next } = await call();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(res.status).toHaveBeenCalledWith(201);
+  });
+
+  it("answers 409 with something the buyer can act on when the conflict keeps losing", async () => {
+    const conflict: any = new Error("WriteConflict");
+    conflict.code = "P2034";
+    db.$transaction.mockRejectedValue(conflict);
+
+    const { res, next } = await call();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(db.$transaction).toHaveBeenCalledTimes(3);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: expect.stringContaining("try again"),
+    });
+    // No session is stored for a checkout that never placed an order.
+    expect(mockedRedis.setex).not.toHaveBeenCalled();
+  });
+
+  it("closes the orders before releasing, and clears the keys, when the session cannot be stored", async () => {
+    mockedRedis.setex.mockRejectedValue(new Error("redis down"));
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-a", productId: "product-a", quantity: 2 },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    // The orders are claimed before the release runs, so a failure in the
+    // release cannot leave them for the cron to abandon and email about.
+    const claimOrder = db.orders.updateMany.mock.invocationCallOrder[0];
+    const releaseOrder = db.stock_reservations.updateMany.mock.invocationCallOrder[0];
+    expect(claimOrder).toBeLessThan(releaseOrder);
+    // Both keys are cleared: a session key with no claimable order must not
+    // stay live for its window.
+    expect(mockedRedis.del).toHaveBeenCalledWith(expect.stringContaining("payment-session:"));
+    expect(mockedRedis.del).toHaveBeenCalledTimes(2);
+  });
+
+  it("still answers 500 when the release itself fails", async () => {
+    mockedRedis.setex.mockRejectedValue(new Error("redis down"));
+    db.stock_reservations.count.mockRejectedValue(new Error("mongo blip"));
+
+    const { res, next } = await call();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(500);
+    // The orders were still closed, so the cron has nothing to pick up.
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "abandoned" }),
+      }),
+    );
+  });
 });
