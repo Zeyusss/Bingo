@@ -39,6 +39,24 @@ interface CircuitBreakerConfig {
   monitoringWindow: number;   
 }
 
+// How many times a failed request may be sent again.
+//
+// An explicit number wins, including 0: a caller that turns retries off means it.
+// Otherwise only a method that is safe to repeat is retried by default. A POST
+// that timed out may already have been acted on - an order placed, a refund
+// issued - and sending it again duplicates the action, so retrying one is
+// something the caller has to ask for.
+export const IDEMPOTENT_METHODS = ['GET', 'HEAD', 'OPTIONS', 'PUT'];
+export const resolveRetries = (
+  config: { method?: string } | undefined,
+  options: RequestOptions = {},
+  defaultRetries = 3
+): number => {
+  if (options.retries !== undefined) return Math.max(0, options.retries);
+  const method = String(config?.method || 'GET').toUpperCase();
+  return IDEMPOTENT_METHODS.includes(method) ? defaultRetries : 0;
+};
+
 class RequestManager {
   private queue: QueuedRequest[] = [];
   private activeRequests = new Map<string, Promise<any>>();
@@ -93,9 +111,10 @@ class RequestManager {
         config,
         options: {
           priority: 'medium',
-          retries: this.MAX_RETRIES,
           timeout: 30000,
-          ...options
+          ...options,
+          // After the spread, so an explicit retries: 0 is not overwritten.
+          retries: resolveRetries(config, options, this.MAX_RETRIES),
         },
         resolve,
         reject,
@@ -266,7 +285,7 @@ class RequestManager {
       if (error.response?.status === 429) {
         this.handleRateLimit(error.response);
         
-        if (request.retryCount < (options.retries || this.MAX_RETRIES)) {
+        if (request.retryCount < (request.options.retries ?? 0)) {
           request.retryCount++;
           const delay = this.calculateBackoffDelay(request.retryCount);
           setTimeout(() => {
@@ -277,7 +296,7 @@ class RequestManager {
         }
       }
       
-      if (this.isRetryableError(error) && request.retryCount < (options.retries || this.MAX_RETRIES)) {
+      if (this.isRetryableError(error) && request.retryCount < (request.options.retries ?? 0)) {
         request.retryCount++;
         const delay = this.calculateBackoffDelay(request.retryCount);
         setTimeout(() => {
@@ -287,9 +306,8 @@ class RequestManager {
         return;
       }
       
-      this.requestStats.total++;
-      this.requestStats.failed++;
-      
+      // Counted once, at the top of the catch: the second pair here made every
+      // failed request look like two failures in the stats.
       reject(error);
       this.processQueue();
     }

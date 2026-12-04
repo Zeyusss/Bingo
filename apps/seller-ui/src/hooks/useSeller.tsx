@@ -41,6 +41,7 @@ const useSeller = (options: UseSellerOptions = {}) => {
     isLoading,
     isError,
     error,
+    isFetching,
     refetch,
   } = useQuery({
     queryKey: createQueryKey("seller"),
@@ -75,7 +76,7 @@ const useSeller = (options: UseSellerOptions = {}) => {
     }
   };
   
-  return { seller, isLoading, isError, error, refetch, logout };
+  return { seller, isLoading, isError, error, isFetching, refetch, logout };
 };
 
 export default useSeller;
