@@ -4,6 +4,7 @@ import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { Search, Filter, Edit, Trash2, Eye } from "lucide-react";
+import { formatEgp } from "@/utils/format-currency";
 import { Button, Input, Modal, Modal as ConfirmModal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
 
@@ -1192,7 +1193,7 @@ const UsersPage = () => {
                     {viewDetails.data.orders.slice(0, 5).map((order: any) => (
                       <tr key={order.id} className="border-t">
                         <td className="p-2">{order.id}</td>
-                        <td className="p-2">${order.total}</td>
+                        <td className="p-2">{formatEgp(order.total)}</td>
                         <td className="p-2">{order.status}</td>
                         <td className="p-2">
                           {new Date(order.createdAt).toLocaleDateString()}

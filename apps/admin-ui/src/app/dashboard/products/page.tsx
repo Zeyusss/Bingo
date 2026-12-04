@@ -1,6 +1,7 @@
 "use client";
 import React, { useMemo, useState } from "react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { formatEgp } from "@/utils/format-currency";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
@@ -368,7 +369,7 @@ const ProductsPage = () => {
                   </TableCell>
                   <TableCell className="text-center">
                     <span className="block text-center">
-                      ${product.sale_price}
+                      {formatEgp(product.sale_price)}
                     </span>
                   </TableCell>
                   <TableCell className="text-center">
