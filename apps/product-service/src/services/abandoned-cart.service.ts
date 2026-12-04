@@ -67,47 +67,47 @@ export const getAbandonedCartsPage = async ({
 }: AbandonedCartPageOptions): Promise<{ carts: AbandonedCartData[]; totalItems: number }> => {
   const thresholdDate = new Date(Date.now() - hoursThreshold * 60 * 60 * 1000);
 
-  // A search narrows to matching users first (escaped: `contains` is a raw
-  // regex on MongoDB), so only their carts are ever touched.
-  let searchedUserIds: string[] | null = null;
-  if (search.trim()) {
-    const needle = escapeRegex(search.trim());
-    const matches = await prisma.users.findMany({
-      where: {
-        OR: [
-          { email: { contains: needle, mode: 'insensitive' } },
-          { name: { contains: needle, mode: 'insensitive' } },
-        ],
-      },
-      select: { id: true },
-      take: 500,
-    });
-    searchedUserIds = matches.map((u) => u.id);
-    if (searchedUserIds.length === 0) return { carts: [], totalItems: 0 };
-  }
-
-  const staleRows = await prisma.cart_items.findMany({
+  // One row per buyer, counted in the database. The scan used to pull every
+  // stale cart row into Node just to count them and find each buyer's latest
+  // touch, which grows with cart lines instead of with buyers.
+  //
+  // The search is part of the same query. Resolving matching buyers first
+  // meant a fixed cap on that list silently dropped every buyer past it, and
+  // the total and the pagination were then computed from what survived.
+  const needle = search.trim() ? escapeRegex(search.trim()) : '';
+  const grouped = await prisma.cart_items.groupBy({
+    by: ['userId'],
     where: {
       updatedAt: { lt: thresholdDate },
-      ...(searchedUserIds ? { userId: { in: searchedUserIds } } : {}),
+      ...(needle
+        ? {
+            user: {
+              is: {
+                OR: [
+                  { email: { contains: needle, mode: 'insensitive' } },
+                  { name: { contains: needle, mode: 'insensitive' } },
+                ],
+              },
+            },
+          }
+        : {}),
     },
-    select: { userId: true, updatedAt: true },
+    _count: { _all: true },
+    _max: { updatedAt: true },
   });
 
-  const perUser = new Map<string, { count: number; lastUpdated: Date }>();
-  for (const row of staleRows) {
-    const entry = perUser.get(row.userId);
-    if (entry) {
-      entry.count += 1;
-      if (row.updatedAt > entry.lastUpdated) entry.lastUpdated = row.updatedAt;
-    } else {
-      perUser.set(row.userId, { count: 1, lastUpdated: row.updatedAt });
-    }
-  }
-
-  let userEntries = [...perUser.entries()].sort(
-    (a, b) => b[1].lastUpdated.getTime() - a[1].lastUpdated.getTime(),
-  );
+  let userEntries = grouped
+    .map(
+      (row) =>
+        [
+          row.userId,
+          {
+            count: row._count._all,
+            lastUpdated: row._max.updatedAt ?? new Date(0),
+          },
+        ] as [string, { count: number; lastUpdated: Date }],
+    )
+    .sort((a, b) => b[1].lastUpdated.getTime() - a[1].lastUpdated.getTime());
 
   if (filter === 'recent') {
     const cut = new Date(Date.now() - 24 * 60 * 60 * 1000);

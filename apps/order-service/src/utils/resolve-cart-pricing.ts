@@ -49,7 +49,12 @@ function boundedExtras(
   if (typeof value !== "object" || Array.isArray(value)) {
     throw new ValidationError(`${label} must be an object.`);
   }
-  if (JSON.stringify(value).length > maxBytes) {
+  // Bytes, not characters. `String.length` counts UTF-16 code units, and this
+  // shop takes Arabic text, where one character is two bytes and an emoji is
+  // four: measuring characters let a line through at two to three times the
+  // size the cap promises. The value is stored and sent as UTF-8 JSON.
+  const encoded = JSON.stringify(value);
+  if (Buffer.byteLength(encoded, "utf8") > maxBytes) {
     throw new ValidationError(`${label} is too large.`);
   }
   return value as Record<string, unknown>;
