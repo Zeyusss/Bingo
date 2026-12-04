@@ -26,3 +26,20 @@ export const sensitiveRouteLimiter = rateLimit({
     message: "Too many requests. Please try again later.",
   },
 });
+
+/**
+ * Changing a password takes the current one, so the route is a place to guess
+ * an account's password with a stolen 15-minute access token. Five tries per
+ * account (falling back to the IP when there is no account yet) per 15 minutes.
+ */
+export const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => `change-password:${req.user?.id ?? req.ip}`,
+  message: {
+    success: false,
+    message: "Too many attempts. Please try again after 15 minutes.",
+  },
+});

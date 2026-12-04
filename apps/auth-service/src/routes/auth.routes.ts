@@ -39,7 +39,7 @@ import {
 } from '../controllers/auth';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
-import { loginRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
+import { changePasswordLimiter, loginRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 
 
 const router: Router = express.Router();
@@ -68,7 +68,7 @@ router.post("/add-address",isAuthenticated,hasUserAccount,addUserAddress)
 router.delete("/delete-address/:addressId",isAuthenticated,hasUserAccount,deleteUserAddress)
 router.put("/set-default-address/:addressId",isAuthenticated,hasUserAccount,setDefaultUserAddress)
 router.put("/edit-address/:addressId",isAuthenticated,hasUserAccount,editUserAddress)
-router.post("/change-password",isAuthenticated,hasUserAccount,updateUserPassword)
+router.post("/change-password",changePasswordLimiter,isAuthenticated,hasUserAccount,updateUserPassword)
 router.post("/login-admin", loginRateLimiter, loginAdmin);
 router.get("/logged-in-admin", isAuthenticated, getLoggedInAdmin);
 router.post("/logout-user", logoutUser);

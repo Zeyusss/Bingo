@@ -186,8 +186,13 @@ export const updateUserPassword = async (
       where: { id: userId },
     });
 
+    // One message for every failure here. A stolen access token must not be an
+    // oracle that tells a guesser the account exists, has no password set, or
+    // got the password right, and the route is throttled besides.
+    const rejection = new AuthError("Current password is incorrect");
+
     if (!user || !user.password) {
-      return next(new AuthError("user not found or password not set"));
+      return next(rejection);
     }
 
     const isPasswordCorrect = await bcrypt.compare(
@@ -195,7 +200,7 @@ export const updateUserPassword = async (
       user.password,
     );
     if (!isPasswordCorrect) {
-      return next(new AuthError("Current password is incorrect"));
+      return next(rejection);
     }
     const hashedPassword = await bcrypt.hash(newPassword, 12);
 
