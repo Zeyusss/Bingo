@@ -45,12 +45,12 @@ export const applyProductImages = async (
   const currentIds = new Set(current.map((row) => row.file_id));
   const added = desiredIds.filter((id) => !currentIds.has(id));
 
+  let rows: Array<{ id: string; file_id: string; shopId: string | null; productsId: string | null }> = [];
   if (added.length > 0) {
-    const rows: Array<{ file_id: string; shopId: string | null; productsId: string | null }> =
-      await db.images.findMany({
-        where: { file_id: { in: added } },
-        select: { file_id: true, shopId: true, productsId: true },
-      });
+    rows = await db.images.findMany({
+      where: { file_id: { in: added } },
+      select: { id: true, file_id: true, shopId: true, productsId: true },
+    });
     for (const fileId of added) {
       const mine = rows.filter((row) => row.file_id === fileId);
       const usable =
@@ -59,16 +59,24 @@ export const applyProductImages = async (
     }
   }
 
-  // Attach the new uploads first. Another request can claim the same upload in
-  // between (two of this shop's products at once): the conditional update then
-  // matches nothing. In that case undo what this call attached and stop before
-  // anything is removed, so no product is ever left without images.
+  // Attach the new uploads first, one row each. Another request can claim the
+  // same upload in between (two of this shop's products at once): the
+  // conditional update then matches nothing. In that case undo what this call
+  // attached and stop before anything is removed, so no product is ever left
+  // without images. The update names the row, not the file: an old database can
+  // hold the same file twice for one shop, and a file-wide update would attach
+  // both rows and then refuse, leaving the product holding the file anyway.
   const attached: string[] = [];
   for (const fileId of added) {
-    const result = await db.images.updateMany({
-      where: { file_id: fileId, shopId, OR: NOT_ATTACHED() },
-      data: { productsId: productId },
-    });
+    const candidate = rows
+      .filter((row) => row.file_id === fileId && row.shopId === shopId && !row.productsId)
+      .sort((a, b) => (a.id < b.id ? -1 : 1))[0];
+    const result = candidate
+      ? await db.images.updateMany({
+          where: { id: candidate.id, OR: NOT_ATTACHED() },
+          data: { productsId: productId },
+        })
+      : { count: 0 };
     if (result.count !== 1) {
       for (const done of attached) {
         await db.images.updateMany({
