@@ -22,6 +22,7 @@ import { enhancements } from "apps/seller-ui/src/utils/AI.Enhancements";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { convertToWebP } from "packages/utils/convertToWebP";
+import { formatEgp } from "@packages/utils/currency";
 
 interface UploadedImage {
   fileId: string;
@@ -698,7 +699,7 @@ const Page = () => {
                               <div className="flex justify-between">
                                 <span>Regular Price:</span>
                                 <span className="line-through">
-                                  ${regularPrice.toFixed(2)}
+                                  {formatEgp(regularPrice.toFixed(2))}
                                 </span>
                               </div>
                               <div className="flex justify-between">
@@ -846,7 +847,7 @@ const Page = () => {
                           }}
                         >
                           {code.public_name} ({code.discountValue}
-                          {code.discountType === "percentage" ? "%" : "$"})
+                          {code.discountType === "percentage" ? "%" : "EGP"})
                         </button>
                       ))}
                     </div>

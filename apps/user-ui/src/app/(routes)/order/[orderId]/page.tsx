@@ -4,6 +4,7 @@ import { Loader2, XCircle } from "lucide-react";
 import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
+import { formatEgp } from "@packages/utils/currency";
 
 const page = () => {
   const params = useParams();
@@ -251,7 +252,7 @@ const page = () => {
         </p>
         <p>
           <span className="font-semibold">Total Paid</span>{" "}
-          <span className="font-medium">${order.total.toFixed(2)}</span>
+          <span className="font-medium">{formatEgp(order.total)}</span>
         </p>
         {order.discountAmount > 0 && (
           <p>
@@ -339,7 +340,7 @@ const page = () => {
         </div>
         <div className="text-right">
           <p className="text-lg font-bold text-blue-600">
-            ${item.price.toFixed(2)}
+            {formatEgp(item.price)}
           </p>
         </div>
       </div>

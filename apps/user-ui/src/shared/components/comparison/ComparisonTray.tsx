@@ -8,6 +8,7 @@ import { useStore } from '../../../store';
 import useUser from '../../../hooks/useUser';
 import useLocationTracking from '../../../hooks/useLocationTracking';
 import useDeviceTracking from '../../../hooks/useDeviceTracking';
+import { formatEgp } from "@packages/utils/currency";
 
 interface ComparisonTrayProps {
   className?: string;
@@ -133,11 +134,11 @@ const ComparisonTray: React.FC<ComparisonTrayProps> = ({ className = "" }) => {
                 </h4>
                 <div className="flex items-center space-x-2 mt-1">
                   <span className="text-sm font-semibold text-blue-600">
-                    ${product.sale_price?.toFixed(2) || product.regular_price?.toFixed(2)}
+                    {formatEgp(product.sale_price?.toFixed(2) || product.regular_price?.toFixed(2))}
                   </span>
                   {product.sale_price && product.sale_price < product.regular_price && (
                     <span className="text-xs text-gray-500 line-through">
-                      ${product.regular_price?.toFixed(2)}
+                      {formatEgp(product.regular_price?.toFixed(2))}
                     </span>
                   )}
                 </div>

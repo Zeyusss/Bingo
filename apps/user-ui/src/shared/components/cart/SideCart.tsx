@@ -7,6 +7,7 @@ import useDeviceTracking from "../../../hooks/useDeviceTracking";
 import { X, ShoppingBag, Plus, Minus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { formatEgp } from "@packages/utils/currency";
 
 interface SideCartProps {
   isOpen: boolean;
@@ -171,7 +172,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                                     {item.title || item.name}
                                   </h4>
                                   <p className="text-sm text-gray-500 mb-2">
-                                    ${itemPrice.toFixed(2)} each
+                                    {formatEgp(itemPrice.toFixed(2))} each
                                   </p>
                                   
                                   <div className="flex items-center justify-between">
@@ -201,7 +202,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                                     
                                     <div className="flex items-center space-x-2">
                                       <span className="text-sm font-semibold text-gray-900">
-                                        ${itemTotal.toFixed(2)}
+                                        {formatEgp(itemTotal.toFixed(2))}
                                       </span>
                                       <button
                                         onClick={() => removeFromCart(item.id, user, location, deviceInfo)}
@@ -226,7 +227,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                     <div className="space-y-4">
                       <div className="flex justify-between items-center">
                         <span className="text-sm text-gray-600">Subtotal ({totalItems} items)</span>
-                        <span className="text-lg font-bold text-gray-900">${totalPrice.toFixed(2)}</span>
+                        <span className="text-lg font-bold text-gray-900">{formatEgp(totalPrice)}</span>
                       </div>
                       
                       <div className="bg-white rounded-lg p-3 border">
@@ -242,7 +243,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                             <div className="flex justify-between items-center">
                               <span className="text-sm text-gray-600">Free shipping at $5,000</span>
                               <span className="text-sm font-medium text-gray-900">
-                                ${(5000 - totalPrice).toFixed(2)} to go
+                                {formatEgp(Math.max(0, 5000 - totalPrice))} to go
                               </span>
                             </div>
                             <div className="w-full bg-gray-200 rounded-full h-2">

@@ -17,6 +17,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button } from "./ui/Button";
+import { formatEgp } from "@packages/utils/currency";
 
 const RecentOrdersTable: React.FC = () => {
   const { data, isLoading, error, refetch } = useRecentOrders();
@@ -164,7 +165,7 @@ const RecentOrdersTable: React.FC = () => {
                     </td>
                     <td className="py-3 px-4">
                       <span className="font-semibold text-gray-900">
-                        ${(order.total || 0).toLocaleString()}
+                        {formatEgp((order.total || 0).toLocaleString())}
                       </span>
                     </td>
                     <td className="py-3 px-4">
@@ -217,7 +218,7 @@ const RecentOrdersTable: React.FC = () => {
                       {order.customerName || "Unknown Customer"}
                     </div>
                     <div className="text-sm text-gray-600">
-                      ${(order.total || 0).toLocaleString()}
+                      {formatEgp((order.total || 0).toLocaleString())}
                     </div>
                     <div className="text-xs text-gray-500">
                       {order.createdAt

@@ -5,6 +5,7 @@ import { X, AlertCircle, Info } from 'lucide-react';
 import { useStore } from '../../../store';
 import { useRouter } from 'next/navigation';
 import useUser from '../../../hooks/useUser';
+import { formatEgp } from "@packages/utils/currency";
 
 const PersonalizationModal: React.FC = () => {
   const { showPersonalizationModal, closePersonalizationModal, addToCart } = useStore();
@@ -70,7 +71,7 @@ const PersonalizationModal: React.FC = () => {
             <div>
               <h3 className="font-medium text-gray-900 text-sm">{product?.title}</h3>
               <p className="text-sm text-gray-600">
-                ${product?.sale_price || product?.regular_price}
+                {formatEgp(product?.sale_price || product?.regular_price)}
               </p>
             </div>
           </div>
