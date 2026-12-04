@@ -27,7 +27,9 @@ export const getAllProducts = async (
     // On Mongo an optional date that was never written is absent, not null,
     // and a plain null filter matches nothing (same lesson as the shop restore),
     // which would hide every non-event product from the main listing.
-    const baseFilter = {
+    // Annotated: a bare object literal widens status to string, which Prisma's
+    // generated productsWhereInput does not accept.
+    const baseFilter: Prisma.productsWhereInput = {
       status: "Active",
       ...(await visibleProductShopFilter()),
       AND: [
@@ -108,7 +110,7 @@ export const getAllEvents = async (
     const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 20, 100));
     const skip = (page - 1) * limit;
 
-    const baseFilter = {
+    const baseFilter: Prisma.productsWhereInput = {
       AND: [
         { starting_date: { not: null } },
         { ending_date: { not: null } },
@@ -618,11 +620,17 @@ export const getFilteredShops = async (
     const RATED_SHOPS_CAP = 1000;
     const filteringByRating = parsedMinRating > 0;
 
+    // One annotated window: as two bare object literals the arms disagree on
+    // take (the literal 1000 vs a number) and the spread is rejected.
+    const pageWindow: { skip?: number; take: number } = filteringByRating
+      ? { take: RATED_SHOPS_CAP }
+      : { skip, take: parsedLimit };
+
     const [allShops, dbTotal] = await Promise.all([
       prisma.shops.findMany({
         where: filters,
         include,
-        ...(filteringByRating ? { take: RATED_SHOPS_CAP } : { skip, take: parsedLimit }),
+        ...pageWindow,
         orderBy,
       }),
       filteringByRating ? Promise.resolve(0) : prisma.shops.count({ where: filters }),
