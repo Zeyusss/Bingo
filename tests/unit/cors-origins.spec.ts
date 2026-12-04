@@ -24,6 +24,25 @@ describe("parseCorsOrigins", () => {
     expect(() => parseCorsOrigins("https://A.com", "development")).toThrow(/capital letters/);
   });
 
+  it("treats a list with no usable entries as unset", () => {
+    // " , ," is not blank, so it used to split into [] and come back as an
+    // empty list, which callers read as "no restriction".
+    expect(parseCorsOrigins(" , ,", "development")).toEqual(["http://localhost:3000"]);
+    expect(parseCorsOrigins(",", "development")).toEqual(["http://localhost:3000"]);
+    expect(() => parseCorsOrigins(" , ,", "production", { requiredInProduction: true })).toThrow(/not set/);
+  });
+
+  it("rejects a scheme a browser never sends", () => {
+    expect(() => parseCorsOrigins("ftp://a.com", "development")).toThrow(/not http or https/);
+    expect(() => parseCorsOrigins("ws://a.com", "development")).toThrow(/not http or https/);
+    expect(() => parseCorsOrigins("https://a.com,ftp://b.com", "development")).toThrow(/not http or https/);
+  });
+
+  it("rejects a wildcard host", () => {
+    expect(() => parseCorsOrigins("https://*.a.com", "development")).toThrow(/wildcard host/);
+    expect(() => parseCorsOrigins("https://*", "development")).toThrow(/wildcard host/);
+  });
+
   it("rejects a wildcard", () => {
     expect(() => parseCorsOrigins("*", "development")).toThrow(/not allowed/);
     expect(() => parseCorsOrigins("https://a.com,*", "development")).toThrow(/not allowed/);

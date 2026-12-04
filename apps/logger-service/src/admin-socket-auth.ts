@@ -40,9 +40,12 @@ export const adminSocketIdentity = async (
   findUser: AdminLookup,
   allowedOrigins: string[] = [],
 ): Promise<AdminSocketIdentity | null> => {
-  if (allowedOrigins.length > 0 && headers.origin) {
-    if (!allowedOrigins.includes(headers.origin)) return null;
-  }
+  // An empty list is a misconfiguration, not "allow everything": skipping the
+  // check there is what let any site open an authenticated admin socket with
+  // the admin's cookie. A request with no Origin at all (a non-browser client)
+  // still passes this step; it cannot carry a browser's cookie cross-site.
+  if (allowedOrigins.length === 0) return null;
+  if (headers.origin && !allowedOrigins.includes(headers.origin)) return null;
 
   const secret = process.env.ACCESS_TOKEN_SECRET;
   const token = readCookie(headers.cookie, "admin_access_token");

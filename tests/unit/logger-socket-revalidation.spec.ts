@@ -24,6 +24,8 @@ describe("adminSocketIdentity", () => {
     process.env.ACCESS_TOKEN_SECRET = old;
   });
 
+  // An empty origin list is refused outright now, so every call names one.
+  const origins = ["https://admin.example"];
   const cookieFor = (payload: object, secret = "test-secret") =>
     `admin_access_token=${jwt.sign(payload, secret)}`;
 
@@ -32,6 +34,7 @@ describe("adminSocketIdentity", () => {
     const identity = await adminSocketIdentity(
       { cookie: cookieFor({ id: "a1", role: "admin", exp }) },
       find,
+      origins,
     );
 
     expect(identity).toEqual({
@@ -45,6 +48,7 @@ describe("adminSocketIdentity", () => {
     const identity = await adminSocketIdentity(
       { cookie: cookieFor({ id: "a1", role: "admin" }) },
       find,
+      origins,
     );
 
     expect(identity).toBeNull();
