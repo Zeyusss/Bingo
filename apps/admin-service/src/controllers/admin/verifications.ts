@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { auditAdminAction } from "../../utils/admin-audit";
 import { ValidationError } from "@packages/error-handler";
 import { sendEmail } from "@packages/mail";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
@@ -222,6 +223,17 @@ export const reviewVerification = async (
         adminReviewerId: adminId,
       },
     });
+
+    await auditAdminAction(
+      req,
+      action === "approve"
+        ? "verification.approve"
+        : action === "reject"
+          ? "verification.reject"
+          : "verification.require_resubmission",
+      { type: "verification", id: sellerId, label: seller.email },
+      { notes: notes || null },
+    );
 
     // sendEmail reports a failed send as false instead of throwing, so an
     // unchecked call is a silent "the seller was never told". The decision is
