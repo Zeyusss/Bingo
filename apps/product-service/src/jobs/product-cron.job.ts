@@ -50,6 +50,12 @@ export const runProductCleanup = async (
         if (stillDoomed.length > 0) {
             await db.cart_items.deleteMany({ where: { productId: { in: stillDoomed } } });
             await db.wishlist_items.deleteMany({ where: { productId: { in: stillDoomed } } });
+            // Reviews, analytics and stock reservations are not relations on
+            // the product, so nothing cascades: left behind, a review stays
+            // readable on the page of a product that no longer exists.
+            await db.productReviews.deleteMany({ where: { productsId: { in: stillDoomed } } });
+            await db.productAnalytics.deleteMany({ where: { productId: { in: stillDoomed } } });
+            await db.stock_reservations.deleteMany({ where: { productId: { in: stillDoomed } } });
         }
 
         const result = await db.products.deleteMany({

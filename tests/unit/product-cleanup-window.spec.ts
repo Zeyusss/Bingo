@@ -26,6 +26,9 @@ const makeDeps = (stillDoomed: string[]) => {
     },
     cart_items: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     wishlist_items: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    productReviews: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    productAnalytics: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    stock_reservations: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
   };
   return { db, deps: { prisma: db as any, recordJobRun: jest.fn().mockResolvedValue(undefined) } };
 };
@@ -39,6 +42,10 @@ describe("runProductCleanup", () => {
 
     expect(db.cart_items.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
     expect(db.wishlist_items.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
+    // The rows that are not relations on the product, so nothing cascades.
+    expect(db.productReviews.deleteMany).toHaveBeenCalledWith({ where: { productsId: { in: ["p2"] } } });
+    expect(db.productAnalytics.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
+    expect(db.stock_reservations.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
     expect(db.products.deleteMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: ["p2"] } }) }),
     );
