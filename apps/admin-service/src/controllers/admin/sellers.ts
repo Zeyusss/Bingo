@@ -1,6 +1,7 @@
 import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
+import { retireSeller } from "./seller-retirement";
 import { ValidationError } from "@packages/error-handler";
 
 // get all sellers
@@ -110,28 +111,11 @@ export const deleteSeller = async (
         .json({ status: "error", message: "Invalid sellerId format" });
     }
 
-    const seller = await prisma.sellers.findUnique({
-      where: { id: sellerId },
-      include: { shop: true },
-    });
+    const seller = await retireSeller(sellerId, { purgeProducts: true });
     if (!seller) {
       return res
         .status(404)
         .json({ success: false, message: "Seller not found" });
-    }
-    await prisma.sellers.update({
-      where: { id: sellerId },
-      data: { isDeleted: true, deletedAt: new Date() },
-    });
-    if (seller.shop) {
-      await prisma.shops.update({
-        where: { id: seller.shop.id },
-        data: { isDeleted: true, deletedAt: new Date() },
-      });
-      await prisma.products.updateMany({
-        where: { shopId: seller.shop.id },
-        data: { isDeleted: true, deletedAt: new Date() },
-      });
     }
     res.status(200).json({
       success: true,
@@ -230,10 +214,7 @@ export const demoteSellerToUser = async (
         role: "user",
       },
     });
-    await prisma.sellers.update({
-      where: { id: sellerId },
-      data: { isDeleted: true, deletedAt: new Date() },
-    });
+    await retireSeller(sellerId, { purgeProducts: false });
     res
       .status(200)
       .json({ success: true, message: "Seller demoted to user", user });
