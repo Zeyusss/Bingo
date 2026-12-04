@@ -241,7 +241,7 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
       pending: finalJobs.filter((job) => job.status === "Pending").length,
     };
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: {
         jobs: paginatedJobs,
@@ -258,7 +258,7 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     console.error("Error fetching cron jobs:", error);
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Failed to fetch cron jobs",
     });
@@ -294,7 +294,7 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
     const succeeded = history.filter((run) => run.status === "Success").length;
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: {
         job: {
@@ -320,7 +320,7 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     console.error("Error fetching cron job details:", error);
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Failed to fetch cron job details",
     });
@@ -334,13 +334,13 @@ export const getCronJobCategories = async (req: Request, res: Response) => {
       ...new Set(CRON_JOBS_CONFIG.map((job) => job.category)),
     ];
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: categories,
     });
   } catch (error: any) {
     console.error("Error fetching cron job categories:", error);
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Failed to fetch categories",
     });
@@ -379,13 +379,13 @@ export const getCronJobsStats = async (req: Request, res: Response) => {
       },
     };
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: stats,
     });
   } catch (error: any) {
     console.error("Error fetching cron jobs stats:", error);
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Failed to fetch stats",
     });

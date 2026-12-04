@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "src/**/*.ts",
+    "../../packages/libs/**/*.ts",
+    "../../packages/middleware/**/*.ts",
+    "../../packages/mail/**/*.ts",
+    "../../packages/error-handler/**/*.ts",
+    "../../packages/utils/**/*.ts"
+  ],
+  "exclude": ["../../packages/utils/convertToWebP.ts"]
+}
