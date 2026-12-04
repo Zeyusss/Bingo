@@ -34,6 +34,27 @@ New indexes added (created automatically by the push, no data change): `orders.s
 
 Before the push, check for duplicate seller phone numbers. The unique index fails to build if two sellers share one. Fix the duplicates first.
 
+## 2b. Old verification documents
+
+Before this release, seller ID documents were uploaded as public files and the
+row kept no file id, so they can never be deleted through the app. One script
+clears them. Run the dry run first and read what it prints:
+
+    node scripts/purge-public-verification-files.mjs
+
+It lists every seller still holding a public document, with the seller id and
+creation date. **If those are real sellers and not test accounts, stop** -
+deleting costs them a re-upload, and the alternative (downloading and
+re-uploading identity documents) is a decision for a person, not a script.
+Otherwise:
+
+    node scripts/purge-public-verification-files.mjs --apply
+
+That deletes the files and clears the row's document fields, so the seller sees
+"upload this again" and the admin review shows the document as missing rather
+than a broken image. Run it after the schema step and before the release is
+announced.
+
 ## 3. Build
 
 Next.js 16 across all three apps. Build each:
