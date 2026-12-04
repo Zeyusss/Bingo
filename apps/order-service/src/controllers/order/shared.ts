@@ -4,6 +4,7 @@ import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { releaseReservation } from "../../utils/stock-reservation";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -48,9 +49,22 @@ export const handlePaidOrderOutOfStock = async (details: {
   const cancelled = await prisma.orders
     .findMany({
       where: { sessionId: details.sessionId, status: { in: statuses } },
-      select: { id: true, total: true },
+      select: {
+        id: true,
+        total: true,
+        status: true,
+        items: { select: { productId: true, quantity: true } },
+      },
     })
-    .catch(() => [] as Array<{ id: string; total: number }>);
+    .catch(
+      () =>
+        [] as Array<{
+          id: string;
+          total: number;
+          status?: string;
+          items?: Array<{ productId: string; quantity: number }>;
+        }>,
+    );
   const amount = cancelled.reduce(
     (sum, order) => sum + Number(order.total ?? 0),
     0,
@@ -77,18 +91,38 @@ export const handlePaidOrderOutOfStock = async (details: {
   // Durable record either way: the orders close as cancelled, and an unrefunded
   // one keeps refundStatus "pending", which the refund reconciliation job picks
   // up and escalates to an admin if it never settles.
-  const closed = await prisma.orders.updateMany({
-    where: { sessionId: details.sessionId, status: { in: statuses } },
-    data: {
-      status: "Cancelled",
-      refundStatus: refunded ? "refunded" : "pending",
-      paymentIntentId: details.paymentReference,
-    },
-  });
+  // Each order is claimed on its own current status so the run that closes it
+  // is the run that releases its stock. A status-agnostic updateMany let the
+  // lifecycle cron claim and release an order in between, and the release here
+  // then landed a second time on another buyer's reservation.
+  const releasedItems: Array<{ productId: string; quantity: number }> = [];
+  let closedCount = 0;
+  for (const order of cancelled) {
+    const closed = await prisma.orders.updateMany({
+      where: { id: order.id, status: order.status ?? { in: statuses } },
+      data: {
+        status: "Cancelled",
+        refundStatus: refunded ? "refunded" : "pending",
+        paymentIntentId: details.paymentReference,
+      },
+    });
+    if (closed.count !== 1) continue;
+    closedCount += closed.count;
+    // The stock was reserved when the session was created and the commit is
+    // what just failed, so a pending_payment order still holds its units. An
+    // abandoned one gave them back when the cron closed it.
+    if (order.status === "pending_payment") {
+      releasedItems.push(...(order.items ?? []));
+    }
+  }
 
   // A repeated webhook finds nothing left to close, so it does not write a
   // second notification or send a second email.
-  if (closed.count === 0) return;
+  if (closedCount === 0) return;
+
+  if (releasedItems.length > 0) {
+    await releaseReservation(releasedItems, `out of stock, session ${details.sessionId}`);
+  }
 
   await tellBuyerAboutTheRefund({
     userId: details.userId,

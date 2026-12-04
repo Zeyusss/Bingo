@@ -5,6 +5,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
+import { releaseReservation } from "../../utils/stock-reservation";
 
 // create order
 export const createOrder = async (
@@ -236,14 +237,37 @@ export const createOrder = async (
           (sum: number, order: any) => sum + Number(order.total ?? 0),
           0,
         );
-        await prisma.orders.updateMany({
-          where: { sessionId, status: { in: ["pending_payment", "abandoned"] } },
-          data: {
-            status: "Cancelled",
-            refundStatus: refunded ? "refunded" : "pending",
-            paymentIntentId: paymentIntent.id,
-          },
-        });
+        // Each order is claimed on its own current status, and only the run
+        // that wins the conditional update releases its stock. Reading the
+        // statuses first and updating afterwards is a race: the lifecycle cron
+        // can claim and release an order in between, and a release here would
+        // then land a second time on whatever reservation exists by then.
+        const releasedItems: Array<{ productId: string; quantity: number }> = [];
+        for (const order of orders) {
+          const claimedOrder = await prisma.orders.updateMany({
+            where: { id: order.id, status: order.status },
+            data: {
+              status: "Cancelled",
+              refundStatus: refunded ? "refunded" : "pending",
+              paymentIntentId: paymentIntent.id,
+            },
+          });
+          if (claimedOrder.count !== 1) continue;
+          // An abandoned order gave its stock back when the cron closed it;
+          // only a pending_payment one is still holding units.
+          if (order.status === "pending_payment") {
+            releasedItems.push(
+              ...(order.items ?? []).map((item: any) => ({
+                productId: item.productId,
+                quantity: item.quantity,
+              })),
+            );
+          }
+        }
+
+        if (releasedItems.length > 0) {
+          await releaseReservation(releasedItems, `seller unavailable, session ${sessionId}`);
+        }
 
         try {
           await tellBuyerAboutTheRefund({
