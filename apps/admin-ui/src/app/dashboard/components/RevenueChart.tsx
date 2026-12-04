@@ -1,6 +1,7 @@
 import React from "react";
 import { ResponsiveLine } from "@nivo/line";
 import { formatEgp } from "@/utils/format-currency";
+import { formatEgpCompact } from "@packages/utils/currency";
 import {
   Card,
   CardContent,
@@ -163,7 +164,7 @@ const RevenueChart: React.FC = () => {
               stacked: false,
               reverse: false,
             }}
-            yFormat=" >-$,.0f"
+            yFormat={(value) => formatEgpCompact(value)}
             curve="cardinal"
             axisTop={null}
             axisRight={null}
@@ -179,7 +180,7 @@ const RevenueChart: React.FC = () => {
               tickSize: 5,
               tickPadding: 5,
               tickRotation: 0,
-              legend: "Revenue ($)",
+              legend: "Revenue (EGP)",
               legendOffset: -50,
               legendPosition: "middle",
             }}
