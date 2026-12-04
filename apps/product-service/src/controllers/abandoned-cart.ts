@@ -11,6 +11,7 @@ import {
   optOutOfCartEmails,
   removeAbandonedCartRecord
 } from '../services/abandoned-cart.service';
+import { pathParam } from "@packages/middleware/params";
 
 // Rate limiting store (in production, use Redis)
 const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
@@ -243,7 +244,7 @@ export const sendTestAbandonedCartEmail = async (req: Request, res: Response) =>
 // Automated trigger for specific user (Used by cron jobs and automated systems)
 export const triggerAbandonedCartEmailForUser = async (req: Request, res: Response) => {
   const startTime = Date.now();
-  const { userId } = req.params;
+  const userId = pathParam(req, "userId");
   const clientIP = req.ip || req.connection.remoteAddress || 'unknown';
   const userAgent = req.get('User-Agent') || 'unknown';
   
@@ -376,7 +377,7 @@ export const triggerAbandonedCartEmailForUser = async (req: Request, res: Respon
 // Admin manual override trigger (Used by admin UI for manual intervention)
 export const adminForceAbandonedCartEmail = async (req: Request, res: Response) => {
   const startTime = Date.now();
-  const { userId } = req.params;
+  const userId = pathParam(req, "userId");
   const clientIP = req.ip || req.connection.remoteAddress || 'unknown';
   const userAgent = req.get('User-Agent') || 'unknown';
   const adminUser = (req as any).user?.id || 'unknown'; // Assuming auth middleware adds user info

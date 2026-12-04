@@ -6,6 +6,7 @@ import { sendZodValidationError } from "@packages/libs/validation/zodValidation"
 import { updateProductImagesSchema } from "../../schemas/product.schemas";
 import { applyProductImages, ProductImagesError } from "../../utils/product-images";
 import { orderedImages } from "@packages/libs/mongo/images-order";
+import { pathParam } from "@packages/middleware/params";
 
 // upload product image
 export const uploadProductImage = async (
@@ -135,7 +136,7 @@ export const updateProductImages = async (
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
       return res.status(400).json({ status: "error", message: "Invalid productId format" });
     }

@@ -12,6 +12,7 @@ import {
   removeProduct,
   restoreRemovedProduct,
 } from "./products";
+import { pathParam } from "@packages/middleware/params";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -46,7 +47,7 @@ export const adminDeleteProduct = async (
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     if (!OBJECT_ID.test(productId)) {
       return next(new ValidationError("Invalid productId format"));
     }
@@ -72,7 +73,7 @@ export const adminRestoreProduct = async (
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     if (!OBJECT_ID.test(productId)) {
       return next(new ValidationError("Invalid productId format"));
     }
@@ -98,7 +99,7 @@ export const adminUpdateProduct = async (
   next: NextFunction,
 ) => {
   try {
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     if (!OBJECT_ID.test(productId)) {
       return next(new ValidationError("Invalid productId format"));
     }

@@ -12,6 +12,7 @@ import { sanitizeRichHtml, withCleanContent } from "@packages/libs/validation/sa
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { imagekit } from "@packages/libs/imagekit";
 import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
+import { pathParam } from "@packages/middleware/params";
 
 
 type SellerRole = "SELLER";
@@ -103,7 +104,7 @@ export const updateBlog = async (
 ) => {
   try {
     const sellerId = req.seller?.id;
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
       return res.status(400).json({ status: "error", message: "Invalid blogId format" });
@@ -158,7 +159,7 @@ export const deleteBlog = async (
 ) => {
   try {
     const sellerId = req.seller?.id;
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
       return res.status(400).json({ status: "error", message: "Invalid blogId format" });
@@ -250,7 +251,7 @@ export const publishBlog = async (
       throw new ForbiddenError("Access denied");
     }
 
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
       return res.status(400).json({ status: "error", message: "Invalid blogId format" });
@@ -298,7 +299,7 @@ export const rejectBlog = async (
       throw new ForbiddenError("Access denied");
     }
 
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
       return res.status(400).json({ status: "error", message: "Invalid blogId format" });
@@ -349,7 +350,7 @@ export const deleteBlogByAdmin = async (
       throw new ForbiddenError("Access denied");
     }
 
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
     if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
       return res.status(400).json({ status: "error", message: "Invalid blogId format" });
     }
@@ -392,7 +393,7 @@ export const deleteCommentByAdmin = async (
       throw new ForbiddenError("Access denied");
     }
 
-    const { commentId } = req.params;
+    const commentId = pathParam(req, "commentId");
     if (!/^[0-9a-fA-F]{24}$/.test(commentId)) {
       return res.status(400).json({ status: "error", message: "Invalid commentId format" });
     }
@@ -436,7 +437,7 @@ export const updateComment = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { commentId } = req.params;
+    const commentId = pathParam(req, "commentId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(commentId)) {
       return res.status(400).json({ status: "error", message: "Invalid commentId format" });
@@ -505,7 +506,7 @@ export const deleteComment = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { commentId } = req.params;
+    const commentId = pathParam(req, "commentId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(commentId)) {
       return res.status(400).json({ status: "error", message: "Invalid commentId format" });
@@ -695,7 +696,7 @@ export const getMyBlogById = async (
   next: NextFunction
 ) => {
   try {
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
     const sellerId = req.seller?.id;
 
     if (!sellerId) throw new AuthError("Unauthorized: Not a seller");
@@ -724,7 +725,7 @@ export const getBlogById = async (
   next: NextFunction
 ) => {
   try {
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
       return res.status(400).json({ status: "error", message: "Invalid blogId format" });
@@ -758,7 +759,7 @@ export const addComment = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
     const { content } = req.body;
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
@@ -818,7 +819,7 @@ export const toggleLike = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { blogId } = req.params;
+    const blogId = pathParam(req, "blogId");
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
     if (!OBJECT_ID.test(blogId)) throw new BadRequestError("Invalid blogId format");
@@ -883,7 +884,7 @@ export const reportComment = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { commentId } = req.params;
+    const commentId = pathParam(req, "commentId");
     const { reason, description } = req.body;
 
     if (!userId) throw new AuthError("Unauthorized: Not a user");
@@ -1001,7 +1002,7 @@ export const reviewCommentReport = async (
       throw new ForbiddenError("Access denied");
     }
 
-    const { reportId } = req.params;
+    const reportId = pathParam(req, "reportId");
     const { action, deleteComment } = req.body; 
     const adminId = req.user?.id;
 

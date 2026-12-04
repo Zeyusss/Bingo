@@ -1,6 +1,7 @@
 import { NextFunction, Response } from "express";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { pathParam } from "@packages/middleware/params";
 
 //follow a shop
 export const followShop = async (
@@ -127,7 +128,7 @@ export const isFollowing = async (
   next: NextFunction
 ) => {
   try {
-    const shopId = req.params.id;
+    const shopId = pathParam(req, "id");
     if (!shopId) {
       return next(new ValidationError("Shop id is required!"));
     }

@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '@packages/libs/prisma';
 import { orderedImages } from "@packages/libs/mongo/images-order";
+import { pathParam } from "@packages/middleware/params";
 
 
 export const getCartItems = async (req: Request, res: Response) => {
@@ -316,7 +317,7 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
 export const removeFromCart = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
-    const { productId } = req.params;
+    const productId = pathParam(req, "productId");
     
     if (!userId) {
       return res.status(401).json({

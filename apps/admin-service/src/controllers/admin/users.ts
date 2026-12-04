@@ -2,6 +2,7 @@ import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../utils/admin-audit";
+import { pathParam } from "@packages/middleware/params";
 
 // get all users
 export const getAllUsers = async (
@@ -59,7 +60,7 @@ export const blockUser = async (
   next: NextFunction,
 ) => {
   try {
-    const { userId } = req.params;
+    const userId = pathParam(req, "userId");
     const { isBlocked } = req.body;
 
     if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
@@ -112,7 +113,7 @@ export const deleteUser = async (
   next: NextFunction,
 ) => {
   try {
-    const { userId } = req.params;
+    const userId = pathParam(req, "userId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
       return res
@@ -150,7 +151,7 @@ export const updateUser = async (
   next: NextFunction,
 ) => {
   try {
-    const { userId } = req.params;
+    const userId = pathParam(req, "userId");
     const { name, email, role } = req.body;
 
     const fieldError = checkNameEmail(req.body);
@@ -230,7 +231,7 @@ export const restoreUser = async (
   next: NextFunction,
 ) => {
   try {
-    const { userId } = req.params;
+    const userId = pathParam(req, "userId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
       return res
@@ -272,7 +273,7 @@ export const getUserDetails = async (
   next: NextFunction,
 ) => {
   try {
-    const { userId } = req.params;
+    const userId = pathParam(req, "userId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
       return res
@@ -304,7 +305,7 @@ export const promoteUserToSeller = async (
   next: NextFunction,
 ) => {
   try {
-    const { userId } = req.params;
+    const userId = pathParam(req, "userId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
       return res
