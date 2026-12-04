@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { Prisma } from "@prisma/client";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { pathParam } from "@packages/middleware/params";
 
 // CATEGORY & SUBCATEGORY
 export const getConfig = async (
@@ -113,7 +114,7 @@ export const deleteCategory = async (
   next: NextFunction,
 ) => {
   try {
-    const { name } = req.params;
+    const name = pathParam(req, "name");
     const config = await prisma.site_config.findFirst();
     if (!config) return sendApiError(res, 500, "Site config not found");
     if (!config.categories.includes(name)) {
@@ -159,7 +160,8 @@ export const deleteSubcategory = async (
   next: NextFunction,
 ) => {
   try {
-    const { category, name } = req.params;
+    const category = pathParam(req, "category");
+    const name = pathParam(req, "name");
     const config = await prisma.site_config.findFirst();
     if (!config) return sendApiError(res, 500, "Site config not found");
     const subCategories = {

@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { getJobHistory, getLastJobRun } from "@packages/libs/job-runs";
+import { pathParam } from "@packages/middleware/params";
 
 // Define cron job configurations
 const CRON_JOBS_CONFIG = [
@@ -267,7 +268,7 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
 // Get detailed information about a specific cron job
 export const getCronJobDetails = async (req: Request, res: Response) => {
   try {
-    const { jobId } = req.params;
+    const jobId = pathParam(req, "jobId");
 
     const job = CRON_JOBS_CONFIG.find((j) => j.id === jobId);
     if (!job) {

@@ -5,6 +5,7 @@ import { sendZodValidationError } from "@packages/libs/validation/zodValidation"
 import { createEventSchema, updateEventSchema } from "../../schemas/event.schemas";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { pathParam } from "@packages/middleware/params";
 
 // get seller events (public preview)
 export const getSellerEvents = async (
@@ -23,7 +24,7 @@ export const getSellerEvents = async (
 const dateFrom = req.query.dateFrom as string;
     const dateTo = req.query.dateTo as string;
 
-    if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
+    if (!/^[0-9a-fA-F]{24}$/.test(pathParam(req, "id"))) {
       return res.status(400).json({ status: "error", message: "Invalid shop id format" });
     }
 
@@ -32,7 +33,7 @@ const dateFrom = req.query.dateFrom as string;
       starting_date: {
         not: null,
       },
-      shopId: req.params.id!,
+      shopId: pathParam(req, "id"),
     };
 
 
@@ -136,7 +137,7 @@ const dateFrom = req.query.dateFrom as string;
     ]);
 
 
-    const shopId = req.params.id!;
+    const shopId = pathParam(req, "id");
     const now2 = new Date();
 
     const [activeEvents, upcomingEvents, endedEvents] = await Promise.all([
@@ -349,7 +350,7 @@ export const removeEvent = async (
   next: NextFunction
 ) => {
   try {
-    const productId = req.body?.productId || req.params.id;
+    const productId = req.body?.productId || pathParam(req, "id");
 
     if (!productId) {
       return next(new ValidationError("Product ID is required!"));

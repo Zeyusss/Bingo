@@ -6,6 +6,7 @@ import { STANDING_ORDER_WHERE } from "@packages/libs/ratings/standing-reviews";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { pathParam } from "@packages/middleware/params";
 
 export const getProductReviews = async (
   req: Request,
@@ -17,7 +18,7 @@ export const getProductReviews = async (
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
     const skip = (page - 1) * limit;
 
-    if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
+    if (!/^[0-9a-fA-F]{24}$/.test(pathParam(req, "id"))) {
       return res
         .status(400)
         .json({ status: "error", message: "Invalid product id format" });
@@ -27,7 +28,7 @@ export const getProductReviews = async (
     // 404: orphaned reviews must not stay readable on a page for a product
     // that is gone.
     const product = await prisma.products.findFirst({
-      where: withProductNotDeleted({ id: req.params.id, }),
+      where: withProductNotDeleted({ id: pathParam(req, "id"), }),
       select: { id: true },
     });
     if (!product) {
@@ -37,7 +38,7 @@ export const getProductReviews = async (
     const [reviews, total] = await Promise.all([
       prisma.productReviews.findMany({
         // Hidden by an admin: off the page, still on record.
-        where: { productsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
+        where: { productsId: pathParam(req, "id"), ...PUBLIC_REVIEW_WHERE },
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
@@ -53,7 +54,7 @@ export const getProductReviews = async (
         },
       }),
       prisma.productReviews.count({
-        where: { productsId: req.params.id, ...PUBLIC_REVIEW_WHERE },
+        where: { productsId: pathParam(req, "id"), ...PUBLIC_REVIEW_WHERE },
       }),
     ]);
 
@@ -79,7 +80,7 @@ export const getUserProductReview = async (
   next: NextFunction,
 ) => {
   try {
-    const productsId = req.params.id;
+    const productsId = pathParam(req, "id");
 
     if (!/^[0-9a-fA-F]{24}$/.test(productsId)) {
       return next(new ValidationError("Invalid product id format"));
