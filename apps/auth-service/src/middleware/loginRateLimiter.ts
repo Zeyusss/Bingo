@@ -1,20 +1,58 @@
 import rateLimit from "express-rate-limit";
 
 /**
- * 10 login attempts per IP per 15 minutes (auth-service direct access).
- * The counter is shared by every login route, so a test run that logs in as a
- * user, a seller and an admin from one IP uses it up; CI raises it with
- * LOGIN_RATE_LIMIT_MAX. Production leaves it unset.
+ * Failed attempts allowed per IP, per route, per 15 minutes (auth-service direct
+ * access). Default 10. CI raises it with LOGIN_RATE_LIMIT_MAX; production leaves
+ * it unset.
  */
 const loginMax = parseInt(process.env.LOGIN_RATE_LIMIT_MAX || "", 10);
+const attemptsAllowed = Number.isFinite(loginMax) && loginMax > 0 ? loginMax : 10;
+
+// One bucket per IP and route. A single bucket for every login route meant that
+// users behind one NAT (campus, office, mobile carrier) shared 10 attempts, and
+// then admins from that IP got 429 as well.
+// The route is the matched pattern ("/login-user"), not the raw URL path: Express
+// routes case-insensitively and ignores a trailing slash, so keying on req.path
+// would give "/LOGIN-user" and "/login-user/" a fresh bucket each. The fallback
+// (no matched route) is normalised the same way.
+const perIpAndRoute = (req: any) => {
+  const route =
+    typeof req.route?.path === "string"
+      ? req.route.path
+      : String(req.path).toLowerCase().replace(/\/+$/, "");
+  return `${req.ip}:${req.method}:${req.baseUrl}${route}`;
+};
+
+/**
+ * Login routes: only failed attempts count (a 4xx/5xx response), so successful
+ * logins from a shared IP never use the allowance up.
+ */
 export const loginRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: Number.isFinite(loginMax) && loginMax > 0 ? loginMax : 10,
+  max: attemptsAllowed,
+  skipSuccessfulRequests: true,
+  keyGenerator: perIpAndRoute,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     success: false,
     message: "Too many login attempts. Please try again after 15 minutes.",
+  },
+});
+
+/**
+ * Forgot-password and OTP routes: every request counts, because a "successful"
+ * forgot-password sends an email and must stay limited. Per IP and route.
+ */
+export const otpRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: attemptsAllowed,
+  keyGenerator: perIpAndRoute,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many attempts. Please try again after 15 minutes.",
   },
 });
 

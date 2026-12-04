@@ -4,6 +4,7 @@ import cors from "cors";
 import proxy from "express-http-proxy";
 import morgan from "morgan";
 import rateLimit from "express-rate-limit";
+import { normalizeRoutePath } from "./normalize-path";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
@@ -281,8 +282,11 @@ const strictAuthPaths = new Set([
   "/reset-password-seller",
 ]);
 const authRouteLimiter = (req: Request, res: Response, next: NextFunction) => {
-  if (req.path === "/refresh-token") return refreshLimiter(req, res, next);
-  return strictAuthPaths.has(req.path)
+  // /LOGIN-USER and /login-user/ reach the same handler, so normalise before the
+  // lookup or they would fall through to the looser API limiter.
+  const path = normalizeRoutePath(req.path);
+  if (path === "/refresh-token") return refreshLimiter(req, res, next);
+  return strictAuthPaths.has(path)
     ? authLimiter(req, res, next)
     : apiLimiter(req, res, next);
 };

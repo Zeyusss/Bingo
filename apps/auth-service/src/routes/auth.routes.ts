@@ -39,7 +39,7 @@ import {
 } from '../controllers/auth';
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
-import { changePasswordLimiter, loginRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
+import { changePasswordLimiter, loginRateLimiter, otpRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 
 
 const router: Router = express.Router();
@@ -50,9 +50,9 @@ router.post("/login-user", loginRateLimiter, userLogin);
 // Needs a valid signed token, the gateway already limits it per address.
 router.post("/refresh-token", refreshToken);
 router.get("/logged-in-user",isAuthenticated,hasUserAccount,getUser);
-router.post("/forget-password-user", loginRateLimiter, userForgetPassword);
+router.post("/forget-password-user", otpRateLimiter, userForgetPassword);
 router.post("/reset-password-user", sensitiveRouteLimiter, userResetPassword);
-router.post("/verify-password-user", loginRateLimiter, verifyUserForgetPasswordOtp);
+router.post("/verify-password-user", otpRateLimiter, verifyUserForgetPasswordOtp);
 router.post("/seller-registration", sensitiveRouteLimiter, registerSeller);
 router.post("/verify-seller", sensitiveRouteLimiter, verifySeller);
 router.post("/create-shop", isAuthenticated, isSeller, createShop);
@@ -60,8 +60,8 @@ router.post("/create-stripe-link", isAuthenticated, isSeller, createStripeConnec
 router.get("/stripe-connect-status", isAuthenticated, isSeller, getStripeConnectStatus);
 router.post("/login-seller", loginRateLimiter, loginSeller);
 router.get("/logged-in-seller",isAuthenticated,isSeller,getSeller)
-router.post("/forget-password-seller", loginRateLimiter, sellerForgetPassword);
-router.post("/verify-password-seller", loginRateLimiter, verifySellerForgetPasswordOtp);
+router.post("/forget-password-seller", otpRateLimiter, sellerForgetPassword);
+router.post("/verify-password-seller", otpRateLimiter, verifySellerForgetPasswordOtp);
 router.post("/reset-password-seller", sensitiveRouteLimiter, sellerResetPassword);
 router.get("/shipping-addresses",isAuthenticated,hasUserAccount,getUserAddresses)
 router.post("/add-address",isAuthenticated,hasUserAccount,addUserAddress)
