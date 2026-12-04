@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import prisma from '@packages/libs/prisma';
+import { orderedImages } from "@packages/libs/mongo/images-order";
 
 
 export const getCartItems = async (req: Request, res: Response) => {
@@ -19,7 +20,7 @@ export const getCartItems = async (req: Request, res: Response) => {
         product: {
           include: {
             Shop: true,
-            images: true
+            images: orderedImages
           }
         }
       },
@@ -143,7 +144,7 @@ export const addToCart = async (req: Request, res: Response) => {
       product: {
         include: {
           Shop: true,
-          images: true
+          images: orderedImages
         }
       }
     } as const;
