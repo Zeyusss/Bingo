@@ -24,7 +24,12 @@ function unitPrice(product: {
   sale_price: number | null;
   regular_price: number;
 }): number {
-  return product.sale_price ?? product.regular_price;
+  const sale = product.sale_price;
+  if (sale === null || sale === undefined) return product.regular_price;
+  // A sale price is a discount, never a surcharge. A product whose regular
+  // price was lowered while an older sale price sat in the row would otherwise
+  // charge the buyer more than the card shows, so the regular price caps it.
+  return sale > product.regular_price ? product.regular_price : sale;
 }
 
 // Client-supplied per-line extras land in the order row and the Redis
