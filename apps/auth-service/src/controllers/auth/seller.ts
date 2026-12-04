@@ -405,16 +405,19 @@ export const loginSeller = async (
     if (!seller) {
       return next(new AuthError("Invalid email or password"));
     }
+    const isMatch = await bcrypt.compare(password, seller.password!);
+    if (!isMatch) {
+      return next(new ValidationError("Invalid email or password"));
+    }
+    // Only someone who proved the password hears the account is restricted:
+    // answering before the compare let anyone test an address for "exists but
+    // blocked" without a password. admin.ts has always done it in this order.
     if (seller.isBlocked || seller.isDeleted) {
       return res.status(403).json({
         message:
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
-    }
-    const isMatch = await bcrypt.compare(password, seller.password!);
-    if (!isMatch) {
-      return next(new ValidationError("Invalid email or password"));
     }
     clearAuthCookies(res);
 

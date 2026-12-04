@@ -209,6 +209,29 @@ export const userLogin = async (
       return next(new AuthError("Invalid email or password"));
     }
 
+    const passwordCheckStart = Date.now();
+    const isMatch = await bcrypt.compare(password, user.password!);
+    const passwordCheckTime = Date.now() - passwordCheckStart;
+
+    await requestLogger.performanceMetric(
+      "password_check_duration",
+      passwordCheckTime,
+      "ms",
+    );
+
+    if (!isMatch) {
+      await requestLogger.authFailure("Invalid password", {
+        userId: user.id,
+        metadata: { email, reason: "invalid_password" },
+      });
+      return next(new AuthError("Invalid email or password"));
+    }
+
+    // Only someone who proved the password hears the account is restricted.
+    // Answering before the compare let anyone test an address for "exists but
+    // blocked" with a single request and no password, which is the account
+    // list a credential-stuffing run wants first. admin.ts has always done it
+    // in this order.
     if (user.isBlocked || user.isDeleted) {
       await requestLogger.securityEvent(
         `Login attempt on restricted account: ${user.isBlocked ? "blocked" : "deleted"}`,
@@ -227,24 +250,6 @@ export const userLogin = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
-    }
-
-    const passwordCheckStart = Date.now();
-    const isMatch = await bcrypt.compare(password, user.password!);
-    const passwordCheckTime = Date.now() - passwordCheckStart;
-
-    await requestLogger.performanceMetric(
-      "password_check_duration",
-      passwordCheckTime,
-      "ms",
-    );
-
-    if (!isMatch) {
-      await requestLogger.authFailure("Invalid password", {
-        userId: user.id,
-        metadata: { email, reason: "invalid_password" },
-      });
-      return next(new AuthError("Invalid email or password"));
     }
 
     await requestLogger.debug("Clearing existing authentication cookies");
