@@ -55,10 +55,12 @@ describe("which failures a request may be repeated after", () => {
     expect(mayRepeat("DELETE", { response: { status: 502 } }, false)).toBe(false);
   });
 
-  it("does repeat a POST that never reached the server", () => {
-    expect(mayRepeat("POST", { code: "ECONNREFUSED" }, false)).toBe(true);
-    expect(mayRepeat("POST", { code: "ENOTFOUND" }, false)).toBe(true);
-    expect(mayRepeat("POST", { code: "EAI_AGAIN" }, false)).toBe(true);
+  it("does not assume a network error means the write never happened", () => {
+    // In the browser a request that never left and one that was carried out but
+    // lost its response both arrive as ERR_NETWORK, so neither may be repeated
+    // without the caller saying it is safe.
+    expect(mayRepeat("POST", { code: "ERR_NETWORK" }, false)).toBe(false);
+    expect(mayRepeat("POST", { code: "ECONNREFUSED" }, false)).toBe(false);
   });
 
   it("honours a caller that chose its own retry count", () => {
@@ -69,7 +71,7 @@ describe("which failures a request may be repeated after", () => {
 
   it("gives a POST no budget for an answered failure and a full one for an unsent request", () => {
     expect(retryBudgetFor({}, "POST", { response: { status: 500 } }, 3)).toBe(0);
-    expect(retryBudgetFor({}, "POST", { code: "ECONNREFUSED" }, 3)).toBe(3);
+    expect(retryBudgetFor({}, "POST", { code: "ERR_NETWORK" }, 3)).toBe(0);
     expect(retryBudgetFor({}, "GET", { response: { status: 503 } }, 3)).toBe(3);
   });
 });
