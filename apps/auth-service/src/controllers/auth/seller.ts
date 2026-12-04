@@ -8,6 +8,7 @@ import {
 } from "@packages/libs/validation/country";
 import { omitPassword } from "../../utils/omit-password";
 import { logger } from "./shared";
+import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
 import { AuthError, ConflictError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
@@ -407,12 +408,17 @@ export const loginSeller = async (
       // Pay the same bcrypt cost as a real check, so the response time does not
       // answer whether this address has an account.
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      // Counted for invented addresses too, so the delay never says which
+      // addresses are real.
+      await recordAccountFailure(email);
       return next(new AuthError("Invalid email or password"));
     }
     const isMatch = await bcrypt.compare(password, seller.password!);
     if (!isMatch) {
+      await recordAccountFailure(email);
       return next(new ValidationError("Invalid email or password"));
     }
+    await clearAccountFailures(email);
     // Only someone who proved the password hears the account is restricted:
     // answering before the compare let anyone test an address for "exists but
     // blocked" without a password. admin.ts has always done it in this order.

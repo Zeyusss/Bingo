@@ -10,6 +10,7 @@ import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
+import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 
 // Register a new user
 export const userRegistration = async (
@@ -207,6 +208,9 @@ export const userLogin = async (
       // Pay the same bcrypt cost as a real check, so the response time does not
       // answer whether this address has an account.
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      // Counted for invented addresses too, so the delay never says which
+      // addresses are real.
+      await recordAccountFailure(email);
       await requestLogger.authFailure("User not found", {
         metadata: { email, reason: "user_not_found" },
       });
@@ -224,12 +228,17 @@ export const userLogin = async (
     );
 
     if (!isMatch) {
+      await recordAccountFailure(email);
       await requestLogger.authFailure("Invalid password", {
         userId: user.id,
         metadata: { email, reason: "invalid_password" },
       });
       return next(new AuthError("Invalid email or password"));
     }
+
+    // The password was right: this is not a guessing run, whatever the account
+    // is or is not allowed to do next.
+    await clearAccountFailures(email);
 
     // Only someone who proved the password hears the account is restricted.
     // Answering before the compare let anyone test an address for "exists but

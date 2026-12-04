@@ -6,6 +6,7 @@ import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
+import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 // login admin
@@ -33,8 +34,10 @@ export const loginAdmin = async (
         : DUMMY_PASSWORD_HASH,
     );
     if (!user || user.role !== "admin" || !isMatch) {
+      await recordAccountFailure(email);
       return next(new AuthError("Invalid email or password"));
     }
+    await clearAccountFailures(email);
     // Only someone who proved the password hears the account is restricted.
     if (user.isBlocked || user.isDeleted) {
       return res.status(403).json({
