@@ -150,14 +150,14 @@ Back to Cart
         ) : (
           cardUnavailable && (
             <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-              Card payment is not available for this order right now. You can still pay cash on delivery.
+              Card payment is not available for this order right now. Cash on delivery is still available.
             </p>
           )
         )}
 
         <div className="space-y-3 border-t border-gray-200 pt-4">
           <p className="text-sm font-semibold text-gray-700">
-            {clientSecret ? "Or pay cash on delivery" : "Cash on delivery"}
+            {clientSecret ? "Or cash on delivery" : "Cash on delivery"}
           </p>
           {codError && (
             <p role="alert" className="mb-3 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700">
