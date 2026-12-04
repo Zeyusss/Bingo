@@ -118,6 +118,20 @@ export const deleteCategory = async (
     if (!config.categories.includes(name)) {
       return sendApiError(res, 404, "Category not found");
     }
+    // Products keep the category as a plain string, so removing it here would
+    // leave them pointing at a category that no longer exists: they vanish
+    // from category pages and the filters break. Move them first.
+    const stillUsed = await prisma.products.count({
+      where: { category: name, isDeleted: false },
+    });
+    if (stillUsed > 0) {
+      return sendApiError(
+        res,
+        409,
+        `${stillUsed} product(s) still use this category. Move them to another category first.`,
+      );
+    }
+
     const newCategories = config.categories.filter((cat) => cat !== name);
     const subCategories = {
       ...(config.subCategories as Record<string, string[]>),
