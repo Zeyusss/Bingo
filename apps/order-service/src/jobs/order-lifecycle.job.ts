@@ -61,7 +61,14 @@ const CLEANUP_AGE_DAYS = 30;
 // marks them abandoned and gives their reserved stock back to the shelf.
 // Intents that are still alive at Stripe: abandoning the order while one of
 // these is open leaves a charged buyer with an "abandoned" order.
+// An intent in one of these states has money moving or moved: the webhook owns
+// the order and will complete it.
 const LIVE_INTENT_STATUSES = new Set(['succeeded', 'processing', 'requires_capture']);
+// A buyer sitting in a 3-D Secure challenge is mid-payment too, so the order is
+// not closed under them. The intent is cancelled later, by the sweep, once the
+// challenge has had a grace period past the checkout window: otherwise an
+// abandoned challenge would hold its intent forever and starve the sweep.
+const CHALLENGE_GRACE_MS = 15 * 60 * 1000;
 
 // --- One order out of pending_payment --------------------------------------
 // Claims the transition and undoes what the checkout held. Exported with its
@@ -164,7 +171,11 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
       if (order.paymentIntentId) {
         try {
           const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
-          if (LIVE_INTENT_STATUSES.has(intent.status)) {
+          // requires_action means the buyer is in a 3-D Secure challenge right
+          // now: closing the order and cancelling the intent under them loses a
+          // payment they are in the middle of making. The intent sweep cancels
+          // it later, after the challenge's grace period.
+          if (LIVE_INTENT_STATUSES.has(intent.status) || intent.status === 'requires_action') {
             logger.warning(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}. The webhook completes these orders.`);
             continue;
           }
@@ -196,7 +207,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
     // list converges instead of re-reading the same orders every run.
     const staleIntentOrders = await prisma.orders.findMany({
       where: { status: 'abandoned', paymentIntentId: { not: null } },
-      select: { id: true, paymentIntentId: true },
+      select: { id: true, paymentIntentId: true, checkoutExpiresAt: true },
       take: 50,
     });
     for (const stale of staleIntentOrders) {
@@ -207,6 +218,14 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
           // Money is moving or moved; the webhook owns this order and will
           // reopen it. Leave the reference for refunds and reconciliation.
           continue;
+        }
+        if (intent.status === 'requires_action') {
+          // A challenge the buyer may still be answering. It gets the checkout
+          // window plus a grace period; after that it is treated like any other
+          // open intent, so an abandoned challenge cannot hold the sweep.
+          const challengeUntil =
+            (stale.checkoutExpiresAt?.getTime() ?? 0) + CHALLENGE_GRACE_MS;
+          if (Date.now() < challengeUntil) continue;
         }
         if (intent.status !== 'canceled') {
           await stripe.paymentIntents.cancel(stale.paymentIntentId);
