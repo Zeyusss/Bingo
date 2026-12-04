@@ -121,14 +121,15 @@ const OrdersPage = () => {
   const limit = 10;
 
   useEffect(() => {
-    const timer = setTimeout(() => setSearchTerm(searchInput.trim()), 300);
+    const timer = setTimeout(() => {
+      setSearchTerm(searchInput.trim());
+      // The page reset happens in the same timer as the term: in a later effect
+      // it let one request go out carrying the new search and the old page
+      // number before the page-1 request landed.
+      setPage(1);
+    }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
-
-  // A new search or status is a new result set: go back to its first page.
-  useEffect(() => {
-    setPage(1);
-  }, [searchTerm, statusFilter]);
   const { data, isLoading } = useQuery<
     OrdersApiResponse,
     Error,
@@ -178,7 +179,7 @@ const OrdersPage = () => {
       <div className="flex flex-col sm:flex-row gap-4">
         <div className="relative flex-1">
           <Input
-            placeholder="Search orders by ID, shop, or buyer..."
+            placeholder="Search by full order ID, shop, or buyer..."
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             className="pl-10"
@@ -191,7 +192,11 @@ const OrdersPage = () => {
           <select
             id="status-filter"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              // A new status is a new result set: back to its first page.
+              setPage(1);
+            }}
             className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="all">All</option>

@@ -1442,6 +1442,10 @@ export const getRecentOrders = async (
 // the regex short.
 const MAX_ORDER_SEARCH = 80;
 
+// The statuses an order can hold. Anything else is refused rather than run as a
+// filter that matches nothing: a typo would otherwise look like "no orders".
+const ADMIN_ORDER_STATUSES = ["Pending", "Paid", "Cancelled"] as const;
+
 export const getAdminOrders = async (
   req: any,
   res: Response,
@@ -1457,18 +1461,23 @@ export const getAdminOrders = async (
     // count under the title was the count of the visible page. Both are part of
     // the query now, and they combine: a status and a search narrow together.
     const q = String(req.query.q ?? "").trim().slice(0, MAX_ORDER_SEARCH);
-    const status = String(req.query.status ?? "all");
+    const status = String(req.query.status ?? "all").trim() || "all";
+    if (status !== "all" && !(ADMIN_ORDER_STATUSES as readonly string[]).includes(status)) {
+      throw new ValidationError(
+        `Unknown order status "${status}". Use one of ${ADMIN_ORDER_STATUSES.join(", ")}, or all.`,
+      );
+    }
 
     const where: any = { isDeleted: false };
-    if (status && status !== "all") where.status = status;
+    if (status !== "all") where.status = status;
     if (q) {
       // An order id is an ObjectId: only an exact id can match, and a partial one
       // would otherwise be turned into a regex over every id.
       const byId = /^[0-9a-fA-F]{24}$/.test(q) ? [{ id: q }] : [];
-      // Prisma's Mongo connector has no `mode: "insensitive"` for relation
-      // filters, so the value is escaped here and matched as a case-insensitive
-      // regex: the escape is what stops a metacharacter in the search box from
-      // being a regex, and "i" is what makes the match ignore case.
+      // The value is escaped before it reaches the filter: `contains` on the
+      // Mongo connector becomes a regex, so an unescaped metacharacter typed in
+      // the search box would be a pattern. `mode: "insensitive"` is what makes
+      // the match ignore case on the nested user and shop filters.
       const rx = escapeRegex(q);
       where.AND = [
         {

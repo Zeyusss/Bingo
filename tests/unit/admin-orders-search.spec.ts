@@ -83,4 +83,14 @@ describe("getAdminOrders", () => {
     const { where } = await run({});
     expect(where).toEqual({ isDeleted: false });
   });
+
+  it("refuses an unknown status instead of running a filter that matches nothing", async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await getAdminOrders({ query: { status: "Refuned" } } as any, res, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(next.mock.calls[0][0].statusCode).toBe(400);
+    expect(db.orders.findMany).not.toHaveBeenCalled();
+  });
 });
