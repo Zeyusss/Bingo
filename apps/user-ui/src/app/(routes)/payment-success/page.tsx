@@ -165,9 +165,6 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
             <a href={whatsappUrl} target='_blank' rel='noreferrer'>Send this order to the shop on WhatsApp</a>
           </p>
         )}
-        <div className='mt-8 text-xs text-gray-400'>
-        {isCod ? 'Order Session ID' : 'Payment Session ID'}: <span className='font-mono'>{sessionId}</span>
-        </div>
         </div>
     </div>
   )

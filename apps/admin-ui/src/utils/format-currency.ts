@@ -1,19 +1,6 @@
-// One currency in the admin dashboard. The shop prices in EGP, so a bare "$"
-// next to a total reads as dollars to whoever is reconciling the orders, and it
-// disagreed with the "EGP" on the payments screen beside it.
-export const CURRENCY = "EGP";
-
-// Two decimals and thousands separators: a six-figure total is read as
-// 1,234,567.00, not as 1234567.00.
-const AMOUNT = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-export const formatEgp = (value: number | string | null | undefined): string => {
-  const amount = Number(value ?? 0);
-  return `${AMOUNT.format(Number.isFinite(amount) ? amount : 0)} ${CURRENCY}`;
-};
+// One currency in the admin dashboard. The formatter itself lives in
+// packages/utils/currency.ts so the user and seller UIs cannot drift from it.
+export { CURRENCY, formatEgp } from "@packages/utils/currency";
 
 // The order status colours live here so the orders table and the payments table
 // cannot drift: Cancelled used to fall through to the same yellow as Pending, so
