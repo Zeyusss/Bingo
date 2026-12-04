@@ -11,8 +11,11 @@
 //
 // A product's positioned rows keep their order and its unpositioned rows follow
 // them in the order they were added (id order), so nothing a seller arranged
-// moves. Only rows with no position are written. Running it twice is safe. Dry
-// run by default: it prints what it would do and writes nothing.
+// moves. Only products that still have a row without a position are touched, but
+// such a product is renumbered as a whole: every row whose position is not its
+// new index gets a write, which is what closes a gap left by a deleted row.
+// Running it twice is safe: the second run finds nothing to do. Dry run by
+// default: it prints what it would do and writes nothing.
 
 import { PrismaClient } from "@prisma/client";
 
