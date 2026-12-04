@@ -183,6 +183,19 @@ export const reviewVerification = async (
       return next(new ValidationError("This seller has not submitted a verification yet"));
     }
 
+    // Taking verification away from an approved seller is a serious action and
+    // has to say why: the seller is told, the audit entry carries it, and the
+    // next admin needs to know what happened. Nothing recorded it before.
+    const isRevocation =
+      seller.verificationStatus === "Approved" && action !== "approve";
+    if (isRevocation && (!notes || !String(notes).trim())) {
+      return next(
+        new ValidationError(
+          "A reason is required to revoke an approved seller's verification",
+        ),
+      );
+    }
+
     if (action === "approve" && !seller.termsAccepted) {
       return next(
         new ValidationError(
