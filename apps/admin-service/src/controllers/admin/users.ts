@@ -229,15 +229,15 @@ export const restoreUser = async (
       }
       throw error;
     }
-    await prisma.orders.updateMany({
-      where: { userId },
-      data: { isDeleted: false, deletedAt: null },
-    });
+    // The user comes back; their orders are left exactly as they are. Deleting
+    // a user no longer touches their orders (see deleteUser), so an unfiltered
+    // restore here would resurrect the abandoned orders the lifecycle cron
+    // deliberately retired, and would hand back history nobody deleted.
     await auditAdminAction(req, "user.restore", { type: "user", id: userId });
 
     res
       .status(200)
-      .json({ success: true, message: "User and orders restored" });
+      .json({ success: true, message: "User restored; their orders are untouched" });
   } catch (error) {
     return next(error);
   }
