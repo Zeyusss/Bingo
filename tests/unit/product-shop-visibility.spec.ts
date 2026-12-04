@@ -1,17 +1,26 @@
 // A product is public only when its shop is. The listings, search and the
 // category counts read products directly, so a deleted shop, a blocked seller
 // or a revoked verification left its products on sale everywhere.
+//
+// The visibility is resolved with scalar queries (sellers, their shops) and the
+// products query gets `shopId: { in: [...] }`. A nested relation filter here
+// returned 500 from the real API while the unit tests passed.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     products: { findMany: jest.fn(), count: jest.fn(), aggregate: jest.fn() },
+    sellers: { findMany: jest.fn() },
+    shops: { findMany: jest.fn() },
     order_items: { findMany: jest.fn() },
     site_config: { findFirst: jest.fn() },
   },
 }));
 
 import prisma from "@packages/libs/prisma";
-import { publicShopFilter } from "../../apps/product-service/src/controllers/product/shared";
+import {
+  visibleShopIds,
+  visibleProductShopFilter,
+} from "../../apps/product-service/src/utils/shop-visibility";
 import {
   getAllProducts,
   getFilteredProducts,
@@ -33,6 +42,8 @@ const makeRes = () => {
   const res: any = {};
   res.status = jest.fn().mockReturnValue(res);
   res.json = jest.fn().mockReturnValue(res);
+  res.set = jest.fn().mockReturnValue(res);
+  res.locals = {};
   return res;
 };
 
@@ -40,70 +51,83 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.products.findMany.mockResolvedValue([]);
   db.products.count.mockResolvedValue(0);
+  db.sellers.findMany.mockResolvedValue([{ id: "seller-1" }]);
+  db.shops.findMany.mockResolvedValue([{ id: "shop-1" }]);
 });
 
-describe("publicShopFilter", () => {
-  it("requires a live shop, a verified seller and no block", () => {
-    const filter: any = publicShopFilter();
-    expect(filter.Shop.is.sellers.isVerified).toBe(true);
-    expect(filter.Shop.is.sellers.isBlocked).toBe(false);
-    expect(JSON.stringify(filter)).toContain("isDeleted");
+const shopIdsIn = (where: any) => where?.shopId?.in;
+
+describe("visibleShopIds", () => {
+  it("keeps only live shops of verified, unblocked sellers", async () => {
+    const ids = await visibleShopIds();
+    expect(ids).toEqual(["shop-1"]);
+
+    const sellerWhere = db.sellers.findMany.mock.calls[0][0].where;
+    expect(sellerWhere.isVerified).toBe(true);
+    expect(sellerWhere.isBlocked).toBe(false);
+
+    const shopWhere = db.shops.findMany.mock.calls[0][0].where;
+    expect(shopWhere.sellerId).toEqual({ in: ["seller-1"] });
+  });
+
+  it("answers with nothing when no seller is verified, without querying shops", async () => {
+    db.sellers.findMany.mockResolvedValue([]);
+    expect(await visibleShopIds()).toEqual([]);
+    expect(db.shops.findMany).not.toHaveBeenCalled();
+  });
+
+  it("builds a products filter on shopId, not on a nested relation", async () => {
+    const filter: any = await visibleProductShopFilter();
+    expect(filter).toEqual({ shopId: { in: ["shop-1"] } });
+    expect(filter.Shop).toBeUndefined();
   });
 });
 
-describe("listings only show products from public shops", () => {
-  const hasShopFilter = (where: any) =>
-    !!where?.Shop?.is?.sellers?.isVerified === true;
-
+describe("every public product endpoint is limited to visible shops", () => {
   it("getAllProducts", async () => {
     await getAllProducts({ query: {} } as any, makeRes(), next);
-    expect(hasShopFilter(db.products.findMany.mock.calls[0][0].where)).toBe(true);
-    expect(hasShopFilter(db.products.count.mock.calls[0][0].where)).toBe(true);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
+    expect(shopIdsIn(db.products.count.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
 
   it("getFilteredProducts", async () => {
     await getFilteredProducts({ query: {} } as any, makeRes(), next);
-    expect(hasShopFilter(db.products.findMany.mock.calls[0][0].where)).toBe(true);
-    expect(hasShopFilter(db.products.count.mock.calls[0][0].where)).toBe(true);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
+    expect(shopIdsIn(db.products.count.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
 
   it("getFilteredEvents", async () => {
     await getFilteredEvents({ query: {} } as any, makeRes(), next);
-    expect(hasShopFilter(db.products.findMany.mock.calls[0][0].where)).toBe(true);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
 
   it("getTodaysDeals", async () => {
     await getTodaysDeals({ query: {} } as any, makeRes(), next);
-    expect(hasShopFilter(db.products.findMany.mock.calls[0][0].where)).toBe(true);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
 
   it("searchProducts", async () => {
     await searchProducts({ query: { q: "lamp" } } as any, makeRes(), next);
-    expect(hasShopFilter(db.products.findMany.mock.calls[0][0].where)).toBe(true);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
 
   it("searchAdvanced", async () => {
     await searchAdvanced({ query: { query: "lamp" } } as any, makeRes(), next);
-    expect(hasShopFilter(db.products.findMany.mock.calls[0][0].where)).toBe(true);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
-  });
-});
 
-describe("category counts", () => {
-  it("counts only products a buyer could actually reach", async () => {
+  it("the category counts", async () => {
     db.site_config.findFirst.mockResolvedValue({ categories: ["Home Decor"] });
     await getCategoriesWithCount({} as any, makeRes(), next);
     const where = db.products.count.mock.calls[0][0].where;
     expect(where.category).toBe("Home Decor");
-    expect(where.Shop.is.sellers.isVerified).toBe(true);
+    expect(shopIdsIn(where)).toEqual(["shop-1"]);
   });
 
-  it("does not count colours of hidden shops either", async () => {
+  it("the colour counts", async () => {
     await getColorsWithCount({} as any, makeRes(), next);
-    const where = db.products.findMany.mock.calls[0][0].where;
-    expect(where.Shop.is.sellers.isVerified).toBe(true);
+    expect(shopIdsIn(db.products.findMany.mock.calls[0][0].where)).toEqual(["shop-1"]);
   });
-});
 });
 
 describe("deals search", () => {

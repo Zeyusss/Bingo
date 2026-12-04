@@ -1,7 +1,8 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
-import { priceRangeFilter, publicShopFilter, stockFilterFromQuery } from "./shared";
+import { priceRangeFilter, stockFilterFromQuery } from "./shared";
+import { visibleProductShopFilter } from "../../utils/shop-visibility";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 
@@ -23,7 +24,7 @@ export const getAllProducts = async (
     const baseFilter = {
       isDeleted: false,
       status: "Active",
-      ...publicShopFilter(),
+      ...(await visibleProductShopFilter()),
       AND: [
         { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
         { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
@@ -180,7 +181,7 @@ export const getFilteredProducts = async (
       ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
       isDeleted: false,
       status: "Active",
-      ...publicShopFilter(),
+      ...(await visibleProductShopFilter()),
     };
     // The filter UI sends slugs ("clothing"); products store the display name
     // ("Clothing & Fashion"). Without the mapping a category filter matched
@@ -278,7 +279,7 @@ export const getFilteredEvents = async (
     const filters: Record<string, any> = {
       isDeleted: { not: true },
       status: "Active",
-      ...publicShopFilter(),
+      ...(await visibleProductShopFilter()),
       ...priceRangeFilter(parsedPriceRange[0], parsedPriceRange[1]),
       starting_date: {
         not: null,
@@ -378,7 +379,7 @@ export const getTodaysDeals = async (
     const baseQuery: any = {
       isDeleted: false,
       status: "Active",
-      ...publicShopFilter(),
+      ...(await visibleProductShopFilter()),
     };
 
     const dealCategoryValues = resolveCategoryValues(categories);

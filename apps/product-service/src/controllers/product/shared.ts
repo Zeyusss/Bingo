@@ -35,20 +35,3 @@ export const priceRangeFilter = (min: number, max: number) => ({
     },
   ],
 });
-
-// A product is only public when its shop is public. The listings, search and
-// the category counts all read products directly, so a shop that was deleted,
-// whose seller was blocked, or whose verification was revoked kept its products
-// on sale in every one of those places even though its own pages were gone.
-export const publicShopFilter = () => ({
-  Shop: {
-    is: {
-      OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
-      sellers: {
-        isVerified: true,
-        isBlocked: false,
-        OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
-      },
-    },
-  },
-});

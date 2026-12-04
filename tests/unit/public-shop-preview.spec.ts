@@ -3,6 +3,8 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     products: { findMany: jest.fn(), count: jest.fn(), findFirst: jest.fn() },
+    sellers: { findMany: jest.fn() },
+    shops: { findMany: jest.fn() },
     site_config: { findFirst: jest.fn() },
   },
 }));
@@ -24,6 +26,8 @@ const next = jest.fn();
 const shopId = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 beforeEach(() => {
+  (prisma as any).sellers.findMany.mockResolvedValue([{ id: "seller-1" }]);
+  (prisma as any).shops.findMany.mockResolvedValue([{ id: "shop-1" }]);
   jest.clearAllMocks();
   db.products.findMany.mockResolvedValue([]);
   db.products.count.mockResolvedValue(0);

@@ -1,6 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
-import { publicShopFilter } from "./shared";
+import { visibleProductShopFilter } from "../../utils/shop-visibility";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 
 export const getCategories = async (
@@ -46,7 +46,7 @@ export const getCategoriesWithCount = async (
             category: categoryValues.length === 1 ? categoryValues[0] : { in: categoryValues },
             isDeleted: false,
             status: "Active",
-            ...publicShopFilter(),
+            ...(await visibleProductShopFilter()),
           },
         });
         return {
@@ -73,7 +73,7 @@ export const getColorsWithCount = async (
       where: {
         isDeleted: false,
         status: "Active",
-        ...publicShopFilter(),
+        ...(await visibleProductShopFilter()),
       },
       select: {
         colors: true,
