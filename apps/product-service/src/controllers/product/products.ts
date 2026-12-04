@@ -1,4 +1,5 @@
 import { checkProductUpdate } from "../../utils/check-product-update";
+import { resolveSalePrice } from "../../utils/sale-price";
 import { AuthError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sanitizeRichHtml } from "@packages/libs/validation/sanitizeHtml";
@@ -92,7 +93,11 @@ export const createProduct = async (
         discount_codes: discountCodes,
         sizes,
         stock,
-        sale_price: sale_price ?? regular_price,
+        // A product with no discount stores its regular price here, so
+        // sale_price is always the price a buyer pays.
+        sale_price:
+          resolveSalePrice({ salePrice: sale_price, regularPrice: regular_price }) ??
+          regular_price,
         regular_price,
         custom_properties: (customProperties ?? {}) as Prisma.InputJsonValue,
         custom_specifications: (custom_specifications ??
@@ -323,9 +328,13 @@ export const applyProductUpdate = async (
       regular_price: regular_price
         ? parseFloat(regular_price)
         : existingProduct.regular_price,
-      sale_price: sale_price
-        ? parseFloat(sale_price)
-        : existingProduct.sale_price,
+      // Never write a null back: if this request does not set a sale price and
+      // none is stored, the price to pay is the regular price.
+      sale_price: resolveSalePrice({
+        salePrice: sale_price,
+        regularPrice: regular_price ? parseFloat(regular_price) : existingProduct.regular_price,
+        existingSalePrice: existingProduct.sale_price,
+      }),
       category: category || existingProduct.category,
       subCategory: subCategory || existingProduct.subCategory,
       tags: tags
