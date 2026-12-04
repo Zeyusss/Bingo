@@ -1,0 +1,68 @@
+// A review is written on a delivered order, not on a payment: the buyer has to
+// have the thing in hand, and an order that was cancelled, refunded or disputed
+// never earns one.
+const db: any = {
+  products: { findUnique: jest.fn() },
+  order_items: { findFirst: jest.fn() },
+  productReviews: { findFirst: jest.fn(), create: jest.fn() },
+  orders: { findFirst: jest.fn() },
+  shops: { findUnique: jest.fn(), updateMany: jest.fn() },
+  shopReviws: { findFirst: jest.fn(), create: jest.fn(), delete: jest.fn() },
+};
+
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: db }));
+
+import { createProductReview } from "../../apps/product-service/src/controllers/product/reviews";
+import { createShopReview } from "../../apps/seller-service/src/controllers/seller/reviews";
+
+const pid = "64b7f0f0f0f0f0f0f0f0f0f0";
+const shopId = "64b7f0f0f0f0f0f0f0f0f0f1";
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.products.findUnique.mockResolvedValue({
+    shopId,
+    Shop: { sellerId: "s1", sellers: { email: "seller@bingo.test" } },
+  });
+  db.shops.findUnique.mockResolvedValue({
+    sellerId: "s1",
+    sellers: { email: "seller@bingo.test" },
+  });
+});
+
+it("looks for a delivered, standing order before accepting a product review", async () => {
+  db.order_items.findFirst.mockResolvedValue(null);
+  const next = jest.fn();
+
+  await createProductReview(
+    { body: { productId: pid, rating: 5, reviews: "Great" }, user: { id: "u1", email: "b@b.c" } } as any,
+    {} as any,
+    next,
+  );
+
+  const where = db.order_items.findFirst.mock.calls[0][0].where;
+  expect(where.productId).toBe(pid);
+  expect(where.order.userId).toBe("u1");
+  expect(where.order.status).toBe("Paid");
+  expect(where.order.deliveryStatus).toBe("Delivered");
+  expect(where.order.refundStatus).toEqual({ notIn: ["refunded", "disputed", "pending"] });
+  expect(next.mock.calls[0][0].message).toMatch(/delivered/i);
+  expect(db.productReviews.create).not.toHaveBeenCalled();
+});
+
+it("looks for a delivered, standing order before accepting a shop review", async () => {
+  db.orders.findFirst.mockResolvedValue(null);
+  const next = jest.fn();
+
+  await createShopReview(
+    { body: { shopId, rating: 5, reviews: "Great shop" }, user: { id: "u1", email: "b@b.c" } } as any,
+    {} as any,
+    next,
+  );
+
+  const where = db.orders.findFirst.mock.calls[0][0].where;
+  expect(where.shopId).toBe(shopId);
+  expect(where.deliveryStatus).toBe("Delivered");
+  expect(next.mock.calls[0][0].message).toMatch(/delivery/i);
+  expect(db.shopReviws.create).not.toHaveBeenCalled();
+});

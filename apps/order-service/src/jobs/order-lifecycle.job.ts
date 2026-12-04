@@ -6,6 +6,7 @@ import { createLogger } from '@packages/libs/logs/structured-logger';
 import { stripe } from '../controllers/order/shared';
 import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
 import { acquireCronLock } from '@packages/libs/cron-lock';
+import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
 
 const logger = createLogger('order-service');
 
@@ -492,6 +493,68 @@ const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', async () => {
     }
   } catch (error) {
     logger.error(`[order-lifecycle] cleanupAbandonedOrdersJob failed: ${error}`);
+  }
+});
+
+
+// ─── Job 5: Take reviews off orders that stopped standing ────────────────────
+// Runs every 15 minutes. A review counts only while its buyer's order is
+// delivered and still stands; a cancellation, refund or chargeback has to take
+// that review back out of the product's and the shop's rating. Orders change
+// state in several places (webhooks, seller and buyer cancels, disputes, the
+// refund reconciliation job), so this picks up whatever they wrote instead of
+// every path having to remember to.
+const RATING_REFRESH_WINDOW_MS = 60 * 60 * 1000;
+
+export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', async () => {
+  try {
+    if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return;
+
+    const since = new Date(Date.now() - RATING_REFRESH_WINDOW_MS);
+    const where = {
+      updatedAt: { gte: since },
+      OR: [
+        { status: { not: 'Paid' } },
+        { refundStatus: { in: ['refunded', 'disputed', 'pending'] } },
+        { deliveryDisputedAt: { not: null } },
+      ],
+    };
+
+    // Page through the whole window. A single take:100 left everything past the
+    // first hundred orders unvisited, and their updatedAt had already moved out
+    // of the window by the next run, so a refunded buyer's review could stay
+    // counted for good.
+    let cursor: string | undefined;
+    let refreshed = 0;
+    for (let page = 0; page < 50; page++) {
+      const batch = await prisma.orders.findMany({
+        where,
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: 100,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+
+      if (batch.length === 0) break;
+
+      for (const order of batch) {
+        try {
+          await refreshRatingsForOrder(prisma, order.id);
+          refreshed++;
+        } catch (orderError) {
+          logger.error(`[order-lifecycle] Could not refresh ratings for order ${order.id}: ${orderError}`);
+        }
+      }
+
+      cursor = batch[batch.length - 1].id;
+      if (batch.length < 100) break;
+    }
+
+    if (refreshed > 0) {
+      logger.info(`[order-lifecycle] Refreshed ratings for ${refreshed} changed order(s)`);
+    }
+  } catch (error) {
+    logger.error(`[order-lifecycle] refreshStaleRatingsJob failed: ${error}`);
   }
 });
 
