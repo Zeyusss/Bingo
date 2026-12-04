@@ -1804,8 +1804,16 @@ export const cancelOrder = async (
           }
         }
         // Give the coupon use back too: a cancelled order must not burn the
-        // buyer's one-time code forever.
+        // buyer's one-time code forever. The rows are read before they are
+        // deleted, because an undo has to be able to put them back: restoring the
+        // order and the stock but not the code left the buyer holding a one-time
+        // code they had already spent.
+        const releasedRedemptions: { couponId: string; createdAt: Date }[] = [];
         if (order.couponCode) {
+          const rows = await tx.coupon_redemptions.findMany({
+            where: { orderId: order.id, userId: order.userId },
+            select: { couponId: true, createdAt: true },
+          });
           const removed = await tx.coupon_redemptions.deleteMany({
             where: { orderId: order.id, userId: order.userId },
           });
@@ -1814,15 +1822,20 @@ export const cancelOrder = async (
               where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
               data: { usedCount: { decrement: removed.count } },
             });
+            releasedRedemptions.push(...rows);
           }
         }
-        return salesRestored;
+        return { salesRestored, releasedRedemptions };
       });
     // Two cancels at the same time can collide in Mongo with a write conflict.
     // That race is transient, so try once more, then answer 409 like any lost race.
     const isWriteConflict = (e: any) =>
       e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
-    let claimed: Set<string> | false;
+    type Claim = {
+      salesRestored: Set<string>;
+      releasedRedemptions: { couponId: string; createdAt: Date }[];
+    };
+    let claimed: Claim | false;
     try {
       claimed = await claimAndRestock();
     } catch (e) {
@@ -1837,9 +1850,10 @@ export const cancelOrder = async (
     if (!claimed) {
       return sendApiError(res, 409, "This order was already cancelled or changed.");
     }
-    // A const for the code below: the products whose totalSales this
-    // cancellation took down, so the undo only gives it back to those.
-    const salesRestored = claimed;
+    // For the code below: the products whose totalSales this cancellation took
+    // down, so the undo only gives it back to those, and the coupon uses it
+    // gave back, so an undo can take them up again.
+    const { salesRestored, releasedRedemptions } = claimed;
 
     // Refund through the payment abstraction (the provider call is idempotent per order).
     // If it fails, the cancellation is undone so the order stays as it was.
@@ -1935,6 +1949,41 @@ export const cancelOrder = async (
                   `product ${item.productId} no longer has ${item.quantity} in stock to take back`,
                 );
               }
+            }
+            // Put the coupon use back. The undo restored the order, the stock
+            // and totalSales but not the code, so a buyer whose refund failed
+            // kept a one-time code the cancel had already given back.
+            for (const row of releasedRedemptions) {
+              const code = await tx.discount_codes.findUnique({
+                where: { id: row.couponId },
+                select: { usedCount: true, maxUses: true },
+              });
+              if (!code) continue;
+              if (code.maxUses != null && code.usedCount >= code.maxUses) {
+                // Another order took the last use while this cancellation was
+                // being undone. Taking one back would put the code over its own
+                // limit, so it stays spent and a person decides.
+                logger.error(
+                  `Undoing the cancellation of order ${order.id}: coupon ${row.couponId} has no use left to give back, so the buyer's code stays spent.`,
+                );
+                continue;
+              }
+              // Matching the usedCount that was read makes this a compare-and-set:
+              // a use taken between the read and the write loses the match and
+              // this undo leaves the code alone instead of overwriting the count.
+              const claimedUse = await tx.discount_codes.updateMany({
+                where: { id: row.couponId, usedCount: code.usedCount },
+                data: { usedCount: { increment: 1 } },
+              });
+              if (claimedUse.count !== 1) continue;
+              await tx.coupon_redemptions.create({
+                data: {
+                  couponId: row.couponId,
+                  userId: order.userId,
+                  orderId: order.id,
+                  createdAt: row.createdAt,
+                },
+              });
             }
             undoState.outcome = "reverted";
           });
