@@ -72,10 +72,15 @@ beforeEach(() => {
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
 });
 
-// An order already refunded on this payment keeps that state. Null and absent
-// are accepted too: Prisma on Mongo does not match `not` against an absent field.
-const NOT_REFUNDED = {
-  OR: [{ refundStatus: { not: "refunded" } }, { refundStatus: { isSet: false } }],
+// An order already refunded on this payment keeps that state, and so does one
+// whose refund is still owed: a dispute must not overwrite a refund that has not
+// happened yet, or the buyer never gets paid back. Null and absent are accepted
+// too: Prisma on Mongo does not match `not`/`notIn` against an absent field.
+const NOT_REFUNDED_OR_OWED = {
+  OR: [
+    { refundStatus: { notIn: ["refunded", "pending", "manual"] } },
+    { refundStatus: { isSet: false } },
+  ],
 };
 
 describe("charge.dispute.created", () => {
@@ -89,7 +94,7 @@ describe("charge.dispute.created", () => {
     });
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { paymentIntentId: "pi_1", AND: [NOT_REFUNDED] },
+      where: { paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] },
       data: { refundStatus: "disputed", updatedAt: expect.any(Date) },
     });
   });
@@ -104,8 +109,25 @@ describe("charge.dispute.created", () => {
     });
 
     const where = db.orders.updateMany.mock.calls[0][0].where;
-    expect(JSON.stringify(where)).toContain('"refundStatus":{"not":"refunded"}');
+    expect(JSON.stringify(where)).toContain('"refundStatus":{"notIn":["refunded","pending","manual"]}');
     expect(JSON.stringify(where)).toContain('"refundStatus":{"isSet":false}');
+  });
+
+  it("does not overwrite a refund the buyer is still owed", async () => {
+    // Cancelled with refundStatus "pending": the money has not gone back yet.
+    // Marking it disputed would drop that, and a won dispute clears the flag, so
+    // the refund would never happen.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled", refundStatus: "pending" }]);
+    await run("charge.dispute.created", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      reason: "fraudulent",
+      amount: 25000,
+      currency: "egp",
+    });
+    const where = JSON.stringify(db.orders.updateMany.mock.calls[0][0].where);
+    expect(where).toContain('"pending"');
+    expect(where).toContain('"manual"');
   });
 
   it("tells the seller and an admin", async () => {
@@ -225,7 +247,7 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ paymentIntentId: "pi_1", AND: [NOT_REFUNDED] });
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] });
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("disputed");
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback closed");
   });

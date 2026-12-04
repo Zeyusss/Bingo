@@ -16,6 +16,10 @@ export const createOrder = async (
   res: Response,
   next: NextFunction
 ) => {
+  // Set once this delivery owns the event, so a failure below can hand it back.
+  // Stripe retries a 500 within seconds, and a claim that outlives the attempt
+  // would turn that retry into a 200: the paid event would never be handled.
+  let claimedEventKey: string | null = null;
   try {
     const stripeSignature = req.headers["stripe-signature"];
     if (!stripeSignature) {
@@ -36,10 +40,19 @@ export const createOrder = async (
       return res.status(400).send("Webhook Error: invalid signature");
     }
 
-    const alreadyProcessed = await redis.get(`stripe-event:${event.id}`);
-    if (alreadyProcessed) {
+    // Claim the event atomically. Two deliveries of the same event (Stripe's
+    // retry racing the first attempt, or two instances behind a load balancer)
+    // used to read the key together, both see nothing, and both run the handler.
+    // SET NX lets exactly one through. The claim expires after a minute so an
+    // attempt that dies mid-way is retried by Stripe instead of being swallowed;
+    // every branch below replaces it with "processed" (or "needs-reconciliation")
+    // for a day, which is what makes a redelivery a no-op.
+    const eventKey = `stripe-event:${event.id}`;
+    const claimedEvent = await redis.set(eventKey, "processing", "EX", 60, "NX");
+    if (claimedEvent === null) {
       return res.status(200).json({ received: true });
     }
+    claimedEventKey = eventKey;
 
     if (event.type === "payment_intent.succeeded") {
       const paymentIntent = event.data.object as Stripe.PaymentIntent;
@@ -153,6 +166,10 @@ export const createOrder = async (
           return res.status(200).json({ received: true });
         }
         logger.error(`No orders found for paid session ${sessionId} (paymentIntent ${paymentIntent.id}); answering 500 so Stripe retries.`);
+        // Hand the claim back: Stripe's retry can arrive inside the minute the
+        // claim would otherwise hold, and it has to be handled, not acked.
+        await redis.del(eventKey);
+        claimedEventKey = null;
         return res.status(500).json({ received: false });
       }
 
@@ -327,6 +344,8 @@ export const createOrder = async (
       if (!user) {
         // Same reasoning: retry instead of dropping a paid order.
         logger.error(`User ${userId} not found while processing paid order for session ${sessionId}; answering 500 so Stripe retries.`);
+        await redis.del(eventKey);
+        claimedEventKey = null;
         return res.status(500).json({ received: false });
       }
 
@@ -423,17 +442,28 @@ export const createOrder = async (
           : {
               paymentIntentId: intentId,
               // An order already refunded on this payment keeps that state;
-              // marking it "disputed" would overwrite the refund record. The
-              // clause accepts null and absent too: Prisma on Mongo does not
+              // marking it "disputed" would overwrite the refund record. Nor may
+              // a refund that is still owed be overwritten: a cancelled order
+              // waiting to be refunded ("pending", or "manual" for the ones a
+              // person settles) that turns disputed would lose the refund, and a
+              // won dispute clears the flag, so the buyer is never paid back.
+              // The clause accepts null and absent too: Prisma on Mongo does not
               // match `not` against an absent refundStatus.
-              AND: [{ OR: [{ refundStatus: { not: "refunded" } }, { refundStatus: { isSet: false } }] }],
+              AND: [{
+                OR: [
+                  { refundStatus: { notIn: ["refunded", "pending", "manual"] } },
+                  { refundStatus: { isSet: false } },
+                ],
+              }],
             },
         data: { refundStatus: won ? null : "disputed", updatedAt: new Date() },
       });
 
-      // Only the orders this actually blocked: a refunded order is skipped above.
+      // Only the orders this actually blocked: a refunded order, and one whose
+      // refund is still owed, are skipped above.
+      const settledOrOwed = new Set(["refunded", "pending", "manual"]);
       const total = disputedOrders
-        .filter((order) => order.refundStatus !== "refunded")
+        .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
       const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
       const detail = won
@@ -577,7 +607,15 @@ export const createOrder = async (
     logger.info(`Stripe event ${event.id} of type ${eventType} has no handler; acknowledged without action.`);
     return res.status(200).json({ received: true });
   } catch (error) {
-
+    // The attempt died before it could finish: give the event back so the retry
+    // that follows a 500 is handled instead of being answered as a duplicate.
+    if (claimedEventKey) {
+      try {
+        await redis.del(claimedEventKey);
+      } catch (delError) {
+        logger.error(`Could not release the claim on ${claimedEventKey}: ${(delError as Error)?.message}`);
+      }
+    }
     return next(error);
   }
 };
@@ -944,16 +982,23 @@ export const updateDeliveryStatus = async (
     // completes it; a seller who could ship a pending_payment order would end
     // up with a Paid+Delivered order for goods never sent once the webhook
     // landed. Cash on delivery is the exception: it is Pending BY DESIGN
-    // until the buyer pays at the door and confirms receipt. A refund in any
-    // state also blocks shipping: the money is gone or going, so the goods
-    // must not move.
+    // until the buyer pays at the door and confirms receipt. A refund or a
+    // chargeback in any state also blocks shipping, cash order or not: the
+    // money is gone, going, or being pulled back by a bank, so the goods must
+    // not move. The cash test is the shared helper, not the label: a legacy row
+    // that says "COD" is still a cash order.
+    const isCod = isCashOnDeliveryOrder(existingOrder.paymentMethod);
+    const refundHolds = existingOrder.refundStatus != null;
     if (
       deliveryStatus !== "Ordered" &&
-      existingOrder.paymentMethod !== "Cash on Delivery" &&
-      (existingOrder.status !== "Paid" || existingOrder.refundStatus != null)
+      (refundHolds || (!isCod && existingOrder.status !== "Paid"))
     ) {
       return next(
-        new ValidationError("This order has not been paid yet, or its payment was refunded. It cannot be shipped until payment is confirmed."),
+        new ValidationError(
+          refundHolds
+            ? "This order is being refunded or is under a payment dispute, so it cannot be shipped."
+            : "This order has not been paid yet, or its payment was refunded. It cannot be shipped until payment is confirmed.",
+        ),
       );
     }
 
@@ -985,10 +1030,20 @@ export const updateDeliveryStatus = async (
     // deliveredAt starts that clock for every payment method.
     const isDelivered = deliveryStatus === "Delivered";
 
-    // Only write when the status is still what we just read, so a cancel that
-    // lands in between is not overwritten.
+    // Only write when the order is still what we just read: the same status, the
+    // same delivery step, and no refund or chargeback. A cancel that lands in
+    // between, or a second seller (or the admin) moving the step at the same
+    // time, must not be overwritten - two concurrent updates used to let
+    // Delivered go back to a lower step, and a refund that lands here used to
+    // ship the goods anyway.
+    const unchanged: any[] = [
+      existingOrder.deliveryStatus
+        ? { deliveryStatus: existingOrder.deliveryStatus }
+        : unset("deliveryStatus"),
+      unset("refundStatus"),
+    ];
     const claimed = await prisma.orders.updateMany({
-      where: { id: orderId, status: existingOrder.status },
+      where: { id: orderId, status: existingOrder.status, AND: unchanged },
       data: {
         deliveryStatus,
         ...(isDelivered ? { deliveredAt: new Date() } : {}),
@@ -1003,10 +1058,7 @@ export const updateDeliveryStatus = async (
     // to hear nothing after checkout: no packed, no shipped, no delivered.
     // A COD order marked Delivered also starts the 7-day auto-confirm, so its
     // message asks for the receipt confirmation that clock is counting on.
-    const confirmReceiptAsk =
-      isDelivered &&
-      existingOrder.paymentMethod === "Cash on Delivery" &&
-      existingOrder.status === "Pending";
+    const confirmReceiptAsk = isDelivered && isCod && existingOrder.status === "Pending";
     try {
       await prisma.notifications.create({
         data: {
@@ -1635,6 +1687,19 @@ export const cancelOrder = async (
       );
     }
 
+    // An order that is already being refunded, or whose money a bank is pulling
+    // back, must not be cancelled again. The claim below sets refundStatus to
+    // "pending"; on a chargeback that would overwrite "disputed", the refund
+    // would be issued, and the bank would take the money back too - the platform
+    // pays twice for one order.
+    if (order.refundStatus != null) {
+      return sendApiError(
+        res,
+        409,
+        "This order is already being refunded or is under a payment dispute. It cannot be cancelled here.",
+      );
+    }
+
     // Can only cancel if not yet packed
     const nonCancellableStatuses = ["Packed", "Shipped", "Out for Delivery", "Delivered"];
     if (order.deliveryStatus && nonCancellableStatuses.includes(order.deliveryStatus)) {
@@ -1647,8 +1712,21 @@ export const cancelOrder = async (
     const items = await prisma.order_items.findMany({ where: { orderId: order.id } });
     const claimAndRestock = () =>
       prisma.$transaction(async (tx) => {
+        // The claim matches everything the decision above depended on: the same
+        // status, the same delivery step and no refund. A seller marking Packed
+        // or Shipped between the read and this write would otherwise let both
+        // through - the buyer refunded and the goods on their way.
         const result = await tx.orders.updateMany({
-          where: { id: orderId, status: order.status },
+          where: {
+            id: orderId,
+            status: order.status,
+            AND: [
+              order.deliveryStatus
+                ? { deliveryStatus: order.deliveryStatus }
+                : unset("deliveryStatus"),
+              unset("refundStatus"),
+            ],
+          },
           data: {
             status: "Cancelled",
             deliveryStatus: "Cancelled",
@@ -1657,6 +1735,7 @@ export const cancelOrder = async (
           },
         });
         if (result.count !== 1) return false;
+        const salesRestored = new Set<string>();
         for (const item of items) {
           // updateMany, not update: a hard-deleted product makes update throw
           // P2025, which used to 500 the whole cancellation. Restocking a
@@ -1673,6 +1752,10 @@ export const cancelOrder = async (
               where: { id: item.productId },
               data: { stock: { increment: item.quantity } },
             });
+          } else {
+            // Remember it, so undoing this cancellation only gives totalSales
+            // back on the products it actually took it from.
+            salesRestored.add(item.productId);
           }
         }
         // Give the coupon use back too: a cancelled order must not burn the
@@ -1688,13 +1771,13 @@ export const cancelOrder = async (
             });
           }
         }
-        return true;
+        return salesRestored;
       });
     // Two cancels at the same time can collide in Mongo with a write conflict.
     // That race is transient, so try once more, then answer 409 like any lost race.
     const isWriteConflict = (e: any) =>
       e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
-    let claimed;
+    let claimed: Set<string> | false;
     try {
       claimed = await claimAndRestock();
     } catch (e) {
@@ -1709,6 +1792,9 @@ export const cancelOrder = async (
     if (!claimed) {
       return sendApiError(res, 409, "This order was already cancelled or changed.");
     }
+    // A const for the code below: the products whose totalSales this
+    // cancellation took down, so the undo only gives it back to those.
+    const salesRestored = claimed;
 
     // Refund through the payment abstraction (the provider call is idempotent per order).
     // If it fails, the cancellation is undone so the order stays as it was.
@@ -1775,10 +1861,20 @@ export const cancelOrder = async (
             });
             if (reverted.count !== 1) return;
             for (const item of items) {
-              await tx.products.updateMany({
-                where: { id: item.productId },
-                data: { stock: { decrement: item.quantity }, totalSales: { increment: item.quantity } },
+              // Give the stock back only as far as there is stock to take: a
+              // sale between the cancel and this undo can leave less than this
+              // order added, and a plain decrement would drive it negative.
+              const undo = await tx.products.updateMany({
+                where: { id: item.productId, stock: { gte: item.quantity } },
+                data: salesRestored.has(item.productId)
+                  ? { stock: { decrement: item.quantity }, totalSales: { increment: item.quantity } }
+                  : { stock: { decrement: item.quantity } },
               });
+              if (undo.count === 0) {
+                logger.error(
+                  `Undoing the cancellation of order ${order.id}: product ${item.productId} no longer has ${item.quantity} in stock to take back; its stock was left as it is.`,
+                );
+              }
             }
           });
         } catch (revertError) {

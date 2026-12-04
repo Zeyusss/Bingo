@@ -93,6 +93,31 @@ describe("cancelOrder", () => {
     expect(calls).toEqual(["claim", "refund"]);
   });
 
+  it("refuses to cancel an order that is already refunding or disputed", async () => {
+    // A chargeback sets refundStatus "disputed". Cancelling would overwrite it
+    // with "pending", refund the buyer, and the bank would take the money back
+    // too - the platform pays twice for one order.
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", refundStatus: "disputed" });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+
+  it("claims the cancellation on the delivery step it read, not just the status", async () => {
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered" });
+    const where = tx.orders.updateMany.mock.calls[0][0].where;
+    // A seller marking Packed between the read and the claim must win: both
+    // writes succeeding would refund the buyer and ship the goods.
+    expect(where).toMatchObject({
+      id: oid,
+      status: "Paid",
+      AND: [
+        { deliveryStatus: "Ordered" },
+        { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+      ],
+    });
+  });
+
   it("does not refund when it loses the claim", async () => {
     tx.orders.updateMany.mockResolvedValue({ count: 0 });
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
@@ -110,8 +135,11 @@ describe("cancelOrder", () => {
     expect(tx.orders.updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: "Paid", refundStatus: null }) }),
     );
+    // The undo takes the stock back only as far as there is stock to take, so a
+    // sale in between cannot drive it negative, and totalSales only comes back
+    // down because this cancellation took it down.
     expect(tx.products.updateMany).toHaveBeenLastCalledWith({
-      where: { id: "p1" },
+      where: { id: "p1", stock: { gte: 2 } },
       data: { stock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
   });
