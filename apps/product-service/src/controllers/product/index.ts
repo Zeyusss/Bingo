@@ -29,6 +29,7 @@ export { searchAdvanced } from "./search";
 export { getSearchSuggestions } from "./search";
 export { getPopularSearches } from "./search";
 export { getSearchFilters } from "./search";
+export { getPriceCeiling } from "./search";
 export { topShops } from "./home";
 export { getBestSellersByCategory } from "./home";
 export { getThreeProducts } from "./home";

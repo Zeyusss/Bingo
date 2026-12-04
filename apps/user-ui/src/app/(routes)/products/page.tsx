@@ -1,5 +1,6 @@
 "use client";
 import { PRICE_SLIDER_MAX } from "apps/user-ui/src/configs/price-range";
+import { usePriceCeiling } from "apps/user-ui/src/hooks/usePriceCeiling";
 import { useQuery } from "@tanstack/react-query";
 import ProductCard from "apps/user-ui/src/shared/components/cards/product-card";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
@@ -15,6 +16,8 @@ import ProductListAnimator from "apps/user-ui/src/shared/components/animations/P
 
 const PageContent = () => {
   const router = useRouter();
+  // The slider's top end is the most expensive thing actually on sale.
+  const priceCeiling = usePriceCeiling();
   const [isProductLoading, setIsProductLoading] = useState(false);
   const [priceRange, setPriceRange] = useState([0, PRICE_SLIDER_MAX]);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
@@ -150,6 +153,18 @@ const PageContent = () => {
 
   const [isInitialized, setIsInitialized] = useState(false);
 
+  // The first render can only guess the ceiling. Once the catalogue answers,
+  // move a range the buyer has not touched onto it, so the top thumb reaches the
+  // most expensive product instead of sitting on a number nothing reaches.
+  useEffect(() => {
+    const untouched = (range: number[]) =>
+      range[0] === 0 && range[1] === PRICE_SLIDER_MAX;
+    setPriceRange((current) => (untouched(current) ? [0, priceCeiling] : current));
+    setTempPriceRange((current) =>
+      untouched(current) ? [0, priceCeiling] : current,
+    );
+  }, [priceCeiling]);
+
   useEffect(() => {
     const categoriesParam = searchParams.get("categories");
     const priceRangeParam = searchParams.get("priceRange");
@@ -222,7 +237,7 @@ const PageContent = () => {
       if (priceRangeParam) {
         query.set("priceRange", priceRangeParam);
       } else {
-        query.set("priceRange", [0, PRICE_SLIDER_MAX].join(","));
+        query.set("priceRange", [0, priceCeiling].join(","));
       }
       if (colorsParam) {
         query.set("colors", colorsParam);
@@ -421,6 +436,7 @@ const PageContent = () => {
             setTempPriceRange={setTempPriceRange}
             priceRange={priceRange}
             setPriceRange={setPriceRange}
+            priceCeiling={priceCeiling}
             setPage={setPage}
             categorySearch={categorySearch}
             setCategorySearch={setCategorySearch}
@@ -451,7 +467,7 @@ const PageContent = () => {
                       selectedColors.length +
                       selectedSizes.length +
                       selectedStatus.length +
-                      (priceRange[0] !== 0 || priceRange[1] !== PRICE_SLIDER_MAX ? 1 : 0) +
+                      (priceRange[0] !== 0 || priceRange[1] !== priceCeiling ? 1 : 0) +
                       (productSearch ? 1 : 0)
                     }
                   />

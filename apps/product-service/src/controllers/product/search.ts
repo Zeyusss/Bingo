@@ -6,6 +6,34 @@ import { CATEGORY_OPTIONS, resolveCategoryValues } from "@packages/libs/validati
 import { buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
 
+// The price slider's ceiling: the highest price actually listed, so the most
+// expensive item can always be reached. A fixed number hid every product above
+// it. Zero means "no catalogue yet" and the client keeps its own default.
+export const getPriceCeiling = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const ceiling = await prisma.products.aggregate({
+      where: {
+        isDeleted: false,
+        status: "Active",
+        shopId: { in: await visibleShopIds() },
+      },
+      _max: { sale_price: true },
+    });
+
+    const max = Number(ceiling._max.sale_price ?? 0);
+
+    return res.status(200).json({
+      max: Number.isFinite(max) && max > 0 ? Math.ceil(max) : 0,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 // search Products
 export const searchProducts = async (
   req: Request,

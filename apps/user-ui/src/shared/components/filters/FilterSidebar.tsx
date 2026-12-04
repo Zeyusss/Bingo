@@ -1,5 +1,4 @@
 "use client";
-import { PRICE_SLIDER_MAX } from "apps/user-ui/src/configs/price-range";
 
 import React, { useEffect, useRef } from 'react';
 import { X, Search } from 'lucide-react';
@@ -14,6 +13,7 @@ interface FilterSidebarProps {
   setTempPriceRange: (value: number[]) => void;
   priceRange: number[];
   setPriceRange: (value: number[]) => void;
+  priceCeiling: number;
   setPage: (value: number) => void;
   categorySearch: string;
   setCategorySearch: (value: string) => void;
@@ -34,8 +34,6 @@ interface FilterSidebarProps {
 }
 
 const MIN = 0;
-// Products above 1199 EGP exist and used to be unreachable through this filter.
-const MAX = PRICE_SLIDER_MAX;
 
 const FilterSidebar: React.FC<FilterSidebarProps> = ({
   isOpen,
@@ -46,6 +44,7 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
   setTempPriceRange,
   priceRange,
   setPriceRange,
+  priceCeiling,
   setPage,
   categorySearch,
   setCategorySearch,
@@ -64,6 +63,9 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
   selectedStatus,
   toggleStatus,
 }) => {
+  // Products above 1199 EGP exist and used to be unreachable through this filter;
+  // the ceiling is now the most expensive thing actually on sale.
+  const MAX = priceCeiling;
   const sidebarRef = useRef<HTMLDivElement>(null);
 
 
@@ -213,7 +215,7 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
             </div>
             <div className="flex justify-between items-center mt-4">
               <div className="text-sm text-gray-600">
-                ${tempPriceRange[0]} - ${tempPriceRange[1]}
+                EGP {tempPriceRange[0]} - {tempPriceRange[1]}
               </div>
               <button
                 onClick={() => {
@@ -459,8 +461,8 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
               selectedColors.forEach(color => toggleColor(color));
               selectedSizes.forEach(size => toggleSize(size));
               selectedStatus.forEach(status => toggleStatus(status));
-              setPriceRange([0, PRICE_SLIDER_MAX]);
-              setTempPriceRange([0, PRICE_SLIDER_MAX]);
+              setPriceRange([0, priceCeiling]);
+              setTempPriceRange([0, priceCeiling]);
               setPage(1);
             }}
             className="w-full py-2 px-4 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
