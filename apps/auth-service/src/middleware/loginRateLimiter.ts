@@ -1,9 +1,15 @@
 import rateLimit from "express-rate-limit";
 
-/** 10 login attempts per IP per 15 minutes (auth-service direct access). */
+/**
+ * 10 login attempts per IP per 15 minutes (auth-service direct access).
+ * The counter is shared by every login route, so a test run that logs in as a
+ * user, a seller and an admin from one IP uses it up; CI raises it with
+ * LOGIN_RATE_LIMIT_MAX. Production leaves it unset.
+ */
+const loginMax = parseInt(process.env.LOGIN_RATE_LIMIT_MAX || "", 10);
 export const loginRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: Number.isFinite(loginMax) && loginMax > 0 ? loginMax : 10,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
