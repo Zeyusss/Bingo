@@ -55,3 +55,38 @@ it("refuses non-string and oversized codes before querying", async () => {
   await expect(resolveCouponFromDb("x".repeat(101), [line()])).rejects.toThrow();
   expect(findUnique).not.toHaveBeenCalled();
 });
+
+it("discounts every eligible line, not just the first one in the cart", async () => {
+  // A flat 200 used to be capped at whichever single line the cart listed
+  // first, so the same cart and code gave different answers.
+  findUnique.mockResolvedValue(code({ discountType: "flat", discountValue: 200 }));
+  const a = line({ id: "p1", quantity: 1, sale_price: 100 });
+  const b = line({ id: "p2", quantity: 1, sale_price: 100 });
+  const r = await resolveCouponFromDb("SAVE10", [a, b]);
+  expect(r.discountAmount).toBe(200);
+  expect(r.discountedProductIds).toEqual(["p1", "p2"]);
+
+  const swapped = await resolveCouponFromDb("SAVE10", [b, a]);
+  expect(swapped.discountAmount).toBe(200);
+});
+
+it("gives the same answer whatever order the client sends the cart in", async () => {
+  findUnique.mockResolvedValue(code({ discountType: "percentage", discountValue: 10 }));
+  const a = line({ id: "p1", quantity: 1, sale_price: 100 });
+  const b = line({ id: "p2", quantity: 1, sale_price: 20 });
+  const forward = await resolveCouponFromDb("SAVE10", [a, b]);
+  const backward = await resolveCouponFromDb("SAVE10", [b, a]);
+  expect(forward.discountAmount).toBe(12);
+  expect(backward.discountAmount).toBe(12);
+  expect(forward.discountedProductIds).toEqual(backward.discountedProductIds);
+  expect(forward.discountedProductId).toBe("p1");
+});
+
+it("leaves lines without the code out of the discount", async () => {
+  findUnique.mockResolvedValue(code({ discountType: "flat", discountValue: 20 }));
+  const tagged = line({ id: "p1", quantity: 1, sale_price: 100, discount_codes: ["d1"] });
+  const other = line({ id: "p2", quantity: 1, sale_price: 100, discount_codes: [] });
+  const r = await resolveCouponFromDb("SAVE10", [tagged, other]);
+  expect(r.discountAmount).toBe(20);
+  expect(r.discountedProductIds).toEqual(["p1"]);
+});

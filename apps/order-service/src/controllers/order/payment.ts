@@ -476,15 +476,16 @@ export const createPaymentSession = async (
       // A coupon is stamped only on the order it actually discounted. Copied
       // onto every shop's order, the confirmation email added the discount up
       // once per shop and printed a subtotal higher than the cart ever was.
-      const shopHasDiscountedItem =
-        Boolean(validatedCoupon?.discountedProductId) &&
-        shopItems.some((item) => item.id === validatedCoupon!.discountedProductId);
-      const shopDiscount = shopHasDiscountedItem
-        ? Math.min(
-            validatedCoupon!.discountAmount || 0,
-            orderTotalBeforeDiscount,
-          )
-        : 0;
+      // The code discounts every eligible line in its own shop; other shops in
+      // the cart pay full price.
+      const discountedIds = new Set(validatedCoupon?.discountedProductIds ?? []);
+      const discountedTotalHere = shopItems
+        .filter((item) => discountedIds.has(item.id))
+        .reduce((sum, item) => sum + item.quantity * item.sale_price, 0);
+      const shopDiscount =
+        discountedTotalHere > 0
+          ? Math.min(validatedCoupon!.discountAmount || 0, discountedTotalHere)
+          : 0;
       const orderTotal = Math.max(0, orderTotalBeforeDiscount - shopDiscount);
 
       await prisma.orders.create({
