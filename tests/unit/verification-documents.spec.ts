@@ -166,6 +166,9 @@ describe("signedVerificationUrl", () => {
 
     expect(next).toHaveBeenCalled();
     expect(db.sellers.updateMany).not.toHaveBeenCalled();
+    // The one branch where the file really is public: it must not be left on
+    // the CDN just because the row refused to point at it.
+    expect(mockedImagekit.deleteFile).toHaveBeenCalledWith("file-public");
   });
 
   it("takes its own file back out when it loses a race for the same document", async () => {

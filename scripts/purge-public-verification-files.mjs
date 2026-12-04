@@ -100,6 +100,7 @@ const main = async () => {
 
   const filesByPath = await listFolder();
   let deleted = 0;
+  let clearedDocuments = 0;
   const missed = [];
 
   for (const { seller, documents } of affected) {
@@ -126,11 +127,16 @@ const main = async () => {
       data[doc.field] = null;
       data[doc.fileIdField] = null;
       cleared = true;
+      clearedDocuments += 1;
     }
     if (cleared) await prisma.sellers.update({ where: { id: seller.id }, data });
   }
 
-  console.log(`\nDeleted ${deleted} file(s). Rows with at least one document cleared: ${affected.length - new Set(missed.map((m) => m.sellerId)).size}.`);
+  // Count documents, not sellers: a seller with one cleared and one missed
+  // document has not been fully cleared, and this number is what an operator
+  // reads to confirm the run did its job.
+  const totalDocuments = affected.reduce((sum, entry) => sum + entry.documents.length, 0);
+  console.log(`\nDeleted ${deleted} file(s). Documents cleared: ${clearedDocuments} of ${totalDocuments}.`);
   if (missed.length) {
     const report = "purge-public-verification-files.misses.json";
     writeFileSync(report, JSON.stringify(missed, null, 2));

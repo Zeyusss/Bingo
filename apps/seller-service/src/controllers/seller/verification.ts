@@ -135,9 +135,18 @@ export const uploadVerificationDocument = async (
     // actually is, so check it before the row points at it. This matters most
     // for a PDF, which signed URLs do not cover the way they cover images.
     if (uploadResponse.isPrivateFile !== true) {
+      // This is the one branch where the file really is public, so leaving it on
+      // the CDN would leave a readable copy of a national ID behind nothing but
+      // a log line. Remove it before answering, as the race path does.
       console.error(
-        `Verification upload for seller ${sellerId} (${documentType}) did not land private; refusing to store it. fileId=${uploadResponse.fileId}`,
+        `ImageKit did not report the file as private for seller ${sellerId} (${documentType}); refusing to store it. fileId=${uploadResponse.fileId}`,
       );
+      const removed = await deleteVerificationFile(uploadResponse.fileId);
+      if (!removed) {
+        console.error(
+          `Could not delete the public ${documentType} document (${uploadResponse.fileId}) of seller ${sellerId}; it needs removing by hand.`,
+        );
+      }
       return next(
         new ValidationError(
           "The document could not be stored safely. Please try again.",

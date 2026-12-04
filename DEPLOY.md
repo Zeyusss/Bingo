@@ -62,6 +62,20 @@ purge-public-verification-files.misses.json with the seller id, document type
 and URL; those rows are left untouched so the URL is not lost, and they need
 deleting by hand.
 
+## 2c. The first verification upload, by hand
+
+Verification uploads now ask ImageKit to store the file private
+(`isPrivateFile: true`) and refuse to record a document unless the upload
+response confirms it. If ImageKit ever stops returning that field, every
+verification upload is blocked: the log line reads "ImageKit did not report the
+file as private", which is the integration failing, not the seller's file.
+
+So in staging, before verification is open to real sellers, upload one ID
+document from a test seller account and confirm the file is private - its plain
+URL should answer 401 and the admin review should show it through a signed link
+that expires in ten minutes. That is the only way to check the field; unit tests
+and types cannot.
+
 ## 3. Build
 
 Next.js 16 across all three apps. Build each:
