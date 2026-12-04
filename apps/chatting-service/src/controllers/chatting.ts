@@ -126,7 +126,8 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
         where: { conversationId: { in: conversationIds }, sellerId: { not: null } },
       }),
       prisma.message.findMany({
-        where: { conversationId: { in: conversationIds } },
+        // A message the sender took back is not the last message of a thread.
+        where: { conversationId: { in: conversationIds }, deletedAt: null },
         orderBy: { createdAt: "desc" },
         distinct: ["conversationId"],
       }),
@@ -195,7 +196,10 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
         where: { conversationId: { in: conversationIds }, userId: { not: null } },
       }),
       prisma.message.findMany({
-        where: { conversationId: { in: conversationIds } },
+        // A taken-back message is gone for both sides, so the list shows the
+        // newest message that is still there instead of a line the seller
+        // cannot open.
+        where: { conversationId: { in: conversationIds }, deletedAt: null },
         orderBy: { createdAt: "desc" },
         distinct: ["conversationId"],
       }),
@@ -308,7 +312,7 @@ export const fetchMessages = async (
       isOnline = await isOnlineKey(`online:seller:${sellerParticipant.sellerId}`);
     }
     const messages = await prisma.message.findMany({
-      where: { conversationId },
+      where: { conversationId, deletedAt: null },
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * pageSize,
       take: pageSize + 1,
@@ -389,7 +393,7 @@ export const fetchSellerMessages = async (
       isOnline = await isOnlineKey(`online:user:${userParticipant.userId}`);
     }
     const messages = await prisma.message.findMany({
-      where: { conversationId },
+      where: { conversationId, deletedAt: null },
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * pageSize,
       take: pageSize + 1,
@@ -412,6 +416,54 @@ export const fetchSellerMessages = async (
       currentPage: page,
       hasMore,
     });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Take a message back. Only the sender can do it, and it disappears from both
+// sides of the conversation: the buyer and the seller each stop seeing it. The
+// row stays in the database with deletedAt and deletedBy set, so an admin
+// reviewing a dispute can still read what was said.
+export const deleteMessage = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { messageId } = req.params;
+    // A signed-in person can carry both identities at once (the same account
+    // is a buyer and a seller), and the message's senderId is whichever one
+    // sent it. Taking only the first id refused that person their own message.
+    const actorIds = [req.user?.id, req.seller?.id].filter(Boolean) as string[];
+
+    if (!/^[0-9a-fA-F]{24}$/.test(messageId || "")) {
+      return next(new ValidationError("Invalid message id."));
+    }
+    if (actorIds.length === 0) {
+      return next(new AuthError("Unauthorized."));
+    }
+
+    const message = await prisma.message.findUnique({ where: { id: messageId } });
+    if (!message) {
+      return next(new NotFoundError("Message not found."));
+    }
+    if (!actorIds.includes(message.senderId)) {
+      return next(new ForbiddenError("You can only delete your own messages."));
+    }
+    if (message.deletedAt) {
+      // Already gone: answer the same way so a retry is not an error.
+      return res.status(200).json({ success: true });
+    }
+
+    await prisma.message.update({
+      where: { id: messageId },
+      // The sender as the row records it, not whichever identity this request
+      // happened to present.
+      data: { deletedAt: new Date(), deletedBy: message.senderId },
+    });
+
+    return res.status(200).json({ success: true });
   } catch (error) {
     return next(error);
   }
