@@ -64,7 +64,7 @@ jobs:
       # neither a clean project nor a place in that list fails the build.
       - run: |
           set -e
-          UNCHECKED=" blog-service chatting-service logger-service product-service "
+          UNCHECKED=" blog-service chatting-service logger-service "
           for dir in apps/*; do
             case "$dir" in *-ui) continue ;; esac
             name=$(basename "$dir")

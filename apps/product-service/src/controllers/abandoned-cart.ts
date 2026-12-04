@@ -648,7 +648,8 @@ export const unsubscribeByLinkController = async (req: any, res: Response) => {
   } catch (error) {
     // The caught error can carry the request, and console output is captured
     // by the logger service: log the message, not the object.
-    console.error('unsubscribe-by-link error:', error?.message ?? 'unknown error');
+    const message = error instanceof Error ? error.message : 'unknown error';
+    console.error('unsubscribe-by-link error:', message);
     return done("Something went wrong. Please try again later.");
   }
 };
