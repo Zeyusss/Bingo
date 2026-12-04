@@ -52,8 +52,16 @@ const restoreProduct = async (productId: string) => {
   await axiosInstance.put(`/product/api/restore-product/${productId}`);
 };
 
-const updateProduct = async (productId: string, formData: any) => {
-  await axiosInstance.put(`/product/api/update-product/${productId}`, formData);
+const updateProduct = async (
+  productId: string,
+  change: { formData: any | null; images: { fileId: string; file_url: string }[] | null },
+) => {
+  if (change.formData) {
+    await axiosInstance.put(`/product/api/update-product/${productId}`, change.formData);
+  }
+  if (change.images) {
+    await axiosInstance.put(`/product/api/update-product-images/${productId}`, { images: change.images });
+  }
 };
 
 const AllProducts = () => {
@@ -129,7 +137,7 @@ const AllProducts = () => {
       formData,
     }: {
       productId: string;
-      formData: any;
+      formData: { formData: any | null; images: { fileId: string; file_url: string }[] | null };
     }) => updateProduct(productId, formData),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["shop-products"] });

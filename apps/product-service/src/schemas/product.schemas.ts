@@ -10,6 +10,10 @@ const productImageSchema = z.object({
   file_url: z.string().url("file_url must be a valid URL"),
 });
 
+export const updateProductImagesSchema = z.object({
+  images: z.array(productImageSchema).min(1, "A product needs at least one image").max(8, "At most 8 images"),
+});
+
 const tagsSchema = z
   .union([
     z.string().trim().min(1, "At least one tag is required"),

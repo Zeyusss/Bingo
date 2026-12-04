@@ -5,6 +5,7 @@ import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE, stockFilterFromQuery } from
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { visibleShopIds } from "../../utils/shop-visibility";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // top shops
 export const topShops = async (
@@ -87,7 +88,7 @@ export const getBestSellersByCategory = async (
       },
       take: limit,
       include: {
-        images: true,
+        images: orderedImages,
         Shop: {
           include: {
             avatar: true,
@@ -123,7 +124,7 @@ export const getThreeProducts = async (
             avatar: true,
           },
         },
-        images: true,
+        images: orderedImages,
       },
     });
 
@@ -154,7 +155,7 @@ export const getNewProducts = async (
       },
       take: Math.max(1, Math.min(parseInt(limit as string) || 10, 100)),
       include: {
-        images: true,
+        images: orderedImages,
         Shop: {
           include: {
             avatar: true,
@@ -293,7 +294,7 @@ export const getTrendingProducts = async (
     }
 
     const productInclude = {
-      images: true,
+      images: orderedImages,
       Shop: {
         include: {
           avatar: true,
