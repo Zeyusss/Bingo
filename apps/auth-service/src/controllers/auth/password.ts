@@ -218,3 +218,77 @@ export const updateUserPassword = async (
     return next(error);
   }
 };
+
+// update seller password
+// Sellers had no way to change a password from a session they were already in:
+// the only route was the email OTP reset, which is the wrong thing to require of
+// the account that holds Stripe and payouts when it just wants to rotate a
+// password it still knows.
+export const updateSellerPassword = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const sellerId = req.seller?.id;
+    const { currentPassword, newPassword, confirmPassword } = req.body;
+
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      return next(new ValidationError("All fields are required"));
+    }
+
+    if (newPassword !== confirmPassword) {
+      return next(new ValidationError("New passwords do not match"));
+    }
+
+    validatePasswordStrength(newPassword);
+
+    if (currentPassword === newPassword) {
+      return next(
+        new ValidationError(
+          "New password cannot be the same as the current password",
+        ),
+      );
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+    });
+
+    // One message for every failure, exactly as the user route does it: a
+    // stolen access token must not be an oracle that says the account exists,
+    // has no password set, or got the password right, and the route is
+    // throttled besides.
+    const rejection = new AuthError("Current password is incorrect");
+
+    if (!seller || !seller.password) {
+      return next(rejection);
+    }
+
+    const isPasswordCorrect = await bcrypt.compare(
+      currentPassword,
+      seller.password,
+    );
+    if (!isPasswordCorrect) {
+      return next(rejection);
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
+
+    await prisma.sellers.update({
+      where: { id: sellerId },
+      data: {
+        password: hashedPassword,
+        tokenVersion: (seller.tokenVersion ?? 0) + 1,
+      },
+    });
+    // end every session, the caller's included; access tokens live at most
+    // 15 more minutes (stateless JWT), then everyone logs in again
+    await revokeAllRefreshTokens("seller", sellerId);
+    await sendPasswordChangedEmail(seller.email, seller.name, "seller");
+
+    res.status(200).json({ message: "password updated successfully" });
+  } catch (error) {
+    return next(error);
+  }
+};

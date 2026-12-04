@@ -16,6 +16,7 @@ import {
   sellerResetPassword,
   setDefaultUserAddress,
   updateUserPassword,
+  updateSellerPassword,
   userForgetPassword,
   userLogin,
   userRegistration,
@@ -71,6 +72,7 @@ router.delete("/delete-address/:addressId",isAuthenticatedFresh,hasUserAccount,d
 router.put("/set-default-address/:addressId",isAuthenticatedFresh,hasUserAccount,setDefaultUserAddress)
 router.put("/edit-address/:addressId",isAuthenticatedFresh,hasUserAccount,editUserAddress)
 router.post("/change-password",isAuthenticatedFresh,changePasswordLimiter,hasUserAccount,updateUserPassword)
+router.post("/change-password-seller",isAuthenticatedFresh,changePasswordLimiter,isSeller,updateSellerPassword)
 router.post("/login-admin", loginRateLimiter, accountAttemptGate, loginAdmin);
 router.get("/logged-in-admin", isAuthenticated, getLoggedInAdmin);
 router.post("/logout-user", logoutUser);
