@@ -167,10 +167,23 @@ export const uploadVerificationDocument = async (
     // one: two uploads racing for the same document would otherwise both read
     // the same previous fileId and only the winner's row would survive, leaving
     // the loser's private file on the CDN with nothing pointing at it.
+    // A seller row written before these fileId columns existed has the field
+    // absent, not null, and Prisma on Mongo does not match null against an
+    // absent field. The conditional update therefore matched nothing for
+    // exactly the legacy sellers, and every upload of theirs was refused as a
+    // lost race after its new file had already been deleted.
+    const previousFileMatch = previousFileId
+      ? { [fields.fileId]: previousFileId }
+      : {
+          OR: [
+            { [fields.fileId]: null },
+            { [fields.fileId]: { isSet: false } },
+          ],
+        };
     const updated = await prisma.sellers.updateMany({
       where: {
         id: sellerId,
-        [fields.fileId]: previousFileId ?? null,
+        ...previousFileMatch,
       } as any,
       data: {
         [fields.path]: uploadResponse.filePath,

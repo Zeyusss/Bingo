@@ -89,3 +89,42 @@ it("does nothing for a seller that does not exist", async () => {
   expect(await retireSeller(sid)).toBeNull();
   expect(db.$transaction).not.toHaveBeenCalled();
 });
+
+it("clears the identity documents on the row when a seller is retired", async () => {
+  // The files are deleted from ImageKit, so a row that kept their paths and
+  // fileIds would hand a restored seller a verified account full of signed
+  // URLs to documents that no longer exist.
+  db.sellers.findUnique.mockResolvedValue({
+    id: sid,
+    shop: { id: "shop-1" },
+    idFrontImage: "/seller_verification/front",
+    idFrontFileId: "file-front",
+    idBackImage: "/seller_verification/back",
+    idBackFileId: "file-back",
+    personalImage: "/seller_verification/selfie",
+    personalFileId: "file-selfie",
+    contractSignedImage: "/seller_verification/contract",
+    contractFileId: "file-contract",
+    verificationStatus: "Verified",
+    isVerified: true,
+  });
+
+  await retireSeller(sid, { purgeProducts: true });
+
+  expect(db.sellers.update).toHaveBeenCalledWith({
+    where: { id: sid },
+    data: expect.objectContaining({
+      isDeleted: true,
+      idFrontImage: null,
+      idFrontFileId: null,
+      idBackImage: null,
+      idBackFileId: null,
+      personalImage: null,
+      personalFileId: null,
+      contractSignedImage: null,
+      contractFileId: null,
+      isVerified: false,
+      verificationStatus: "None",
+    }),
+  });
+});
