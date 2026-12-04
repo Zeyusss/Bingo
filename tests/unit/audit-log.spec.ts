@@ -47,6 +47,14 @@ describe("auditRoute", () => {
     expect(JSON.stringify(data)).not.toContain("secret title");
   });
 
+  it("keeps the ordinary keys that carry a digit or a dash", async () => {
+    const db = makeDb();
+    run(auditRoute("address.update", "address", { idParam: "productId" }, db),
+      { seller, params: { productId: "p1" }, body: { address2: "x", "line-1": "y", "two words": "z" } }, 200, { ok: true });
+    await new Promise((r) => setImmediate(r));
+    expect(db.audit_logs.create.mock.calls[0][0].data.metadata).toEqual({ fields: ["address2", "line-1"] });
+  });
+
   it("keeps a free-text JSON key out of the audit row", async () => {
     const db = makeDb();
     const longKey = "x".repeat(200);
