@@ -131,7 +131,7 @@ export const createPaymentIntent = async (
     // checkout start, and a seller edit since then must not bill the stale
     // total. The buyer restarts checkout at the new prices instead.
     try {
-      await revalidateSessionTotal(session);
+      await revalidateSessionTotal(session, { userId: session.userId });
     } catch (error) {
       if (error instanceof PriceChangedError) {
         return sendApiError(res, 409, error.message);
