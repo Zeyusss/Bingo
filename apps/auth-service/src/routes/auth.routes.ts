@@ -6,6 +6,7 @@ import {
   deleteUserAddress,
   editUserAddress,
   getSeller,
+  getStripeConnectStatus,
   getUser,
   getUserAddresses,
   loginSeller,
@@ -56,6 +57,7 @@ router.post("/seller-registration", sensitiveRouteLimiter, registerSeller);
 router.post("/verify-seller", sensitiveRouteLimiter, verifySeller);
 router.post("/create-shop", isAuthenticated, isSeller, createShop);
 router.post("/create-stripe-link", isAuthenticated, isSeller, createStripeConnectLink);
+router.get("/stripe-connect-status", isAuthenticated, isSeller, getStripeConnectStatus);
 router.post("/login-seller", loginRateLimiter, loginSeller);
 router.get("/logged-in-seller",isAuthenticated,isSeller,getSeller)
 router.post("/forget-password-seller", loginRateLimiter, sellerForgetPassword);
