@@ -891,31 +891,44 @@ export const updateDeliveryStatus = async (
       return next(new ValidationError("Invalid delivery status."));
     }
 
-    const shop = await prisma.shops.findUnique({
-      where: { sellerId: req.seller.id },
-      select: { id: true },
-    });
+    // An admin moves any shop's order; a seller only their own. The admin used
+    // to get "Access Denied ! You are not a seller." from this route, so the
+    // admin order screen had no working status control at all.
+    const asAdmin = req.role === "admin";
+    let existingOrder;
 
-    if (!shop) {
-      return next(new NotFoundError("Shop not found"));
-    }
-
-    const existingOrder = await prisma.orders.findFirst({
-      where: {
-        id: orderId,
-        shopId: shop.id,
-      },
-    });
-
-    if (!existingOrder) {
-      const orderExists = await prisma.orders.findUnique({
-        where: { id: orderId },
+    if (asAdmin) {
+      existingOrder = await prisma.orders.findUnique({ where: { id: orderId } });
+      if (!existingOrder) {
+        return next(new NotFoundError("Order not found!"));
+      }
+    } else {
+      const shop = await prisma.shops.findUnique({
+        where: { sellerId: req.seller.id },
         select: { id: true },
       });
-      if (orderExists) {
-        return res.status(403).json({ message: "Forbidden" });
+
+      if (!shop) {
+        return next(new NotFoundError("Shop not found"));
       }
-      return next(new NotFoundError("Order not found!"));
+
+      existingOrder = await prisma.orders.findFirst({
+        where: {
+          id: orderId,
+          shopId: shop.id,
+        },
+      });
+
+      if (!existingOrder) {
+        const orderExists = await prisma.orders.findUnique({
+          where: { id: orderId },
+          select: { id: true },
+        });
+        if (orderExists) {
+          return res.status(403).json({ message: "Forbidden" });
+        }
+        return next(new NotFoundError("Order not found!"));
+      }
     }
 
     // A cancelled order stays cancelled (it may already be refunded).
@@ -1004,7 +1017,7 @@ export const updateDeliveryStatus = async (
             : isDelivered
               ? `Order ${orderId} was marked as delivered. If something is wrong with it, open the order and report a problem.`
               : `Order ${orderId} is now ${deliveryStatus}.`,
-          creatorId: req.seller.id,
+          creatorId: asAdmin ? (req.admin?.id ?? req.user?.id) : req.seller.id,
           receiverId: existingOrder.userId,
           redirect_link: `/order/${orderId}`,
         },
