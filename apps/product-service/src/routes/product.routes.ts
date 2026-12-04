@@ -53,6 +53,8 @@ import {
   popularSearchesRateLimiter,
 } from "../middleware/rateLimiter";
 
+import { auditRoute } from "@packages/libs/audit/audit-log";
+
 const router: Router = express.Router();
 
 router.get("/get-categories", getCategories);
@@ -66,6 +68,7 @@ router.post(
   "/create-discount-code",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("discount.create", "discount", { bodyKey: "discount_code" }),
   createDiscountCodes
 );
 router.get("/get-seller-categories", isAuthenticated, isVerifiedSeller, getSellerProductCategories);
@@ -74,6 +77,7 @@ router.delete(
   "/delete-discount-code/:id",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("discount.delete", "discount", { idParam: "id" }),
   deleteDiscountCode
 );
 router.post(
@@ -86,12 +90,14 @@ router.delete(
   "/delete-product-image",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("product.image_delete", "image"),
   deleteProductImage
 );
 router.post(
   "/create-product",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("product.create", "product", { bodyKey: "product", labelField: "title" }),
   clearProductListCache,
   createProduct
 );
@@ -101,6 +107,7 @@ router.delete(
   "/delete-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("product.delete", "product", { idParam: "productId" }),
   clearProductListCache,
   deleteProduct
 );
@@ -108,6 +115,7 @@ router.put(
   "/update-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("product.update", "product", { idParam: "productId" }),
   clearProductListCache,
   updateProduct
 );
@@ -115,6 +123,7 @@ router.put(
   "/update-product-images/:productId",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("product.images_update", "product", { idParam: "productId" }),
   clearProductListCache,
   updateProductImages
 );
@@ -122,6 +131,7 @@ router.put(
   "/restore-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
+  auditRoute("product.restore", "product", { idParam: "productId" }),
   clearProductListCache,
   restoreProduct
 );

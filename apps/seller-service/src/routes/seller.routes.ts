@@ -44,16 +44,18 @@ import {
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 
+import { auditRoute } from "@packages/libs/audit/audit-log";
+
 const router: Router = express.Router();
 
 // debug endpoint removed in cleanup
 
-router.delete("/delete", isAuthenticated, isSeller, deleteShop);
-router.put("/restore", isAuthenticated, isSeller, restoreShop);
+router.delete("/delete", isAuthenticated, isSeller, auditRoute("shop.delete", "shop"), deleteShop);
+router.put("/restore", isAuthenticated, isSeller, auditRoute("shop.restore", "shop"), restoreShop);
 router.post("/upload-image", isAuthenticated, isSeller, uploadImage);
-router.put("/update-image", isAuthenticated, isSeller, updateProfilePictures);
-router.put("/edit-profile", isAuthenticated, isSeller, editSellerProfile);
-router.put("/update-shop-slug", isAuthenticated, isSeller, updateShopSlug);
+router.put("/update-image", isAuthenticated, isSeller, auditRoute("shop.image_update", "shop"), updateProfilePictures);
+router.put("/edit-profile", isAuthenticated, isSeller, auditRoute("seller.profile_update", "seller"), editSellerProfile);
+router.put("/update-shop-slug", isAuthenticated, isSeller, auditRoute("shop.slug_update", "shop"), updateShopSlug);
 router.get("/get-seller/:id", getSellerInfo);
 router.get("/get-seller-products/:id", getSellerProducts);
 router.get("/get-seller-events/:id", getSellerEvents);
@@ -93,9 +95,9 @@ router.delete(
   isSeller,
   deleteSellerNotification,
 );
-router.post("/create-event/:id", isAuthenticated, isSeller, createEvent);
-router.put("/update-event/:id", isAuthenticated, isSeller, updateEvent);
-router.delete("/remove-event/:id", isAuthenticated, isSeller, removeEvent);
+router.post("/create-event/:id", isAuthenticated, isSeller, auditRoute("event.create", "event", { bodyKey: "product", labelField: "title" }), createEvent);
+router.put("/update-event/:id", isAuthenticated, isSeller, auditRoute("event.update", "event", { idParam: "id" }), updateEvent);
+router.delete("/remove-event/:id", isAuthenticated, isSeller, auditRoute("event.delete", "event", { idParam: "id" }), removeEvent);
 router.post("/follow-shop", isAuthenticated, hasUserAccount, followShop);
 router.post("/unfollow-shop", isAuthenticated, hasUserAccount, unfollowShop);
 router.get("/is-following/:id", isAuthenticated, hasUserAccount, isFollowing);
