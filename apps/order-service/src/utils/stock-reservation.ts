@@ -65,6 +65,119 @@ export interface ReservationLine {
  * rolls back. The conditional update is the atomic guard: two buyers cannot
  * reserve the same last unit.
  */
+/** What this session still holds, per product. */
+export async function heldUnitsByProduct(
+  sessionId: string,
+): Promise<Map<string, number>> {
+  const rows = await prisma.stock_reservations.findMany({
+    where: { sessionId, state: "held" },
+    select: { productId: true, quantity: true },
+  });
+  const held = new Map<string, number>();
+  for (const row of rows) {
+    held.set(row.productId, (held.get(row.productId) ?? 0) + row.quantity);
+  }
+  return held;
+}
+
+/**
+ * Move units this buyer already holds from the session they are replacing into
+ * the session they are starting, capped at what the new cart asks for. The
+ * counters do not move: those units are already reserved, and giving them back
+ * only to take them again is what let a competing checkout take them in the
+ * gap. Whatever the old session still holds beyond the new cart stays with it
+ * and is released with it once the new session commits.
+ */
+export async function transferHeldRows(
+  tx: any,
+  fromSessionId: string,
+  toSessionId: string,
+  cart: ReservationLine[],
+): Promise<void> {
+  // A session whose rows all moved must stay recognisably tracked: its release
+  // would otherwise find no rows and take the legacy aggregate path, giving
+  // back units a newer session now holds. Inferring that from this request's
+  // own read is not enough, because another tab can move the rows out first.
+  // So the move leaves a marker row behind.
+  let moved = false;
+  let markerProductId: string | null = null;
+  const wanted = sumByProduct(
+    cart.map((line) => ({ productId: line.id, quantity: line.quantity })),
+  );
+
+  for (const [productId, quantity] of wanted) {
+    const rows = await tx.stock_reservations.findMany({
+      where: { sessionId: fromSessionId, productId, state: "held" },
+      select: { id: true, quantity: true },
+    });
+    let remaining = quantity;
+    for (const row of rows) {
+      if (remaining <= 0) break;
+      const take = Math.min(row.quantity, remaining);
+      // Claimed by state, not by id alone: the cron or a cancel can release
+      // this row between the read above and this write, and moving a released
+      // row would leave the new session holding nothing while the checkout
+      // commits, which is an oversell. A lost row leaves `remaining` as it is,
+      // so the reserve below covers it from real stock.
+      if (take === row.quantity) {
+        const moved = await tx.stock_reservations.updateMany({
+          where: { id: row.id, state: "held" },
+          data: { sessionId: toSessionId },
+        });
+        if (moved.count !== 1) continue;
+      } else {
+        // Part of the row moves: the rest stays with the old session, which
+        // releases it after this one commits.
+        const moved = await tx.stock_reservations.updateMany({
+          where: { id: row.id, state: "held" },
+          data: { quantity: { decrement: take } },
+        });
+        if (moved.count !== 1) continue;
+        await tx.stock_reservations.create({
+          data: { sessionId: toSessionId, productId, quantity: take, state: "held" },
+        });
+      }
+      remaining -= take;
+      moved = true;
+      markerProductId = productId;
+    }
+  }
+
+  if (moved && markerProductId) {
+    // Only when the old session has nothing left: a leftover held row already
+    // marks it as tracked, and a marker for the same product would collide
+    // with the row it split from.
+    const remainingRows = await tx.stock_reservations.count({
+      where: { sessionId: fromSessionId },
+    });
+    if (remainingRows === 0) {
+      await tx.stock_reservations.create({
+        data: {
+          sessionId: fromSessionId,
+          productId: markerProductId,
+          quantity: 0,
+          state: "transferred",
+        },
+      });
+    }
+  }
+}
+
+/**
+ * Thrown when another checkout wrote this session's reservation first. On
+ * MongoDB a duplicate key aborts the interactive transaction, so the caller
+ * cannot recover here: it has to run the whole transaction again, where the
+ * row is already visible.
+ */
+export class ReservationRaceError extends Error {
+  constructor(productId: string) {
+    super(
+      `A concurrent checkout wrote the reservation for product ${productId} first.`,
+    );
+    this.name = "ReservationRaceError";
+  }
+}
+
 export async function reserveCartStock(
   tx: any,
   cart: ReservationLine[],
@@ -75,34 +188,58 @@ export async function reserveCartStock(
   );
 
   for (const [productId, quantity] of totals) {
-    // The row is the claim, and it is written first: a retry of the same
-    // checkout, or a second request racing it, loses the unique insert and
-    // stops here. Checking for the row before moving the counter instead
-    // would let both requests move it and only collide on the insert.
-    try {
-      await tx.stock_reservations.create({
-        data: {
-          sessionId,
-          productId,
-          quantity,
-          state: "held",
-        },
+    let toReserve = quantity;
+    // The row is read first, and only created when it is missing. It used to
+    // be the other way round, catching P2002 and carrying on, which cannot
+    // work on MongoDB: a duplicate key aborts the interactive transaction, so
+    // the next statement in it fails with "Transaction ... has been aborted"
+    // and the buyer gets a 500. Reading first is safe inside the transaction
+    // because the transfer and the reserve run in the same one, so a row that
+    // is there is either this session's own or one moved in by the transfer.
+    const existing = await tx.stock_reservations.findFirst({
+      where: { sessionId, productId, state: "held" },
+      select: { id: true, quantity: true },
+    });
+    if (existing) {
+      // A retry of the same checkout, or units transferred in from the session
+      // the buyer is replacing. Only the shortfall needs to move, and a row
+      // that is no longer held reserves nothing (a released session is never
+      // resumed).
+      const shortfall = quantity - existing.quantity;
+      if (shortfall <= 0) continue;
+      // Claimed by state, not by id alone: a release can land between the read
+      // and this write, and bumping a released row would hold nothing.
+      const bumped = await tx.stock_reservations.updateMany({
+        where: { id: existing.id, state: "held" },
+        data: { quantity: { increment: shortfall } },
       });
-    } catch (error: any) {
-      // A row already exists for this session and product, so this line is
-      // held. A session whose row is in state "released" would therefore
-      // reserve nothing here: that is safe only because a released session is
-      // never resumed. Resuming one would need the row flipped back to held
-      // and the counter moved with it.
-      if (error?.code === "P2002") continue;
-      throw error;
+      if (bumped.count !== 1) throw new ReservationRaceError(productId);
+      toReserve = shortfall;
+    } else {
+      try {
+        await tx.stock_reservations.create({
+          data: {
+            sessionId,
+            productId,
+            quantity,
+            state: "held",
+          },
+        });
+      } catch (error: any) {
+        // Another request for this session inserted the row between our read
+        // and this write. The unique index is still the claim that decides who
+        // wins; the loser asks for a fresh transaction rather than reading a
+        // transaction that the duplicate key just killed.
+        if (error?.code === "P2002") throw new ReservationRaceError(productId);
+        throw error;
+      }
     }
 
     const held = await tx.products.updateMany({
-      where: { id: productId, stock: { gte: quantity } },
+      where: { id: productId, stock: { gte: toReserve } },
       data: {
-        stock: { decrement: quantity },
-        reservedStock: { increment: quantity },
+        stock: { decrement: toReserve },
+        reservedStock: { increment: toReserve },
       },
     });
     // Throwing rolls the row back with the rest of the transaction, so a line
@@ -243,7 +380,9 @@ export async function releaseReservation(details: {
       return;
     }
 
-    // A session created before this table existed has no rows at all. Its
+    // A session created before this table existed has no rows at all. One
+    // whose rows were transferred to a newer session is not in this case: the
+    // transfer leaves a marker row behind, so it never reaches here. Its
     // units are still held in the counter, so they are released the old way
     // and logged loudly: this path goes away once every live session predates
     // the table.
