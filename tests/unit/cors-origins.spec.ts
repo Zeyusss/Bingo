@@ -13,8 +13,15 @@ describe("parseCorsOrigins", () => {
     expect(parseCorsOrigins("  ", undefined)).toEqual(["http://localhost:3000"]);
   });
 
-  it("refuses to start unset in production", () => {
-    expect(() => parseCorsOrigins(undefined, "production")).toThrow(/not set/);
+  it("refuses to start unset in production only when required", () => {
+    expect(() => parseCorsOrigins(undefined, "production", { requiredInProduction: true })).toThrow(/not set/);
+    expect(parseCorsOrigins(undefined, "production")).toEqual(["http://localhost:3000"]);
+  });
+
+  it("names the cause for a default port and for capitals", () => {
+    expect(() => parseCorsOrigins("https://a.com:443", "development")).toThrow(/default port/);
+    expect(() => parseCorsOrigins("http://a.com:80", "development")).toThrow(/default port/);
+    expect(() => parseCorsOrigins("https://A.com", "development")).toThrow(/capital letters/);
   });
 
   it("rejects a wildcard", () => {

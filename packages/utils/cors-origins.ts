@@ -7,10 +7,15 @@
 export const parseCorsOrigins = (
   raw: string | undefined,
   env: string | undefined = process.env.NODE_ENV,
+  options: { requiredInProduction?: boolean } = {},
 ): string[] => {
   const value = (raw ?? "").trim();
   if (!value) {
-    if (env === "production") {
+    // Only the gateway insists on it in production. The other services keep
+    // their localhost fallback when it is unset, so a deploy that set the
+    // value on the gateway alone does not crash-loop them; they still reject a
+    // value that is set but wrong.
+    if (env === "production" && options.requiredInProduction) {
       throw new Error("CORS_ORIGINS is not set. Refusing to start in production.");
     }
     return ["http://localhost:3000"];
@@ -30,6 +35,16 @@ export const parseCorsOrigins = (
       parsed = new URL(entry);
     } catch {
       throw new Error(`CORS_ORIGINS has an entry that is not a URL: "${entry}".`);
+    }
+    if (/^https?:\/\/[^/]*:(443|80)$/i.test(entry) && parsed.origin !== entry) {
+      throw new Error(
+        `CORS_ORIGINS entry "${entry}" spells out the default port; browsers send "${parsed.origin}" without it.`,
+      );
+    }
+    if (entry !== entry.toLowerCase() && parsed.origin === entry.toLowerCase()) {
+      throw new Error(
+        `CORS_ORIGINS entry "${entry}" has capital letters; browsers send "${parsed.origin}" in lower case.`,
+      );
     }
     if (parsed.origin !== entry) {
       throw new Error(

@@ -18,7 +18,7 @@ if (process.env.NODE_ENV === "production" && !process.env.CORS_ORIGINS) {
   console.error("[api-gateway] CORS_ORIGINS is not set. Refusing to start in production.");
   process.exit(1);
 }
-const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
+const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS, process.env.NODE_ENV, { requiredInProduction: true });
 const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
 
 // Services reject any request without this token, so without it nothing works.
