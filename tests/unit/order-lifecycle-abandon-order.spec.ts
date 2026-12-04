@@ -39,6 +39,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 }));
 
 import { abandonOrder, sweepAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { unset } from "@packages/libs/mongo/unset";
 import prisma from "@packages/libs/prisma";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 
@@ -155,10 +156,13 @@ describe("abandonOrder", () => {
 });
 
 // The sweep is a page of fifty, so an order it cannot process yet must not sit
-// at the head of that page forever. Every skip stamps the order, and the page
-// is ordered by that stamp.
+// at the head of that page forever. Never-tried orders are asked for on their
+// own, then the tried ones by how long ago they were tried: the order is stated
+// in the queries rather than left to how the database sorts a missing value.
 describe("sweepAbandonedOrders", () => {
   const orders = (prisma as any).orders;
+  const candidateCalls = () =>
+    (orders.findMany as jest.Mock).mock.calls.filter(([args]) => args.where?.status === "pending_payment");
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -167,15 +171,35 @@ describe("sweepAbandonedOrders", () => {
     orders.count.mockResolvedValue(0);
   });
 
-  it("orders the page by how long ago each order was last tried", async () => {
+  it("asks for the never-tried orders first, then the tried ones by last attempt", async () => {
     await sweepAbandonedOrders();
 
     expect(orders.findMany).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        orderBy: [{ sweepAttemptedAt: "asc" }, { checkoutExpiresAt: "asc" }],
+        where: expect.objectContaining({ AND: [unset("sweepAttemptedAt")] }),
+        orderBy: { checkoutExpiresAt: "asc" },
+        take: 50,
       }),
     );
+    expect(orders.findMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({ sweepAttemptedAt: { isSet: true } }),
+        orderBy: [{ sweepAttemptedAt: "asc" }, { checkoutExpiresAt: "asc" }],
+        take: 50,
+      }),
+    );
+  });
+
+  it("does not ask for the tried page when the never-tried one fills it", async () => {
+    orders.findMany.mockResolvedValueOnce(
+      Array.from({ length: 50 }, (_, i) => ({ id: `order-${i}`, paymentIntentId: null, sessionId: `s-${i}`, items: [] })),
+    );
+
+    await sweepAbandonedOrders();
+
+    expect(candidateCalls()).toHaveLength(1);
   });
 
   it("stamps an order whose intent is still alive, so it drops down the page", async () => {

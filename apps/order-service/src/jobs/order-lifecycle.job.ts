@@ -170,6 +170,35 @@ export const abandonOrder = async (
   }
 };
 
+// One page of orders that may need a look: the ones never tried first, then
+// the ones tried longest ago. Written as two queries rather than one sort on a
+// nullable field, because where a missing value sorts against a date is the
+// database's rule and not ours. If it ever put the never-tried rows last, the
+// orders nobody has looked at would sit behind the ones already skipped, which
+// is the starvation this rotation exists to stop. Stating the two groups makes
+// the order ours.
+const SWEEP_PAGE = 50;
+const sweepPage = async (
+  where: Record<string, any>,
+  select: Record<string, any>,
+  tiebreak: 'checkoutExpiresAt' | 'updatedAt',
+): Promise<any[]> => {
+  const neverTried = await prisma.orders.findMany({
+    where: { ...where, AND: [unset('sweepAttemptedAt')] },
+    select,
+    orderBy: { [tiebreak]: 'asc' },
+    take: SWEEP_PAGE,
+  } as any);
+  if (neverTried.length >= SWEEP_PAGE) return neverTried;
+  const tried = await prisma.orders.findMany({
+    where: { ...where, sweepAttemptedAt: { isSet: true } },
+    select,
+    orderBy: [{ sweepAttemptedAt: 'asc' }, { [tiebreak]: 'asc' }],
+    take: SWEEP_PAGE - neverTried.length,
+  } as any);
+  return [...neverTried, ...tried];
+};
+
 export const sweepAbandonedOrders = async () => {
   // Stamp the order as looked at, so the next run's page starts past it. A skip
   // writes nothing else, and an unordered or never-changing sort key lets the
@@ -183,8 +212,8 @@ export const sweepAbandonedOrders = async () => {
     if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
 
-    const candidates = await prisma.orders.findMany({
-      where: {
+    const candidates = await sweepPage(
+      {
         status: 'pending_payment',
         OR: [
           { checkoutExpiresAt: { lt: new Date() } },
@@ -192,7 +221,7 @@ export const sweepAbandonedOrders = async () => {
           { AND: [unset('checkoutExpiresAt')], createdAt: { lt: cutoff } },
         ],
       },
-      select: {
+      {
         id: true,
         paymentIntentId: true,
         sessionId: true,
@@ -201,11 +230,9 @@ export const sweepAbandonedOrders = async () => {
       // Most stale first: a batch of fifty is a page, and the head of an
       // unordered one is whatever Mongo feels like returning. An order that
       // cannot be processed would otherwise sit in that page forever and
-      // starve every order behind it. Orders written before the field existed
-      // have no expiry and sort first, which is where they belong.
-      orderBy: [{ sweepAttemptedAt: 'asc' }, { checkoutExpiresAt: 'asc' }],
-      take: 50,
-    });
+      // starve every order behind it.
+      'checkoutExpiresAt',
+    );
 
     const abandonIds: string[] = [];
     for (const order of candidates) {
@@ -247,15 +274,14 @@ export const sweepAbandonedOrders = async () => {
     // keeps a payable Stripe intent forever otherwise. Cancel whatever is
     // still open, and clear the reference once the intent is dead so this
     // list converges instead of re-reading the same orders every run.
-    const staleIntentOrders = await prisma.orders.findMany({
-      where: { status: 'abandoned', paymentIntentId: { not: null } },
-      select: { id: true, paymentIntentId: true, sessionId: true },
-      // The order that was looked at longest ago goes first, so an intent that
-      // cannot be settled yet (money already moving) does not hold the head of
-      // the page forever.
-      orderBy: [{ sweepAttemptedAt: 'asc' }, { updatedAt: 'asc' }],
-      take: 50,
-    });
+    // The order that was looked at longest ago goes first, so an intent that
+    // cannot be settled yet (money already moving) does not hold the head of
+    // the page forever.
+    const staleIntentOrders = await sweepPage(
+      { status: 'abandoned', paymentIntentId: { not: null } },
+      { id: true, paymentIntentId: true, sessionId: true },
+      'updatedAt',
+    );
     for (const stale of staleIntentOrders) {
       if (!stale.paymentIntentId) continue;
       try {
