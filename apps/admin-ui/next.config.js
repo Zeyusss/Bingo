@@ -10,6 +10,12 @@ const { composePlugins, withNx } = require("@nx/next");
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || "http://localhost:8080").replace(/\/+$/, "");
 
 const nextConfig = {
+  // The login form is the root page, and nothing serves /login: a session that
+  // expires and redirects there, or a bookmark, landed on a Next 404. This sends
+  // /login to the form instead of adding a second copy of it.
+  async redirects() {
+    return [{ source: "/login", destination: "/", permanent: false }];
+  },
   // Basic security headers for every page. No CSP yet: the inline scripts
   // and third party widgets in use need a nonce setup first.
   async headers() {
