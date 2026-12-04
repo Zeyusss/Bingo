@@ -172,6 +172,27 @@ describe("payment succeeded on a replaced session", () => {
     ]);
   });
 
+  it("tells the buyer what the intent actually refunded", async () => {
+    constructEvent.mockReturnValue({
+      id: "evt_1",
+      type: "payment_intent.succeeded",
+      data: {
+        object: {
+          id: "pi_1",
+          amount_received: 27500,
+          metadata: { sessionId: "session-1", userId: "user-1" },
+        },
+      },
+    });
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    await run();
+
+    expect(JSON.stringify((sendEmail as jest.Mock).mock.calls)).toContain("275");
+  });
+
   it("checks the newer session really holds a live order", async () => {
     db.orders.findMany.mockResolvedValue([pending, abandoned]);
     activeSession("session-2");

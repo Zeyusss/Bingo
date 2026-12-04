@@ -200,6 +200,13 @@ export const createOrder = async (
           logger.error(
             `Payment ${paymentIntent.id} succeeded for replaced session ${sessionId}; the buyer is now checking out in ${activeSessionId}. Refunding instead of completing both carts.`
           );
+          // One card payment covers the whole session, so its orders share a
+          // method; if they ever disagree, say so rather than pick silently.
+          if (new Set(orders.map((o: any) => o.paymentMethod ?? null)).size > 1) {
+            logger.error(
+              `Orders of session ${sessionId} disagree on payment method; refunding payment ${paymentIntent.id} by the first order's method.`
+            );
+          }
           let refunded = false;
           try {
             const { processRefund } = require("../../utils/processRefund");
@@ -225,10 +232,16 @@ export const createOrder = async (
           // the buyer is the whole intent. A pending_payment order left behind
           // would stay pending, hold its stock and be abandoned later with the
           // buyer already refunded in full.
-          const amount = orders.reduce(
-            (sum: number, order: any) => sum + Number(order.total ?? 0),
-            0,
+          // What Stripe took is what went back: the intent's own amount, in
+          // minor units. The order totals are only the fallback when the event
+          // carries none.
+          const intentMinor = Number(
+            (paymentIntent as any).amount_received ?? (paymentIntent as any).amount,
           );
+          const amount =
+            Number.isFinite(intentMinor) && intentMinor > 0
+              ? intentMinor / 100
+              : orders.reduce((sum: number, order: any) => sum + Number(order.total ?? 0), 0);
           // Each order is claimed on its own current status; only the run that
           // wins releases stock, and only for an order still holding it.
           const releasedItems: Array<{ productId: string; quantity: number }> = [];
