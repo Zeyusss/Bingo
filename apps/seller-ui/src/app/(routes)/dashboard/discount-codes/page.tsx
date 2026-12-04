@@ -33,6 +33,8 @@ const Page = () => {
       discountValue: "",
       discountCode: "",
       expiresAt: "",
+      maxUses: "",
+      perUserLimit: "",
     }
   });
 
@@ -236,6 +238,11 @@ const Page = () => {
                               {new Date(discount.expiresAt).toLocaleDateString()}
                             </span>
                           )}
+                          {discount.maxUses != null && (
+                            <span className="text-xs text-gray-500">
+                              {discount.usedCount || 0} of {discount.maxUses} used
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -373,6 +380,31 @@ const Page = () => {
                     className="h-11"
                   />
                   <p className="text-xs text-gray-500">Leave empty for a code that never expires</p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-gray-900">Total uses (optional)</label>
+                    <Input
+                      type="number"
+                      min={1}
+                      placeholder="Unlimited"
+                      {...register("maxUses")}
+                      className="h-11"
+                    />
+                    <p className="text-xs text-gray-500">How many orders can use this code in total</p>
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-gray-900">Uses per customer (optional)</label>
+                    <Input
+                      type="number"
+                      min={1}
+                      placeholder="Unlimited"
+                      {...register("perUserLimit")}
+                      className="h-11"
+                    />
+                    <p className="text-xs text-gray-500">How many times one customer can use it</p>
+                  </div>
                 </div>
                 
                 <div className="flex space-x-3 pt-4">
