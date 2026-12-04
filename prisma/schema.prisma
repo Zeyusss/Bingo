@@ -654,8 +654,8 @@ model sliders {
 // in the database (the log stream is not a record anyone can query later).
 // Never holds free text or values from a request: seller rows keep the names of
 // the fields sent, admin rows keep ids and fixed words only (see safeAuditMetadata).
-// targetLabel is only set for seller actions (a product or event title the seller
-// chose, never an email).
+// targetLabel is reserved and not written today (no route sets a label). If it is
+// ever used it must never hold an email or free text.
 model audit_logs {
   id          String   @id @default(auto()) @map("_id") @db.ObjectId
   actorType   String // "admin" or "seller"
