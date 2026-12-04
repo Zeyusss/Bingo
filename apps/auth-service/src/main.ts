@@ -10,6 +10,8 @@ import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
 import { mountHealthRoutes } from "@packages/middleware/health";
+import prisma from "@packages/libs/prisma";
+import redis from "@packages/libs/redis";
 import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
@@ -34,7 +36,7 @@ app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
 
-mountHealthRoutes(app, "auth-service", { database: true, redis: true });
+mountHealthRoutes(app, "auth-service", { database: prisma, redis });
 app.use(createLoggingMiddleware('auth-service'));
 
 app.use(checkInternalToken);
