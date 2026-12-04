@@ -587,6 +587,9 @@ export const getSellerOrders = async (
 
     const whereClause: any = {
       shopId: shop.id,
+      // The lifecycle cron soft-deletes abandoned orders; they are not part of
+      // the seller's history.
+      isDeleted: false,
     };
 
     if (search) {
@@ -1264,6 +1267,9 @@ export const getUserOrders = async (
     const orders = await prisma.orders.findMany({
       where: {
         userId: req.user.id,
+        // Abandoned orders are soft-deleted by the lifecycle cron; a buyer does
+        // not see them in their order history.
+        isDeleted: false,
       },
       include: {
         items: true,
@@ -1295,6 +1301,7 @@ export const getRecentOrders = async (
 ) => {
   try {
     const orders = await prisma.orders.findMany({
+      where: { isDeleted: false },
       orderBy: { createdAt: "desc" },
       take: 10,
       include: {
@@ -1350,6 +1357,7 @@ export const getAdminOrders = async (
     const skip = (page - 1) * limit;
     const [orders, total] = await Promise.all([
       prisma.orders.findMany({
+        where: { isDeleted: false },
         skip,
         take: limit,
         include: {
@@ -1360,7 +1368,7 @@ export const getAdminOrders = async (
           createdAt: "desc",
         },
       }),
-      prisma.orders.count(),
+      prisma.orders.count({ where: { isDeleted: false } }),
     ]);
     const totalPages = Math.ceil(total / limit);
     res.status(200).json({
