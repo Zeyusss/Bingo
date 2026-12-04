@@ -651,6 +651,14 @@ export const createPaymentSession = async (
       });
     }
 
+    // Known edge, not handled here: the check-then-pay race. The intent status
+    // is read, and between that read and the claim below the buyer can pay. The
+    // order is then abandoned and its stock released while the money landed.
+    // The only cover is the webhook's replaced-session branch, which refunds a
+    // payment that arrives for a session the buyer has moved on from; there is
+    // no test that drives that sequence, and the stock has already gone back to
+    // the shelf by then.
+    //
     // Whatever the pointer says, a buyer has one live checkout. An old
     // checkout whose window ran out (both redis keys expired, the buyer walked
     // away mid-payment) still has payable orders, and a late success on one
