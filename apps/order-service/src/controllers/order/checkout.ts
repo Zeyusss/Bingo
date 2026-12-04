@@ -5,6 +5,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
+import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { completeOrders, OutOfStockError } from "./shared";
 
@@ -104,10 +105,49 @@ export const confirmCashOnDelivery = async (
 
     const orders = await prisma.orders.findMany({
       where: { sessionId, userId: req.user.id, status: "pending_payment" },
-      include: { items: true },
+      include: {
+        items: true,
+        shop: {
+          select: {
+            sellerId: true,
+            sellers: { select: { isBlocked: true, isDeleted: true } },
+          },
+        },
+      },
     });
     if (orders.length === 0) {
       return sendApiError(res, 404, "No pending order found for this session.");
+    }
+
+    // The card path refuses a blocked or deleted seller when the payment
+    // lands; cash on delivery had no check at all, so a blocked seller's
+    // products kept selling and the 7-day auto-confirm paid them in full.
+    const blockedOrders = orders.filter(
+      (order: any) => order.shop?.sellers?.isBlocked || order.shop?.sellers?.isDeleted,
+    );
+    if (blockedOrders.length > 0) {
+      const claimed = await prisma.orders.updateMany({
+        where: { sessionId, userId: req.user.id, status: "pending_payment" },
+        data: { status: "Cancelled", updatedAt: new Date() },
+      });
+      if (claimed.count > 0) {
+        await releaseReservation(
+          orders.flatMap((order: any) =>
+            order.items.map((item: any) => ({
+              productId: item.productId,
+              quantity: item.quantity,
+            })),
+          ),
+          `COD checkout with a blocked seller, session ${sessionId}`,
+        );
+      }
+      await redis.del(`payment-session:${sessionId}`);
+      await redis.del(`payment-session-user:${req.user.id}`);
+      return sendApiError(
+        res,
+        409,
+        "A shop in your cart can no longer take orders. Remove its items and try again.",
+      );
     }
 
     // Re-resolve prices before placing: a seller price edit since the session
