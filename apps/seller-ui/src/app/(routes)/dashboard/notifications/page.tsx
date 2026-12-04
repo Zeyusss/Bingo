@@ -71,7 +71,10 @@ export default function SellerNotificationsPage() {
   
   const markAsReadMutation = useMutation({
     mutationFn: async (notificationId: string) => {
-      await enhancedAxiosInstance.patch(`/seller/api/notifications/${notificationId}/read`);
+      await enhancedAxiosInstance.patch(`/seller/api/notifications/${notificationId}/read`, undefined, {
+        // Marking a notification read twice leaves it read.
+        requestOptions: { retries: 3 },
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
@@ -84,7 +87,9 @@ export default function SellerNotificationsPage() {
   
   const markAllAsReadMutation = useMutation({
     mutationFn: async () => {
-      await enhancedAxiosInstance.patch("/seller/api/notifications/mark-all-read");
+      await enhancedAxiosInstance.patch("/seller/api/notifications/mark-all-read", undefined, {
+        requestOptions: { retries: 3 },
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["seller-notifications"] });
