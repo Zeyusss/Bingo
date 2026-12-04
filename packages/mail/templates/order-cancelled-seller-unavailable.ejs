@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Order Cancelled and Refunded - Bingo</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background-color: #f4f4f4;
+      color: #333;
+    }
+
+    a { color: #0070f3; text-decoration: none; }
+
+    .email-wrapper {
+      max-width: 600px;
+      margin: 40px auto;
+      background-color: #ffffff;
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+    }
+
+    .email-header {
+      background-color: #0070f3;
+      padding: 32px 24px;
+      text-align: center;
+      color: #ffffff;
+    }
+
+    .email-header h1 { margin: 0; font-size: 26px; font-weight: 700; }
+
+    .email-body { padding: 24px; }
+
+    .email-body p { margin-bottom: 16px; font-size: 16px; line-height: 1.6; }
+
+    .refund-box {
+      background-color: #f8f9fa;
+      border-left: 4px solid #0070f3;
+      padding: 16px 20px;
+      margin: 20px 0;
+      border-radius: 4px;
+    }
+
+    .refund-box p { margin: 6px 0; font-size: 15px; }
+
+    .label { color: #666; }
+    .value { font-weight: 600; color: #333; }
+
+    .email-footer {
+      background-color: #f8f9fa;
+      padding: 20px 24px;
+      text-align: center;
+      font-size: 13px;
+      color: #666;
+      border-top: 1px solid #eee;
+    }
+
+    .email-footer p { margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <div class="email-wrapper">
+    <div class="email-header">
+      <h1>We had to cancel your order</h1>
+    </div>
+    <div class="email-body">
+      <p>Hello <%= name %>,</p>
+
+      <p>
+        We are sorry. The shop you ordered from is no longer able to sell on Bingo,
+        so we cancelled your order
+        <% if (refunded) { %>and refunded your payment in full.<% } else { %>and started your refund.<% } %>
+      </p>
+
+      <div class="refund-box">
+        <p><span class="label">Orders cancelled:</span> <span class="value"><%= orderIds.map(function(id){ return "#" + id; }).join(", ") %></span></p>
+        <p><span class="label">Amount:</span> <span class="value"><%= amount %> EGP</span></p>
+        <p><span class="label">Refund:</span> <span class="value"><%= refundLine %></span></p>
+      </div>
+
+      <p>
+        <% if (refunded) { %>
+          Card refunds usually reach your account within 5 to 10 business days, depending on your bank. You do not need to do anything.
+        <% } else { %>
+          We could not confirm the refund with our payment provider on the first try. It is being retried automatically, and our team is notified if it does not settle. You do not need to do anything.
+        <% } %>
+      </p>
+
+      <p>This is on us to have caught before you paid, and we are sorry for the trouble. Reply to this email and we will help you find the item somewhere else.</p>
+    </div>
+    <div class="email-footer">
+      <p>Thank you for choosing <strong>Bingo</strong>!</p>
+      <p>If you have any questions, contact us at
+        <a href="mailto:support@bingo.com">support@bingo.com</a>
+      </p>
+    </div>
+  </div>
+</body>
+</html>

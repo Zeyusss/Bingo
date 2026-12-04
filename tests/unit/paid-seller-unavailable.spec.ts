@@ -1,0 +1,135 @@
+// A seller blocked or deleted between checkout start and payment must not end
+// up with a paid order nobody can fulfil: the buyer is refunded and told.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+}));
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    notifications: { create: jest.fn() },
+  },
+}));
+
+const completeOrders = jest.fn();
+const tellBuyerAboutTheRefund = jest.fn();
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { webhooks: { constructEvent: jest.fn() } },
+  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: (...a: any[]) => completeOrders(...a),
+  handlePaidOrderOutOfStock: jest.fn(),
+  tellBuyerAboutTheRefund: (...a: any[]) => tellBuyerAboutTheRefund(...a),
+  OutOfStockError: class OutOfStockError extends Error {},
+}));
+
+const processRefund = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => processRefund(...a),
+  refundAlreadyIssued: jest.fn(),
+}));
+
+import prisma from "@packages/libs/prisma";
+import redis from "@packages/libs/redis";
+import { stripe } from "../../apps/order-service/src/controllers/order/shared";
+import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
+
+const db = prisma as any;
+const cache = redis as any;
+const webhooks = (stripe as any).webhooks;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const orderWith = (seller: Record<string, boolean>) => ({
+  id: "o1",
+  status: "pending_payment",
+  total: 300,
+  items: [],
+  shop: { sellerId: "seller-1", sellers: seller },
+});
+
+const run = async () => {
+  webhooks.constructEvent.mockReturnValue({
+    id: "evt_s1",
+    type: "payment_intent.succeeded",
+    data: { object: { id: "pi_1", metadata: { sessionId: "session-1", userId: "user-1" } } },
+  });
+  const res = makeRes();
+  const next = jest.fn();
+  await createOrder(
+    { headers: { "stripe-signature": "sig" }, rawBody: Buffer.from("{}") } as any,
+    res,
+    next,
+  );
+  return { res };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  cache.get.mockResolvedValue(null);
+  cache.set.mockResolvedValue("OK");
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
+  db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+  processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
+});
+
+describe("a seller who is blocked or deleted by the time the payment lands", () => {
+  it("refunds, cancels and does not complete the order", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: true, isDeleted: false })]);
+
+    const { res } = await run();
+
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ paymentIntentId: "pi_1", total: 0 }),
+    );
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", status: { in: ["pending_payment", "abandoned"] } },
+      data: { status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" },
+    });
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("apologises to the buyer with the seller-unavailable email", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: false, isDeleted: true })]);
+
+    await run();
+
+    expect(tellBuyerAboutTheRefund).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: "order-cancelled-seller-unavailable",
+        reason: "seller-unavailable",
+        amount: 300,
+      }),
+    );
+  });
+
+  it("tells an admin, and keeps a failed refund visible", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: true, isDeleted: false })]);
+    processRefund.mockRejectedValue(new Error("stripe down"));
+
+    await run();
+
+    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+    const titles = db.notifications.create.mock.calls.map((c: any) => c[0].data.title);
+    expect(titles).toContain("Paid order cancelled: seller unavailable");
+  });
+
+  it("completes normally when the seller is fine", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: false, isDeleted: false })]);
+
+    await run();
+
+    expect(processRefund).not.toHaveBeenCalled();
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+  });
+});
