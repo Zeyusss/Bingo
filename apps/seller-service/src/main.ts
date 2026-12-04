@@ -14,6 +14,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import router from "./routes/seller.routes";
 import "./jobs/shop-deletion.job";
+import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();
 
@@ -28,6 +29,7 @@ app.use(
 );
 
 app.use(express.json({ limit: '10mb' }));
+applyExpress4Compat(app);
 app.use(cookieParser());
 
 

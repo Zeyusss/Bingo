@@ -109,10 +109,17 @@ export const filtersRateLimiter = createRateLimiter({
   message: 'Too many filter requests. Please wait before requesting filters again.'
 });
 
-// popular searches load on every page, so they get their own, larger allowance
+// popular searches load on every page, so they get their own, larger allowance.
+// RATE_LIMIT_POPULAR_SEARCHES_MAX overrides it for CI, where one browser IP walks
+// dozens of pages a minute (a 429 here failed the UI flows on a fast runner).
+const popularMaxFromEnv = (() => {
+  const v = parseInt(process.env.RATE_LIMIT_POPULAR_SEARCHES_MAX || "", 10);
+  return Number.isFinite(v) && v > 0 ? v : 120;
+})();
+
 export const popularSearchesRateLimiter = createRateLimiter({
   windowMs: 60 * 1000,
-  maxRequests: 120,
+  maxRequests: popularMaxFromEnv,
   message: 'Too many requests. Please wait a moment and try again.',
 });
 
