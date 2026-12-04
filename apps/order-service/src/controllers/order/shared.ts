@@ -108,6 +108,10 @@ export const tellBuyerAboutTheRefund = async (details: {
   orderIds: string[];
   amount: number;
   refunded: boolean;
+  // A seller who cannot fulfil gets an apology, not a sold-out notice.
+  template?: string;
+  subject?: string;
+  reason?: "out-of-stock" | "seller-unavailable";
 }) => {
   let productTitle = "One of the items in your order";
   try {
@@ -120,6 +124,11 @@ export const tellBuyerAboutTheRefund = async (details: {
     // The title is a nicety; the refund message still makes sense without it.
   }
 
+  const unavailable = details.reason === "seller-unavailable";
+  const what = unavailable
+    ? "The shop you ordered from can no longer sell on Bingo"
+    : `${productTitle} sold out after you paid`;
+
   try {
     await prisma.notifications.create({
       data: {
@@ -127,8 +136,8 @@ export const tellBuyerAboutTheRefund = async (details: {
           ? "Your order was cancelled and refunded"
           : "Your order was cancelled, refund on the way",
         message: details.refunded
-          ? `${productTitle} sold out after you paid, so we cancelled the order and refunded ${details.amount} EGP. Card refunds usually arrive within 5 to 10 business days.`
-          : `${productTitle} sold out after you paid, so we cancelled the order. The ${details.amount} EGP refund is being processed and we will confirm when it settles.`,
+          ? `${what}, so we cancelled the order and refunded ${details.amount} EGP. Card refunds usually arrive within 5 to 10 business days.`
+          : `${what}, so we cancelled the order. The ${details.amount} EGP refund is being processed and we will confirm when it settles.`,
         creatorId: details.userId,
         receiverId: details.userId,
         redirect_link: details.orderIds[0]
@@ -151,10 +160,11 @@ export const tellBuyerAboutTheRefund = async (details: {
 
     await sendEmail(
       buyer.email,
-      details.refunded
-        ? "Your Bingo order was cancelled and refunded"
-        : "Your Bingo order was cancelled, refund on the way",
-      "order-out-of-stock-refund",
+      details.subject ??
+        (details.refunded
+          ? "Your Bingo order was cancelled and refunded"
+          : "Your Bingo order was cancelled, refund on the way"),
+      details.template ?? "order-out-of-stock-refund",
       {
         name: buyer.name || "there",
         product: productTitle,
@@ -168,7 +178,7 @@ export const tellBuyerAboutTheRefund = async (details: {
     );
   } catch (error) {
     logger.error(
-      `Could not email user ${details.userId} about the out-of-stock refund: ${error}`,
+      `Could not email user ${details.userId} about the cancelled order (${details.reason ?? "out-of-stock"}): ${error}`,
     );
   }
 };

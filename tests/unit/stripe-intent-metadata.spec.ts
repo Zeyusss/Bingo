@@ -104,7 +104,15 @@ describe("payment_intent.succeeded metadata guard", () => {
 
     expect(db.orders.findMany).toHaveBeenCalledWith({
       where: { sessionId: "session-1", status: { in: ["pending_payment", "abandoned"] } },
-      include: { items: true },
+      include: {
+        items: true,
+        shop: {
+          select: {
+            sellerId: true,
+            sellers: { select: { isBlocked: true, isDeleted: true } },
+          },
+        },
+      },
     });
     expect(res.status).toHaveBeenCalledWith(200);
   });
