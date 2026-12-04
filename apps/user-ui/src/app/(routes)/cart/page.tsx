@@ -459,7 +459,7 @@ const CartPage = () => {
               <div className="flex justify-between text-lg font-semibold">
                 <span>Total</span>
                 <span className="text-orange-500">
-                  {formatEgp(subtotal - discountAmount)}
+                  {formatEgp(Math.max(0, subtotal - discountAmount))}
                 </span>
               </div>
               <button
