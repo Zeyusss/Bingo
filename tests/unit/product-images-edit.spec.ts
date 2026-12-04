@@ -71,7 +71,7 @@ describe("applyProductImages", () => {
     const db = makeDb({ current: [{ id: "r1", file_id: "a" }, { id: "r2", file_id: "b" }] });
     const del = jest.fn().mockResolvedValue({});
     const result = await run(db, [img("a")], del);
-    expect(db.images.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["r2"] } }, data: { productsId: null, position: null } });
+    expect(db.images.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["r2"] } }, data: { productsId: null, position: null, shopId: "s1" } });
     expect(del).toHaveBeenCalledWith("b");
     expect(db.images.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["r2"] } } });
     expect(result).toMatchObject({ removed: 1, filesDeleted: 1, filesKept: 0 });
@@ -105,6 +105,36 @@ describe("applyProductImages", () => {
     const del = jest.fn();
     await run(db, [img("a")], del);
     expect(del).not.toHaveBeenCalled();
+    expect(db.images.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("returns 409 and removes nothing when another product claimed the upload first", async () => {
+    const db = makeDb({
+      current: [{ id: "r1", file_id: "a" }],
+      uploads: [{ file_id: "n", shopId: "s1", productsId: null }],
+    });
+    db.images.updateMany.mockResolvedValue({ count: 0 });
+    const del = jest.fn();
+    await expect(run(db, [img("n")], del)).rejects.toMatchObject({ status: 409 });
+    expect(del).not.toHaveBeenCalled();
+    expect(db.images.deleteMany).not.toHaveBeenCalled();
+    // the old image is never detached
+    expect(db.images.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ position: null }) }),
+    );
+  });
+
+  it("undoes the attaches already made when a later one loses the race", async () => {
+    const db = makeDb({
+      current: [{ id: "r1", file_id: "a" }],
+      uploads: [
+        { file_id: "n", shopId: "s1", productsId: null },
+        { file_id: "m", shopId: "s1", productsId: null },
+      ],
+    });
+    db.images.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });
+    await expect(run(db, [img("n"), img("m")])).rejects.toMatchObject({ status: 409 });
+    expect(db.images.updateMany).toHaveBeenCalledWith({ where: { file_id: "n", productsId: "p1" }, data: { productsId: null } });
     expect(db.images.deleteMany).not.toHaveBeenCalled();
   });
 });

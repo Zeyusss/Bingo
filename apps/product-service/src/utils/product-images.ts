@@ -59,12 +59,26 @@ export const applyProductImages = async (
     }
   }
 
-  // Attach the new uploads.
+  // Attach the new uploads first. Another request can claim the same upload in
+  // between (two of this shop's products at once): the conditional update then
+  // matches nothing. In that case undo what this call attached and stop before
+  // anything is removed, so no product is ever left without images.
+  const attached: string[] = [];
   for (const fileId of added) {
-    await db.images.updateMany({
+    const result = await db.images.updateMany({
       where: { file_id: fileId, shopId, OR: NOT_ATTACHED() },
       data: { productsId: productId },
     });
+    if (result.count !== 1) {
+      for (const done of attached) {
+        await db.images.updateMany({
+          where: { file_id: done, productsId: productId },
+          data: { productsId: null },
+        });
+      }
+      throw new ProductImagesError(409, "An image is already used by another product. Reload and try again.");
+    }
+    attached.push(fileId);
   }
 
   // Order.
@@ -83,7 +97,7 @@ export const applyProductImages = async (
   if (removed.length > 0) {
     await db.images.updateMany({
       where: { id: { in: removed.map((row) => row.id) } },
-      data: { productsId: null, position: null },
+      data: { productsId: null, position: null, shopId },
     });
   }
   for (const fileId of removedFileIds) {
