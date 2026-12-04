@@ -123,6 +123,40 @@ describe("which token becomes the request's identity", () => {
   });
 });
 
+describe("a failed lookup, and which reason the client hears", () => {
+  it("does not refuse a live session because another candidate's lookup threw", async () => {
+    findUser.mockImplementation(async ({ where }: any) => {
+      if (where.id === "a1") throw new Error("connection reset");
+      return account(where.id);
+    });
+
+    const { req, next } = await run({
+      admin_access_token: sign("a1", "admin", 5),
+      access_token: sign("u1", "user", 5),
+    });
+
+    expect(next).toHaveBeenCalled();
+    expect(req.user.id).toBe("u1");
+  });
+
+  it("answers SESSION_STALE when that is one of the reasons", async () => {
+    // The admin cookie names an account that no longer exists and the user cookie
+    // is stale. Only the second answer tells the client to refresh.
+    findUser.mockImplementation(async ({ where }: any) =>
+      where.id === "gone" ? null : account(where.id, { tokenVersion: 9 }),
+    );
+
+    const { res, next } = await run({
+      admin_access_token: sign("gone", "admin", 5),
+      access_token: sign("u1", "user", 4),
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json.mock.calls[0][0].code).toBe("SESSION_STALE");
+  });
+});
+
 describe("what a live secondary identity records", () => {
   it("does not let a stale secondary overwrite the primary's version", async () => {
     findUser.mockImplementation(async ({ where }: any) =>

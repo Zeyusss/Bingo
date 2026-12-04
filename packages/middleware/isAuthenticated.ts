@@ -29,10 +29,17 @@ type AccountLike = {
 // response, so a dead identity can be skipped instead of ending the request.
 type Rejection = { status: number; body: Record<string, unknown> };
 
+// A refusal the client can act on: it knows to refresh or send the user back to
+// the sign-in screen. Any other reason is a dead end for it, so when several
+// candidates were refused this one is the answer.
+const isSessionStale = (rejection: Rejection) =>
+  rejection.body.code === "SESSION_STALE";
+
 const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
   try {
     // Token version each accepted identity was issued with, by account id. Old
-    // tokens carry none, which counts as 0. Only the sensitive-route check reads it.
+    // tokens carry none, which counts as 0. Read here and by the freshness check
+    // (isAuthenticatedFresh) on the sensitive routes.
     req.tokenVersions = {} as Record<string, number>;
     const secret = process.env.ACCESS_TOKEN_SECRET as string;
     const bearerToken = req.headers.authorization?.split(" ")[1];
@@ -117,7 +124,15 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
     const inspect = async (
       payload: Candidate,
     ): Promise<{ account: AccountLike } | Rejection> => {
-      const account = await loadAccount(payload);
+      let account: AccountLike | null;
+      try {
+        account = await loadAccount(payload);
+      } catch {
+        // The lookup failed. That says nothing about this token, so it is a
+        // refusal for this candidate only: a live session in another cookie must
+        // not be refused because one unrelated read threw.
+        return { status: 401, body: { message: "Unauthorized ! Token Invalid." } };
+      }
       if (!account) {
         return { status: 401, body: { message: "Forbidden ! User/Seller not found." } };
       }
@@ -168,8 +183,11 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
         break;
       }
       // With nothing live, answer with the first token's reason, which is what a
-      // request carrying only that token has always received.
-      if (!firstRejection) firstRejection = result;
+      // request carrying only that token has always received, unless a later one
+      // was refused as a dead session: that is the answer the client can act on.
+      if (!firstRejection || (!isSessionStale(firstRejection) && isSessionStale(result))) {
+        firstRejection = result;
+      }
     }
 
     if (!primary) {
