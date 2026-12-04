@@ -368,4 +368,49 @@ describe("createPaymentSession", () => {
     );
     expect((globalThis as any).__stripe.paymentIntents.cancel).not.toHaveBeenCalled();
   });
-});
+
+  // The replaced session's hold is given back only after the new one is taken.
+  // Releasing first put the units back into the open, a competitor could take
+  // them in the gap, and the buyer's own re-checkout then failed on the cart
+  // they had just replaced.
+  describe("when this checkout replaces an older session", () => {
+    const oldOrder = { id: "order-old", items: [{ productId: "product-a", quantity: 1 }] };
+    const oldSession = {
+      userId: "user-1",
+      cart: [{ id: "product-a", quantity: 1 }],
+      shippingAddressId: "0123456789abcdef01234567",
+      paymentIntentId: "pi_old",
+    };
+
+    beforeEach(() => {
+      mockedRedis.get.mockImplementation(async (key: string) => {
+        if (key === "payment-session-user:user-1") return "old-session";
+        if (key === "payment-session:old-session") return JSON.stringify(oldSession);
+        return null;
+      });
+      db.orders.findMany.mockResolvedValueOnce([oldOrder]);
+    });
+
+    it("gives the old hold back once the new one is taken", async () => {
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(db.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+      );
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+    });
+
+    it("keeps the old hold when the new reservation fails", async () => {
+      db.products.updateMany.mockResolvedValue({ count: 0 });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+      );
+      expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session:old-session");
+    });
+  });
+})

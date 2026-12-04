@@ -305,6 +305,10 @@ export const createPaymentSession = async (
     // have to scan every payment-session key in Redis.
     const userSessionKey = `payment-session-user:${userId}`;
     const existingSessionId = await redis.get(userSessionKey);
+    // Set when this checkout replaces an older session. It runs only after the
+    // new reservation has committed, so the old hold is never given back
+    // before the new one is taken.
+    let closeReplacedSession: (() => Promise<void>) | null = null;
     if (existingSessionId) {
       const existingKey = `payment-session:${existingSessionId}`;
       const data = await redis.get(existingKey);
@@ -334,55 +338,57 @@ export const createPaymentSession = async (
             items: { select: { productId: true, quantity: true } },
           },
         });
-        let releasedLines = 0;
-        for (const replaced of replacedOrders) {
-          // Claim the transition, so the cron and this path can never both
-          // release the same order's reservation.
-          const claimed = await prisma.orders.updateMany({
-            where: { id: replaced.id, status: "pending_payment" },
-            data: {
-              status: "abandoned",
-              updatedAt: new Date(),
-              // The buyer did not walk away, they changed their cart and are
-              // still checking out: no "you left something behind" email for
-              // a cart they already replaced.
-              recoveryEmailSentAt: new Date(),
-            },
-          });
-          if (claimed.count !== 1) continue;
-          releasedLines += replaced.items.length;
-          await releaseReservation({
-            sessionId: existingSessionId,
-            items: replaced.items,
-            reason: `session ${existingSessionId} replaced`,
-          });
-        }
-        if (releasedLines === 0) {
-          // No pending order to close (an older session, or one whose orders
-          // were already settled): release what the session itself holds.
-          await releaseReservation({
-            sessionId: existingSessionId,
-            items: (session.cart ?? []).map((item: any) => ({
-              productId: item.id,
-              quantity: item.quantity,
-            })),
-            reason: `session ${existingSessionId} replaced`,
-          });
-        }
-        if (session.paymentIntentId) {
-          try {
-            await stripe.paymentIntents.cancel(session.paymentIntentId);
-          } catch (error) {
-            // Already succeeded or long gone: the webhook or the cron owns it.
-            console.error(
-              `Could not cancel payment intent ${session.paymentIntentId} of replaced session ${existingSessionId}:`,
-              error,
-            );
+        closeReplacedSession = async () => {
+          let releasedLines = 0;
+          for (const replaced of replacedOrders) {
+            // Claim the transition, so the cron and this path can never both
+            // release the same order's reservation.
+            const claimed = await prisma.orders.updateMany({
+              where: { id: replaced.id, status: "pending_payment" },
+              data: {
+                status: "abandoned",
+                updatedAt: new Date(),
+                // The buyer did not walk away, they changed their cart and
+                // are still checking out: no "you left something behind"
+                // email for a cart they already replaced.
+                recoveryEmailSentAt: new Date(),
+              },
+            });
+            if (claimed.count !== 1) continue;
+            releasedLines += replaced.items.length;
+            await releaseReservation({
+              sessionId: existingSessionId,
+              items: replaced.items,
+              reason: `session ${existingSessionId} replaced`,
+            });
           }
-        }
-        await redis.del(existingKey);
+          if (releasedLines === 0) {
+            // No pending order to close (an older session, or one whose orders
+            // were already settled): release what the session itself holds.
+            await releaseReservation({
+              sessionId: existingSessionId,
+              items: (session.cart ?? []).map((item: any) => ({
+                productId: item.id,
+                quantity: item.quantity,
+              })),
+              reason: `session ${existingSessionId} replaced`,
+            });
+          }
+          if (session.paymentIntentId) {
+            try {
+              await stripe.paymentIntents.cancel(session.paymentIntentId);
+            } catch (error) {
+              // Already succeeded or long gone: the webhook or the cron owns it.
+              console.error(
+                `Could not cancel payment intent ${session.paymentIntentId} of replaced session ${existingSessionId}:`,
+                error,
+              );
+            }
+          }
+          await redis.del(existingKey);
+          await redis.del(userSessionKey);
+        };
       }
-      await redis.del(userSessionKey);
     }
 
     // The id is minted first: the reservation rows are keyed by it, so a retry
@@ -577,6 +583,24 @@ export const createPaymentSession = async (
           });
         }
         throw error;
+      }
+    }
+
+    // The old session is closed only now, with the new hold committed. Closing
+    // it first handed its units back into the open, another buyer could take
+    // them in the gap, and this buyer's own re-checkout then failed on the cart
+    // they had just replaced. If anything above failed, this never runs and the
+    // old session is still intact for the buyer to resume.
+    if (closeReplacedSession) {
+      try {
+        await closeReplacedSession();
+      } catch (error) {
+        // Its orders are still pending_payment if the claim failed, so the cron
+        // closes them at the end of their window: nothing is stranded.
+        console.error(
+          `Could not close the replaced session of checkout ${sessionId}:`,
+          error,
+        );
       }
     }
 
