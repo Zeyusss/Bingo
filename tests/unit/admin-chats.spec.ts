@@ -6,7 +6,7 @@ jest.mock("@packages/libs/prisma", () => ({
     sellers: { findMany: jest.fn() },
     conversationGroup: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
     participant: { findMany: jest.fn() },
-    message: { findMany: jest.fn(), count: jest.fn() },
+    message: { findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn() },
   },
 }));
 jest.mock("../../apps/admin-service/src/utils/admin-audit", () => ({
@@ -37,9 +37,8 @@ beforeEach(() => {
     { conversationId: cid, userId: uid },
     { conversationId: cid, sellerId: sid },
   ]);
-  db.message.findMany.mockResolvedValue([
-    { id: "m1", conversationId: cid, content: "secret", deletedAt: new Date(), senderType: "user", createdAt: new Date() },
-  ]);
+  db.message.findMany.mockResolvedValue([]);
+  db.message.findFirst.mockResolvedValue({ id: "m1", conversationId: cid, content: "secret", deletedAt: new Date(), senderType: "user", createdAt: new Date() });
   db.message.count.mockResolvedValue(3);
   db.users.findMany.mockResolvedValue([{ id: uid, name: "Sara", email: "s@x.com" }]);
   db.sellers.findMany.mockResolvedValue([{ id: sid, name: "Omar", shop: { id: "s1", name: "Shop" } }]);
@@ -65,7 +64,22 @@ describe("getAdminChats", () => {
     const res = makeRes();
     await getAdminChats({ query: { q: "sara" } } as any, res, jest.fn());
     expect(db.users.findMany).toHaveBeenCalled();
+    expect(db.message.findMany).not.toHaveBeenCalled();
     expect(db.conversationGroup.findMany.mock.calls[0][0].where).toEqual({ id: { in: [cid] } });
+  });
+});
+
+describe("getAdminChats search text", () => {
+  it("escapes regex characters so ( and .* are plain text", async () => {
+    await getAdminChats({ query: { q: "(a.*" } } as any, makeRes(), jest.fn());
+    const where = db.users.findMany.mock.calls[0][0].where;
+    expect(where.OR[0].name.contains).toBe("\\(a\\.\\*");
+    expect(db.shops.findMany.mock.calls[0][0].where.name.contains).toBe("\\(a\\.\\*");
+  });
+  it("looks up the last message with one findFirst per conversation", async () => {
+    await getAdminChats({ query: {} } as any, makeRes(), jest.fn());
+    expect(db.message.findFirst).toHaveBeenCalledTimes(1);
+    expect(db.message.findFirst.mock.calls[0][0]).toMatchObject({ where: { conversationId: cid }, orderBy: { createdAt: "desc" } });
   });
 });
 
@@ -87,6 +101,9 @@ describe("getAdminChatMessages", () => {
 
   it("marks deleted messages and records the view", async () => {
     db.conversationGroup.findUnique.mockResolvedValue({ id: cid });
+    db.message.findMany.mockResolvedValue([
+      { id: "m1", conversationId: cid, content: "secret", deletedAt: new Date(), senderType: "user", createdAt: new Date() },
+    ]);
     const res = makeRes();
     await getAdminChatMessages({ params: { conversationId: cid }, query: {} } as any, res, jest.fn());
     expect(res.json.mock.calls[0][0].messages[0]).toMatchObject({ id: "m1", deleted: true });

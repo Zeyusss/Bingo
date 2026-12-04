@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
+import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { auditAdminAction } from "../../utils/admin-audit";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
@@ -13,6 +14,8 @@ export const getAdminChats = async (req: Request, res: Response, next: NextFunct
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
     const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+    // Prisma on Mongo turns `contains` into a raw regex: escape the text.
+    const safeQ = escapeRegex(q);
 
     let where: Record<string, any> = {};
     if (q) {
@@ -20,15 +23,15 @@ export const getAdminChats = async (req: Request, res: Response, next: NextFunct
         prisma.users.findMany({
           where: {
             OR: [
-              { name: { contains: q, mode: "insensitive" } },
-              { email: { contains: q, mode: "insensitive" } },
+              { name: { contains: safeQ, mode: "insensitive" } },
+              { email: { contains: safeQ, mode: "insensitive" } },
             ],
           },
           select: { id: true },
           take: 200,
         }),
         prisma.shops.findMany({
-          where: { name: { contains: q, mode: "insensitive" } },
+          where: { name: { contains: safeQ, mode: "insensitive" } },
           select: { sellerId: true },
           take: 200,
         }),
@@ -55,11 +58,13 @@ export const getAdminChats = async (req: Request, res: Response, next: NextFunct
 
     const [participants, lastMessages, counts] = await Promise.all([
       prisma.participant.findMany({ where: { conversationId: { in: ids } } }),
-      prisma.message.findMany({
-        where: { conversationId: { in: ids } },
-        orderBy: { createdAt: "desc" },
-        distinct: ["conversationId"],
-      }),
+      // One small query per conversation. `distinct` is not done by the
+      // database on Mongo, it would load every message into Node.
+      Promise.all(
+        ids.map((id) =>
+          prisma.message.findFirst({ where: { conversationId: id }, orderBy: { createdAt: "desc" } }),
+        ),
+      ),
       Promise.all(
         ids.map((id) => prisma.message.count({ where: { conversationId: id } })),
       ),
@@ -75,7 +80,9 @@ export const getAdminChats = async (req: Request, res: Response, next: NextFunct
     ]);
     const userMap = new Map(users.map((u) => [u.id, u]));
     const sellerMap = new Map(sellers.map((s) => [s.id, s]));
-    const lastMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
+    const lastMap = new Map(
+      lastMessages.filter((m): m is NonNullable<typeof m> => Boolean(m)).map((m) => [m.conversationId, m]),
+    );
 
     const chats = conversations.map((group, index) => {
       const mine = participants.filter((p) => p.conversationId === group.id);
