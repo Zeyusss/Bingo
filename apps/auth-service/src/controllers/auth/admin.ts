@@ -6,6 +6,7 @@ import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
+import { rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
@@ -38,6 +39,13 @@ export const loginAdmin = async (
       return next(new AuthError("Invalid email or password"));
     }
     await clearAccountFailures(email);
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now.
+    if (user.password) {
+      await rehashPasswordOnLogin(user.password, password, (hashed) =>
+        prisma.users.update({ where: { id: user.id }, data: { password: hashed } }),
+      );
+    }
     // Only someone who proved the password hears the account is restricted.
     if (user.isBlocked || user.isDeleted) {
       return res.status(403).json({

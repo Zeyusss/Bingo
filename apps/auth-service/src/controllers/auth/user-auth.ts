@@ -7,6 +7,7 @@ import { checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, valida
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
+import { hashPassword, rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
@@ -128,7 +129,7 @@ export const verifyUserRegistrationOtp = async (
       return next(new ValidationError("User already exists with this email"));
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await hashPassword(password);
 
     const newUser = await prisma.users.create({
       data: {
@@ -240,6 +241,15 @@ export const userLogin = async (
     // The password was right: this is not a guessing run, whatever the account
     // is or is not allowed to do next.
     await clearAccountFailures(email);
+
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now. Only the password column
+    // changes; the session that just proved itself is untouched.
+    if (user.password) {
+      await rehashPasswordOnLogin(user.password, password, (hashed) =>
+        prisma.users.update({ where: { id: user.id }, data: { password: hashed } }),
+      );
+    }
 
     // Only someone who proved the password hears the account is restricted.
     // Answering before the compare let anyone test an address for "exists but

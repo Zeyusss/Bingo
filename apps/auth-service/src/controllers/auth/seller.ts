@@ -17,6 +17,7 @@ import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationDa
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
+import { hashPassword, rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 import { sendEmail } from "@packages/mail";
@@ -117,7 +118,7 @@ export const verifySeller = async (
     if (!countryCode) {
       return next(new ValidationError(`Unrecognized country: ${country}`));
     }
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await hashPassword(password);
     const seller = await prisma.sellers.create({
       data: { name, email, phone_number: normalizedPhone, country: countryCode, password: hashedPassword },
     });
@@ -423,6 +424,13 @@ export const loginSeller = async (
       return next(new AuthError("Invalid email or password"));
     }
     await clearAccountFailures(email);
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now.
+    if (seller.password) {
+      await rehashPasswordOnLogin(seller.password, password, (hashed) =>
+        prisma.sellers.update({ where: { id: seller.id }, data: { password: hashed } }),
+      );
+    }
     // Only someone who proved the password hears the account is restricted:
     // answering before the compare let anyone test an address for "exists but
     // blocked" without a password. admin.ts has always done it in this order.
