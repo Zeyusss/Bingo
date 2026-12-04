@@ -178,7 +178,20 @@ describe("payment_intent.succeeded webhook", () => {
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(cache.set).not.toHaveBeenCalled();
+    // The claim was taken (that is what makes the delivery exclusive), but the
+    // event is not marked processed, so Stripe's retry is handled again once the
+    // one-minute claim expires.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processing", "EX", 60, "NX");
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  });
+
+  it("does nothing when another delivery already holds the event", async () => {
+    // SET NX returns null when the key exists: a retry racing the first attempt
+    // used to run the whole handler twice.
+    cache.set.mockResolvedValueOnce(null);
+    const { res } = await run();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.findMany).not.toHaveBeenCalled();
   });
 
   it("acknowledges a duplicate when the session's orders were already handled", async () => {
@@ -215,7 +228,20 @@ describe("payment_intent.succeeded webhook", () => {
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(cache.set).not.toHaveBeenCalled();
+    // The claim was taken (that is what makes the delivery exclusive), but the
+    // event is not marked processed, so Stripe's retry is handled again once the
+    // one-minute claim expires.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processing", "EX", 60, "NX");
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  });
+
+  it("does nothing when another delivery already holds the event", async () => {
+    // SET NX returns null when the key exists: a retry racing the first attempt
+    // used to run the whole handler twice.
+    cache.set.mockResolvedValueOnce(null);
+    const { res } = await run();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.findMany).not.toHaveBeenCalled();
   });
 
   it("refunds, closes the order and tells the buyer when stock ran out", async () => {
