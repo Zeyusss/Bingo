@@ -1,3 +1,4 @@
+import { deepRedactSensitive } from './redact-sensitive';
 import { kafka, kafkaEnabled } from "../kafka";
 
 type LogLevel = "info" | "error" | "warning" | "success" | "debug";
@@ -136,16 +137,26 @@ class LoggerService {
     private sanitizeMetadata(metadata?: Record<string, any>): Record<string, any> | undefined {
         if (!metadata) return undefined;
 
-        const sensitiveKeys = ['password', 'token', 'secret', 'key', 'authorization', 'cookie'];
-        const sanitized = { ...metadata };
-
-        Object.keys(sanitized).forEach(key => {
-            if (sensitiveKeys.some(sensitive => key.toLowerCase().includes(sensitive))) {
-                sanitized[key] = '***REDACTED***';
+        // The deep redactor handles upload payloads, tokens and oversized
+        // strings at any depth; the extra keys here are the ones this logger
+        // always hid. Both now walk nested objects and arrays: a secret one
+        // level down used to pass straight through.
+        const extraKeys = ['secret', 'key', 'authorization', 'cookie'];
+        const walk = (value: any): any => {
+            if (Array.isArray(value)) return value.map(walk);
+            if (value && typeof value === 'object') {
+                const out: Record<string, any> = {};
+                for (const [k, v] of Object.entries(value)) {
+                    out[k] = extraKeys.some((e) => k.toLowerCase().includes(e))
+                        ? '***REDACTED***'
+                        : walk(v);
+                }
+                return out;
             }
-        });
+            return value;
+        };
 
-        return sanitized;
+        return walk(deepRedactSensitive(metadata));
     }
 
     async disconnect(): Promise<void> {
