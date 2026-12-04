@@ -55,6 +55,26 @@ export const createDiscountCodesSchema = z
         .refine((d) => d.getTime() > Date.now(), "expiresAt must be in the future")
         .optional(),
     ),
+    // Usage limits. Empty means unlimited, which is how every code behaved
+    // before these fields existed.
+    maxUses: z.preprocess(
+      (v) => (v === "" || v === null || v === undefined ? undefined : v),
+      z.coerce
+        .number({ invalid_type_error: "maxUses must be a number" })
+        .int("maxUses must be a whole number")
+        .positive("maxUses must be at least 1")
+        .max(1_000_000, "maxUses is too large")
+        .optional(),
+    ),
+    perUserLimit: z.preprocess(
+      (v) => (v === "" || v === null || v === undefined ? undefined : v),
+      z.coerce
+        .number({ invalid_type_error: "perUserLimit must be a number" })
+        .int("perUserLimit must be a whole number")
+        .positive("perUserLimit must be at least 1")
+        .max(1_000, "perUserLimit is too large")
+        .optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     if (data.discountType === "percentage" && data.discountValue > 100) {
