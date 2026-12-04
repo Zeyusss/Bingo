@@ -36,9 +36,18 @@ jobs:
 
       # Fails on ESLint errors only. Warnings stay visible: the summary prints
       # the count per rule on every run, so growth in any of them is obvious.
+      # @nx/enforce-module-boundaries needs the Nx project graph; without it the
+      # rule skips itself and its count would silently read zero, so the graph is
+      # built first and the step fails if ESLint still reports it as missing.
       - name: Lint
         run: |
-          npx eslint . -f json -o eslint-report.json || true
+          npx nx show projects > /dev/null
+          npx eslint . -f json -o eslint-report.json 2> eslint-stderr.txt || true
+          cat eslint-stderr.txt
+          if grep -q "No cached ProjectGraph" eslint-stderr.txt; then
+            echo "lint: the Nx project graph was not available, module-boundaries did not run"
+            exit 1
+          fi
           node scripts/lint-summary.mjs eslint-report.json
 
       # `nx build` runs the webpack service builds, which do not type-check the

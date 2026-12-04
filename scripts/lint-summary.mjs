@@ -12,6 +12,14 @@ try {
   process.exit(1);
 }
 
+// A report this small means the ignores swallowed the source tree (or ESLint
+// found nothing to lint); the repository has about 630 linted files.
+const MIN_FILES = 400;
+if (report.length < MIN_FILES) {
+  console.error(`lint: only ${report.length} files were linted (expected at least ${MIN_FILES}); check the ignores in eslint.config.mjs`);
+  process.exit(1);
+}
+
 const counts = { 2: new Map(), 1: new Map() };
 for (const f of report) {
   for (const m of f.messages) {

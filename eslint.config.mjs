@@ -9,6 +9,8 @@ export default [
             "**/dist",
             "**/out-tsc",
             "**/.next",
+            // Nx and Nx Cloud download JS tooling here during CI
+            "**/.nx",
             "**/coverage"
         ]
     },
