@@ -32,6 +32,9 @@ import {
   getSearchFilters,
   getTrendingProducts,
   getSellerProductCategories,
+  adminDeleteProduct,
+  adminUpdateProduct,
+  adminRestoreProduct,
   createProductReview,
   deleteProductReview,
   getProductReviews,
@@ -40,7 +43,7 @@ import {
 import { trackEvent } from "../controllers/track";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { cacheProductList, clearProductListCache } from "../middleware/response-cache";
-import { hasUserAccount, isVerifiedSeller } from "@packages/middleware/authorizeRoles";
+import { hasUserAccount, isAdmin, isVerifiedSeller } from "@packages/middleware/authorizeRoles";
 import {
   searchRateLimiter,
   suggestionsRateLimiter,
@@ -112,6 +115,31 @@ router.put(
   isVerifiedSeller,
   clearProductListCache,
   restoreProduct
+);
+
+// Admin moderation routes. The seller routes above insist on a verified seller
+// and on owning the product, which is why the admin dashboard's Edit / Delete /
+// Restore used to 403 on every product. Same controllers, admin guard instead.
+router.delete(
+  "/admin-delete-product/:productId",
+  isAuthenticated,
+  isAdmin,
+  clearProductListCache,
+  adminDeleteProduct
+);
+router.put(
+  "/admin-update-product/:productId",
+  isAuthenticated,
+  isAdmin,
+  clearProductListCache,
+  adminUpdateProduct
+);
+router.put(
+  "/admin-restore-product/:productId",
+  isAuthenticated,
+  isAdmin,
+  clearProductListCache,
+  adminRestoreProduct
 );
 
 router.get("/get-all-products", getAllProducts);
