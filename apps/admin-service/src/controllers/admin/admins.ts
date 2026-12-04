@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
 import { retireSeller } from "./seller-retirement";
 import { auditAdminAction } from "../../utils/admin-audit";
+import { pathParam } from "@packages/middleware/params";
 
 //get all admins
 export const getAllAdmins = async (
@@ -77,7 +78,7 @@ export const promoteSellerToAdmin = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return res
         .status(400)

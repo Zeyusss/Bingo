@@ -8,6 +8,7 @@ import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb } from "..
 import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { completeOrders, OutOfStockError } from "./shared";
+import { pathParam } from "@packages/middleware/params";
 
 // A wa.me link for an order. A seller gets a link to message the customer, a
 // customer gets a link to message the shop. Nothing is sent by the server.
@@ -17,7 +18,7 @@ export const getOrderWhatsAppLink = async (
   next: NextFunction
 ) => {
   try {
-    const orderId = req.params.orderId;
+    const orderId = pathParam(req, "orderId");
     if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
       return next(new NotFoundError("Invalid order ID format"));
     }

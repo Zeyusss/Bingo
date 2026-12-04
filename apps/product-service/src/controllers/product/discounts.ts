@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Response } from "express";
 import { createDiscountCodesSchema } from "../../schemas/product.schemas";
+import { pathParam } from "@packages/middleware/params";
 
 // create discount code
 export const createDiscountCodes = async (
@@ -106,7 +107,7 @@ export const deleteDiscountCode = async (
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    const { id } = req.params;
+    const id = pathParam(req, "id");
 
     if (!/^[0-9a-fA-F]{24}$/.test(id)) {
       return res

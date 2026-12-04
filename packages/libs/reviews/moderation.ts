@@ -4,8 +4,11 @@
 // one-star review simply by reporting it. Until an admin acts, the review stays
 // visible and keeps counting.
 
-// A review is public unless an admin hid it. Written as `not: true` rather than
-// `false` because reviews that predate this field have no `hidden` at all.
+// A review is public unless an admin hid it. `not: true` matches false and null,
+// but NOT a row where `hidden` is absent: on a required Boolean, Prisma 6.13
+// does not match an absent field (checked against a real mongod). Reviews that
+// predate the field are made visible by scripts/backfill-legacy-defaults.mjs,
+// which sets hidden to false on them. Keep this filter as it is.
 export const PUBLIC_REVIEW_WHERE: { hidden: { not: boolean } } = {
   hidden: { not: true },
 };
