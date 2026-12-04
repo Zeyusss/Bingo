@@ -18,14 +18,17 @@ export const resolveSalePrice = (input: {
   existingSalePrice?: number | null;
 }): number | null => {
   const requested = positive(input.salePrice);
-  if (requested !== null) return requested;
+  const regular = positive(input.regularPrice);
+  const stored = positive(input.existingSalePrice);
 
-  // No sale price in this request: keep the one already stored if there is one.
-  const existing = positive(input.existingSalePrice);
-  if (existing !== null) return existing;
-
-  // Nothing stored either: the price to pay is the regular price.
-  return positive(input.regularPrice);
+  // A sale price is only a discount while it sits at or below the regular
+  // price. When the seller lowers the regular price of a product that has no
+  // discount, the old regular price is still sitting in sale_price, and
+  // checkout would charge it: the card shows 80, the buyer pays 100.
+  const candidate = requested ?? stored ?? regular;
+  if (candidate === null) return null;
+  if (regular !== null && candidate > regular) return regular;
+  return candidate;
 };
 
 // True when the stored product predates the rule and needs the backfill.

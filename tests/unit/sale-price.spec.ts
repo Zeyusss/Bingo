@@ -28,6 +28,25 @@ describe("resolveSalePrice", () => {
     ).toBe(150);
   });
 
+  it("follows a lowered regular price instead of the stale stored one", () => {
+    // 100/100, seller cuts the regular price to 80 and leaves sale_price out.
+    expect(
+      resolveSalePrice({ regularPrice: 80, existingSalePrice: 100 }),
+    ).toBe(80);
+  });
+
+  it("keeps a real discount that is still below the regular price", () => {
+    expect(
+      resolveSalePrice({ regularPrice: 90, existingSalePrice: 80 }),
+    ).toBe(80);
+  });
+
+  it("never stores a sale price above the regular price", () => {
+    expect(
+      resolveSalePrice({ salePrice: 120, regularPrice: 100 }),
+    ).toBe(100);
+  });
+
   it("ignores values that are not a usable price", () => {
     expect(resolveSalePrice({ salePrice: "abc", regularPrice: 90 })).toBe(90);
     expect(resolveSalePrice({ salePrice: -5, regularPrice: 90 })).toBe(90);
