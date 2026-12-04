@@ -10,7 +10,11 @@
 //   node scripts/backfill-sale-price.js --dry-run   # report only
 //   node scripts/backfill-sale-price.js             # write
 //
-// Safe to run more than once: it only touches rows where sale_price is missing.
+// It also clamps rows whose sale_price is above their regular_price: those came
+// from lowering the regular price of a product that had no discount, and
+// checkout would charge the higher number.
+//
+// Safe to run more than once: it only touches rows that break one of the two rules.
 
 const { PrismaClient } = require("@prisma/client");
 
@@ -50,7 +54,27 @@ const main = async () => {
     console.log(`  ${dryRun ? "would set" : "set"} ${product.id} "${product.title}": sale_price = ${regular}`);
   }
 
-  console.log(`done: ${updated} ${dryRun ? "would be " : ""}updated, ${skipped} skipped`);
+  const above = await prisma.products.findMany({
+    where: { sale_price: { not: null } },
+    select: { id: true, title: true, regular_price: true, sale_price: true },
+  });
+
+  let clamped = 0;
+  for (const product of above) {
+    const regular = Number(product.regular_price);
+    const sale = Number(product.sale_price);
+    if (!Number.isFinite(regular) || !Number.isFinite(sale) || sale <= regular) continue;
+    if (!dryRun) {
+      await prisma.products.update({
+        where: { id: product.id },
+        data: { sale_price: regular },
+      });
+    }
+    clamped += 1;
+    console.log(`  ${dryRun ? "would clamp" : "clamped"} ${product.id} "${product.title}": ${sale} -> ${regular}`);
+  }
+
+  console.log(`done: ${updated} ${dryRun ? "would be " : ""}updated, ${clamped} ${dryRun ? "would be " : ""}clamped, ${skipped} skipped`);
 };
 
 main()
