@@ -30,12 +30,17 @@
 
 import { writeFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
+import { databaseName } from "./lib/db-name.mjs";
 
 const apply = process.argv.includes("--apply");
 const daysArg = process.argv.indexOf("--days");
-const days = daysArg === -1 ? 30 : Number(process.argv[daysArg + 1]);
-if (!Number.isFinite(days) || days < 1) {
-  console.error("--days needs a whole number of days, 1 or more.");
+const rawDays = daysArg === -1 ? "30" : process.argv[daysArg + 1];
+const days = Number(rawDays);
+// A whole number of days, and not a year: a typo like 3000 would schedule the
+// purge after everyone has forgotten the product, and "30.5" or "1e3" is not
+// what the flag means.
+if (!/^[0-9]+$/.test(rawDays ?? "") || days < 1 || days > 365) {
+  console.error("--days needs a whole number of days from 1 to 365.");
   process.exit(1);
 }
 
@@ -61,16 +66,30 @@ if (!apply) {
   for (const r of purgeable) console.log(`  would stamp ${r.id} ${JSON.stringify(r.title)}`);
   console.log("Dry run. Pass --apply to write.");
 } else if (purgeable.length > 0) {
+  console.log(`Writing to database: ${await databaseName(prisma)}`);
   // The where re-checks isDeleted, the missing date and "in no order", so a
   // product restored, or ordered, between the read and this write is left alone.
   const result = await prisma.products.updateMany({
     where: { ...where, orderItems: { none: {} }, id: { in: purgeable.map((r) => r.id) } },
     data: { deletedAt: purgeAt },
   });
-  console.log(`Stamped ${result.count} products with deletedAt = ${purgeAt.toISOString()}.`);
-  const name = `stamp-legacy-product-deleted-at.${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
-  writeFileSync(name, JSON.stringify({ days, purgeAt: purgeAt.toISOString(), stamped: purgeable.map((r) => ({ id: r.id, title: r.title })) }, null, 2));
-  console.log(`Ids written to ${name}`);
+  console.log(`Stamped ${result.count} of ${purgeable.length} products with deletedAt = ${purgeAt.toISOString()}.`);
+  // The undo file lists what was stamped, so it is read back from the rows that
+  // actually carry the new date: a product restored or ordered in between is
+  // counted out above and must not appear here.
+  const stamped = result.count > 0
+    ? await prisma.products.findMany({
+        where: { id: { in: purgeable.map((r) => r.id) }, deletedAt: purgeAt },
+        select: { id: true, title: true },
+      })
+    : [];
+  if (stamped.length > 0) {
+    const name = `stamp-legacy-product-deleted-at.${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    writeFileSync(name, JSON.stringify({ days, purgeAt: purgeAt.toISOString(), stamped }, null, 2));
+    console.log(`Ids written to ${name} (${stamped.length}).`);
+  } else {
+    console.log("Nothing was stamped, so no undo file was written.");
+  }
 } else {
   console.log("Nothing to stamp.");
 }
