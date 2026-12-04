@@ -310,4 +310,22 @@ describe("sweepAbandonedOrders", () => {
       data: { paymentIntentId: null },
     });
   });
+  it("keeps sweeping when one order cannot be stamped", async () => {
+    orders.findMany.mockResolvedValueOnce([
+      { id: "order-1", paymentIntentId: "pi_1", sessionId: "session-1", checkoutExpiresAt: new Date(), items: [] },
+      { id: "order-2", paymentIntentId: "pi_2", sessionId: "session-2", checkoutExpiresAt: new Date(), items: [] },
+    ]);
+    orders.updateMany
+      .mockRejectedValueOnce(new Error("write conflict"))
+      .mockResolvedValue({ count: 1 });
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "processing" });
+
+    await expect(sweepAbandonedOrders()).resolves.toBeDefined();
+
+    // The second order was still looked at: the failed stamp did not stop the page.
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-2" },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+  });
 });

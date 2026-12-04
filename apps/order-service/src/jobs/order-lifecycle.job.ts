@@ -210,11 +210,21 @@ export const sweepAbandonedOrders = async () => {
   // Stamp the order as looked at, so the next run's page starts past it. A skip
   // writes nothing else, and an unordered or never-changing sort key lets the
   // same unprocessable rows hold the page of fifty every run.
-  const markSweepAttempt = (orderId: string) =>
-    prisma.orders.updateMany({
-      where: { id: orderId },
-      data: { sweepAttemptedAt: new Date() },
-    });
+  //
+  // A stamp that fails must not take the run with it: the order was still
+  // skipped correctly, the page still moves on the other rows, and the next run
+  // tries this stamp again. Throwing here would abort the sweep over a write
+  // that only decides who gets looked at first.
+  const markSweepAttempt = async (orderId: string) => {
+    try {
+      await prisma.orders.updateMany({
+        where: { id: orderId },
+        data: { sweepAttemptedAt: new Date() },
+      });
+    } catch (stampError) {
+      logger.warning(`[order-lifecycle] Could not stamp order ${orderId} as looked at; the next run tries again: ${stampError}`);
+    }
+  };
   try {
     if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
