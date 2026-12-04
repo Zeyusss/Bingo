@@ -6,6 +6,7 @@ import { createLogger } from '@packages/libs/logs/structured-logger';
 import { stripe } from '../controllers/order/shared';
 import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
 import { acquireCronLock } from '@packages/libs/cron-lock';
+import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
 
 const logger = createLogger('order-service');
 
@@ -492,6 +493,48 @@ const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', async () => {
     }
   } catch (error) {
     logger.error(`[order-lifecycle] cleanupAbandonedOrdersJob failed: ${error}`);
+  }
+});
+
+
+// ─── Job 5: Take reviews off orders that stopped standing ────────────────────
+// Runs every 15 minutes. A review counts only while its buyer's order is
+// delivered and still stands; a cancellation, refund or chargeback has to take
+// that review back out of the product's and the shop's rating. Orders change
+// state in several places (webhooks, seller and buyer cancels, disputes, the
+// refund reconciliation job), so this picks up whatever they wrote instead of
+// every path having to remember to.
+const RATING_REFRESH_WINDOW_MS = 60 * 60 * 1000;
+
+export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', async () => {
+  try {
+    if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return;
+
+    const since = new Date(Date.now() - RATING_REFRESH_WINDOW_MS);
+    const changed = await prisma.orders.findMany({
+      where: {
+        updatedAt: { gte: since },
+        OR: [
+          { status: { not: 'Paid' } },
+          { refundStatus: { in: ['refunded', 'disputed', 'pending'] } },
+          { deliveryDisputedAt: { not: null } },
+        ],
+      },
+      select: { id: true },
+      take: 100,
+    });
+
+    if (changed.length === 0) return;
+
+    for (const order of changed) {
+      try {
+        await refreshRatingsForOrder(prisma, order.id);
+      } catch (orderError) {
+        logger.error(`[order-lifecycle] Could not refresh ratings for order ${order.id}: ${orderError}`);
+      }
+    }
+  } catch (error) {
+    logger.error(`[order-lifecycle] refreshStaleRatingsJob failed: ${error}`);
   }
 });
 
