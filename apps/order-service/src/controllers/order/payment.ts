@@ -346,21 +346,23 @@ export const createPaymentSession = async (
           });
           if (claimed.count !== 1) continue;
           releasedLines += replaced.items.length;
-          await releaseReservation(
-            replaced.items,
-            `session ${existingSessionId} replaced`,
-          );
+          await releaseReservation({
+            sessionId: existingSessionId,
+            items: replaced.items,
+            reason: `session ${existingSessionId} replaced`,
+          });
         }
         if (releasedLines === 0) {
           // No pending order to close (an older session, or one whose orders
           // were already settled): release what the session itself holds.
-          await releaseReservation(
-            (session.cart ?? []).map((item: any) => ({
+          await releaseReservation({
+            sessionId: existingSessionId,
+            items: (session.cart ?? []).map((item: any) => ({
               productId: item.id,
               quantity: item.quantity,
             })),
-            `session ${existingSessionId} replaced`,
-          );
+            reason: `session ${existingSessionId} replaced`,
+          });
         }
         if (session.paymentIntentId) {
           try {
@@ -378,13 +380,17 @@ export const createPaymentSession = async (
       await redis.del(userSessionKey);
     }
 
+    // The id is minted first: the reservation rows are keyed by it, so a retry
+    // of this checkout finds its own hold instead of reserving a second time.
+    const sessionId = crypto.randomUUID();
+
     // Hold the stock for this checkout before the session exists anywhere, so
     // a card payment and a cash-on-delivery order cannot both take the same
     // last unit. The conditional writes are the atomic guard and the
     // transaction rolls a partial reservation back.
     try {
       await prisma.$transaction(async (tx) => {
-        await reserveCartStock(tx, resolvedCart);
+        await reserveCartStock(tx, resolvedCart, sessionId);
       });
     } catch (error) {
       if (error instanceof ValidationError) {
@@ -416,7 +422,6 @@ export const createPaymentSession = async (
       stripeAccountId: shop?.sellers?.stripeId,
     }));
     const totalAmount = sessionTotalFromSubtotal(subtotal, validatedCoupon);
-    const sessionId = crypto.randomUUID();
     const sessionData = {
       userId,
       cart: resolvedCart,

@@ -188,6 +188,25 @@ model discount_codes {
 }
 
 // One row per coupon redemption, recorded when the order is claimed.
+// Who is holding a product's stock, per checkout session. products.reservedStock
+// is still the counter a buyer competes for; these rows say which session put it
+// there, so a release or a commit is idempotent and can never land twice.
+model stock_reservations {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  sessionId String
+  productId String   @db.ObjectId
+  quantity  Int
+  // held: the session is holding the units. released: given back. committed: sold.
+  state     String   @default("held")
+  orderId   String?  @db.ObjectId
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([sessionId, productId])
+  @@index([sessionId, state])
+  @@index([orderId])
+}
+
 model coupon_redemptions {
   id        String   @id @default(auto()) @map("_id") @db.ObjectId
   couponId  String   @db.ObjectId
