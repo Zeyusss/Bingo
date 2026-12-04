@@ -8,12 +8,15 @@ import {
 } from "@packages/libs/validation/country";
 import { omitPassword } from "../../utils/omit-password";
 import { logger } from "./shared";
+import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
+import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
 import { issueRefreshToken, revokeRefreshTokensFromCookies } from "../../utils/refresh-tokens";
 import { AuthError, ConflictError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
+import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 
 import { sendEmail } from "@packages/mail";
@@ -403,18 +406,32 @@ export const loginSeller = async (
     });
 
     if (!seller) {
+      // Pay the same bcrypt cost as a real check, so the response time does not
+      // answer whether this address has an account.
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      // Counted for invented addresses too, so the delay never says which
+      // addresses are real.
+      await recordAccountFailure(email);
       return next(new AuthError("Invalid email or password"));
     }
+    const isMatch = await bcrypt.compare(password, seller.password!);
+    if (!isMatch) {
+      await recordAccountFailure(email);
+      // AuthError, not ValidationError: a 400 here and a 401 for an unknown
+      // email would tell the caller which addresses have accounts, which is the
+      // one thing the two branches must not differ on.
+      return next(new AuthError("Invalid email or password"));
+    }
+    await clearAccountFailures(email);
+    // Only someone who proved the password hears the account is restricted:
+    // answering before the compare let anyone test an address for "exists but
+    // blocked" without a password. admin.ts has always done it in this order.
     if (seller.isBlocked || seller.isDeleted) {
       return res.status(403).json({
         message:
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
-    }
-    const isMatch = await bcrypt.compare(password, seller.password!);
-    if (!isMatch) {
-      return next(new ValidationError("Invalid email or password"));
     }
     clearAuthCookies(res);
 
@@ -483,6 +500,10 @@ export const logoutSeller = async (
 ) => {
   try {
     await revokeRefreshTokensFromCookies(req.cookies);
+    // The access token is stateless, so revoking the refresh token alone leaves
+    // it working for up to 15 more minutes. Logging out has to end the session,
+    // not just the browser's copy of it.
+    await bumpTokenVersionFromCookies(req.cookies);
     clearAuthCookies(res);
     return res
       .status(200)

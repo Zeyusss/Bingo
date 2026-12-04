@@ -6,9 +6,12 @@ import { signAccessToken } from "../../utils/access-token";
 import { checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, validateRegistrationData, verifyUserRegistrationOtp as verifyOtp } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
+import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
+import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
+import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
 
 // Register a new user
 export const userRegistration = async (
@@ -203,12 +206,46 @@ export const userLogin = async (
     );
 
     if (!user) {
+      // Pay the same bcrypt cost as a real check, so the response time does not
+      // answer whether this address has an account.
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      // Counted for invented addresses too, so the delay never says which
+      // addresses are real.
+      await recordAccountFailure(email);
       await requestLogger.authFailure("User not found", {
         metadata: { email, reason: "user_not_found" },
       });
       return next(new AuthError("Invalid email or password"));
     }
 
+    const passwordCheckStart = Date.now();
+    const isMatch = await bcrypt.compare(password, user.password!);
+    const passwordCheckTime = Date.now() - passwordCheckStart;
+
+    await requestLogger.performanceMetric(
+      "password_check_duration",
+      passwordCheckTime,
+      "ms",
+    );
+
+    if (!isMatch) {
+      await recordAccountFailure(email);
+      await requestLogger.authFailure("Invalid password", {
+        userId: user.id,
+        metadata: { email, reason: "invalid_password" },
+      });
+      return next(new AuthError("Invalid email or password"));
+    }
+
+    // The password was right: this is not a guessing run, whatever the account
+    // is or is not allowed to do next.
+    await clearAccountFailures(email);
+
+    // Only someone who proved the password hears the account is restricted.
+    // Answering before the compare let anyone test an address for "exists but
+    // blocked" with a single request and no password, which is the account
+    // list a credential-stuffing run wants first. admin.ts has always done it
+    // in this order.
     if (user.isBlocked || user.isDeleted) {
       await requestLogger.securityEvent(
         `Login attempt on restricted account: ${user.isBlocked ? "blocked" : "deleted"}`,
@@ -227,24 +264,6 @@ export const userLogin = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
-    }
-
-    const passwordCheckStart = Date.now();
-    const isMatch = await bcrypt.compare(password, user.password!);
-    const passwordCheckTime = Date.now() - passwordCheckStart;
-
-    await requestLogger.performanceMetric(
-      "password_check_duration",
-      passwordCheckTime,
-      "ms",
-    );
-
-    if (!isMatch) {
-      await requestLogger.authFailure("Invalid password", {
-        userId: user.id,
-        metadata: { email, reason: "invalid_password" },
-      });
-      return next(new AuthError("Invalid email or password"));
     }
 
     await requestLogger.debug("Clearing existing authentication cookies");
@@ -455,6 +474,10 @@ export const logoutUser = async (
 ) => {
   try {
     await revokeRefreshTokensFromCookies(req.cookies);
+    // The access token is stateless, so revoking the refresh token alone leaves
+    // it working for up to 15 more minutes. Logging out has to end the session,
+    // not just the browser's copy of it.
+    await bumpTokenVersionFromCookies(req.cookies);
     clearAuthCookies(res);
     return res
       .status(200)

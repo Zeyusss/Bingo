@@ -16,6 +16,7 @@ import {
   sellerResetPassword,
   setDefaultUserAddress,
   updateUserPassword,
+  updateSellerPassword,
   userForgetPassword,
   userLogin,
   userRegistration,
@@ -41,13 +42,14 @@ import isAuthenticated from '@packages/middleware/isAuthenticated';
 import isAuthenticatedFresh from '@packages/middleware/isAuthenticatedFresh';
 import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
 import { changePasswordLimiter, loginRateLimiter, otpRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
+import { accountAttemptGate } from '../middleware/accountAttemptLimiter';
 
 
 const router: Router = express.Router();
 
 router.post("/user-registration", sensitiveRouteLimiter, userRegistration);
 router.post("/verify-user", sensitiveRouteLimiter, verifyUserRegistrationOtp);
-router.post("/login-user", loginRateLimiter, userLogin);
+router.post("/login-user", loginRateLimiter, accountAttemptGate, userLogin);
 // Needs a valid signed token, the gateway already limits it per address.
 router.post("/refresh-token", refreshToken);
 router.get("/logged-in-user",isAuthenticated,hasUserAccount,getUser);
@@ -59,7 +61,7 @@ router.post("/verify-seller", sensitiveRouteLimiter, verifySeller);
 router.post("/create-shop", isAuthenticated, isSeller, createShop);
 router.post("/create-stripe-link", isAuthenticated, isSeller, createStripeConnectLink);
 router.get("/stripe-connect-status", isAuthenticated, isSeller, getStripeConnectStatus);
-router.post("/login-seller", loginRateLimiter, loginSeller);
+router.post("/login-seller", loginRateLimiter, accountAttemptGate, loginSeller);
 router.get("/logged-in-seller",isAuthenticated,isSeller,getSeller)
 router.post("/forget-password-seller", otpRateLimiter, sellerForgetPassword);
 router.post("/verify-password-seller", otpRateLimiter, verifySellerForgetPasswordOtp);
@@ -70,7 +72,8 @@ router.delete("/delete-address/:addressId",isAuthenticatedFresh,hasUserAccount,d
 router.put("/set-default-address/:addressId",isAuthenticatedFresh,hasUserAccount,setDefaultUserAddress)
 router.put("/edit-address/:addressId",isAuthenticatedFresh,hasUserAccount,editUserAddress)
 router.post("/change-password",isAuthenticatedFresh,changePasswordLimiter,hasUserAccount,updateUserPassword)
-router.post("/login-admin", loginRateLimiter, loginAdmin);
+router.post("/change-password-seller",isAuthenticatedFresh,changePasswordLimiter,isSeller,updateSellerPassword)
+router.post("/login-admin", loginRateLimiter, accountAttemptGate, loginAdmin);
 router.get("/logged-in-admin", isAuthenticated, getLoggedInAdmin);
 router.post("/logout-user", logoutUser);
 router.post("/logout-seller", logoutSeller);
