@@ -5,13 +5,24 @@ name: UI browser checks
 on:
   pull_request:
     # anything the local stack serves can break these checks, so all apps and
-    # shared packages trigger it; costs CI minutes on backend-only changes too
+    # shared packages trigger it; costs CI minutes on backend-only changes too.
+    # Dependency and build-config files are watched as well (same list as
+    # e2e.yml): a package or Nx/TypeScript upgrade can break a UI build with no
+    # file under apps/ changing.
     paths:
       - ".github/workflows/ui-e2e.yml"
       - "tests/ui/**"
       - "tests/e2e/**"
       - "apps/**"
       - "packages/**"
+      - "prisma/**"
+      - "package.json"
+      - "package-lock.json"
+      - "Dockerfile.service"
+      - "nx.json"
+      - "tsconfig*.json"
+      - "migrations.json"
+      - ".nvmrc"
   push:
     branches: [master]
   workflow_dispatch:
