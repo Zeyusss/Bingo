@@ -80,6 +80,8 @@ type Store = {
   loadWishlistFromBackend: (user: any) => Promise<void>;
   syncCartWithBackend: boolean;
   syncWishlistWithBackend: boolean;
+  /** Product ids whose add request is still in flight. */
+  addingToCartIds: string[];
 };
 
 export const useStore = create<Store>()(
@@ -95,11 +97,24 @@ export const useStore = create<Store>()(
       isLoadingWishlist: false,
       syncCartWithBackend: true,
       syncWishlistWithBackend: true,
+      addingToCartIds: [],
 
       addToCart: async (product, user, location, deviceInfo) => {
         if (!user?.id) {
           set({ showLoginPrompt: { show: true, action: "cart" } });
           return;
+        }
+
+        // A double-click sends a second add before the first response lands.
+        // The server now handles that safely, but the buyer should still get
+        // one item per click, so a second add for the same product is dropped
+        // while the first is in flight.
+        const pendingId = product?.id;
+        if (pendingId && get().addingToCartIds.includes(pendingId)) return;
+        if (pendingId) {
+          set((state) => ({
+            addingToCartIds: [...state.addingToCartIds, pendingId],
+          }));
         }
 
         try {
@@ -190,6 +205,12 @@ export const useStore = create<Store>()(
           });
 
           set({ showSideCart: true });
+        } finally {
+          if (pendingId) {
+            set((state) => ({
+              addingToCartIds: state.addingToCartIds.filter((id) => id !== pendingId),
+            }));
+          }
         }
       },
 
@@ -537,7 +558,9 @@ export const useStore = create<Store>()(
       name: "store-storage",
       // the open or closed state of the side cart is not worth saving, it made the drawer reopen on the next page
       partialize: (state) => {
-        const { showSideCart, ...saved } = state;
+        // Transient UI state: the drawer reopening on the next page, and a
+        // request that was in flight when the tab closed leaving an id stuck.
+        const { showSideCart, addingToCartIds, ...saved } = state;
         return saved;
       },
     }

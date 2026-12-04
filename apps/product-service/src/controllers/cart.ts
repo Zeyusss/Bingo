@@ -134,75 +134,86 @@ export const addToCart = async (req: Request, res: Response) => {
     }
 
 
-    const existingCartItem = await prisma.cart_items.findUnique({
-      where: {
-        userId_productId: {
-          userId,
-          productId
-        }
-      }
-    });
-
-    if (existingCartItem) {
-
-      const newQuantity = existingCartItem.quantity + quantity;
-      
-      if (newQuantity > product.stock) {
-        return res.status(400).json({
-          success: false,
-          message: `Only ${product.stock} items available in stock`
-        });
-      }
-
-      const updatedItem = await prisma.cart_items.update({
-        where: { id: existingCartItem.id },
-        data: { quantity: newQuantity },
+    // Two adds can arrive together: a double-click on Add to cart, or the same
+    // product in two tabs. A read-then-write loses one of them, and two creates
+    // on a product that is not in the cart yet collide on the unique
+    // (userId, productId) and 500. So the add is one conditional increment, and
+    // a create that loses the race falls back to it.
+    const cartInclude = {
+      product: {
         include: {
-          product: {
-            include: {
-              Shop: true,
-              images: true
-            }
-          }
+          Shop: true,
+          images: true
         }
-      });
-
-      return res.json({
-        success: true,
-        message: 'Cart updated successfully',
-        cartItem: updatedItem
-      });
-    } else {
-
-      if (quantity > product.stock) {
-        return res.status(400).json({
-          success: false,
-          message: `Only ${product.stock} items available in stock`
-        });
       }
+    } as const;
 
-      const newCartItem = await prisma.cart_items.create({
-        data: {
+    const bumpExistingLine = () =>
+      prisma.cart_items.updateMany({
+        where: {
           userId,
           productId,
-          quantity
+          quantity: { lte: product.stock - quantity }
         },
-        include: {
-          product: {
-            include: {
-              Shop: true,
-              images: true
-            }
-          }
-        }
+        data: { quantity: { increment: quantity } }
       });
 
-      return res.json({
-        success: true,
-        message: 'Item added to cart successfully',
-        cartItem: newCartItem
+    const findLine = () =>
+      prisma.cart_items.findUnique({
+        where: { userId_productId: { userId, productId } },
+        include: cartInclude
       });
+
+    const tooMany = () =>
+      res.status(400).json({
+        success: false,
+        message: `Only ${product.stock} items available in stock`
+      });
+
+    let added = false;
+    let cartItem = null;
+
+    const bumped = await bumpExistingLine();
+    if (bumped.count > 0) {
+      cartItem = await findLine();
+    } else {
+      const existingLine = await prisma.cart_items.findUnique({
+        where: { userId_productId: { userId, productId } },
+        select: { id: true }
+      });
+
+      if (existingLine) {
+        // The line exists, so the guarded increment failed on the stock cap.
+        return tooMany();
+      }
+
+      if (quantity > product.stock) {
+        return tooMany();
+      }
+
+      try {
+        cartItem = await prisma.cart_items.create({
+          data: { userId, productId, quantity },
+          include: cartInclude
+        });
+        added = true;
+      } catch (error: any) {
+        // Another request created the line first. Its increment is the one to
+        // keep, so this one joins it instead of failing.
+        if (error?.code !== "P2002") throw error;
+        const retried = await bumpExistingLine();
+        if (retried.count === 0) {
+          return tooMany();
+        }
+        cartItem = await findLine();
+      }
     }
+
+    return res.json({
+      success: true,
+      message: added ? 'Item added to cart successfully' : 'Cart updated successfully',
+      cartItem
+    });
   } catch (error: any) {
     console.error('Error adding to cart:', error);
     return res.status(500).json({
