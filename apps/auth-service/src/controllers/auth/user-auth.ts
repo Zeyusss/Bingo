@@ -7,6 +7,7 @@ import { checkOtpRestrictions, sendOtp, trackOtpRequests, normalizePhone, valida
 import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
+import { hashPassword, rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
@@ -128,7 +129,7 @@ export const verifyUserRegistrationOtp = async (
       return next(new ValidationError("User already exists with this email"));
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await hashPassword(password);
 
     const newUser = await prisma.users.create({
       data: {
@@ -264,6 +265,21 @@ export const userLogin = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
+    }
+
+    // A hash written at another cost keeps this login's timing different from a
+    // miss, so it is rewritten at the shared one now, after the restriction
+    // check: an account that is not being let in has nothing written for it. The
+    // write is conditional on the row still holding the hash this login verified,
+    // so a password change that landed in between is not undone by the old one.
+    const storedHash = user.password;
+    if (storedHash) {
+      await rehashPasswordOnLogin(storedHash, password, (hashed) =>
+        prisma.users.updateMany({
+          where: { id: user.id, password: storedHash },
+          data: { password: hashed },
+        }),
+      );
     }
 
     await requestLogger.debug("Clearing existing authentication cookies");
