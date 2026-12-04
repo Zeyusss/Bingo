@@ -163,6 +163,21 @@ export async function transferHeldRows(
   }
 }
 
+/**
+ * Thrown when another checkout wrote this session's reservation first. On
+ * MongoDB a duplicate key aborts the interactive transaction, so the caller
+ * cannot recover here: it has to run the whole transaction again, where the
+ * row is already visible.
+ */
+export class ReservationRaceError extends Error {
+  constructor(productId: string) {
+    super(
+      `A concurrent checkout wrote the reservation for product ${productId} first.`,
+    );
+    this.name = "ReservationRaceError";
+  }
+}
+
 export async function reserveCartStock(
   tx: any,
   cart: ReservationLine[],
@@ -174,37 +189,50 @@ export async function reserveCartStock(
 
   for (const [productId, quantity] of totals) {
     let toReserve = quantity;
-    // The row is the claim, and it is written first: a retry of the same
-    // checkout, or a second request racing it, loses the unique insert and
-    // stops here. Checking for the row before moving the counter instead
-    // would let both requests move it and only collide on the insert.
-    try {
-      await tx.stock_reservations.create({
-        data: {
-          sessionId,
-          productId,
-          quantity,
-          state: "held",
-        },
-      });
-    } catch (error: any) {
-      if (error?.code !== "P2002") throw error;
-      // This session already has a row for the product: a retry of the same
-      // checkout, or units transferred in from the session the buyer is
-      // replacing. Only the shortfall needs to move, and a row that is no
-      // longer held reserves nothing (a released session is never resumed).
-      const existing = await tx.stock_reservations.findFirst({
-        where: { sessionId, productId, state: "held" },
-        select: { id: true, quantity: true },
-      });
-      if (!existing) continue;
+    // The row is read first, and only created when it is missing. It used to
+    // be the other way round, catching P2002 and carrying on, which cannot
+    // work on MongoDB: a duplicate key aborts the interactive transaction, so
+    // the next statement in it fails with "Transaction ... has been aborted"
+    // and the buyer gets a 500. Reading first is safe inside the transaction
+    // because the transfer and the reserve run in the same one, so a row that
+    // is there is either this session's own or one moved in by the transfer.
+    const existing = await tx.stock_reservations.findFirst({
+      where: { sessionId, productId, state: "held" },
+      select: { id: true, quantity: true },
+    });
+    if (existing) {
+      // A retry of the same checkout, or units transferred in from the session
+      // the buyer is replacing. Only the shortfall needs to move, and a row
+      // that is no longer held reserves nothing (a released session is never
+      // resumed).
       const shortfall = quantity - existing.quantity;
       if (shortfall <= 0) continue;
-      await tx.stock_reservations.update({
-        where: { id: existing.id },
+      // Claimed by state, not by id alone: a release can land between the read
+      // and this write, and bumping a released row would hold nothing.
+      const bumped = await tx.stock_reservations.updateMany({
+        where: { id: existing.id, state: "held" },
         data: { quantity: { increment: shortfall } },
       });
+      if (bumped.count !== 1) throw new ReservationRaceError(productId);
       toReserve = shortfall;
+    } else {
+      try {
+        await tx.stock_reservations.create({
+          data: {
+            sessionId,
+            productId,
+            quantity,
+            state: "held",
+          },
+        });
+      } catch (error: any) {
+        // Another request for this session inserted the row between our read
+        // and this write. The unique index is still the claim that decides who
+        // wins; the loser asks for a fresh transaction rather than reading a
+        // transaction that the duplicate key just killed.
+        if (error?.code === "P2002") throw new ReservationRaceError(productId);
+        throw error;
+      }
     }
 
     const held = await tx.products.updateMany({

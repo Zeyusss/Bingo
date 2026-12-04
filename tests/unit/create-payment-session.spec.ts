@@ -195,6 +195,25 @@ describe("createPaymentSession", () => {
     expect(res.status).toHaveBeenCalledWith(201);
   });
 
+  it("retries a reservation race instead of answering 500", async () => {
+    // A duplicate key inside a MongoDB transaction aborts it, so the only way
+    // out is a fresh transaction. The error carries no Prisma code: it is the
+    // name reserveCartStock gives it.
+    const race: any = new Error(
+      "A concurrent checkout wrote the reservation for product product-a first.",
+    );
+    race.name = "ReservationRaceError";
+    db.$transaction
+      .mockRejectedValueOnce(race)
+      .mockImplementation((work: any) => work(db));
+
+    const { res, next } = await call();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(res.status).toHaveBeenCalledWith(201);
+  });
+
   it("answers 409 with something the buyer can act on when the conflict keeps losing", async () => {
     const conflict: any = new Error("WriteConflict");
     conflict.code = "P2034";

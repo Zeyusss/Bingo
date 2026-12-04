@@ -488,6 +488,11 @@ export const createPaymentSession = async (
     // the stock gone, which is the 409 the buyer can act on.
     const isWriteConflict = (error: any) =>
       error?.code === "P2034" ||
+      // A duplicate key inside a MongoDB transaction aborts it, so the whole
+      // transaction has to run again rather than the loser reading on. Only a
+      // reservation race raises this, and the retry then finds the row in place.
+      error?.name === "ReservationRaceError" ||
+      error?.code === "P2002" ||
       /WriteConflict|TransientTransactionError/i.test(
         String(error?.message ?? error),
       );
