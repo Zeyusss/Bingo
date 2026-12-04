@@ -189,7 +189,7 @@ Each app and package has its own README.
 
 ### Prerequisites
 
-- **Node.js 20** (matches [`.github/workflows/ci.yml`](.github/workflows/ci.yml))  
+- **Node.js 24** (matches [`.github/workflows/ci.yml`](.github/workflows/ci.yml))  
 - **npm** + [`package-lock.json`](package-lock.json)  
 - **MongoDB** URI for Prisma  
 - For full features: **Redis**, **Kafka** credentials, **Stripe**, **ImageKit**, **SMTP** (or Gmail variables where used)
