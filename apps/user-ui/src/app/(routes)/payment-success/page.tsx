@@ -5,23 +5,12 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { useStore } from 'apps/user-ui/src/store';
 import confetti from "canvas-confetti"
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
+import { View, viewFromParams, decideView } from './view';
 
-// What the page shows. Stripe puts redirect_status on the return URL: only
-// "succeeded" is a paid card payment. A failed or abandoned 3D Secure step comes
-// back here too, and must not look like a success or empty the cart.
-type View = 'checking' | 'success' | 'processing' | 'failed' | 'unconfirmed';
-
-const viewFromParams = (isCod: boolean, redirectStatus: string | null): View => {
-    if (isCod) return 'success';
-    if (redirectStatus === 'succeeded') return 'success';
-    if (redirectStatus === 'processing') return 'processing';
-    if (redirectStatus === 'failed' || redirectStatus === 'requires_payment_method') return 'failed';
-    // No redirect_status (the page opened directly): look at the orders.
-    return 'checking';
-};
-
-// Orders that really are placed, as opposed to still waiting for payment.
-const PLACED = new Set(['Paid', 'Pending', 'Processing', 'Shipped', 'Delivered', 'Completed']);
+// How many times an unsettled payment is looked up again before the page stops
+// polling and leaves the buyer a button. 12 x 5s = about a minute.
+const MAX_CHECKS = 12;
+const POLL_MS = 5000;
 
 function PaymentSuccessContent() {
     const searchParams = useSearchParams();
@@ -29,15 +18,26 @@ function PaymentSuccessContent() {
     const isCod = searchParams.get("method") === "cod";
     const redirectStatus = searchParams.get("redirect_status");
     const router = useRouter();
-    const [view, setView] = useState<View>(() => viewFromParams(isCod, redirectStatus));
+    const [view, setView] = useState<View>(() => viewFromParams(redirectStatus));
+    // Bumped by the poll and by the "Check again" button; every change looks the
+    // order up again.
+    const [checks, setChecks] = useState(0);
     const [orderId, setOrderId] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
 
     useEffect(() => {
-        const fetchOrder = async () => {
+        // A failed payment has no order to look for.
+        if (view === 'failed') {
+            setLoading(false);
+            return;
+        }
+        let cancelled = false;
+        setLoading(true);
+        const look = async () => {
             try {
                 const response = await axiosInstance.get('/order/api/get-user-orders');
+                if (cancelled) return;
                 const all = response.data.orders || [];
                 // The order of this checkout session, not just the newest one.
                 const mine = all.filter((order: any) => sessionId && order.sessionId === sessionId);
@@ -45,29 +45,36 @@ function PaymentSuccessContent() {
                     setOrderId(mine[0].id);
                     try {
                         const link = await axiosInstance.get(`/order/api/whatsapp-link/${mine[0].id}`);
-                        setWhatsappUrl(link.data.url || null);
+                        if (!cancelled) setWhatsappUrl(link.data.url || null);
                     } catch {
                         // no link, the page works without it
                     }
                 }
-                if (view === 'checking') {
-                    setView(mine.some((order: any) => PLACED.has(order.status)) ? 'success' : 'unconfirmed');
-                }
+                if (cancelled) return;
+                const decided = decideView(mine, isCod);
+                // Out of looks: stop saying "processing" and hand it to the buyer.
+                setView(decided === 'processing' && checks >= MAX_CHECKS ? 'unconfirmed' : decided);
             } catch (error) {
                 console.error('Error fetching the order:', error);
-                if (view === 'checking') setView('unconfirmed');
+                if (!cancelled) {
+                    setView((prev) => (prev === 'checking' || prev === 'processing' ? 'unconfirmed' : prev));
+                }
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
+        void look();
+        return () => {
+            cancelled = true;
+        };
+    }, [checks]);
 
-        // A failed payment has no order to look for.
-        if (view === 'failed') {
-            setLoading(false);
-            return;
-        }
-        fetchOrder();
-    }, []);
+    // Keep looking while the payment is still being confirmed.
+    useEffect(() => {
+        if (view !== 'processing' || checks >= MAX_CHECKS) return;
+        const timer = setTimeout(() => setChecks((count) => count + 1), POLL_MS);
+        return () => clearTimeout(timer);
+    }, [view, checks]);
 
     // Only a real success empties the cart and throws confetti.
     useEffect(() => {
@@ -80,7 +87,7 @@ function PaymentSuccessContent() {
         });
     }, [view]);
 
-    const copy: Record<View, { icon: React.ReactNode; title: string; text: string }> = {
+const copy: Record<View, { icon: React.ReactNode; title: string; text: string }> = {
         checking: {
             icon: <Loader2 className='w-16 h-16 mx-auto animate-spin text-gray-400' />,
             title: 'Checking your payment',
@@ -137,6 +144,15 @@ function PaymentSuccessContent() {
           >
             {loading && <Loader2 className='animate-spin w-4 h-4'/>}
             {loading ? 'Loading...' : canTrack ? 'Track Order' : 'View My Orders'}
+          </button>
+        )}
+        {(view === 'processing' || view === 'unconfirmed') && sessionId && (
+          <button
+            onClick={() => { setView('checking'); setChecks((count) => count + 1); }}
+            disabled={loading}
+            className='w-full mt-3 px-6 py-2.5 rounded-xl border border-gray-300 text-gray-700 hover:bg-gray-50 transition duration-300'
+          >
+            Check again
           </button>
         )}
         {view === 'failed' && (
