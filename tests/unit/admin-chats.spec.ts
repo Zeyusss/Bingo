@@ -1,0 +1,95 @@
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    users: { findMany: jest.fn() },
+    shops: { findMany: jest.fn() },
+    sellers: { findMany: jest.fn() },
+    conversationGroup: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
+    participant: { findMany: jest.fn() },
+    message: { findMany: jest.fn(), count: jest.fn() },
+  },
+}));
+jest.mock("../../apps/admin-service/src/utils/admin-audit", () => ({
+  auditAdminAction: jest.fn(),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
+import { getAdminChats, getAdminChatMessages } from "../../apps/admin-service/src/controllers/admin/chats";
+
+const db = prisma as any;
+const cid = "64b7f0f0f0f0f0f0f0f0f0a1";
+const uid = "64b7f0f0f0f0f0f0f0f0f0b1";
+const sid = "64b7f0f0f0f0f0f0f0f0f0c1";
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.conversationGroup.findMany.mockResolvedValue([{ id: cid, updatedAt: new Date("2026-12-01") }]);
+  db.conversationGroup.count.mockResolvedValue(1);
+  db.participant.findMany.mockResolvedValue([
+    { conversationId: cid, userId: uid },
+    { conversationId: cid, sellerId: sid },
+  ]);
+  db.message.findMany.mockResolvedValue([
+    { id: "m1", conversationId: cid, content: "secret", deletedAt: new Date(), senderType: "user", createdAt: new Date() },
+  ]);
+  db.message.count.mockResolvedValue(3);
+  db.users.findMany.mockResolvedValue([{ id: uid, name: "Sara", email: "s@x.com" }]);
+  db.sellers.findMany.mockResolvedValue([{ id: sid, name: "Omar", shop: { id: "s1", name: "Shop" } }]);
+  db.shops.findMany.mockResolvedValue([]);
+});
+
+describe("getAdminChats", () => {
+  it("lists chats with customer, seller, count, and hides deleted last message text", async () => {
+    const res = makeRes();
+    await getAdminChats({ query: {} } as any, res, jest.fn());
+    const body = res.json.mock.calls[0][0];
+    expect(body.chats[0]).toMatchObject({
+      conversationId: cid,
+      customer: { name: "Sara" },
+      seller: { shopName: "Shop" },
+      messageCount: 3,
+      lastMessage: { content: null, deleted: true },
+    });
+    expect(body.pagination).toMatchObject({ total: 1, page: 1 });
+  });
+
+  it("search narrows to conversations of matching users or shops", async () => {
+    const res = makeRes();
+    await getAdminChats({ query: { q: "sara" } } as any, res, jest.fn());
+    expect(db.users.findMany).toHaveBeenCalled();
+    expect(db.conversationGroup.findMany.mock.calls[0][0].where).toEqual({ id: { in: [cid] } });
+  });
+});
+
+describe("getAdminChatMessages", () => {
+  it("rejects a bad id without touching the database", async () => {
+    const next = jest.fn();
+    await getAdminChatMessages({ params: { conversationId: "nope" }, query: {} } as any, makeRes(), next);
+    expect(next).toHaveBeenCalled();
+    expect(db.conversationGroup.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 for an unknown conversation and writes no audit row", async () => {
+    db.conversationGroup.findUnique.mockResolvedValue(null);
+    const res = makeRes();
+    await getAdminChatMessages({ params: { conversationId: cid }, query: {} } as any, res, jest.fn());
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(auditAdminAction).not.toHaveBeenCalled();
+  });
+
+  it("marks deleted messages and records the view", async () => {
+    db.conversationGroup.findUnique.mockResolvedValue({ id: cid });
+    const res = makeRes();
+    await getAdminChatMessages({ params: { conversationId: cid }, query: {} } as any, res, jest.fn());
+    expect(res.json.mock.calls[0][0].messages[0]).toMatchObject({ id: "m1", deleted: true });
+    expect(auditAdminAction).toHaveBeenCalledWith(expect.anything(), "chat.view", { type: "chat", id: cid }, { page: 1 });
+  });
+});
