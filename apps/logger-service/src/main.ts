@@ -8,7 +8,7 @@ import WebSocket from "ws";
 import http from "http"
 import prisma from "@packages/libs/prisma";
 import { consumeKafkaMessages } from './logger-consumer';
-import { adminSocketIdentity } from './admin-socket-auth';
+import { adminSocketIdentity, AdminSocketIdentity } from './admin-socket-auth';
 import { adminSocketCloseCode } from './socket-revalidation';
 const app = express();
 
@@ -38,16 +38,16 @@ const allowedOrigins = (process.env.CORS_ORIGINS || "")
 
 // Who a socket belongs to, and when its token dies. The upgrade check alone
 // would let a socket watch the log stream forever.
-const socketState = new WeakMap<WebSocket, { userId: string; tokenExpiresAtMs: number }>();
+const socketState = new WeakMap<WebSocket, AdminSocketIdentity>();
 
 const loadAdmin = (id: string) =>
   prisma.users.findUnique({
     where: { id },
-    select: { role: true, isBlocked: true, isDeleted: true },
+    select: { role: true, isBlocked: true, isDeleted: true, tokenVersion: true },
   });
 
 server.on("upgrade", async (request, socket, head) => {
-  let identity: { userId: string; tokenExpiresAtMs: number } | null = null;
+  let identity: AdminSocketIdentity | null = null;
   try {
     identity = await adminSocketIdentity(
       { cookie: request.headers.cookie, origin: request.headers.origin },
@@ -77,7 +77,12 @@ setInterval(async () => {
   for (const ws of clients) {
     const state = socketState.get(ws);
     if (!state) continue;
-    let user: { role?: string; isBlocked?: boolean; isDeleted?: boolean } | null = null;
+    let user: {
+      role?: string;
+      isBlocked?: boolean;
+      isDeleted?: boolean;
+      tokenVersion?: number | null;
+    } | null = null;
     try {
       user = await loadAdmin(state.userId);
     } catch (error) {

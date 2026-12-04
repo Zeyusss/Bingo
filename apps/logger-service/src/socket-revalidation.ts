@@ -5,8 +5,15 @@
 
 export type AdminSocketState = {
   tokenExpiresAtMs: number;
+  // The session generation the socket's token was issued with.
+  tokenVersion?: number;
   // The user as the database has them now, or null when the row is gone.
-  user: { role?: string; isBlocked?: boolean; isDeleted?: boolean } | null;
+  user: {
+    role?: string;
+    isBlocked?: boolean;
+    isDeleted?: boolean;
+    tokenVersion?: number | null;
+  } | null;
 };
 
 export const LOG_SOCKET_CLOSE_EXPIRED = 4401;
@@ -24,6 +31,15 @@ export const adminSocketCloseCode = (
   }
   const user = state.user;
   if (!user || user.role !== "admin" || user.isBlocked || user.isDeleted) {
+    return LOG_SOCKET_CLOSE_REVOKED;
+  }
+  // A logout or a password change bumps the account's token version; the socket
+  // that was opened with an older one is over, even though its token has not
+  // expired yet.
+  if (
+    typeof state.tokenVersion === "number" &&
+    Number(user.tokenVersion ?? 0) !== state.tokenVersion
+  ) {
     return LOG_SOCKET_CLOSE_REVOKED;
   }
   return null;

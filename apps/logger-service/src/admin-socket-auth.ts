@@ -1,13 +1,21 @@
 import * as jwt from "jsonwebtoken";
 
 type AdminLookup = (id: string) => Promise<
-  { role?: string; isBlocked?: boolean; isDeleted?: boolean } | null
+  {
+    role?: string;
+    isBlocked?: boolean;
+    isDeleted?: boolean;
+    tokenVersion?: number | null;
+  } | null
 >;
 
 export type AdminSocketIdentity = {
   userId: string;
   // When the token itself stops being valid. The socket must not outlive it.
   tokenExpiresAtMs: number;
+  // The session generation the token was issued with. A logout or a password
+  // change bumps the account's, and the socket must not outlive that either.
+  tokenVersion: number;
 };
 
 const readCookie = (header: string | undefined, name: string) => {
@@ -38,9 +46,14 @@ export const adminSocketIdentity = async (
   const token = readCookie(headers.cookie, "admin_access_token");
   if (!secret || !token) return null;
 
-  let payload: { id?: string; role?: string; exp?: number };
+  let payload: { id?: string; role?: string; exp?: number; tv?: number };
   try {
-    payload = jwt.verify(token, secret) as { id?: string; role?: string; exp?: number };
+    payload = jwt.verify(token, secret) as {
+      id?: string;
+      role?: string;
+      exp?: number;
+      tv?: number;
+    };
   } catch {
     return null;
   }
@@ -51,12 +64,21 @@ export const adminSocketIdentity = async (
     return null;
   }
 
+  // A logout or a password change bumps the account's token version. A token
+  // issued before that is not a session any more, whatever its signature says.
+  const tokenVersion = Number(payload.tv ?? 0);
+  if (tokenVersion !== Number(user.tokenVersion ?? 0)) return null;
+
   // Every admin access token is issued with a 15 minute expiry, so one without
   // an exp was not issued by this app: a socket that can never be revalidated
   // is not accepted at all.
   if (typeof payload.exp !== "number") return null;
 
-  return { userId: payload.id, tokenExpiresAtMs: payload.exp * 1000 };
+  return {
+    userId: payload.id,
+    tokenExpiresAtMs: payload.exp * 1000,
+    tokenVersion,
+  };
 };
 
 export const isAdminSocketRequest = async (
