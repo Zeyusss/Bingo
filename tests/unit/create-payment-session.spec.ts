@@ -169,14 +169,13 @@ describe("createPaymentSession", () => {
       where: { id: "product-a", reservedStock: { gte: 2 } },
       data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
     });
-    // ...and the orders the buyer will never see are closed, without a
-    // recovery email for a cart they did not abandon.
+    // ...and the recovery email for the cart is suppressed, while the orders
+    // stay pending_payment so the cron can still release their rows.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { sessionId: expect.any(String), status: "pending_payment" },
       data: {
-        status: "abandoned",
-        updatedAt: expect.any(Date),
         recoveryEmailSentAt: expect.any(Date),
+        updatedAt: expect.any(Date),
       },
     });
   });
@@ -227,10 +226,22 @@ describe("createPaymentSession", () => {
     const claimOrder = db.orders.updateMany.mock.invocationCallOrder[0];
     const releaseOrder = db.stock_reservations.updateMany.mock.invocationCallOrder[0];
     expect(claimOrder).toBeLessThan(releaseOrder);
-    // Both keys are cleared: a session key with no claimable order must not
-    // stay live for its window.
-    expect(mockedRedis.del).toHaveBeenCalledWith(expect.stringContaining("payment-session:"));
-    expect(mockedRedis.del).toHaveBeenCalledTimes(2);
+    // The orders stay pending_payment so the lifecycle cron can still release
+    // their rows if the release above fails; only the email is suppressed.
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: expect.any(String), status: "pending_payment" },
+      data: {
+        recoveryEmailSentAt: expect.any(Date),
+        updatedAt: expect.any(Date),
+      },
+    });
+    // The session key is cleared: it must not stay live for its window
+    // pointing at a session with no claimable order. The user pointer is left
+    // alone because it no longer points here.
+    expect(mockedRedis.del).toHaveBeenCalledWith(
+      expect.stringContaining("payment-session:"),
+    );
+    expect(mockedRedis.del).toHaveBeenCalledTimes(1);
   });
 
   it("still answers 500 when the release itself fails", async () => {
@@ -241,11 +252,30 @@ describe("createPaymentSession", () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(500);
-    // The orders were still closed, so the cron has nothing to pick up.
+    // The email is still suppressed, and the orders stay pending_payment so
+    // the cron picks them up and releases their rows.
     expect(db.orders.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ status: "abandoned" }),
+        data: expect.objectContaining({
+          recoveryEmailSentAt: expect.any(Date),
+        }),
       }),
+    );
+  });
+  it("clears the user pointer only when it still points at this session", async () => {
+    mockedRedis.setex.mockRejectedValue(new Error("redis down"));
+    // No session to replace on the way in; by the time the cleanup runs, a
+    // newer checkout owns the pointer.
+    mockedRedis.get
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue("a-newer-session");
+
+    await call();
+
+    // A checkout that started in the meantime owns the pointer now.
+    expect(mockedRedis.del).toHaveBeenCalledTimes(1);
+    expect(mockedRedis.del).toHaveBeenCalledWith(
+      expect.stringContaining("payment-session:"),
     );
   });
 });

@@ -549,7 +549,16 @@ export const createPaymentSession = async (
             .json({ success: false, message: error.message });
         }
         if (isWriteConflict(error)) {
-          if (attempt < 2) continue;
+          if (attempt < 2) {
+            // A competing transaction holds the document for its whole
+            // length, so three immediate retries can all lose to one long
+            // checkout. A short, growing pause gives the other side time to
+            // finish instead of handing the buyer a 409 it did not need.
+            await new Promise((resolve) =>
+              setTimeout(resolve, 25 * (attempt + 1)),
+            );
+            continue;
+          }
           // Still colliding after three tries: the same items are being
           // checked out by someone else right now, which the buyer can retry.
           return res.status(409).json({
@@ -578,23 +587,20 @@ export const createPaymentSession = async (
         `Could not store payment session ${sessionId}; closing its orders and releasing its reservation:`,
         error,
       );
-      // The orders are claimed first, on their own: closed out of
-      // pending_payment with the recovery email suppressed, so the lifecycle
-      // cron has nothing to find and the buyer is never told they abandoned a
-      // checkout that failed in front of them. Each step is guarded so a
-      // failure in one never skips the other.
+      // The recovery email is stamped but the status is left alone. Closing
+      // the orders here would make the cron a dead end: the cron only looks at
+      // pending_payment, so a failed release below would leave the units held
+      // forever. Left pending_payment, job 1 still abandons them and releases
+      // their rows when the window runs out, and job 2 skips the email because
+      // of this stamp.
       try {
         await prisma.orders.updateMany({
           where: { sessionId, status: "pending_payment" },
-          data: {
-            status: "abandoned",
-            updatedAt: new Date(),
-            recoveryEmailSentAt: new Date(),
-          },
+          data: { recoveryEmailSentAt: new Date(), updatedAt: new Date() },
         });
       } catch (claimError) {
         console.error(
-          `Could not close the orders of unstored session ${sessionId}; the lifecycle cron will release them:`,
+          `Could not suppress the recovery email of unstored session ${sessionId}:`,
           claimError,
         );
       }
@@ -609,15 +615,21 @@ export const createPaymentSession = async (
         });
       } catch (releaseError) {
         console.error(
-          `Could not release the reservation of unstored session ${sessionId}:`,
+          `Could not release the reservation of unstored session ${sessionId}; the lifecycle cron will:`,
           releaseError,
         );
       }
       // A key that landed before the failure would point at a session with no
-      // order to claim for its whole window.
+      // order to claim for its whole window. The user pointer is only cleared
+      // when it still points here: a checkout that started in the meantime has
+      // already replaced it, and clearing it would leave that session alive
+      // but unreachable as "the current one".
       try {
         await redis.del(`payment-session:${sessionId}`);
-        await redis.del(userSessionKey);
+        const pointer = await redis.get(userSessionKey);
+        if (pointer === sessionId) {
+          await redis.del(userSessionKey);
+        }
       } catch (cleanupError) {
         console.error(
           `Could not clear the keys of unstored session ${sessionId}:`,
