@@ -1,0 +1,18 @@
+{
+  // Base for the backend services. Extends the repo base and leaves the
+  // browser packages out of a service's project: packages/ui is React
+  // components (.tsx, needs --jsx) and packages/utils/convertToWebP.ts uses
+  // window and document (needs the DOM lib). A Node service has neither, so
+  // compiling them from a service reported the same seven errors in every
+  // service and hid the ones that were real. They are checked by their own
+  // projects instead: packages/ui/tsconfig.json and
+  // packages/utils/tsconfig.browser.json.
+  //
+  // A service extends this file and keeps its own include. The trap is
+  // exclude: tsc replaces an inherited exclude rather than merging it, so any
+  // service that writes its own exclude loses this list and gets the jsx and
+  // DOM errors back. auth-service is the only one that does, and it repeats
+  // both entries below its own patterns. The other ten inherit.
+  "extends": "./tsconfig.base.json",
+  "exclude": ["packages/ui/**", "packages/utils/convertToWebP.ts"]
+}

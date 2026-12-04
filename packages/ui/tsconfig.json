@@ -1,0 +1,17 @@
+{
+  // The UI package is React components: .tsx files, which need --jsx, and the
+  // DOM lib. It is not part of any service's project (tsconfig.service.json
+  // leaves it out), so this is where it is type-checked.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "noEmit": true,
+    "types": ["node", "styled-jsx"],
+    "declaration": false,
+    "declarationMap": false,
+    "composite": false,
+    "emitDeclarationOnly": false
+  },
+  "include": ["./**/*.ts", "./**/*.tsx"]
+}
