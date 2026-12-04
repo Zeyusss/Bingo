@@ -52,3 +52,7 @@ export { updateSlider } from "./sliders";
 export { deleteSlider } from "./sliders";
 export { reorderSliders } from "./sliders";
 export { uploadSliderImage } from "./sliders";
+export { getReportedReviews } from "./reviews";
+export { getHiddenReviews } from "./reviews";
+export { hideReview } from "./reviews";
+export { deleteReviewAsAdmin } from "./reviews";
