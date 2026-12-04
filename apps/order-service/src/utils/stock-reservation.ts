@@ -51,8 +51,27 @@ export interface ReservationLine {
 export async function reserveCartStock(
   tx: any,
   cart: ReservationLine[],
+  sessionId: string,
 ): Promise<void> {
   for (const line of cart) {
+    // The row is the claim, and it is written first: a retry of the same
+    // checkout, or a second request racing it, loses the unique insert and
+    // stops here. Checking for the row before moving the counter instead
+    // would let both requests move it and only collide on the insert.
+    try {
+      await tx.stock_reservations.create({
+        data: {
+          sessionId,
+          productId: line.id,
+          quantity: line.quantity,
+          state: "held",
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2002") continue; // already held by this session
+      throw error;
+    }
+
     const held = await tx.products.updateMany({
       where: { id: line.id, stock: { gte: line.quantity } },
       data: {
@@ -60,6 +79,8 @@ export async function reserveCartStock(
         reservedStock: { increment: line.quantity },
       },
     });
+    // Throwing rolls the row back with the rest of the transaction, so a line
+    // that could not be held leaves nothing behind.
     if (held.count === 0) {
       throw new ValidationError(
         "One of the items does not have enough stock left.",
@@ -69,15 +90,122 @@ export async function reserveCartStock(
 }
 
 /**
+ * Turn a session's held rows into sold ones, for one order only. A multi-shop
+ * cart completes shop by shop, so committing the whole session would mark the
+ * other shop's rows sold and its units could never be released.
+ */
+export async function commitReservation(
+  tx: any,
+  details: {
+    sessionId: string;
+    orderId: string;
+    items: Array<{ productId: string; quantity: number }>;
+  },
+): Promise<string[]> {
+  const committed: string[] = [];
+  for (const item of details.items) {
+    const row = await tx.stock_reservations.findFirst({
+      where: { sessionId: details.sessionId, productId: item.productId, state: "held" },
+      select: { id: true, quantity: true },
+    });
+    if (!row) {
+      // No held row for this line: either the session predates the table, or
+      // its reservation is already spent. The order still completes from
+      // available stock, but that is worth seeing.
+      logger.warning(
+        `No held reservation for product ${item.productId} in session ${details.sessionId} (order ${details.orderId}); completing from available stock.`,
+      );
+      continue;
+    }
+
+    const claimed = await tx.stock_reservations.updateMany({
+      where: { id: row.id, state: "held" },
+      data: { state: "committed", orderId: details.orderId },
+    });
+    if (claimed.count !== 1) continue;
+
+    const converted = await tx.products.updateMany({
+      where: { id: item.productId, reservedStock: { gte: row.quantity } },
+      data: {
+        reservedStock: { decrement: row.quantity },
+        totalSales: { increment: row.quantity },
+      },
+    });
+    // The row is sold either way; when the counter had nothing left to convert
+    // the caller takes the units from available stock instead.
+    if (converted.count === 1) committed.push(item.productId);
+  }
+  return committed;
+}
+
+/**
  * Give a reservation back: available stock goes up, reservedStock goes down.
  * Best effort and per line, so one weird row never blocks the rest. Lines
  * whose reservation is not there (for example an order from before
  * reservations existed) are skipped and logged, never driven negative.
  */
-export async function releaseReservation(
-  items: Array<{ productId: string; quantity: number }>,
-  reason: string,
-): Promise<void> {
+export async function releaseReservation(details: {
+  sessionId?: string | null;
+  items: Array<{ productId: string; quantity: number }>;
+  reason: string;
+}): Promise<void> {
+  const { sessionId, items, reason } = details;
+
+  if (sessionId) {
+    // Any row at all, in any state, means this session is tracked by the
+    // table. Its held rows are then the only thing to release: once they are
+    // all released or committed, a second release must do nothing. Falling
+    // through to the aggregate path here would give back units that are no
+    // longer reserved, straight out of another buyer's hold.
+    const tracked = await prisma.stock_reservations.count({
+      where: { sessionId },
+    });
+    if (tracked > 0) {
+      const held = await prisma.stock_reservations.findMany({
+        where: {
+          sessionId,
+          state: "held",
+          ...(items.length > 0
+            ? { productId: { in: items.map((item) => item.productId) } }
+            : {}),
+        },
+        select: { id: true, productId: true, quantity: true },
+      });
+
+      for (const row of held) {
+        // Whoever wins this transition owns the release; a second release for
+        // the same session finds nothing to claim and touches no stock.
+        const claimed = await prisma.stock_reservations.updateMany({
+          where: { id: row.id, state: "held" },
+          data: { state: "released" },
+        });
+        if (claimed.count !== 1) continue;
+
+        const released = await prisma.products.updateMany({
+          where: { id: row.productId, reservedStock: { gte: row.quantity } },
+          data: {
+            stock: { increment: row.quantity },
+            reservedStock: { decrement: row.quantity },
+          },
+        });
+        if (released.count === 0) {
+          logger.warning(
+            `Reservation row ${row.id} released but product ${row.productId} had no reserved stock to give back (qty ${row.quantity}, ${reason}).`,
+          );
+        }
+      }
+      return;
+    }
+
+    // A session created before this table existed has no rows at all. Its
+    // units are still held in the counter, so they are released the old way
+    // and logged loudly: this path goes away once every live session predates
+    // the table.
+    logger.warning(
+      `No reservation rows for session ${sessionId} (${reason}); releasing ${items.length} line(s) by the aggregate counter.`,
+    );
+  }
+
   for (const item of items) {
     try {
       const released = await prisma.products.updateMany({

@@ -4,7 +4,7 @@ import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { releaseReservation } from "../../utils/stock-reservation";
+import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -126,7 +126,11 @@ export const handlePaidOrderOutOfStock = async (details: {
   if (closedCount === 0) return;
 
   if (releasedItems.length > 0) {
-    await releaseReservation(releasedItems, `out of stock, session ${details.sessionId}`);
+    await releaseReservation({
+      sessionId: details.sessionId,
+      items: releasedItems,
+      reason: `out of stock, session ${details.sessionId}`,
+    });
   }
 
   await tellBuyerAboutTheRefund({
@@ -331,12 +335,25 @@ export const completeOrders = async (
           }
         }
 
+        // The checkout session reserved this stock when it was created, so
+        // completing the order converts its own reservation into the sale and
+        // leaves available stock alone. Only this order's lines are committed:
+        // a multi-shop cart completes shop by shop, and committing the whole
+        // session would mark the other shop's hold sold.
+        const committedProductIds = order.sessionId
+          ? await commitReservation(tx, {
+              sessionId: order.sessionId,
+              orderId: order.id,
+              items: order.items,
+            })
+          : [];
+        const committed = new Set(committedProductIds);
+
         for (const item of order.items) {
-          // The checkout session reserved this stock when it was created, so
-          // completing the order converts the reservation into the sale and
-          // leaves available stock alone. An order whose session predates
-          // reservations (or whose reservation already lapsed) falls back to
-          // taking available stock directly, and only while enough is left.
+          if (committed.has(item.productId)) continue;
+          // No reservation row for this line: a session from before the table
+          // existed, or one whose counter had nothing left to convert. Take
+          // the units the old way, and only while enough are left.
           const converted = await tx.products.updateMany({
             where: {
               id: item.productId,

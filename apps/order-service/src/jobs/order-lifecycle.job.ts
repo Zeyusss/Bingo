@@ -85,7 +85,11 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', async () => {
       abandonedCount += 1;
       const order = candidateById.get(orderId);
       if (order && order.items.length > 0) {
-        await releaseReservation(order.items, `order ${orderId} abandoned`);
+        await releaseReservation({
+          sessionId: order.sessionId,
+          items: order.items,
+          reason: `order ${orderId} abandoned`,
+        });
       }
       // Its payment intent must die with the order: an abandoned checkout
       // whose intent stays open can still be paid later, which is a charge
