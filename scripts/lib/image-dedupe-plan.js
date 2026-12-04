@@ -14,10 +14,18 @@
 // and a kept row with no shop/user takes it from a removed one. Anything else is
 // reported as a conflict and left alone: it needs a person to say who owns the file.
 
-const ownerOf = (row) =>
-  row.productShopId ? `shop:${row.productShopId}` :
-  row.shopId ? `shop:${row.shopId}` :
-  row.userId ? `user:${row.userId}` : null;
+// Every claim on the file, not just the row's own columns: a row that is u2's
+// avatar is u2's file even with no userId on it, so merging it into u1's row
+// would silently repoint u2's avatar at u1's picture.
+const ownersOf = (row) => {
+  const owners = [];
+  if (row.productShopId) owners.push(`shop:${row.productShopId}`);
+  if (row.shopId) owners.push(`shop:${row.shopId}`);
+  if (row.userId) owners.push(`user:${row.userId}`);
+  for (const id of row.shopAvatarOf ?? []) owners.push(`shop:${id}`);
+  for (const id of row.userAvatarOf ?? []) owners.push(`user:${id}`);
+  return owners;
+};
 
 const hasAvatar = (row) => (row.shopAvatarOf?.length ?? 0) + (row.userAvatarOf?.length ?? 0) > 0;
 
@@ -32,7 +40,7 @@ const planImageDedupe = (rows) => {
   let unique = 0;
   for (const [fileId, group] of groups) {
     if (group.length === 1) { unique++; continue; }
-    const owners = new Set(group.map(ownerOf).filter(Boolean));
+    const owners = new Set(group.flatMap(ownersOf));
     const products = new Set(group.map((row) => row.productsId).filter(Boolean));
     if (owners.size > 1) {
       conflicts.push({ fileId, reason: "different owners", rowIds: group.map((r) => r.id) });

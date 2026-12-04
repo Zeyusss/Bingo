@@ -31,7 +31,7 @@ After pulling, run:
 
 New indexes added (created automatically by the push, no data change): `orders.sessionId`, `participant.conversationId/userId/sellerId`, `Blog.status+isDeleted+createdAt`, `BlogComment.blogId+createdAt`, `shopReviws.shopsId`, `stock_reservations` (unique `sessionId+productId`, plus `sessionId+state` and `orderId`).
 
-Two unique indexes fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied.
+Three unique indexes fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied.
 
 1. Check for duplicate seller phone numbers. The unique index on `sellers.phone_number` fails if two sellers share one. Fix the duplicates first.
 2. Check for duplicate orders per shop and session. Nothing in the code creates such a row today - the only `orders.create` always sets `sessionId` - so anything this finds is from an earlier version. Run:
@@ -42,6 +42,15 @@ Two unique indexes fail to build if old data already breaks them. Run this step 
        ])
 
    An empty result means the unique index on `orders (sessionId, shopId)` will build. If it returns groups, close the extra orders or backfill their `sessionId` before the push. The check matches the constraint: orders with no session collide per shop as well, because MongoDB treats a missing `sessionId` as null in a unique index.
+3. Check for duplicate image rows per file. The unique index on `images.file_id` fails while one file is recorded twice. The script merges the safe groups and lists the rest; the order matters:
+
+       node scripts/dedupe-image-file-ids.mjs              # dry run: counts, merge list, conflicts
+       # resolve every CONFLICT line by hand (two shops, or two products, on one file):
+       # decide which row keeps the file, then detach or delete the others.
+       node scripts/dedupe-image-file-ids.mjs --apply      # merges the safe groups
+       npx prisma db push                                  # now the index builds
+
+   `--apply` writes every row it deletes to `dedupe-image-file-ids.<time>.json` with all its columns, so a merge can be undone by hand. It touches rows only, never an ImageKit file, and running it twice is safe. Do not run it against production before reading the dry run: a conflict is a file two owners both use, and the row it keeps decides whose picture stays.
 
 ## 2a. Backfill legacy defaults
 
@@ -51,6 +60,17 @@ Run this after any schema change that adds a required field with a default (and 
     node scripts/backfill-legacy-defaults.mjs --apply    # writes
 
 Back up the database first. It covers `productReviews.hidden` and `shopReviws.hidden` (set to false, which makes legacy reviews public again) and `discount_codes.usedCount` (set to 0). Running it twice is safe. When a new required-with-default field is added, add its collection and field to the `targets` list in the script.
+
+Image positions are the same kind of backfill, for the order images show in:
+
+    node scripts/backfill-image-positions.mjs            # dry run, prints the products it would touch
+    node scripts/backfill-image-positions.mjs --apply    # writes
+
+A product image row with no `position` sorts before every numbered row (MongoDB
+puts a missing field first), so it would show as the product's main image. New
+rows get a position when the product is created or its images are edited; this
+fills in the ones written before that. It keeps a seller's arranged order and
+appends the unpositioned rows after it, and running it twice is safe.
 
 ## 2b. Old verification documents
 

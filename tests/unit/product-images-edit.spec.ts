@@ -5,7 +5,7 @@ const img = (fileId: string) => ({ fileId, file_url: `https://ik/${fileId}.webp`
 
 const makeDb = (opts: {
   current?: Array<{ id: string; file_id: string }>;
-  uploads?: Array<{ file_id: string; shopId: string | null; productsId: string | null }>;
+  uploads?: Array<{ id: string; file_id: string; shopId: string | null; productsId: string | null }>;
   others?: Array<{ id: string }>;
   avatar?: Array<{ id: string }>;
 }) => {
@@ -42,19 +42,18 @@ describe("applyProductImages", () => {
   it("attaches an unattached upload of this shop", async () => {
     const db = makeDb({
       current: [{ id: "r1", file_id: "a" }],
-      uploads: [{ file_id: "n", shopId: "s1", productsId: null }],
+      uploads: [{ id: "u1", file_id: "n", shopId: "s1", productsId: null }],
     });
     const result = await run(db, [img("a"), img("n")]);
     expect(result.added).toBe(1);
-    expect(db.images.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ file_id: "n", shopId: "s1" }), data: { productsId: "p1" } }),
-    );
+    // the update names the row, so a second copy of the file cannot ride along
+    expect(db.images.updateMany).toHaveBeenCalledWith({ where: { id: "u1", OR: expect.any(Array) }, data: { productsId: "p1" } });
   });
 
   it("refuses a file another shop uploaded, or one already on a product, or one with no row", async () => {
     for (const uploads of [
-      [{ file_id: "n", shopId: "other", productsId: null }],
-      [{ file_id: "n", shopId: "s1", productsId: "p9" }],
+      [{ id: "u1", file_id: "n", shopId: "other", productsId: null }],
+      [{ id: "u1", file_id: "n", shopId: "s1", productsId: "p9" }],
       [],
     ]) {
       const db = makeDb({ current: [{ id: "r1", file_id: "a" }], uploads });
@@ -111,7 +110,7 @@ describe("applyProductImages", () => {
   it("returns 409 and removes nothing when another product claimed the upload first", async () => {
     const db = makeDb({
       current: [{ id: "r1", file_id: "a" }],
-      uploads: [{ file_id: "n", shopId: "s1", productsId: null }],
+      uploads: [{ id: "u1", file_id: "n", shopId: "s1", productsId: null }],
     });
     db.images.updateMany.mockResolvedValue({ count: 0 });
     const del = jest.fn();
@@ -124,12 +123,26 @@ describe("applyProductImages", () => {
     );
   });
 
+  it("attaches one row when an old database holds the same file twice", async () => {
+    const db = makeDb({
+      current: [],
+      uploads: [
+        { id: "u1", file_id: "n", shopId: "s1", productsId: null },
+        { id: "u2", file_id: "n", shopId: "s1", productsId: null },
+      ],
+    });
+    const result = await run(db, [img("n")]);
+    expect(result.added).toBe(1);
+    expect(db.images.updateMany).toHaveBeenCalledWith({ where: { id: "u1", OR: expect.any(Array) }, data: { productsId: "p1" } });
+    expect(db.images.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "u2" }) }));
+  });
+
   it("undoes the attaches already made when a later one loses the race", async () => {
     const db = makeDb({
       current: [{ id: "r1", file_id: "a" }],
       uploads: [
-        { file_id: "n", shopId: "s1", productsId: null },
-        { file_id: "m", shopId: "s1", productsId: null },
+        { id: "u1", file_id: "n", shopId: "s1", productsId: null },
+        { id: "u2", file_id: "m", shopId: "s1", productsId: null },
       ],
     });
     db.images.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });

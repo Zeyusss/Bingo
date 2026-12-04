@@ -143,12 +143,15 @@ export const createProduct = async (
 
       // Uploads were recorded when the files were sent; attach those rows to
       // the product. Rows that do not exist (older clients) are created.
-      for (const img of images) {
+      // The list arrives in the order the seller picked, so it is the position:
+      // a row without one would sort before every numbered row and become the
+      // product's main image.
+      for (const [index, img] of images.entries()) {
         // Claim the upload for this shop, including a row written before
         // uploads were attributed, so the file always has an owner.
         const linked = await prisma.images.updateMany({
           where: { file_id: img.fileId, OR: [{ shopId }, { shopId: null }, { shopId: { isSet: false } }] },
-          data: { productsId: newProduct.id, shopId },
+          data: { productsId: newProduct.id, shopId, position: index },
         });
         if (linked.count === 0) {
           await prisma.images.create({
@@ -157,6 +160,7 @@ export const createProduct = async (
               url: img.file_url,
               productsId: newProduct.id,
               shopId,
+              position: index,
             },
           });
         }
