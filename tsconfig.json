@@ -45,8 +45,5 @@
     {
       "path": "./apps/blog-service"
     }
-  ],
-  "compilerOptions": {
-    "ignoreDeprecations": "6.0"
-  }
+  ]
 }
