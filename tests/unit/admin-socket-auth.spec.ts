@@ -14,8 +14,13 @@ describe("isAdminSocketRequest", () => {
     process.env.ACCESS_TOKEN_SECRET = old;
   });
 
+  // Real admin access tokens are issued with a 15 minute expiry, so the helper
+  // does the same: a token without one is refused (see logger-socket-revalidation).
   const cookieFor = (payload: object, secret = "test-secret") =>
-    `admin_access_token=${jwt.sign(payload, secret)}`;
+    `admin_access_token=${jwt.sign(
+      { exp: Math.floor(Date.now() / 1000) + 900, ...payload },
+      secret,
+    )}`;
 
   it("accepts a valid admin cookie", async () => {
     const cookie = cookieFor({ id: "a1", role: "admin" });
