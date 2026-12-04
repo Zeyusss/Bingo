@@ -1,5 +1,5 @@
-// The shared client, so this seed uses the same pool cap as everything else
-// instead of opening a second, uncapped one that is never disconnected.
+// The shared client, so this seed does not open a second PrismaClient that is
+// never disconnected.
 import prisma from "@packages/libs/prisma";
 
 const initializeConfig = async () => {

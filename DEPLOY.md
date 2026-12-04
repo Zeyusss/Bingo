@@ -36,12 +36,11 @@ Two unique indexes fail to build if old data already breaks them. Run this step 
 2. Check for duplicate orders per shop and session. Nothing in the code creates such a row today - the only `orders.create` always sets `sessionId` - so anything this finds is from an earlier version. Run:
 
        db.orders.aggregate([
-         { $match: { sessionId: { $in: [null] } } },
-         { $group: { _id: "$shopId", n: { $sum: 1 } } },
+         { $group: { _id: { sessionId: "$sessionId", shopId: "$shopId" }, n: { $sum: 1 } } },
          { $match: { n: { $gt: 1 } } },
        ])
 
-   An empty result means the unique index on `orders (sessionId, shopId)` will build. If it returns groups, close the extra orders or backfill their `sessionId` before the push. MongoDB treats a missing `sessionId` as null in a unique index, which is why these rows collide.
+   An empty result means the unique index on `orders (sessionId, shopId)` will build. If it returns groups, close the extra orders or backfill their `sessionId` before the push. The check matches the constraint: orders with no session collide per shop as well, because MongoDB treats a missing `sessionId` as null in a unique index.
 
 ## 3. Build
 
