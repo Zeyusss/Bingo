@@ -80,6 +80,28 @@ export type AbandonOrderDeps = {
   logger: Pick<ReturnType<typeof createLogger>, 'error' | 'warning' | 'info'>;
 };
 
+// How many orders of this checkout session are still waiting to be paid. One
+// session's orders share a single payment intent, so this is what decides
+// whether that intent can be cancelled yet. An error counts as "still
+// pending": the intent survives a run and the sweep retries it, which is
+// better than cancelling under a buyer who is paying.
+const countPendingSiblings = async (
+  deps: Pick<AbandonOrderDeps, 'prisma' | 'logger'>,
+  sessionId: string | null,
+): Promise<number> => {
+  if (!sessionId) return 0;
+  try {
+    return await deps.prisma.orders.count({
+      where: { sessionId, status: 'pending_payment' },
+    });
+  } catch (error) {
+    deps.logger.error(
+      `[order-lifecycle] Could not check the other orders of session ${sessionId}; keeping its payment intent: ${error}`,
+    );
+    return 1;
+  }
+};
+
 export const abandonOrder = async (
   orderId: string,
   order:
@@ -124,13 +146,25 @@ export const abandonOrder = async (
     // intent stays open can still be paid later, which is a charge with no
     // live order behind it. Intents already past the point of cancelling
     // throw; the webhook owns those.
+    //
+    // A session's orders share one intent, so a sibling that is still pending
+    // keeps it alive: cancelling here would take the payment path away from an
+    // order the buyer can still complete. The sibling's own abandonment
+    // cancels it, or the sweep below does.
     if (order?.paymentIntentId) {
-      try {
-        await deps.stripe.paymentIntents.cancel(order.paymentIntentId);
-      } catch (cancelError) {
-        deps.logger.warning(
-          `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
+      const pendingSiblings = await countPendingSiblings(deps, order.sessionId);
+      if (pendingSiblings > 0) {
+        deps.logger.info(
+          `[order-lifecycle] Kept payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${pendingSiblings} order(s) of session ${order.sessionId ?? "none"} are still pending.`,
         );
+      } else {
+        try {
+          await deps.stripe.paymentIntents.cancel(order.paymentIntentId);
+        } catch (cancelError) {
+          deps.logger.warning(
+            `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
+          );
+        }
       }
     }
 
@@ -143,13 +177,50 @@ export const abandonOrder = async (
   }
 };
 
-const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_abandoned', async () => {
+// One page of orders that may need a look: the ones never tried first, then
+// the ones tried longest ago. Written as two queries rather than one sort on a
+// nullable field, because where a missing value sorts against a date is the
+// database's rule and not ours. If it ever put the never-tried rows last, the
+// orders nobody has looked at would sit behind the ones already skipped, which
+// is the starvation this rotation exists to stop. Stating the two groups makes
+// the order ours.
+const SWEEP_PAGE = 50;
+const sweepPage = async (
+  where: Record<string, any>,
+  select: Record<string, any>,
+  tiebreak: 'checkoutExpiresAt' | 'updatedAt',
+): Promise<any[]> => {
+  const neverTried = await prisma.orders.findMany({
+    where: { ...where, AND: [unset('sweepAttemptedAt')] },
+    select,
+    orderBy: { [tiebreak]: 'asc' },
+    take: SWEEP_PAGE,
+  } as any);
+  if (neverTried.length >= SWEEP_PAGE) return neverTried;
+  const tried = await prisma.orders.findMany({
+    where: { ...where, sweepAttemptedAt: { isSet: true } },
+    select,
+    orderBy: [{ sweepAttemptedAt: 'asc' }, { [tiebreak]: 'asc' }],
+    take: SWEEP_PAGE - neverTried.length,
+  } as any);
+  return [...neverTried, ...tried];
+};
+
+export const sweepAbandonedOrders = async () => {
+  // Stamp the order as looked at, so the next run's page starts past it. A skip
+  // writes nothing else, and an unordered or never-changing sort key lets the
+  // same unprocessable rows hold the page of fifty every run.
+  const markSweepAttempt = (orderId: string) =>
+    prisma.orders.updateMany({
+      where: { id: orderId },
+      data: { sweepAttemptedAt: new Date() },
+    });
   try {
     if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
 
-    const candidates = await prisma.orders.findMany({
-      where: {
+    const candidates = await sweepPage(
+      {
         status: 'pending_payment',
         OR: [
           { checkoutExpiresAt: { lt: new Date() } },
@@ -157,32 +228,53 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
           { AND: [unset('checkoutExpiresAt')], createdAt: { lt: cutoff } },
         ],
       },
-      select: {
+      {
         id: true,
         paymentIntentId: true,
         sessionId: true,
+        checkoutExpiresAt: true,
         items: { select: { productId: true, quantity: true } },
       },
-      take: 50,
-    });
+      // Most stale first: a batch of fifty is a page, and the head of an
+      // unordered one is whatever Mongo feels like returning. An order that
+      // cannot be processed would otherwise sit in that page forever and
+      // starve every order behind it.
+      'checkoutExpiresAt',
+    );
 
     const abandonIds: string[] = [];
     for (const order of candidates) {
       if (order.paymentIntentId) {
         try {
           const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
-          // requires_action means the buyer is in a 3-D Secure challenge right
-          // now: closing the order and cancelling the intent under them loses a
-          // payment they are in the middle of making. The intent sweep cancels
-          // it later, after the challenge's grace period.
-          if (LIVE_INTENT_STATUSES.has(intent.status) || intent.status === 'requires_action') {
+          if (LIVE_INTENT_STATUSES.has(intent.status)) {
             logger.warning(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}. The webhook completes these orders.`);
+            // Leave a trace so this order drops to the back of the page. A skip
+            // writes nothing otherwise, so its sort key never moves and it
+            // would hold the head of the fifty every run.
+            await markSweepAttempt(order.id);
             continue;
+          }
+          if (intent.status === 'requires_action') {
+            // The buyer may be answering a 3-D Secure challenge right now, so
+            // closing the order and cancelling the intent under them would lose
+            // a payment they are in the middle of making. The checkout window
+            // plus the same grace period the intent sweep uses is the deadline:
+            // after it, this is an order nobody came back to, and leaving it
+            // pending would hold its stock until the intent status changed on
+            // its own, which for an abandoned challenge it may never do.
+            const challengeUntil = (order.checkoutExpiresAt?.getTime() ?? 0) + CHALLENGE_GRACE_MS;
+            if (Date.now() < challengeUntil) {
+              logger.warning(`[order-lifecycle] Not abandoning order ${order.id} (session ${order.sessionId}): its payment intent is ${intent.status}, still inside the challenge grace period.`);
+              await markSweepAttempt(order.id);
+              continue;
+            }
           }
         } catch (checkError) {
           // Stripe unreachable: leave the order for the next run rather than
           // abandoning a checkout that may already be paid.
           logger.error(`[order-lifecycle] Could not check payment intent for order ${order.id}; skipping this run: ${checkError}`);
+          await markSweepAttempt(order.id);
           continue;
         }
       }
@@ -205,11 +297,14 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
     // keeps a payable Stripe intent forever otherwise. Cancel whatever is
     // still open, and clear the reference once the intent is dead so this
     // list converges instead of re-reading the same orders every run.
-    const staleIntentOrders = await prisma.orders.findMany({
-      where: { status: 'abandoned', paymentIntentId: { not: null } },
-      select: { id: true, paymentIntentId: true, checkoutExpiresAt: true },
-      take: 50,
-    });
+    // The order that was looked at longest ago goes first, so an intent that
+    // cannot be settled yet (money already moving) does not hold the head of
+    // the page forever.
+    const staleIntentOrders = await sweepPage(
+      { status: 'abandoned', paymentIntentId: { not: null } },
+      { id: true, paymentIntentId: true, sessionId: true, checkoutExpiresAt: true },
+      'updatedAt',
+    );
     for (const stale of staleIntentOrders) {
       if (!stale.paymentIntentId) continue;
       try {
@@ -217,6 +312,13 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
         if (LIVE_INTENT_STATUSES.has(intent.status)) {
           // Money is moving or moved; the webhook owns this order and will
           // reopen it. Leave the reference for refunds and reconciliation.
+          await markSweepAttempt(stale.id);
+          continue;
+        }
+        // A sibling of this order may still be pending: they share the intent,
+        // so it stays alive until the last of them is abandoned.
+        if ((await countPendingSiblings({ prisma, logger }, stale.sessionId)) > 0) {
+          await markSweepAttempt(stale.id);
           continue;
         }
         if (intent.status === 'requires_action') {
@@ -225,7 +327,10 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
           // open intent, so an abandoned challenge cannot hold the sweep.
           const challengeUntil =
             (stale.checkoutExpiresAt?.getTime() ?? 0) + CHALLENGE_GRACE_MS;
-          if (Date.now() < challengeUntil) continue;
+          if (Date.now() < challengeUntil) {
+            await markSweepAttempt(stale.id);
+            continue;
+          }
         }
         if (intent.status !== 'canceled') {
           await stripe.paymentIntents.cancel(stale.paymentIntentId);
@@ -237,6 +342,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
         });
       } catch (sweepError) {
         logger.warning(`[order-lifecycle] Could not settle payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}; next run retries: ${sweepError}`);
+        await markSweepAttempt(stale.id);
       }
     }
 
@@ -245,7 +351,9 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
     logger.error(`[order-lifecycle] markAbandonedJob failed: ${error}`);
     throw error;
   }
-}));
+};
+
+const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_abandoned', sweepAbandonedOrders));
 
 // ─── Job 2: Send recovery emails for abandoned orders ────────────────────────
 // Runs every 30 minutes. Finds abandoned orders where no recovery email has been

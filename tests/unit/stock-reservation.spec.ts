@@ -119,6 +119,57 @@ describe("reserveCartStock", () => {
     expect(db.products.updateMany).toHaveBeenCalledTimes(1);
   });
 
+  it("reserves the sum of two lines of one product, in one row and one move", async () => {
+    // Two sizes of one shirt: two cart lines, one product id, one reservation
+    // row. Reserving line by line kept the first line's units and lost the
+    // second on the unique key.
+    const t = tx();
+    await reserveCartStock(
+      t,
+      [
+        { id: "product-1", quantity: 2 },
+        { id: "product-1", quantity: 3 },
+      ],
+      "session-1",
+    );
+
+    expect(t.stock_reservations.create).toHaveBeenCalledTimes(1);
+    expect(t.stock_reservations.create).toHaveBeenCalledWith({
+      data: {
+        sessionId: "session-1",
+        productId: "product-1",
+        quantity: 5,
+        state: "held",
+      },
+    });
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.products.updateMany).toHaveBeenCalledWith({
+      where: { id: "product-1", stock: { gte: 5 } },
+      data: { stock: { decrement: 5 }, reservedStock: { increment: 5 } },
+    });
+  });
+
+  it("refuses the reservation when the summed quantity is above the stock left", async () => {
+    const t = tx();
+    db.products.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      reserveCartStock(
+        t,
+        [
+          { id: "product-1", quantity: 6 },
+          { id: "product-1", quantity: 6 },
+        ],
+        "session-1",
+      ),
+    ).rejects.toBeInstanceOf(ValidationError);
+    // The check is against what the session takes, not against each line.
+    expect(db.products.updateMany).toHaveBeenCalledWith({
+      where: { id: "product-1", stock: { gte: 12 } },
+      data: { stock: { decrement: 12 }, reservedStock: { increment: 12 } },
+    });
+  });
+
   it("throws when the counter cannot move, so the transaction drops the row", async () => {
     const t = tx();
     db.products.updateMany.mockResolvedValue({ count: 0 });
@@ -201,6 +252,28 @@ describe("releaseReservation", () => {
     expect(db.products.updateMany).toHaveBeenCalledWith({
       where: { id: "product-1", reservedStock: { gte: 2 } },
       data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
+    });
+  });
+
+  it("gives a legacy hold back once when the cart held two lines of one product", async () => {
+    // No rows to work from, so the counter is the only record. Two lines of one
+    // product are one hold: releasing them line by line would give the second
+    // line's units back twice.
+    db.stock_reservations.findMany.mockResolvedValue([]);
+
+    await releaseReservation({
+      sessionId: "session-legacy",
+      items: [
+        { productId: "product-1", quantity: 2 },
+        { productId: "product-1", quantity: 3 },
+      ],
+      reason: "legacy",
+    });
+
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.products.updateMany).toHaveBeenCalledWith({
+      where: { id: "product-1", reservedStock: { gte: 5 } },
+      data: { stock: { increment: 5 }, reservedStock: { decrement: 5 } },
     });
   });
 
