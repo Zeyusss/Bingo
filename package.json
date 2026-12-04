@@ -110,7 +110,7 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/lodash": "^4.17.28",
     "@types/morgan": "^1.9.10",
-    "@types/node": "^22.0.0",
+    "@types/node": "^24.0.0",
     "@types/nodemailer": "^8.0.2",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
