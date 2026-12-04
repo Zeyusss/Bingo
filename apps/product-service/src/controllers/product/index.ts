@@ -7,6 +7,7 @@ export { getDiscountCodes } from "./discounts";
 export { deleteDiscountCode } from "./discounts";
 export { uploadProductImage } from "./images";
 export { deleteProductImage } from "./images";
+export { updateProductImages } from "./images";
 export { createProduct } from "./products";
 export { deleteProduct } from "./products";
 export { updateProduct } from "./products";

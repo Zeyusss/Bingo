@@ -2,6 +2,7 @@ import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // get seller products (public preview)
 export const getSellerProducts = async (
@@ -32,7 +33,7 @@ const skip = (page - 1) * limit;
           createdAt: "desc",
         },
         include: {
-          images: true,
+          images: orderedImages,
           Shop: {
             include: {
               avatar: true,

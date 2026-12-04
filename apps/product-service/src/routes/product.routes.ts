@@ -25,6 +25,7 @@ import {
   searchProducts,
   topShops,
   updateProduct,
+  updateProductImages,
   uploadProductImage,
   searchAdvanced,
   getSearchSuggestions,
@@ -109,6 +110,13 @@ router.put(
   isVerifiedSeller,
   clearProductListCache,
   updateProduct
+);
+router.put(
+  "/update-product-images/:productId",
+  isAuthenticated,
+  isVerifiedSeller,
+  clearProductListCache,
+  updateProductImages
 );
 router.put(
   "/restore-product/:productId",

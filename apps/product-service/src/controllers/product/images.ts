@@ -2,6 +2,10 @@ import { imagekit } from "@packages/libs/imagekit";
 import prisma from "@packages/libs/prisma";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { NextFunction, Request, Response } from "express";
+import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
+import { updateProductImagesSchema } from "../../schemas/product.schemas";
+import { applyProductImages, ProductImagesError } from "../../utils/product-images";
+import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // upload product image
 export const uploadProductImage = async (
@@ -118,6 +122,62 @@ export const deleteProductImage = async (
       success: true,
       response,
     });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Set the images of an existing product: add, remove and reorder in one call.
+// The body is the full list in the wanted order.
+export const updateProductImages = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { productId } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
+      return res.status(400).json({ status: "error", message: "Invalid productId format" });
+    }
+    const parsed = updateProductImagesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return sendZodValidationError(res, parsed.error);
+    }
+    const shopId = req.seller?.shop?.id;
+    if (!shopId) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+    const product = await prisma.products.findUnique({
+      where: { id: productId },
+      select: { id: true, shopId: true },
+    });
+    if (!product) {
+      return res.status(404).json({ message: "Product not found" });
+    }
+    if (product.shopId !== shopId) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    let result;
+    try {
+      result = await applyProductImages(prisma, {
+        productId,
+        shopId,
+        desired: parsed.data.images,
+        deleteImageFile: (fileId) => imagekit.deleteFile(fileId),
+      });
+    } catch (error) {
+      if (error instanceof ProductImagesError) {
+        return res.status(error.status).json({ message: error.message });
+      }
+      throw error;
+    }
+
+    const images = await prisma.images.findMany({
+      where: { productsId: productId },
+      ...orderedImages,
+    });
+    return res.status(200).json({ success: true, images, ...result });
   } catch (error) {
     return next(error);
   }
