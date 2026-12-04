@@ -3,6 +3,8 @@ import { NextFunction, Request, Response } from "express";
 import { Prisma } from "@prisma/client";
 import { priceRangeFilter, stockFilterFromQuery } from "./shared";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { resolveCategoryValues } from "@packages/libs/validation/categories";
+import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 
 // get All Products
 export const getAllProducts = async (
@@ -161,6 +163,8 @@ export const getFilteredProducts = async (
       page = 1,
       limit = 12,
       status = [],
+      sort,
+      search,
     } = req.query;
 
     const parsedPriceRange =
@@ -177,14 +181,17 @@ export const getFilteredProducts = async (
       isDeleted: false,
       status: "Active",
     };
-    if (categories && (categories as string[]).length > 0) {
-      const categoryArray = Array.isArray(categories)
-        ? categories
-        : String(categories).split(",");
+    // The filter UI sends slugs ("clothing"); products store the display name
+    // ("Clothing & Fashion"). Without the mapping a category filter matched
+    // nothing at all.
+    const categoryValues = resolveCategoryValues(categories);
+    if (categoryValues.length > 0) {
+      filters.category = { in: categoryValues };
+    }
 
-      filters.category = {
-        in: categoryArray,
-      };
+    const searchTokens = tokenizeSearch(search);
+    if (searchTokens.length > 0) {
+      filters.AND = buildSearchClause(searchTokens);
     }
 
     if (colors && (colors as string[]).length > 0) {
@@ -209,6 +216,7 @@ export const getFilteredProducts = async (
         where: filters,
         skip,
         take: parsedLimit,
+        orderBy: buildProductSortOrder(sort),
         include: {
           images: true,
           Shop: {
@@ -229,7 +237,9 @@ export const getFilteredProducts = async (
         total,
         page: parsedPage,
         totalPages,
+        limit: parsedLimit,
       },
+      appliedSort: buildProductSortOrder(sort),
     });
   } catch (error) {
     return next(error);
@@ -251,6 +261,8 @@ export const getFilteredEvents = async (
       page = 1,
       limit = 12,
       status = [],
+      sort,
+      search,
     } = req.query;
 
     const parsedPriceRange =
@@ -274,12 +286,14 @@ export const getFilteredEvents = async (
         gte: new Date(),
       },
     };
-    if (categories && (categories as string[]).length > 0) {
-      filters.category = {
-        in: Array.isArray(categories)
-          ? categories
-          : String(categories).split(","),
-      };
+    const categoryValues = resolveCategoryValues(categories);
+    if (categoryValues.length > 0) {
+      filters.category = { in: categoryValues };
+    }
+
+    const searchTokens = tokenizeSearch(search);
+    if (searchTokens.length > 0) {
+      filters.AND = buildSearchClause(searchTokens);
     }
 
     if (colors && (colors as string[]).length > 0) {
@@ -301,6 +315,7 @@ export const getFilteredEvents = async (
         where: filters,
         skip,
         take: parsedLimit,
+        orderBy: buildProductSortOrder(sort),
         include: {
           images: true,
           Shop: {
@@ -321,7 +336,9 @@ export const getFilteredEvents = async (
         total,
         page: parsedPage,
         totalPages,
+        limit: parsedLimit,
       },
+      appliedSort: buildProductSortOrder(sort),
     });
   } catch (error) {
     return next(error);

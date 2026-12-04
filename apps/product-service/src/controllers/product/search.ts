@@ -2,6 +2,8 @@ import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
 import { calculateSimilarity, expandQueryWithSynonyms } from "./search-helpers";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { CATEGORY_OPTIONS, resolveCategoryValues } from "@packages/libs/validation/categories";
+import { buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 
 // search Products
 export const searchProducts = async (
@@ -16,25 +18,14 @@ export const searchProducts = async (
     if (typeof query !== "string" || query.trim().length === 0) {
       return res.status(400).json({ message: "Search query is required." });
     }
-    const cappedQuery = query.slice(0, 200);
+    // "red shoes" has to find "red running shoes": require every word
+    // somewhere in the title or description, not the phrase as typed.
+    const tokens = tokenizeSearch(query.slice(0, 200));
     const products = await prisma.products.findMany({
       where: {
         isDeleted: { not: true },
         status: "Active",
-        OR: [
-          {
-            title: {
-              contains: cappedQuery,
-              mode: "insensitive",
-            },
-          },
-          {
-            short_description: {
-              contains: cappedQuery,
-              mode: "insensitive",
-            },
-          },
-        ],
+        AND: buildSearchClause(tokens),
       },
       select: {
         id: true,
@@ -82,8 +73,12 @@ export const searchAdvanced = async (
       status: "Active",
     };
 
-    if (categories && typeof categories === "string") {
-      whereClause.category = categories;
+    // The filter modal sends "clothing"; products store "Clothing & Fashion".
+    // An exact match on the slug found nothing, so a category choice in the
+    // search modal returned an empty page.
+    const categoryValues = resolveCategoryValues(categories);
+    if (categoryValues.length > 0) {
+      whereClause.category = { in: categoryValues };
     }
 
     if (minPrice || maxPrice) {
@@ -173,16 +168,13 @@ export const searchAdvanced = async (
     let totalCount: number;
 
     if (hasTextQuery) {
-      const queryRx = escapeRegex(searchQuery.trim());
+      // Every word has to match somewhere (title, description, category or a
+      // tag); the ranking below then scores on any of them, including synonyms.
+      // Matching the whole typed phrase is what made "red shoes" empty.
+      const tokens = tokenizeSearch(searchQuery);
       whereClause.AND = [
         ...(whereClause.AND || []),
-        {
-          OR: [
-            { title: { contains: queryRx, mode: "insensitive" } },
-            { category: { contains: queryRx, mode: "insensitive" } },
-            { tags: { has: searchQuery.trim().toLowerCase() } },
-          ],
-        },
+        ...buildSearchClause(tokens),
       ];
 
       // Beyond this many matches the ranking loses its tail; the alternative
@@ -533,33 +525,10 @@ export const getSearchFilters = async (
   next: NextFunction,
 ) => {
   try {
-    const predefinedCategories = [
-      { value: "clothing", label: "Clothing & Fashion" },
-      { value: "jewelry", label: "Jewelry & Accessories" },
-      { value: "home_decor", label: "Home Decor" },
-      { value: "art", label: "Art & Collectibles" },
-      { value: "toys", label: "Toys & Games" },
-      { value: "craft_supplies", label: "Craft Supplies & Tools" },
-      { value: "weddings", label: "Weddings & Parties" },
-      { value: "bags", label: "Bags & Purses" },
-      { value: "beauty", label: "Beauty & Personal Care" },
-      { value: "stationery", label: "Stationery & Office" },
-      { value: "vintage", label: "Vintage Items" },
-      { value: "furniture", label: "Furniture & Woodwork" },
-      { value: "ceramics", label: "Ceramics & Pottery" },
-      { value: "candles", label: "Candles & Aromatherapy" },
-      { value: "bath", label: "Bath & Body" },
-      { value: "knitting", label: "Knitting & Crochet" },
-      { value: "leather", label: "Leather Goods" },
-      { value: "pet_supplies", label: "Pet Supplies" },
-      { value: "digital", label: "Digital Downloads" },
-      { value: "food", label: "Homemade Food & Treats" },
-      { value: "plants", label: "Plants & Gardening" },
-      { value: "glass", label: "Glass Art" },
-      { value: "seasonal", label: "Seasonal & Holiday Items" },
-      { value: "calligraphy", label: "Calligraphy & Lettering" },
-      { value: "metalwork", label: "Metal Work" },
-    ];
+    // One list, shared with the filtering code: the slugs this endpoint
+    // returns are the ones the search API has to translate back to the stored
+    // display names.
+    const predefinedCategories = CATEGORY_OPTIONS;
 
     const priceRange = await prisma.products.aggregate({
       where: {
