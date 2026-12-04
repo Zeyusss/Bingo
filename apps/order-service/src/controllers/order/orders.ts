@@ -399,13 +399,16 @@ export const createOrder = async (
         return res.status(200).json({ received: true });
       }
 
-      // Stripe closes an inquiry (a warning, no chargeback) as warning_closed:
-      // no money was taken, so it unblocks like a win. Only "lost" is a loss.
-      // Any other closed status (for example prevented) is not a clear outcome
-      // and stays blocked, which is the safe default.
+      // Closed with no money lost counts as won and unblocks shipping: won,
+      // warning_closed (an inquiry that closed without a chargeback) and
+      // prevented (it never became a chargeback). Only "lost" is a loss. Any
+      // other closed status is not a clear outcome and stays blocked, which is
+      // the safe default.
       const closed = event.type === "charge.dispute.closed";
-      const won = closed && (dispute.status === "won" || dispute.status === "warning_closed");
-      const lost = closed && dispute.status === "lost";
+      // A plain string: the installed Stripe typings do not list "prevented".
+      const status: string = dispute.status;
+      const won = closed && (status === "won" || status === "warning_closed" || status === "prevented");
+      const lost = closed && status === "lost";
 
       // "disputed" is a refundStatus the shipping guard already refuses to
       // ship on, so the goods stop moving without a new column. A won dispute
