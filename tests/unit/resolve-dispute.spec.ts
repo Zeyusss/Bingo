@@ -116,7 +116,7 @@ it("puts the goods back on sale and returns the coupon when the buyer wins", asy
   await run("cancel-refund", { ...disputed, couponCode: "SAVE10" });
 
   expect(db.products.updateMany).toHaveBeenCalledWith({
-    where: { id: "p1" },
+    where: { id: "p1", totalSales: { gte: 2 } },
     data: { stock: { increment: 2 }, totalSales: { decrement: 2 } },
   });
   expect(db.coupon_redemptions.deleteMany).toHaveBeenCalledWith({
@@ -131,4 +131,18 @@ it("puts the goods back on sale and returns the coupon when the buyer wins", asy
 it("does not touch stock when the delivery stood", async () => {
   await run("delivered");
   expect(db.products.updateMany).not.toHaveBeenCalled();
+});
+
+it("restocks without driving totalSales negative on an old order", async () => {
+  // No counter to decrement: the guard finds nothing, so only stock moves.
+  db.products.updateMany
+    .mockResolvedValueOnce({ count: 0 })
+    .mockResolvedValueOnce({ count: 1 });
+
+  await run("cancel-refund");
+
+  expect(db.products.updateMany).toHaveBeenLastCalledWith({
+    where: { id: "p1" },
+    data: { stock: { increment: 2 } },
+  });
 });
