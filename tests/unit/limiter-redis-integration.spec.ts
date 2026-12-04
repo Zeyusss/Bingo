@@ -22,18 +22,30 @@ describeWithRedis("the limiter scripts against a real Redis", () => {
     await client.connect();
   });
 
+  // Only this spec's own keys are removed. REDIS_URL can point at a shared dev
+  // server, and flushall there deletes every other key on it.
+  const clearOwnKeys = () => client.del(counter, window);
+
   afterAll(async () => {
-    await client.flushall();
+    await clearOwnKeys();
     await client.quit();
   });
 
   beforeEach(async () => {
-    await client.flushall();
+    await clearOwnKeys();
   });
 
   const count = () => client.eval(COUNT_FAILURE_SCRIPT, 1, counter, 900) as Promise<number>;
   const open = (seconds: number) =>
     client.eval(OPEN_LONGEST_WINDOW_SCRIPT, 1, window, seconds) as Promise<number>;
+
+  // A TTL read a moment after the write is a second shorter, so the assertion is
+  // the window, not the exact number: an exact 60 fails on a second boundary.
+  const expectWindowOf = async (seconds: number) => {
+    const ttl = await client.ttl(window);
+    expect(ttl).toBeGreaterThanOrEqual(seconds - 1);
+    expect(ttl).toBeLessThanOrEqual(seconds);
+  };
 
   it("counts and always leaves an expiry on the counter", async () => {
     for (let i = 1; i <= 6; i++) expect(await count()).toBe(i);
@@ -54,12 +66,12 @@ describeWithRedis("the limiter scripts against a real Redis", () => {
 
   it("opens a window and never replaces it with a shorter one", async () => {
     expect(await open(60)).toBe(1);
-    expect(await client.ttl(window)).toBe(60);
+    await expectWindowOf(60);
     expect(await open(4)).toBe(0);
-    expect(await client.ttl(window)).toBe(60);
+    await expectWindowOf(60);
     await client.del(window);
     expect(await open(4)).toBe(1);
     expect(await open(60)).toBe(1);
-    expect(await client.ttl(window)).toBe(60);
+    await expectWindowOf(60);
   });
 });
