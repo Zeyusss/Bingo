@@ -19,6 +19,11 @@ export function checkAddressInput(body: any, requireAll: boolean): string | null
     if (typeof value !== "string" || value.length > 200) {
       return `Address ${field} isn't valid.`;
     }
+    // An empty string is not an edit: it used to blank a saved field, so a
+    // form that left one input empty wiped the address it was editing.
+    if (value.trim().length === 0) {
+      return `Address ${field} can't be empty.`;
+    }
   }
   return null;
 }
@@ -108,19 +113,24 @@ export const editUserAddress = async (
       });
     }
 
+    // Only what the request actually carries is written. Sending every field
+    // meant an edit that left one out blanked it, and isDefault was written as
+    // false on every edit that did not mention it, so renaming an address
+    // quietly made it the non-default one.
+    const data: Record<string, unknown> = {};
+    for (const field of ADDRESS_TEXT_FIELDS) {
+      const value = req.body[field];
+      if (value !== undefined && value !== null) data[field] = value.trim();
+    }
+    if (label !== undefined) data.label = label;
+    if (typeof isDefault === "boolean") data.isDefault = isDefault;
+    if (Object.keys(data).length === 0) {
+      return next(new ValidationError("Nothing to update."));
+    }
+
     const updated = await prisma.address.update({
       where: { id: addressId },
-      data: {
-        label,
-        name,
-        phone,
-        street,
-        city,
-        state,
-        zip,
-        country,
-        isDefault: !!isDefault,
-      },
+      data,
     });
 
     res.status(200).json({ success: true, address: updated });
