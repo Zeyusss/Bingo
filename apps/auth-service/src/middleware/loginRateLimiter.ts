@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
 /**
  * Failed attempts allowed per IP, per route, per 15 minutes (auth-service direct
@@ -20,7 +20,7 @@ const perIpAndRoute = (req: any) => {
     typeof req.route?.path === "string"
       ? req.route.path
       : String(req.path).toLowerCase().replace(/\/+$/, "");
-  return `${req.ip}:${req.method}:${req.baseUrl}${route}`;
+  return `${ipKeyGenerator(req.ip)}:${req.method}:${req.baseUrl}${route}`;
 };
 
 /**
@@ -81,7 +81,7 @@ export const changePasswordLimiter = rateLimit({
   max: 5,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req: any) => `change-password:${req.user?.id ?? req.ip}`,
+  keyGenerator: (req: any) => `change-password:${req.user?.id ?? ipKeyGenerator(req.ip)}`,
   message: {
     success: false,
     message: "Too many attempts. Please try again after 15 minutes.",
