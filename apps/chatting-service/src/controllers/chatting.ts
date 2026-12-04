@@ -196,7 +196,10 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
         where: { conversationId: { in: conversationIds }, userId: { not: null } },
       }),
       prisma.message.findMany({
-        where: { conversationId: { in: conversationIds } },
+        // A taken-back message is gone for both sides, so the list shows the
+        // newest message that is still there instead of a line the seller
+        // cannot open.
+        where: { conversationId: { in: conversationIds }, deletedAt: null },
         orderBy: { createdAt: "desc" },
         distinct: ["conversationId"],
       }),
@@ -429,12 +432,15 @@ export const deleteMessage = async (
 ) => {
   try {
     const { messageId } = req.params;
-    const actorId = req.user?.id ?? req.seller?.id;
+    // A signed-in person can carry both identities at once (the same account
+    // is a buyer and a seller), and the message's senderId is whichever one
+    // sent it. Taking only the first id refused that person their own message.
+    const actorIds = [req.user?.id, req.seller?.id].filter(Boolean) as string[];
 
     if (!/^[0-9a-fA-F]{24}$/.test(messageId || "")) {
       return next(new ValidationError("Invalid message id."));
     }
-    if (!actorId) {
+    if (actorIds.length === 0) {
       return next(new AuthError("Unauthorized."));
     }
 
@@ -442,7 +448,7 @@ export const deleteMessage = async (
     if (!message) {
       return next(new NotFoundError("Message not found."));
     }
-    if (message.senderId !== actorId) {
+    if (!actorIds.includes(message.senderId)) {
       return next(new ForbiddenError("You can only delete your own messages."));
     }
     if (message.deletedAt) {
@@ -452,7 +458,9 @@ export const deleteMessage = async (
 
     await prisma.message.update({
       where: { id: messageId },
-      data: { deletedAt: new Date(), deletedBy: actorId },
+      // The sender as the row records it, not whichever identity this request
+      // happened to present.
+      data: { deletedAt: new Date(), deletedBy: message.senderId },
     });
 
     return res.status(200).json({ success: true });
