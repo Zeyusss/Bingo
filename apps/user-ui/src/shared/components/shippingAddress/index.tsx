@@ -8,9 +8,15 @@ import { useForm } from "react-hook-form";
 
 interface ShippingAddressSectionProps {
   onSelectAddress?: (id: string) => void;
+  selectedAddressId?: string;
+  onAddressDeleted?: (id: string) => void;
 }
 
-const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({ onSelectAddress }) => {
+const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
+  onSelectAddress,
+  selectedAddressId,
+  onAddressDeleted,
+}) => {
   const [showModal, setShowModal] = useState(false);
   const [editAddress, setEditAddress] = useState<any>(null);
   const queryClient = useQueryClient();
@@ -74,8 +80,11 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({ onSelec
     mutationFn: async (id: string) => {
       await axiosInstance.delete(`/api/delete-address/${id}`);
     },
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
+      // The caller may be holding this id as the delivery address for a
+      // checkout; leaving it selected sent a dead id to the server.
+      onAddressDeleted?.(id);
     },
   });
 
@@ -144,10 +153,30 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({ onSelec
           [...addresses].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0)).map((address: any) => (
             <div
               key={address.id}
-              className={`border rounded-lg p-4 transition-all duration-200 ${address.isDefault
-                  ? "border-blue-200 bg-blue-50"
-                  : "border-gray-200 hover:border-gray-300"
-                }`}
+              // The card is what a buyer means to pick. It had no click handler
+              // at all, so the picker could never pick anything and a buyer with
+              // two non-default addresses was stuck.
+              role={onSelectAddress ? "button" : undefined}
+              tabIndex={onSelectAddress ? 0 : undefined}
+              onClick={onSelectAddress ? () => onSelectAddress(address.id) : undefined}
+              onKeyDown={
+                onSelectAddress
+                  ? (event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelectAddress(address.id);
+                      }
+                    }
+                  : undefined
+              }
+              aria-pressed={onSelectAddress ? selectedAddressId === address.id : undefined}
+              className={`border rounded-lg p-4 transition-all duration-200 ${
+                selectedAddressId === address.id
+                  ? "border-blue-500 ring-2 ring-blue-200 bg-blue-50"
+                  : address.isDefault
+                    ? "border-blue-200 bg-blue-50"
+                    : "border-gray-200 hover:border-gray-300"
+                } ${onSelectAddress ? "cursor-pointer" : ""}`}
             >
               <div className="flex justify-between items-start">
                 <div className="flex items-start gap-3">
@@ -165,7 +194,10 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({ onSelec
                 </div>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => setDefaultAddress(address.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setDefaultAddress(address.id);
+                    }}
                     className="text-sm text-blue-600 hover:text-blue-800 transition-colors"
                     disabled={address.isDefault}
                   >
@@ -173,12 +205,18 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({ onSelec
                   </button>
                   <button
                     className="text-gray-400 hover:text-gray-600 transition-colors"
-                    onClick={() => handleEdit(address)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleEdit(address);
+                    }}
                   >
                     <Edit className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={() => deleteAddress(address.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      deleteAddress(address.id);
+                    }}
                     className="text-gray-400 hover:text-red-600 transition-colors"
                   >
                     <Trash2 className="w-4 h-4" />
