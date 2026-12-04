@@ -81,7 +81,11 @@ export const changePasswordLimiter = rateLimit({
   max: 5,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req: any) => `change-password:${req.user?.id ?? ipKeyGenerator(req.ip)}`,
+  // Keyed on the account, whichever kind it is: a seller token has no req.user,
+  // so without req.seller the seller route would fall back to the address and
+  // five tries per seller would become five per network.
+  keyGenerator: (req: any) =>
+    `change-password:${req.user?.id ?? req.seller?.id ?? ipKeyGenerator(req.ip)}`,
   message: {
     success: false,
     message: "Too many attempts. Please try again after 15 minutes.",
