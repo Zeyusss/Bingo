@@ -13,6 +13,7 @@ import {
 } from "@packages/libs/redis/message.redis";
 import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
+import { pathParam } from "@packages/middleware/params";
 
 // creating new conv
 export const newConversation = async (
@@ -263,7 +264,7 @@ export const fetchMessages = async (
       return next(new ForbiddenError("Only customers can read these messages."));
     }
     const userId = req.user.id;
-    const { conversationId } = req.params;
+    const conversationId = pathParam(req, "conversationId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(conversationId)) {
       return res.status(400).json({ status: "error", message: "Invalid conversationId format" });
@@ -350,7 +351,7 @@ export const fetchSellerMessages = async (
 ) => {
   try {
     const sellerId = req.seller.id;
-    const { conversationId } = req.params;
+    const conversationId = pathParam(req, "conversationId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(conversationId)) {
       return res.status(400).json({ status: "error", message: "Invalid conversationId format" });
@@ -433,7 +434,7 @@ export const deleteMessage = async (
   next: NextFunction
 ) => {
   try {
-    const { messageId } = req.params;
+    const messageId = pathParam(req, "messageId");
     // A signed-in person can carry both identities at once (the same account
     // is a buyer and a seller), and the message's senderId is whichever one
     // sent it. Taking only the first id refused that person their own message.

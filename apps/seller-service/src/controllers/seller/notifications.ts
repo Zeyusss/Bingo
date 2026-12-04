@@ -2,6 +2,7 @@ import { NextFunction, Response } from "express";
 import { NotFoundError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { pathParam } from "@packages/middleware/params";
 
 // Get all notifications for seller with pagination and filtering
 export const getSellerNotifications = async (
@@ -83,7 +84,7 @@ export const markSellerNotificationAsRead = async (
 ) => {
   try {
     const sellerId = req.seller.id;
-    const { notificationId } = req.params;
+    const notificationId = pathParam(req, "notificationId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(notificationId)) {
       return res.status(400).json({ status: "error", message: "Invalid notificationId format" });
@@ -150,7 +151,7 @@ export const deleteSellerNotification = async (
 ) => {
   try {
     const sellerId = req.seller.id;
-    const { notificationId } = req.params;
+    const notificationId = pathParam(req, "notificationId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(notificationId)) {
       return res.status(400).json({ status: "error", message: "Invalid notificationId format" });

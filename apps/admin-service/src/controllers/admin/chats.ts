@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { auditAdminAction } from "../../utils/admin-audit";
+import { pathParam } from "@packages/middleware/params";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -116,7 +117,7 @@ export const getAdminChats = async (req: Request, res: Response, next: NextFunct
 // recorded as an admin action.
 export const getAdminChatMessages = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { conversationId } = req.params;
+    const conversationId = pathParam(req, "conversationId");
     if (!OBJECT_ID.test(conversationId)) {
       return next(new ValidationError("Invalid conversation id"));
     }

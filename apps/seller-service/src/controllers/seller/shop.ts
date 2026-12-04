@@ -5,6 +5,7 @@ import prisma from "@packages/libs/prisma";
 import { isValidSlug } from "@packages/utils/slug";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { pathParam } from "@packages/middleware/params";
 
 // An order the shop still has to deliver: paid, or cash on delivery that is still
 // pending, and not yet delivered or cancelled. Unpaid checkout sessions do not count.
@@ -230,7 +231,7 @@ export const getSellerInfo = async (
 ) => {
   try {
     // The param is either a shop id or a storefront slug.
-    const idOrSlug = req.params.id;
+    const idOrSlug = pathParam(req, "id");
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(idOrSlug);
     if (!isObjectId && !isValidSlug(idOrSlug)) {
       return res.status(400).json({ status: "error", message: "Invalid shop id or slug" });

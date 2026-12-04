@@ -5,6 +5,7 @@ import { auditAdminAction } from "../../utils/admin-audit";
 import { ValidationError } from "@packages/error-handler";
 import { sendEmail } from "@packages/mail";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { pathParam } from "@packages/middleware/params";
 
 // Get pending verifications
 export const getPendingVerifications = async (
@@ -81,7 +82,7 @@ export const getVerificationDetails = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return next(new ValidationError("Invalid seller id format"));
@@ -145,7 +146,7 @@ export const reviewVerification = async (
   next: NextFunction,
 ) => {
   try {
-    const { sellerId } = req.params;
+    const sellerId = pathParam(req, "sellerId");
 
     if (!/^[0-9a-fA-F]{24}$/.test(sellerId)) {
       return next(new ValidationError("Invalid seller id format"));

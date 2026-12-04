@@ -1,6 +1,7 @@
 import { NotFoundError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
+import { pathParam } from "@packages/middleware/params";
 
 const ADDRESS_LABELS = ["Home", "Work", "Other"];
 
@@ -97,7 +98,7 @@ export const editUserAddress = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { addressId } = req.params;
+    const addressId = pathParam(req, "addressId");
     const { label, name, phone, street, city, state, zip, country, isDefault } =
       req.body;
 
@@ -159,7 +160,7 @@ export const deleteUserAddress = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { addressId } = req.params;
+    const addressId = pathParam(req, "addressId");
     if (!addressId) {
       return next(new ValidationError("Address ID is required"));
     }
@@ -219,7 +220,7 @@ export const setDefaultUserAddress = async (
 ) => {
   try {
     const userId = req.user?.id;
-    const { addressId } = req.params;
+    const addressId = pathParam(req, "addressId");
     if (!userId) {
       return next(new ValidationError("User not authenticated"));
     }

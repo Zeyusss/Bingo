@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { orderedImages } from "@packages/libs/mongo/images-order";
+import { pathParam } from "@packages/middleware/params";
 
 // get seller products (public preview)
 export const getSellerProducts = async (
@@ -15,7 +16,7 @@ export const getSellerProducts = async (
     const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 10, 100));
 const skip = (page - 1) * limit;
 
-    if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
+    if (!/^[0-9a-fA-F]{24}$/.test(pathParam(req, "id"))) {
       return res.status(400).json({ status: "error", message: "Invalid shop id format" });
     }
 
@@ -25,7 +26,7 @@ const skip = (page - 1) * limit;
            status: "Active",
            // an unwritten optional date is absent on Mongo, not null
            OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
-           shopId: req.params.id!,
+           shopId: pathParam(req, "id"),
         }),
         skip,
         take: limit,
@@ -51,7 +52,7 @@ const skip = (page - 1) * limit;
         where: withProductNotDeleted({
           status: "Active",
           OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
-          shopId: req.params.id!,
+          shopId: pathParam(req, "id"),
         }),
       }),
     ]);
