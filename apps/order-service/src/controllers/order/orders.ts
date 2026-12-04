@@ -179,8 +179,11 @@ export const createOrder = async (
       // is the live one. Completing this one would leave both carts Paid and
       // the buyer charged twice, so the money goes back and nothing is
       // completed.
-      const abandonedOrders = orders.filter((order: any) => order.status === "abandoned");
-      if (abandonedOrders.length > 0) {
+      // Not only when an order is already abandoned: a buyer who sat on
+      // checkout past the window and then changed the cart leaves the old
+      // orders pending_payment with the old intent still payable, and a late
+      // success on it must not complete next to the new session.
+      if (orders.length > 0) {
         const activeSessionId = await redis.get(`payment-session-user:${userId}`);
         // The key alone is not proof: it can outlive a cancelled checkout. The
         // newer session must hold orders that are still live (pending payment

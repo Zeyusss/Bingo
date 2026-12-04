@@ -193,6 +193,29 @@ describe("payment succeeded on a replaced session", () => {
     expect(JSON.stringify((sendEmail as jest.Mock).mock.calls)).toContain("275");
   });
 
+  it("refunds when only pending_payment orders remain and a newer live session exists", async () => {
+    db.orders.findMany.mockResolvedValue([pending]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    await run();
+
+    expect(processRefund).toHaveBeenCalledTimes(1);
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
+      id: "order-p",
+      status: "pending_payment",
+    });
+  });
+
+  it("completes a pending order normally when the pointer is this session", async () => {
+    db.orders.findMany.mockResolvedValue([pending]);
+    activeSession("session-1");
+
+    await run();
+
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+
   it("checks the newer session really holds a live order", async () => {
     db.orders.findMany.mockResolvedValue([pending, abandoned]);
     activeSession("session-2");

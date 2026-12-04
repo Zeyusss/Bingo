@@ -381,6 +381,48 @@ export const createPaymentSession = async (
       await redis.del(userSessionKey);
     }
 
+    // Whatever the pointer says, a buyer has one live checkout. When both
+    // redis keys expired (the buyer walked away mid-payment) there is no
+    // pointer to find the old session by, yet its pending orders stay
+    // payable until the cron's next sweep, and a late success on one would
+    // complete it next to this new session: a double charge. So the buyer's
+    // other pending orders are closed and their intents cancelled here, found
+    // by user, not by pointer. The intent id is stored on the orders.
+    const stalePending = await prisma.orders.findMany({
+      where: { userId, status: "pending_payment" },
+      select: {
+        id: true,
+        sessionId: true,
+        paymentIntentId: true,
+        items: { select: { productId: true, quantity: true } },
+      },
+    });
+    const staleIntents = new Set<string>();
+    for (const stale of stalePending) {
+      const claimed = await prisma.orders.updateMany({
+        where: { id: stale.id, status: "pending_payment" },
+        data: {
+          status: "abandoned",
+          updatedAt: new Date(),
+          recoveryEmailSentAt: new Date(),
+        },
+      });
+      if (claimed.count !== 1) continue;
+      if (stale.paymentIntentId) staleIntents.add(stale.paymentIntentId);
+      await releaseReservation({
+        sessionId: stale.sessionId,
+        items: stale.items,
+        reason: `session ${stale.sessionId} replaced (its keys had expired)`,
+      });
+    }
+    for (const intentId of staleIntents) {
+      try {
+        await stripe.paymentIntents.cancel(intentId);
+      } catch (error) {
+        console.error(`Could not cancel payment intent ${intentId} of a replaced session:`, error);
+      }
+    }
+
     // The id is minted first: the reservation rows are keyed by it, so a retry
     // of this checkout finds its own hold instead of reserving a second time.
     const sessionId = crypto.randomUUID();
