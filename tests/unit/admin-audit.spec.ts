@@ -20,7 +20,7 @@ jest.mock("@packages/libs/prisma", () => ({
 import { sendLog } from "@packages/libs/logs/send-logs";
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
-import { blockUser, deleteUser } from "../../apps/admin-service/src/controllers/admin/users";
+import { blockUser, deleteUser, updateUser } from "../../apps/admin-service/src/controllers/admin/users";
 import { blockSeller } from "../../apps/admin-service/src/controllers/admin/sellers";
 
 const db = prisma as any;
@@ -87,4 +87,45 @@ it("records a seller block", async () => {
   expect(sendLog).toHaveBeenCalledWith(
     expect.objectContaining({ metadata: expect.objectContaining({ action: "seller.block", targetId: id }) }),
   );
+});
+
+describe("updateUser", () => {
+  it("records a role change with the before and after", async () => {
+    db.users.findUnique.mockResolvedValue({ name: "A", email: "u@example.com", role: "user" });
+    db.users.update.mockResolvedValue({ id, email: "u@example.com", role: "admin" });
+
+    await updateUser(
+      { admin: { id: "admin-1" }, params: { userId: id }, body: { role: "admin" } } as any,
+      makeRes(),
+      jest.fn(),
+    );
+
+    expect(sendLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Admin action: user.update",
+        metadata: expect.objectContaining({
+          adminId: "admin-1",
+          targetId: id,
+          changedFields: ["role"],
+          roleFrom: "user",
+          roleTo: "admin",
+        }),
+      }),
+    );
+  });
+
+  it("names changed fields but not the personal values", async () => {
+    db.users.findUnique.mockResolvedValue({ name: "A", email: "old@example.com", role: "user" });
+    db.users.update.mockResolvedValue({ id, email: "new@example.com", role: "user" });
+
+    await updateUser(
+      { admin: { id: "admin-1" }, params: { userId: id }, body: { email: "new@example.com" } } as any,
+      makeRes(),
+      jest.fn(),
+    );
+
+    const meta = (sendLog as jest.Mock).mock.calls[0][0].metadata;
+    expect(meta.changedFields).toEqual(["email"]);
+    expect(meta.roleFrom).toBeUndefined();
+  });
 });

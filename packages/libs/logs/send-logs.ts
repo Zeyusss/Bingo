@@ -79,7 +79,15 @@ class LoggerService {
         };
 
         const toConsole = () =>
-            console.log(`[${logPayload.timestamp}] ${source} [${type.toUpperCase()}] ${sanitizedMessage}`);
+            // The metadata goes too (already sanitized): for an admin audit
+            // entry it is the only place the admin and the target are named,
+            // and a console line without them records that something happened
+            // but not who did it.
+            console.log(
+                `[${logPayload.timestamp}] ${source} [${type.toUpperCase()}] ${sanitizedMessage}` +
+                (userId ? ` user=${userId}` : '') +
+                (sanitizedMetadata ? ` ${JSON.stringify(sanitizedMetadata)}` : ''),
+            );
 
         if (!kafkaEnabled || Date.now() < this.retryAfter) {
             toConsole();
