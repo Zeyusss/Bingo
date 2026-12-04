@@ -12,6 +12,7 @@ import axiosInstance from 'apps/seller-ui/src/utils/axiosInstance';
 import Pagination from 'apps/seller-ui/src/shared/components/pagination/Pagination'
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
+import { formatEgp } from "@packages/utils/currency";
 
 const fetchPayments = async (queryString: string) => {
   const paymentsQueryString = `${queryString}&status=Paid`;
@@ -100,7 +101,7 @@ const SellerPayments = () => {
           const sellerShare = row.original.total - adminFee;
           return (
             <span className="text-orange-600 font-semibold">
-              {sellerShare.toFixed(2)} EGP
+              {formatEgp(sellerShare)}
             </span>
           );
         },
@@ -116,7 +117,7 @@ const SellerPayments = () => {
             : Math.floor(row.original.total * 100 * 0.1) / 100;
           return (
             <span className="text-gray-600 font-semibold">
-              {isCashOnDelivery ? 'None (cash)' : `${adminFee.toFixed(2)} EGP`}
+              {isCashOnDelivery ? 'None (cash)' : formatEgp(adminFee)}
             </span>
           );
         },
@@ -167,7 +168,7 @@ const SellerPayments = () => {
           </div>
           <div className="bg-orange-50 px-4 py-2 rounded-full border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
-              Total Revenue: ${summary.totalRevenue.toFixed(2)}
+              Total Revenue: {formatEgp(summary.totalRevenue)}
             </span>
           </div>
         </div>

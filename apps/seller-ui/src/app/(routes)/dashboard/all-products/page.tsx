@@ -16,6 +16,7 @@ import FilterControls from "apps/seller-ui/src/shared/components/filters/FilterC
 import { usePaginationAndFilters } from "apps/seller-ui/src/hooks/usePaginationAndFilters";
 import DeleteConfirmationModal from "apps/seller-ui/src/shared/components/modals/delete.confirmation.modal";
 import EditProductModal from "apps/seller-ui/src/shared/components/modals/EditProductModal";
+import { formatEgp } from "@packages/utils/currency";
 
 const fetchProducts = async (queryString: string) => {
   const res = await axiosInstance.get(
@@ -255,7 +256,7 @@ const AllProducts = () => {
         header: "Price",
         cell: ({ row }: any) => (
           <span className="block text-center text-slate-700 font-semibold">
-            ${row.original.sale_price}
+            {formatEgp(row.original.sale_price)}
           </span>
         ),
       },

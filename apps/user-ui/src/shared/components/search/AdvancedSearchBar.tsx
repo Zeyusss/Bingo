@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import debounce from "lodash/debounce";
 import axiosInstance from "../../../utils/axiosInstance";
 import SearchFiltersModal from "./SearchFiltersModal";
+import { formatEgp } from "@packages/utils/currency";
 
 interface SearchSuggestion {
   id: string;
@@ -360,7 +361,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
                         )}
                         {product.price && (
                           <p className="text-sm text-gray-500">
-                            ${product.price}
+                            {formatEgp(product.price)}
                           </p>
                         )}
                       </div>

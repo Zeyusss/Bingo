@@ -17,9 +17,9 @@ describe("admin money display", () => {
   });
 
   it("does not print NaN or a bare number for a missing total", () => {
-    expect(formatEgp(null)).toBe("0.00 EGP");
-    expect(formatEgp(undefined)).toBe("0.00 EGP");
-    expect(formatEgp("not a number")).toBe("0.00 EGP");
+    expect(formatEgp(null)).toBe("\u2014");
+    expect(formatEgp(undefined)).toBe("\u2014");
+    expect(formatEgp("not a number")).toBe("\u2014");
   });
 
   it("gives Cancelled its own colour, not the Pending one", () => {

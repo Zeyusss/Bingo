@@ -6,6 +6,7 @@ import { toast } from "react-hot-toast";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import AbandonmentFunnel from "./AbandonmentFunnel";
+import { formatEgp } from "@/utils/format-currency";
 
 interface AbandonedCartItem {
   id: string;
@@ -140,12 +141,7 @@ export default function AbandonedCartsPage() {
     }
   };
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "USD",
-    }).format(amount);
-  };
+  const formatCurrency = (amount: number) => formatEgp(amount);
 
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleString();

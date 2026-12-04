@@ -3,6 +3,7 @@ import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import axiosInstance from "../../../utils/axiosInstance";
 import { TrendingDown, TrendingUp, DollarSign, ShoppingCart, Mail, AlertCircle, RefreshCw } from "lucide-react";
+import { formatEgp } from "@/utils/format-currency";
 
 interface AdminAbandonmentData {
   success: boolean;
@@ -156,14 +157,14 @@ export default function AbandonmentFunnel() {
             <DollarSign className="h-4 w-4 text-gray-600" />
             <span className="text-xs font-medium text-gray-600">Revenue Earned</span>
           </div>
-          <div className="text-xl font-bold text-gray-900">{data.revenue.earned.toLocaleString()} EGP</div>
+          <div className="text-xl font-bold text-gray-900">{formatEgp(data.revenue.earned)}</div>
         </div>
         <div className="bg-red-50 rounded-lg p-4 border border-red-100">
           <div className="flex items-center gap-2 mb-1">
             <DollarSign className="h-4 w-4 text-red-600" />
             <span className="text-xs font-medium text-red-700">Revenue Lost</span>
           </div>
-          <div className="text-xl font-bold text-red-900">{data.revenue.lost.toLocaleString()} EGP</div>
+          <div className="text-xl font-bold text-red-900">{formatEgp(data.revenue.lost)}</div>
         </div>
         <div className="bg-purple-50 rounded-lg p-4 border border-purple-100">
           <div className="flex items-center gap-2 mb-1">
@@ -199,7 +200,7 @@ export default function AbandonmentFunnel() {
                 <div className="flex items-center gap-4 text-right">
                   <div>
                     <div className="text-sm font-bold text-gray-900">{product.abandonedCount} abandoned</div>
-                    <div className="text-xs text-red-500">{product.revenueLost.toLocaleString()} EGP lost</div>
+                    <div className="text-xs text-red-500">{formatEgp(product.revenueLost)} lost</div>
                   </div>
                 </div>
               </div>

@@ -1,6 +1,7 @@
 import { X, ExternalLink, Calendar, DollarSign, Package, Star, User, Tag, Image as ImageIcon } from 'lucide-react';
 import React from 'react';
 import { Button } from "packages/ui";
+import { formatEgp } from "@/utils/format-currency";
 
 interface ViewProductModalProps {
   product: any;
@@ -83,12 +84,12 @@ const ViewProductModal: React.FC<ViewProductModalProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-gray-600">Sale Price</p>
-                  <p className="text-2xl font-bold text-green-600">${product.sale_price}</p>
+                  <p className="text-2xl font-bold text-green-600">{formatEgp(product.sale_price)}</p>
                 </div>
                 <DollarSign className="h-8 w-8 text-green-500" />
               </div>
               {product.original_price && product.original_price !== product.sale_price && (
-                <p className="text-xs text-gray-500 mt-1">Original: ${product.original_price}</p>
+                <p className="text-xs text-gray-500 mt-1">Original: {formatEgp(product.original_price)}</p>
               )}
             </div>
             

@@ -11,6 +11,7 @@ import useUser from "apps/user-ui/src/hooks/useUser";
 import useLocationTracking from "apps/user-ui/src/hooks/useLocationTracking";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
+import { formatEgp } from "@packages/utils/currency";
 
 
 
@@ -181,10 +182,10 @@ const ProductDetailsCard = ({
           
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-2xl font-bold text-green-600">
-              ${data?.sale_price || data?.regular_price || 0}
+              {formatEgp(data?.sale_price || data?.regular_price || 0)}
             </span>
             {data?.regular_price && data?.sale_price && data.regular_price > data.sale_price && (
-              <span className="text-lg text-gray-400 line-through">${data.regular_price}</span>
+              <span className="text-lg text-gray-400 line-through">{formatEgp(data.regular_price)}</span>
             )}
             <div className="flex items-center">
               <Ratings rating={typeof data?.ratings === 'number' ? data.ratings : 0} showTextFallback={true} />

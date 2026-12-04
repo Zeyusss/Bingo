@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
+import { formatEgp } from "@packages/utils/currency";
 
 interface CreateEventForm {
   productId: string;
@@ -286,7 +287,7 @@ const CreateEventPage = () => {
                           {product.title}
                         </h3>
                         <p className="text-sm text-slate-600">
-                          ${product.regular_price}
+                          {formatEgp(product.regular_price)}
                         </p>
                         <p className="text-xs text-slate-500">
                           Stock: {product.stock}
@@ -448,7 +449,7 @@ const CreateEventPage = () => {
                     <div className="flex justify-between">
                       <span className="text-slate-600">Regular Price:</span>
                       <span className="line-through text-slate-500">
-                        ${selectedProduct.regular_price}
+                        {formatEgp(selectedProduct.regular_price)}
                       </span>
                     </div>
                     <div className="flex justify-between">
@@ -456,24 +457,23 @@ const CreateEventPage = () => {
                         Discount ({formData.discount_percentage}%):
                       </span>
                       <span className="text-red-600">
-                        -$
-                        {(
+                        -
+                        {formatEgp(
                           (selectedProduct.regular_price *
                             formData.discount_percentage) /
-                          100
-                        ).toFixed(2)}
+                            100
+                        )}
                       </span>
                     </div>
                     <div className="flex justify-between font-semibold text-green-700 border-t border-green-300 pt-1">
                       <span>Event Price:</span>
                       <span>
-                        $
-                        {(
+                        {formatEgp(
                           selectedProduct.regular_price -
-                          (selectedProduct.regular_price *
-                            formData.discount_percentage) /
-                            100
-                        ).toFixed(2)}
+                            (selectedProduct.regular_price *
+                              formData.discount_percentage) /
+                              100
+                        )}
                       </span>
                     </div>
                   </div>
