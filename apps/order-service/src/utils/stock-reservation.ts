@@ -68,7 +68,12 @@ export async function reserveCartStock(
         },
       });
     } catch (error: any) {
-      if (error?.code === "P2002") continue; // already held by this session
+      // A row already exists for this session and product, so this line is
+      // held. A session whose row is in state "released" would therefore
+      // reserve nothing here: that is safe only because a released session is
+      // never resumed. Resuming one would need the row flipped back to held
+      // and the counter moved with it.
+      if (error?.code === "P2002") continue;
       throw error;
     }
 
@@ -133,7 +138,16 @@ export async function commitReservation(
     });
     // The row is sold either way; when the counter had nothing left to convert
     // the caller takes the units from available stock instead.
-    if (converted.count === 1) committed.push(item.productId);
+    if (converted.count === 1) {
+      committed.push(item.productId);
+    } else {
+      // The row is committed but the counter was already short of it, so
+      // reservedStock and the rows now disagree. Only reachable when something
+      // moved the counter outside the rows: a repair case, not a drift path.
+      logger.warning(
+        `Reservation row ${row.id} for product ${item.productId} committed in session ${details.sessionId} (order ${details.orderId}) but the product had no reserved stock to convert; reservedStock is short of its rows.`,
+      );
+    }
   }
   return committed;
 }
@@ -201,6 +215,15 @@ export async function releaseReservation(details: {
     // units are still held in the counter, so they are released the old way
     // and logged loudly: this path goes away once every live session predates
     // the table.
+    //
+    // A release that runs while the same session's reserve transaction is
+    // still open would also see no rows and land here, and the reserve would
+    // then commit its increment on top. No caller does that today: session
+    // replacement only ever targets an older session that finished reserving,
+    // and every other release follows a claimed order, which exists only
+    // after the reserve committed. It would break if a caller ever released a
+    // session id it had minted but not yet finished reserving, for example a
+    // failure handler inside createPaymentSession.
     logger.warning(
       `No reservation rows for session ${sessionId} (${reason}); releasing ${items.length} line(s) by the aggregate counter.`,
     );
