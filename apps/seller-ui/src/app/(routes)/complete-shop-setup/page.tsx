@@ -6,11 +6,11 @@ import useSeller from "../../../hooks/useSeller";
 import CreateShop from "../../../shared/modules/auth/create-shop";
 
 const CompleteShopSetupPage = () => {
-  const { seller, isLoading } = useSeller();
+  const { seller, isLoading, isError } = useSeller();
   const router = useRouter();
 
   useEffect(() => {
-    if (!seller && !isLoading) {
+    if (!seller && !isLoading && !isError) {
       router.push("/login");
     }
     if (seller?.shop) {

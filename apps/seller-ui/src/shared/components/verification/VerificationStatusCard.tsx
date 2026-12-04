@@ -21,7 +21,7 @@ interface VerificationData {
 }
 
 const VerificationStatusCard = () => {
-  const { data: verificationData, isLoading } = useQuery<{
+  const { data: verificationData, isLoading, isError, refetch } = useQuery<{
     success: boolean;
     verification: VerificationData;
   }>({
@@ -46,6 +46,22 @@ const VerificationStatusCard = () => {
   }
 
   const verification = verificationData?.verification;
+  if (isError && !verification) {
+    return (
+      <div className="bg-white rounded-lg shadow p-6" role="alert">
+        <p className="text-gray-700 mb-3">
+          We could not load your verification status.
+        </p>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className="px-3 py-1.5 bg-blue-600 text-white rounded text-sm"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
   if (!verification) return null;
 
   const getStatusConfig = (status: VerificationStatus) => {

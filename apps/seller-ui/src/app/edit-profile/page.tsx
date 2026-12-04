@@ -7,7 +7,7 @@ import useSeller from "../../hooks/useSeller";
 import { ArrowLeft, Loader2, CheckCircle, LogOut } from "lucide-react";
 
 const EditProfilePage = () => {
-  const { seller, isLoading, logout } = useSeller();
+  const { seller, isLoading, isError, logout } = useSeller();
   const router = useRouter();
   const queryClient = useQueryClient();
   
@@ -20,7 +20,7 @@ const EditProfilePage = () => {
   const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!seller && !isLoading) {
+    if (!seller && !isLoading && !isError) {
       router.push("/login");
     }
     
