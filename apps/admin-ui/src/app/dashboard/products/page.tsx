@@ -18,11 +18,11 @@ type ProductApiResponse = {
 };
 
 const deleteProduct = async (productId: string) => {
-  await axiosInstance.delete(`/product/api/delete-product/${productId}`);
+  await axiosInstance.delete(`/product/api/admin-delete-product/${productId}`);
 };
 
 const restoreProduct = async (productId: string) => {
-  await axiosInstance.put(`/product/api/restore-product/${productId}`);
+  await axiosInstance.put(`/product/api/admin-restore-product/${productId}`);
 };
 
 const ProductsPage = () => {
@@ -227,7 +227,7 @@ const ProductsPage = () => {
   const updateProductMutation = useMutation({
     mutationFn: async (data: any) => {
       const response = await axiosInstance.put(
-        `/product/api/update-product/${selectedProduct?.id}`,
+        `/product/api/admin-update-product/${selectedProduct?.id}`,
         {
           ...data,
           tags: data.tags

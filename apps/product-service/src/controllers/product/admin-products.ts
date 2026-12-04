@@ -1,0 +1,111 @@
+// Admin moderation of any product. These are their own controllers and their
+// own routes: the dashboard's Edit / Delete / Restore used to call the seller
+// endpoints, which demand a verified seller who owns the product, so every one
+// of them answered 403.
+import { NextFunction, Response } from "express";
+import { ValidationError } from "@packages/error-handler";
+import prisma from "@packages/libs/prisma";
+import { sendLog } from "@packages/libs/logs/send-logs";
+import {
+  applyProductUpdate,
+  removeProduct,
+  restoreRemovedProduct,
+} from "./products";
+
+const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
+
+const audit = (
+  req: any,
+  action: string,
+  productId: string,
+  extra: Record<string, any> = {},
+) =>
+  sendLog({
+    type: "info",
+    message: `Admin ${action} product`,
+    source: "product-service",
+    requestId: req.requestId,
+    userId: req.admin?.id ?? req.user?.id,
+    metadata: { action, productId, adminId: req.admin?.id ?? req.user?.id, ...extra },
+  }).catch((err) => console.error(`Failed to write admin audit log (${action}):`, err));
+
+export const adminDeleteProduct = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { productId } = req.params;
+    if (!OBJECT_ID.test(productId)) {
+      return next(new ValidationError("Invalid productId format"));
+    }
+
+    const product = await prisma.products.findUnique({
+      where: { id: productId },
+      select: { id: true, title: true, shopId: true, isDeleted: true },
+    });
+    if (!product) {
+      return next(new ValidationError("Product not found"));
+    }
+
+    await audit(req, "delete", productId, { title: product.title, shopId: product.shopId });
+    return removeProduct(productId, res, next);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const adminRestoreProduct = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { productId } = req.params;
+    if (!OBJECT_ID.test(productId)) {
+      return next(new ValidationError("Invalid productId format"));
+    }
+
+    const product = await prisma.products.findUnique({
+      where: { id: productId },
+      select: { id: true, title: true, shopId: true },
+    });
+    if (!product) {
+      return next(new ValidationError("Product not found"));
+    }
+
+    await audit(req, "restore", productId, { title: product.title, shopId: product.shopId });
+    return restoreRemovedProduct(productId, res, next);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const adminUpdateProduct = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { productId } = req.params;
+    if (!OBJECT_ID.test(productId)) {
+      return next(new ValidationError("Invalid productId format"));
+    }
+
+    const existingProduct = await prisma.products.findUnique({
+      where: { id: productId },
+    });
+    if (!existingProduct) {
+      return next(new ValidationError("Product not found"));
+    }
+
+    await audit(req, "update", productId, {
+      title: existingProduct.title,
+      shopId: existingProduct.shopId,
+      fields: Object.keys(req.body ?? {}),
+    });
+    return applyProductUpdate(productId, req.body, existingProduct, res, next);
+  } catch (error) {
+    return next(error);
+  }
+};
