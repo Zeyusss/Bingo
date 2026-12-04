@@ -7,7 +7,10 @@ export interface ValidatedCoupon {
   discount: number;
   discountAmount: number;
   discountType: string;
+  /** The first eligible line, kept for clients that echo a single id back. */
   discountedProductId: string;
+  /** Every line the code discounts, sorted by id so the order never depends on the cart. */
+  discountedProductIds: string[];
   /** Percentage value when discountType is "percentage"; otherwise 0 */
   discountPercent: number;
 }
@@ -66,19 +69,27 @@ export async function resolveCouponFromDb(
   });
   const sellerIdByShopId = new Map(shops.map((s) => [s.id, s.sellerId]));
 
-  const matchingProduct = resolvedCart.find(
-    (item) =>
-      item.discount_codes.includes(discount.id) &&
-      sellerIdByShopId.get(item.shopId) === discount.sellerId,
-  );
+  // Every eligible line, not just the first one the cart happened to list. The
+  // client controls cart order, so picking one line made the same cart and code
+  // worth 200 one way and 20 the other.
+  const matchingLines = resolvedCart
+    .filter(
+      (item) =>
+        item.discount_codes.includes(discount.id) &&
+        sellerIdByShopId.get(item.shopId) === discount.sellerId,
+    )
+    .sort((a, b) => a.id.localeCompare(b.id));
 
-  if (!matchingProduct) {
+  if (matchingLines.length === 0) {
     throw new ValidationError(
       "No eligible product in cart for this coupon, or coupon does not belong to this shop.",
     );
   }
 
-  const lineTotal = matchingProduct.sale_price * matchingProduct.quantity;
+  const lineTotal = matchingLines.reduce(
+    (sum, item) => sum + item.sale_price * item.quantity,
+    0,
+  );
   let discountAmount = 0;
 
   if (discount.discountType === "percentage") {
@@ -96,7 +107,8 @@ export async function resolveCouponFromDb(
     discount: discount.discountValue,
     discountAmount: Math.round(discountAmount * 100) / 100,
     discountType: discount.discountType,
-    discountedProductId: matchingProduct.id,
+    discountedProductId: matchingLines[0].id,
+    discountedProductIds: matchingLines.map((item) => item.id),
     discountPercent:
       discount.discountType === "percentage" ? discount.discountValue : 0,
   };
