@@ -5,6 +5,7 @@ import {
   ValidationError,
 } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { pushToParticipants } from "../live-events";
 import {
   clearUnseenCount,
   isOnlineKey,
@@ -462,6 +463,24 @@ export const deleteMessage = async (
       // happened to present.
       data: { deletedAt: new Date(), deletedBy: message.senderId },
     });
+
+    // Tell any open thread to drop it now. Best effort: the database is
+    // already right, and a failed push only means the message stays on screen
+    // until the next load.
+    try {
+      const conversation = await prisma.conversationGroup.findUnique({
+        where: { id: message.conversationId },
+        select: { participantIds: true },
+      });
+      if (conversation) {
+        pushToParticipants(conversation.participantIds, {
+          type: "MESSAGE_DELETED",
+          payload: { conversationId: message.conversationId, messageId },
+        });
+      }
+    } catch (pushError) {
+      console.error("Could not push the message deletion to open chats:", pushError);
+    }
 
     return res.status(200).json({ success: true });
   } catch (error) {
