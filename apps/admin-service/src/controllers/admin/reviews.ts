@@ -10,6 +10,7 @@ import {
   recalculateProductRating,
   recalculateShopRating,
 } from "@packages/libs/ratings/standing-reviews";
+import { unset } from "@packages/libs/mongo/unset";
 
 const ratingRefreshFor = async (
   reviewType: ReviewType,
@@ -37,7 +38,7 @@ export const getReportedReviews = async (
     const skip = (page - 1) * limit;
     const showResolved = req.query.showResolved === "true";
 
-    const where = showResolved ? {} : { resolvedAt: null };
+    const where = showResolved ? {} : { AND: [unset("resolvedAt")] };
 
     const [reports, total] = await Promise.all([
       prisma.reviewReports.findMany({
@@ -130,7 +131,7 @@ const resolveReports = async (
   action: "hidden" | "deleted",
 ) => {
   await prisma.reviewReports.updateMany({
-    where: { reviewId, reviewType, resolvedAt: null },
+    where: { reviewId, reviewType, AND: [unset("resolvedAt")] },
     data: { resolvedAt: new Date(), resolvedAction: action },
   });
 };

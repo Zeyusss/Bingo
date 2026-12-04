@@ -42,10 +42,20 @@ it("counts an order only while it is delivered and still stands", () => {
 it("asks for delivered orders that still stand when a review is written", () => {
   expect(STANDING_ORDER_WHERE.status).toBe("Paid");
   expect(STANDING_ORDER_WHERE.deliveryStatus).toBe("Delivered");
-  expect(STANDING_ORDER_WHERE.refundStatus).toEqual({
-    notIn: ["refunded", "disputed", "pending"],
-  });
-  expect(STANDING_ORDER_WHERE.deliveryDisputedAt).toBeNull();
+  expect(STANDING_ORDER_WHERE.isDeleted).toBe(false);
+  // Checkout writes orders without deliveryDisputedAt or refundStatus, and
+  // Prisma on Mongo matches neither null nor notIn against an absent field, so
+  // both have to accept an absent field explicitly.
+  expect(STANDING_ORDER_WHERE.AND).toEqual([
+    { OR: [{ deliveryDisputedAt: null }, { deliveryDisputedAt: { isSet: false } }] },
+    {
+      OR: [
+        { refundStatus: { isSet: false } },
+        { refundStatus: null },
+        { refundStatus: { notIn: ["refunded", "disputed", "pending"] } },
+      ],
+    },
+  ]);
 });
 
 it("leaves a refunded buyer's review out of the product rating", async () => {

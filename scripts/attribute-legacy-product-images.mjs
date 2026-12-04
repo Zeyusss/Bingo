@@ -21,7 +21,13 @@ const apply = process.argv.includes("--apply");
 const prisma = new PrismaClient();
 
 const rows = await prisma.images.findMany({
-  where: { shopId: null, userId: null },
+  // absent is not null on Mongo, and old rows have the fields absent
+  where: {
+    AND: [
+      { OR: [{ shopId: null }, { shopId: { isSet: false } }] },
+      { OR: [{ userId: null }, { userId: { isSet: false } }] },
+    ],
+  },
   select: { id: true, file_id: true, productsId: true },
 });
 
@@ -69,7 +75,7 @@ console.log(`${rows.length} unowned rows, ${final.length} can be attributed, ${s
 if (apply) {
   for (const p of final) {
     // The where re-checks shopId is still empty so a concurrent upload is not overwritten.
-    await prisma.images.updateMany({ where: { id: p.id, shopId: null }, data: { shopId: p.shopId } });
+    await prisma.images.updateMany({ where: { id: p.id, OR: [{ shopId: null }, { shopId: { isSet: false } }] }, data: { shopId: p.shopId } });
   }
   console.log(`Attributed ${final.length} rows.`);
 } else {

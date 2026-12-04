@@ -8,6 +8,7 @@ import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
+import { unset } from "@packages/libs/mongo/unset";
 
 const logger = createLogger('order-service');
 
@@ -146,7 +147,7 @@ const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_ab
         OR: [
           { checkoutExpiresAt: { lt: new Date() } },
           // Orders written before the sliding window existed carry no expiry.
-          { checkoutExpiresAt: null, createdAt: { lt: cutoff } },
+          { AND: [unset('checkoutExpiresAt')], createdAt: { lt: cutoff } },
         ],
       },
       select: {
@@ -239,7 +240,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', trackedRun('order_re
     const abandonedOrders = await prisma.orders.findMany({
       where: {
         status: 'abandoned',
-        recoveryEmailSentAt: null,
+        AND: [unset('recoveryEmailSentAt')],
         updatedAt: { lt: cutoff },
       },
       include: {
@@ -292,7 +293,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', trackedRun('order_re
           // looking at it, without claiming an email we did not send.
           await prisma.orders
             .updateMany({
-              where: { id: order.id, recoveryEmailSentAt: null },
+              where: { id: order.id, AND: [unset('recoveryEmailSentAt')] },
               data: { recoveryEmailSentAt: new Date() },
             })
             .catch((markError: any) =>
@@ -389,7 +390,7 @@ export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', trackedRu
         status: 'Pending',
         deliveryStatus: 'Delivered',
         deliveredAt: { not: null },
-        deliveryDisputedAt: null,
+        AND: [unset('deliveryDisputedAt')],
       },
       select: {
         id: true,
@@ -409,7 +410,7 @@ export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', trackedRu
           // deliveryDisputedAt: null is re-checked at the claim: a dispute
           // opened after the read must not be auto-confirmed into Paid.
           const claimed = await prisma.orders.updateMany({
-            where: { id: order.id, status: 'Pending', deliveryDisputedAt: null },
+            where: { id: order.id, status: 'Pending', AND: [unset('deliveryDisputedAt')] },
             data: { status: 'Paid', deliveryConfirmedAt: new Date(), updatedAt: new Date() },
           });
           if (claimed.count === 1) {
@@ -417,7 +418,7 @@ export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', trackedRu
           }
         } else if (deliveredMs >= RECEIPT_REMINDER_AFTER_MS && !order.deliveryConfirmReminderSentAt) {
           const stamped = await prisma.orders.updateMany({
-            where: { id: order.id, deliveryConfirmReminderSentAt: null },
+            where: { id: order.id, AND: [unset('deliveryConfirmReminderSentAt')] },
             data: { deliveryConfirmReminderSentAt: new Date() },
           });
           if (claimedReminder(stamped)) {
