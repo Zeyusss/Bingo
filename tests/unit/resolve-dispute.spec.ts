@@ -6,7 +6,7 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    orders: { findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
     order_items: { findMany: jest.fn() },
     products: { updateMany: jest.fn() },
     coupon_redemptions: { deleteMany: jest.fn() },
@@ -26,6 +26,13 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   handlePaidOrderOutOfStock: jest.fn(),
   tellBuyerAboutTheRefund: jest.fn(),
   OutOfStockError: class OutOfStockError extends Error {},
+}));
+
+const mockProcessRefund = jest.fn();
+const mockRefundAlreadyIssued = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => mockProcessRefund(...a),
+  refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -69,6 +76,9 @@ beforeEach(() => {
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
   db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  db.orders.update.mockResolvedValue({});
+  mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
+  mockRefundAlreadyIssued.mockResolvedValue(false);
 });
 
 describe("resolveDeliveryDispute", () => {
@@ -144,5 +154,57 @@ it("restocks without driving totalSales negative on an old order", async () => {
   expect(db.products.updateMany).toHaveBeenLastCalledWith({
     where: { id: "p1" },
     data: { stock: { increment: 2 } },
+  });
+});
+
+describe("a card order cancelled for the buyer", () => {
+  const card = { ...disputed, paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 250 };
+  const messageOf = () => db.notifications.create.mock.calls[0][0].data.message as string;
+
+  it("is really refunded before the buyer is told so", async () => {
+    const { res } = await run("cancel-refund", card);
+
+    expect(mockProcessRefund).toHaveBeenCalledWith({
+      id: "o1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      total: 250,
+    });
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded" } });
+    expect(messageOf()).toContain("the payment was refunded");
+    expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
+  });
+
+  it("does not claim a refund when the provider call fails, and leaves it pending for the reconciliation job", async () => {
+    mockProcessRefund.mockRejectedValue(new Error("stripe down"));
+    const { res } = await run("cancel-refund", card);
+
+    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(messageOf()).not.toContain("was refunded");
+    expect(messageOf()).toContain("did not go through");
+    expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
+  });
+
+  it("records the refund when the call threw but the provider already has it", async () => {
+    mockProcessRefund.mockRejectedValue(new Error("timeout"));
+    mockRefundAlreadyIssued.mockResolvedValue(true);
+    await run("cancel-refund", card);
+
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded" } });
+  });
+
+  it("marks the refund manual, and says so, when nothing could be refunded automatically", async () => {
+    mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
+    await run("cancel-refund", { ...card, paymentIntentId: null });
+
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "manual" } });
+    expect(messageOf()).not.toContain("was refunded");
+  });
+
+  it("never calls the provider for cash on delivery or when the delivery stood", async () => {
+    await run("cancel-refund", disputed);
+    await run("delivered", card);
+
+    expect(mockProcessRefund).not.toHaveBeenCalled();
   });
 });

@@ -1182,11 +1182,53 @@ export const resolveDeliveryDispute = async (
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
 
+    // A card order is refunded through the payment abstraction before anyone is
+    // told a refund is on its way. The cancellation stands either way (the
+    // goods are back on the shelf); what changes is what the buyer is told and
+    // what is recorded, so a refund that did not happen is never reported as one.
+    let refundOutcome: "refunded" | "pending" | "manual" | null = null;
+    if (resolution === "cancel-refund" && order.paymentMethod !== "Cash on Delivery") {
+      const { processRefund, refundAlreadyIssued } = require("../../utils/processRefund");
+      const refundOrder = {
+        id: order.id,
+        paymentMethod: order.paymentMethod,
+        paymentIntentId: order.paymentIntentId,
+        total: order.total,
+      };
+      try {
+        const result = await processRefund(refundOrder);
+        refundOutcome = result?.refunded ? "refunded" : "manual";
+      } catch (refundError) {
+        logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
+        // The call may have reached the provider even though no answer came back.
+        let state: boolean | null = null;
+        try {
+          state = await refundAlreadyIssued(refundOrder);
+        } catch { /* unknown: stays pending */ }
+        // Pending is picked up by the refund reconciliation job, which confirms
+        // it at the provider or hands it to an admin after a day.
+        refundOutcome = state === true ? "refunded" : "pending";
+      }
+      if (refundOutcome !== "pending") {
+        await prisma.orders
+          .update({ where: { id: orderId }, data: { refundStatus: refundOutcome } })
+          .catch((e: any) =>
+            logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
+          );
+      }
+    }
+
     const title = resolution === "delivered" ? "Delivery dispute closed" : "Delivery dispute: order cancelled";
+    const refundSentence =
+      order.paymentMethod === "Cash on Delivery"
+        ? " and the cash refund is settled by hand"
+        : refundOutcome === "refunded"
+          ? " and the payment was refunded"
+          : " and the automatic refund did not go through, so it is being settled by hand";
     const message =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
-        : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${order.paymentMethod === "Cash on Delivery" ? " and the cash refund is settled by hand" : " and the refund is being processed"}.`;
+        : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
     try {
       const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
       for (const receiverId of receivers) {
@@ -1204,7 +1246,7 @@ export const resolveDeliveryDispute = async (
       logger.error(`Dispute on order ${order.id} resolved but a notification failed: ${(notifyError as Error)?.message}`);
     }
 
-    return res.status(200).json({ success: true, message: title, resolution });
+    return res.status(200).json({ success: true, message: title, resolution, ...(refundOutcome ? { refundStatus: refundOutcome } : {}) });
   } catch (error) {
     return next(error);
   }

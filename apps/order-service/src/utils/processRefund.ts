@@ -17,18 +17,30 @@ const toMinorUnits = (total?: number | null): number | undefined =>
 // keeps their share for goods that were never shipped and the platform keeps a
 // fee for a sale that was undone. Stripe reverses both proportionally when the
 // refund is partial.
-const refundBody = (
+//
+// Those two flags are only valid when the payment really moved money to a
+// seller (reverse_transfer) and really took a fee (refund_application_fee):
+// Stripe rejects them otherwise. So the intent is read first and each flag
+// follows what that intent actually did. If the intent cannot be read the
+// refund is not guessed: the error goes to the caller, which already handles a
+// failed refund (the order stays pending for the reconciliation job).
+const refundBody = async (
   order: { id?: string; paymentIntentId: string },
   amount?: number,
-) => ({
-  payment_intent: order.paymentIntentId,
-  ...(amount !== undefined ? { amount } : {}),
-  reverse_transfer: true,
-  refund_application_fee: true,
-  // Stamped so a later check can tell this order's refund from another order
-  // that shares the same payment intent.
-  ...(order.id ? { metadata: { orderId: order.id } } : {}),
-});
+) => {
+  const intent = await stripe.paymentIntents.retrieve(order.paymentIntentId);
+  const transferred = Boolean(intent.transfer_data?.destination);
+  const tookFee = typeof intent.application_fee_amount === "number" && intent.application_fee_amount > 0;
+  return {
+    payment_intent: order.paymentIntentId,
+    ...(amount !== undefined ? { amount } : {}),
+    ...(transferred ? { reverse_transfer: true } : {}),
+    ...(tookFee ? { refund_application_fee: true } : {}),
+    // Stamped so a later check can tell this order's refund from another order
+    // that shares the same payment intent.
+    ...(order.id ? { metadata: { orderId: order.id } } : {}),
+  };
+};
 
 const refundIsLive = (refund: { status?: string | null }) =>
   refund.status === "succeeded" || refund.status === "pending";
@@ -76,7 +88,7 @@ export const processRefund = async (order: {
 
   // The idempotency key makes a repeated call for the same order return the
   // same refund instead of issuing a second one.
-  await stripe.refunds.create(refundBody({ id: order.id, paymentIntentId }, amount), {
+  await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
     idempotencyKey: `order-refund-${order.id}`,
   });
 
@@ -147,7 +159,7 @@ export const refundAlreadyIssued = async (order: {
   // Retry once with a fresh key, scoped to this order's share.
   try {
     await stripe.refunds.create(
-      refundBody({ id: order.id, paymentIntentId: order.paymentIntentId }, expected),
+      await refundBody({ id: order.id, paymentIntentId: order.paymentIntentId }, expected),
       {
         idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`,
       },
