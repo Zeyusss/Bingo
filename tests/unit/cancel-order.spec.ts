@@ -142,6 +142,19 @@ describe("cancelOrder", () => {
     expect(db.notifications.create.mock.calls[0][0].data.message).toContain("stock is back");
   });
 
+  it("does not talk about a refund to a cash on delivery buyer", async () => {
+    // Nothing was paid online, so "we could not confirm your refund" would be
+    // nonsense to this buyer.
+    const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+    expect(res.status).toHaveBeenCalledWith(200);
+    const buyer = db.notifications.create.mock.calls.map((c: any[]) => c[0].data).find((d: any) => d.receiverId === "user-1");
+    expect(buyer.title).toBe("Your order was cancelled");
+    expect(buyer.message).not.toMatch(/refund/i);
+    expect(buyer.message).toContain("nothing to pay on delivery");
+    const seller = db.notifications.create.mock.calls.map((c: any[]) => c[0].data).find((d: any) => d.receiverId === "seller-1");
+    expect(seller.message).toContain("Nothing was paid online.");
+  });
+
   it("answers 409 when someone else already changed the order", async () => {
     tx.orders.updateMany.mockResolvedValue({ count: 0 });
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
