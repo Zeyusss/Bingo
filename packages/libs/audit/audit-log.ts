@@ -91,8 +91,11 @@ export const auditRoute =
     res.on("finish", () => {
       if (res.statusCode < 200 || res.statusCode >= 300) return;
       const obj = options.bodyKey ? body?.[options.bodyKey] : undefined;
+      // Express 5 types a route param as string | string[] (an array only for a
+      // wildcard route). Keep a string, and fall through to the other sources otherwise.
+      const idFromParam = options.idParam ? req.params?.[options.idParam] : undefined;
       const targetId =
-        (options.idParam ? req.params?.[options.idParam] : undefined) ??
+        (typeof idFromParam === "string" ? idFromParam : undefined) ??
         obj?.id ??
         (targetType === "shop" ? req.seller?.shop?.id : undefined) ??
         (targetType === "seller" ? req.seller?.id : undefined) ??
