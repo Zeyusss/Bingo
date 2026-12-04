@@ -10,6 +10,7 @@
     "../../packages/mail/**/*.ts",
     "../../packages/error-handler/**/*.ts",
     "../../packages/utils/whatsapp.ts",
-    "../../packages/utils/unsubscribe-token.ts"
+    "../../packages/utils/unsubscribe-token.ts",
+    "../../packages/utils/cors-origins.ts"
   ]
 }

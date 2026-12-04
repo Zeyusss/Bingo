@@ -3,6 +3,7 @@ require("dotenv").config({
 });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { parseCorsOrigins } from "@packages/utils/cors-origins";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import express from "express";
@@ -19,7 +20,7 @@ import { mountHealthRoutes } from "@packages/middleware/health";
 
 const app = express();
 
-const corsOrigins = (process.env.CORS_ORIGINS || "http://localhost:3000").split(",");
+const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 
 app.use(
   cors({
