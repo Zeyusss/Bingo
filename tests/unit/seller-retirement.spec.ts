@@ -1,3 +1,7 @@
+jest.mock("@packages/libs/imagekit", () => ({
+  imagekit: { upload: jest.fn(), deleteFile: jest.fn(), url: jest.fn() },
+}));
+
 // Demoting a seller or promoting them to admin only marked the seller row
 // deleted, leaving the shop listed and its products buyable with nobody able to
 // sign in as the seller.

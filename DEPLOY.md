@@ -42,6 +42,48 @@ Two unique indexes fail to build if old data already breaks them. Run this step 
 
    An empty result means the unique index on `orders (sessionId, shopId)` will build. If it returns groups, close the extra orders or backfill their `sessionId` before the push. The check matches the constraint: orders with no session collide per shop as well, because MongoDB treats a missing `sessionId` as null in a unique index.
 
+## 2b. Old verification documents
+
+Before this release, seller ID documents were uploaded as public files and the
+row kept no file id, so they can never be deleted through the app. One script
+clears them. Run the dry run first and read what it prints:
+
+    node scripts/purge-public-verification-files.mjs
+
+It lists every seller still holding a public document, with the seller id and
+creation date. **If those are real sellers and not test accounts, stop** -
+deleting costs them a re-upload, and the alternative (downloading and
+re-uploading identity documents) is a decision for a person, not a script.
+Otherwise:
+
+    node scripts/purge-public-verification-files.mjs --apply
+
+That deletes the files and clears the row's document fields, so the seller sees
+"upload this again" and the admin review shows the document as missing rather
+than a broken image.
+
+**This is part of this deploy, not a later chore.** Until it runs, a legacy row
+shows no link at all while the public copy is still live, so the screen looks
+clean and the file is not. Run it after the schema step and before the release
+is announced. Anything it could not delete is written to
+purge-public-verification-files.misses.json with the seller id, document type
+and URL; those rows are left untouched so the URL is not lost, and they need
+deleting by hand.
+
+## 2c. The first verification upload, by hand
+
+Verification uploads now ask ImageKit to store the file private
+(`isPrivateFile: true`) and refuse to record a document unless the upload
+response confirms it. If ImageKit ever stops returning that field, every
+verification upload is blocked: the log line reads "ImageKit did not report the
+file as private", which is the integration failing, not the seller's file.
+
+So in staging, before verification is open to real sellers, upload one ID
+document from a test seller account and confirm the file is private - its plain
+URL should answer 401 and the admin review should show it through a signed link
+that expires in ten minutes. That is the only way to check the field; unit tests
+and types cannot.
+
 ## 3. Build
 
 Next.js 16 across all three apps. Build each:
