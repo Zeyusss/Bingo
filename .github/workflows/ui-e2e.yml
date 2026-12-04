@@ -51,6 +51,7 @@ jobs:
       REFRESH_TOKEN_SECRET: e2e-refresh-secret
       INTERNAL_SERVICE_TOKEN: e2e-internal-token
       RATE_LIMIT_REFRESH_MAX: "10000"
+      RATE_LIMIT_AUTH_MAX: "10000"
       EMAIL_UNSUBSCRIBE_SECRET: e2e-unsubscribe-secret
       CORS_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3002
       RATE_LIMIT_GENERAL_MAX: "10000"
