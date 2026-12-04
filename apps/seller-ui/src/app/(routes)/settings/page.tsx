@@ -5,14 +5,14 @@ import { ArrowLeft, Shield, User, Bell, Lock } from "lucide-react";
 import useSeller from "../../../hooks/useSeller";
 
 const SettingsPage = () => {
-  const { seller, isLoading } = useSeller();
+  const { seller, isLoading, isError } = useSeller();
   const router = useRouter();
 
   React.useEffect(() => {
-    if (!seller && !isLoading) {
+    if (!seller && !isLoading && !isError) {
       router.push("/login");
     }
-  }, [seller, isLoading]);
+  }, [seller, isLoading, isError]);
 
   if (isLoading) {
     return (

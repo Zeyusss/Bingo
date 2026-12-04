@@ -6,14 +6,14 @@ import useSeller from "../../../hooks/useSeller";
 import { Shield, AlertTriangle } from "lucide-react";
 
 const Layout = ({ children }: { children: React.ReactNode }) => {
-  const { seller, isLoading } = useSeller();
+  const { seller, isLoading, isError } = useSeller();
   const router = useRouter();
 
   useEffect(() => {
-    if (!seller && !isLoading) {
+    if (!seller && !isLoading && !isError) {
       router.push("/login");
     }
-  }, [seller, isLoading, router]);
+  }, [seller, isLoading, isError, router]);
 
   if (isLoading) {
     return (

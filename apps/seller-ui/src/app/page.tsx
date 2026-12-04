@@ -36,7 +36,7 @@ const fetchEvents = async () => {
 };
 
 const Page = () => {
-  const { seller, isLoading, refetch } = useSeller();
+  const { seller, isLoading, isError, refetch } = useSeller();
   const [activeTab, setActiveTab] = useState("Products");
   const [editType, setEditType] = useState<"cover" | "avatar" | null>(null);
   const router = useRouter();
@@ -49,10 +49,10 @@ const Page = () => {
   });
 
   useEffect(() => {
-    if (!seller && !isLoading) {
+    if (!seller && !isLoading && !isError) {
       router.push("/login");
     }
-  }, [seller, isLoading]);
+  }, [seller, isLoading, isError]);
 
   const { data: events = [] } = useQuery({
     queryKey: ["shop-events"],
