@@ -22,6 +22,7 @@ import { enhancements } from "apps/seller-ui/src/utils/AI.Enhancements";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { convertToWebP } from "packages/utils/convertToWebP";
+import { formatEgp } from "@packages/utils/currency";
 
 interface UploadedImage {
   fileId: string;
@@ -516,7 +517,7 @@ const Page = () => {
                         !isNaN(value) &&
                         value < 1
                       )
-                        return "Must be at least $1";
+                        return "Must be at least 1 EGP";
                       return "Must be a valid number";
                     },
                   })}
@@ -698,7 +699,7 @@ const Page = () => {
                               <div className="flex justify-between">
                                 <span>Regular Price:</span>
                                 <span className="line-through">
-                                  ${regularPrice.toFixed(2)}
+                                  {formatEgp(regularPrice.toFixed(2))}
                                 </span>
                               </div>
                               <div className="flex justify-between">
@@ -707,24 +708,23 @@ const Page = () => {
                                   %):
                                 </span>
                                 <span className="text-red-600">
-                                  -$
-                                  {(
+                                  -
+                                  {formatEgp(
                                     (regularPrice *
                                       watch("event_discount_percentage")) /
-                                    100
-                                  ).toFixed(2)}
+                                      100
+                                  )}
                                 </span>
                               </div>
                               <div className="flex justify-between font-semibold text-green-700 border-t border-green-300 pt-1">
                                 <span>Event Price:</span>
                                 <span>
-                                  $
-                                  {(
+                                  {formatEgp(
                                     regularPrice -
-                                    (regularPrice *
-                                      watch("event_discount_percentage")) /
-                                      100
-                                  ).toFixed(2)}
+                                      (regularPrice *
+                                        watch("event_discount_percentage")) /
+                                        100
+                                  )}
                                 </span>
                               </div>
                             </div>
@@ -846,7 +846,7 @@ const Page = () => {
                           }}
                         >
                           {code.public_name} ({code.discountValue}
-                          {code.discountType === "percentage" ? "%" : "$"})
+                          {code.discountType === "percentage" ? "%" : "EGP"})
                         </button>
                       ))}
                     </div>

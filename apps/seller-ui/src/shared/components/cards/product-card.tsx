@@ -2,16 +2,13 @@ import React, { useState } from 'react';
 import Image from 'next/image';
 import { Star, Eye } from 'lucide-react';
 import Link from 'next/link';
+import { formatEgp } from "@packages/utils/currency";
 
 const ProductCard = ({ product, isEvent }: { product: any; isEvent?: boolean }) => {
   const [timeleft, setTimeLeft] = useState('');
   
   const formatPrice = (price: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 2,
-    }).format(price);
+    return formatEgp(price);
   };
 
   React.useEffect(() => {

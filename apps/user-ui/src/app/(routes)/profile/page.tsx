@@ -40,6 +40,7 @@ import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import FollowingSection from 'apps/user-ui/src/shared/components/profile/FollowingSection';
+import { formatEgp } from "@packages/utils/currency";
 
 const Page = () => {
   return (
@@ -544,7 +545,7 @@ function ProfileContent() {
         </div>
       </div>
       <div className="text-right">
-        <p className="font-semibold text-gray-900 mb-1">${order.total?.toFixed(2) || '0.00'}</p>
+        <p className="font-semibold text-gray-900 mb-1">{formatEgp(order.total?.toFixed(2) || '0.00')}</p>
         <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${getStatusColor(order.deliveryStatus || 'Processing')}`}>
           {order.deliveryStatus || 'Processing'}
         </span>

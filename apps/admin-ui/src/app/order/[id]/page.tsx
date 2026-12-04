@@ -295,7 +295,7 @@ const Page = () => {
                   )}
                 </div>
                 <div className='text-right'>
-                  <p className='text-lg font-bold text-blue-400'>${item.price.toFixed(2)}</p>
+                  <p className='text-lg font-bold text-blue-400'>{formatEgp(item.price)}</p>
                 </div>
               </div>
             ))}

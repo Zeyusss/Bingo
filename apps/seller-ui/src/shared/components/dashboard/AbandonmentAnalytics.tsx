@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/Card";
 import { Skeleton } from "./ui/Skeleton";
 import { Button } from "./ui/Button";
 import { useSellerAbandonmentAnalytics } from "../../../hooks/useDashboardData";
+import { formatEgp } from "@packages/utils/currency";
 
 export default function AbandonmentAnalytics() {
   const { data, isLoading, error, refetch } = useSellerAbandonmentAnalytics();
@@ -120,7 +121,7 @@ export default function AbandonmentAnalytics() {
                 <span className="font-semibold text-green-900 text-sm">Revenue Earned</span>
               </div>
               <div className="text-2xl font-bold text-green-700">
-                {data.totalRevenueEarned.toLocaleString()} EGP
+                {formatEgp(data.totalRevenueEarned)}
               </div>
               <div className="text-xs text-green-600 mt-1">From completed orders</div>
             </motion.div>
@@ -136,7 +137,7 @@ export default function AbandonmentAnalytics() {
                 <span className="font-semibold text-red-900 text-sm">Revenue Lost</span>
               </div>
               <div className="text-2xl font-bold text-red-700">
-                {data.totalRevenueLost.toLocaleString()} EGP
+                {formatEgp(data.totalRevenueLost)}
               </div>
               <div className="text-xs text-red-600 mt-1">From abandoned carts</div>
             </motion.div>
@@ -195,7 +196,7 @@ export default function AbandonmentAnalytics() {
                 </div>
                 <div className="flex items-center justify-between text-xs text-gray-500">
                   <span>{product.paidCount} sold • {product.abandonedCount} abandoned</span>
-                  <span className="text-red-500">{product.revenueLost.toLocaleString()} EGP lost</span>
+                  <span className="text-red-500">{formatEgp(product.revenueLost)} lost</span>
                 </div>
               </motion.div>
             ))}

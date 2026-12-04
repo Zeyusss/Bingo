@@ -6,6 +6,7 @@ import {useQuery} from "@tanstack/react-query";
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
+import { formatEgp } from "@packages/utils/currency";
 
 const OrdersTable = () => {
     const router = useRouter();
@@ -28,8 +29,8 @@ const OrdersTable = () => {
 
         },{
             accessorKey:"total",
-            header: "Total ($)",
-            cell : (info:any) => `${info.getValue()?.toFixed(2)} EGP`,
+            header: "Total (EGP)",
+            cell : (info:any) => formatEgp(info.getValue()),
 
         },
         {

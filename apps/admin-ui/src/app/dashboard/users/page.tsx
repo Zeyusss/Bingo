@@ -1032,8 +1032,8 @@ const UsersPage = () => {
                         <b>Unique Buyers:</b> {Number(uniqueBuyersCount)}
                       </div>
                       <div>
-                        <b>Total Shop Product Value:</b> $
-                        {totalProductValue.toFixed(2)}
+                        <b>Total Shop Product Value:</b>{" "}
+                        {formatEgp(totalProductValue)}
                       </div>
                       <div>
                         <b>Total Purchases Analytics:</b> {totalPurchasesAnalytics}
@@ -1070,7 +1070,7 @@ const UsersPage = () => {
                                   <tr key={prod.id} className="border-t">
                                     <td className="p-2">{prod.title}</td>
                                     <td className="p-2">{prod.category}</td>
-                                    <td className="p-2">${prod.sale_price}</td>
+                                    <td className="p-2">{formatEgp(prod.sale_price)}</td>
                                     <td className="p-2">
                                       {new Date(
                                         prod.createdAt
@@ -1170,10 +1170,13 @@ const UsersPage = () => {
             <div className="mb-2">
               <b>Orders:</b> {viewDetails.data.orders.length}
               <br />
-              <b>Total Spent:</b> $
-              {viewDetails.data.orders
-                .reduce((sum: number, o: any) => sum + (o.total || 0), 0)
-                .toFixed(2)}
+              <b>Total Spent:</b>{" "}
+              {formatEgp(
+                viewDetails.data.orders.reduce(
+                  (sum: number, o: any) => sum + (o.total || 0),
+                  0,
+                ),
+              )}
             </div>
             <div>
               <h4 className="font-semibold mb-1">Recent Orders</h4>
