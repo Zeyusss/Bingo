@@ -14,6 +14,11 @@ const page = () => {
 
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  // Why the fetch failed, when it did. A missing order and a failed request are
+  // not the same thing, and neither is an expired session: telling a signed-out
+  // buyer their order does not exist sends them to support instead of sign-in.
+  const [loadError, setLoadError] = useState<"auth" | "forbidden" | "missing" | "failed" | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [disputing, setDisputing] = useState(false);
@@ -87,26 +92,101 @@ const page = () => {
 
   useEffect(() => {
     const fetchOrder = async () => {
+      setLoading(true);
+      setLoadError(null);
       try {
         const res = await axiosInstance.get(
           `/order/api/get-order-details/${orderId}`
         );
         setOrder(res.data.order);
-
-
-      } catch (error) {
+      } catch (error: any) {
+        // The server already knows which of these it is: 401 means the session
+        // is gone, 403 means the order is not on this account, 404 means it is
+        // not there. Anything else (a 500, a dropped connection) is worth
+        // retrying, and "not found" would be a lie the buyer cannot act on.
+        const status = error?.response?.status;
+        if (status === 401) setLoadError("auth");
+        else if (status === 403) setLoadError("forbidden");
+        else if (status === 404) setLoadError("missing");
+        else setLoadError("failed");
         console.error("Failed to fetch order details", error);
       } finally {
         setLoading(false);
       }
     };
     if (orderId) fetchOrder();
-  }, [orderId]);
+  }, [orderId, reloadKey]);
 
   if (loading) {
     return (
       <div className="flex justify-center items-center h-[40vh]">
         <Loader2 className="animate-spin w-6 h-6 text-gray-600" />
+      </div>
+    );
+  }
+
+  if (loadError === "auth") {
+    return (
+      <div className="max-w-md mx-auto px-4 py-20 text-center">
+        <p className="text-lg font-semibold text-gray-900">Sign in to see this order</p>
+        <p className="mt-2 text-sm text-gray-600">
+          Your session has ended, so we cannot show it here. Signing in again brings you back to this order.
+        </p>
+        <Link
+          href="/login"
+          className="mt-6 inline-block rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          Sign in
+        </Link>
+      </div>
+    );
+  }
+
+  if (loadError === "forbidden") {
+    return (
+      <div className="max-w-md mx-auto px-4 py-20 text-center">
+        <p className="text-lg font-semibold text-gray-900">This order is not on your account</p>
+        <p className="mt-2 text-sm text-gray-600">
+          If you ordered it with a different account, sign in with that one. Otherwise check the link, or contact us.
+        </p>
+        <Link
+          href="/login"
+          className="mt-6 inline-block rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          Sign in with a different account
+        </Link>
+      </div>
+    );
+  }
+
+  if (loadError === "missing") {
+    return (
+      <div className="max-w-md mx-auto px-4 py-20 text-center">
+        <p className="text-lg font-semibold text-gray-900">We could not find that order</p>
+        <p className="mt-2 text-sm text-gray-600">
+          The link may be wrong, or the order is no longer available. You can check your orders from your account.
+        </p>
+        <Link href="/profile" className="mt-6 inline-block text-sm font-medium text-blue-600 underline">
+          Go to my account
+        </Link>
+      </div>
+    );
+  }
+
+  if (loadError === "failed" || (!order && !loading)) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-20 text-center" role="alert">
+        <p className="text-lg font-semibold text-gray-900">We could not load this order</p>
+        <p className="mt-2 text-sm text-gray-600">
+          This is usually temporary. Your order itself is unaffected.
+        </p>
+        <button
+          type="button"
+          onClick={() => setReloadKey((key) => key + 1)}
+          className="mt-6 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          Try again
+        </button>
       </div>
     );
   }
