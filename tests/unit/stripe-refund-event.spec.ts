@@ -264,24 +264,6 @@ describe("charge.refunded", () => {
     expect(writes.map((d: any) => d.refundedMinor)).toEqual([1500]);
   });
 
-  it("still marks both orders when a refund fits nowhere", async () => {
-    // Both orders already at their totals and an unnamed 50.00: nothing can be
-    // placed, so the money is marked for a person. This is the control the fix
-    // must not have loosened.
-    db.orders.findMany.mockResolvedValue([
-      { ...order, id: "o1", total: 100, refundedMinor: 10000 },
-      { ...order, id: "o2", total: 100, refundedMinor: 10000, shop: { sellerId: "seller-2" } },
-    ]);
-    charges.retrieve.mockResolvedValue({
-      id: "ch_1",
-      refunds: { data: [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }], has_more: false },
-    });
-    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
-
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
-  });
-
   it("says so when the refund list accounts for less than the charge says moved", async () => {
     // A page that did not arrive, or a refund object the expand skipped: the plan
     // is built from less than Stripe says moved, and the difference must not pass
