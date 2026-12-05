@@ -1,6 +1,7 @@
 "use client";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { Loader2, XCircle } from "lucide-react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
@@ -260,8 +261,19 @@ const page = () => {
         </p>
         {refundState && (
           <p>
-            <span className="font-semibold">Refund</span>{" "}
-            <span className="font-medium">{refundLine(refundState)}</span>
+            <span className="font-semibold">Refund:</span>{" "}
+            <span className="font-medium">
+              {refundLine(refundState)}
+              {refundState === "manual" && (
+                <>
+                  {" "}If you have questions,{" "}
+                  <Link href="/contact" className="text-blue-600 underline">
+                    contact us
+                  </Link>
+                  .
+                </>
+              )}
+            </span>
           </p>
         )}
         {order.discountAmount > 0 && (

@@ -32,20 +32,24 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   return value === "refunded" || value === "pending" || value === "manual" ? value : null;
 };
 
-/** One sentence, for the order page. */
+// Each line is a full sentence that stands on its own after the "Refund:" label.
+// "pending" means the refund was not confirmed - the provider may not have it
+// at all - so it must never read as money on its way. The reconciliation job
+// retries and marks the refund "manual" after a day, which is why the line can
+// promise the team takes over within a day (apps/order-service/src/jobs/order-lifecycle.job.ts).
 export const refundLine = (status: RefundStatus): string => {
   if (status === "refunded") {
-    return "sent back to your payment method. It can take a few days to appear on your statement.";
+    return "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank.";
   }
   if (status === "pending") {
-    return "the payment provider has it and it has not settled yet. We keep checking and will tell you when it clears.";
+    return "We are confirming this refund with the payment provider and will tell you as soon as it is confirmed. If we cannot confirm it within a day, our team will take over.";
   }
-  return "it could not be refunded automatically. Our team has been told and will take it from here.";
+  return "It could not be refunded automatically. Our team has been told and will review it.";
 };
 
 /** A short label, for the order list. */
 export const refundLabel = (status: RefundStatus): string => {
-  if (status === "refunded") return "Refunded";
+  if (status === "refunded") return "Refund issued";
   if (status === "pending") return "Refund pending";
-  return "Refund being handled";
+  return "Refund needs review";
 };
