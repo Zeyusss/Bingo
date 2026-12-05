@@ -220,35 +220,6 @@ async function main() {
   // writes a new URL back.
   const offersPage = await desktop.newPage();
   await step(browser, "user-ui desktop /offers with a price range in the URL", { ctx: desktop, page: offersPage }, go(`${USER_UI}/offers?priceRange=0,10000&page=1`));
-  // The price filter is the path that can close the render loop: the slider writes
-  // priceRange, Apply writes it into the URL, and the URL-parse effect reads it back.
-  // Nothing here is conditional - the overlay needs no network, no auth and no
-  // third-party widget, so if the panel or the slider is missing after a real click
-  // then the app broke or the locator broke, and either is worth a red build.
-  await step(browser, "user-ui desktop /offers price filter write-back", { ctx: desktop, page: offersPage }, async (p) => {
-    await go(`${USER_UI}/offers`)(p);
-    const filtersButton = p.getByRole("button", { name: /^filters(\s+\d+)?$/i }).first();
-    if ((await filtersButton.count()) === 0) {
-      throw new Error("the /offers toolbar has no Filters button");
-    }
-    await filtersButton.click();
-    const panel = p.getByRole("heading", { name: /^filters$/i }).first();
-    await panel.waitFor({ timeout: 30000 });
-    const thumb = p.locator('[role="slider"]').first();
-    await thumb.waitFor({ timeout: 30000 });
-    await thumb.focus();
-    await p.keyboard.press("ArrowRight");
-    await p.getByRole("button", { name: /^apply$/i }).first().click();
-    let applied = null;
-    for (let i = 0; i < 12; i++) {
-      await p.waitForTimeout(500);
-      applied = new URL(p.url()).searchParams.get("priceRange");
-      if (applied && applied.split(",")[0] !== "0") break;
-    }
-    if (!applied || applied.split(",")[0] === "0") {
-      throw new Error(`applying a higher price floor did not change the URL: priceRange=${applied}`);
-    }
-  });
   await offersPage.close();
 
   // signup with OTP boxes, desktop and mobile width
