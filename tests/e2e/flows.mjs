@@ -58,7 +58,9 @@ const call = async (method, path, { jar, body, ip, headers = {} } = {}) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const otpFromMail = async (to) => {
   for (let i = 0; i < 30; i++) {
-    const list = await (await fetch(`${MAIL}/api/v1/messages`)).json();
+    // MailHog pages its list, and by this point the suite has sent a lot of OTP
+  // mail: ask for enough of it that an older confirmation is still counted.
+  const list = await (await fetch(`${MAIL}/api/v1/messages?limit=500`)).json();
     const hit = (list.messages || []).find((m) => (m.To || []).some((t) => t.Address === to));
     if (hit) {
       const msg = await (await fetch(`${MAIL}/api/v1/message/${hit.ID}`)).json();

@@ -132,7 +132,9 @@ describe("payment_intent.succeeded webhook", () => {
     expect(db.$transaction).toHaveBeenCalledTimes(1);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: { in: ["pending_payment", "abandoned"] } },
-      data: { status: "Paid", paymentIntentId: "pi_1" },
+      // The method is written here too: checkout leaves it empty and this is
+      // the first place that knows how the buyer paid.
+      data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "Credit Card" },
     });
     // Stock first, because no reservation row stands behind this line.
     expect(db.products.updateMany).toHaveBeenCalledWith({
