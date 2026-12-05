@@ -394,3 +394,41 @@
       }
     }
   
+
+/* Long content inside a prose body. A code block keeps its own horizontal scroll
+   on a wide screen, where reading it unwrapped is what a reader wants, but a
+   phone has no room to scroll a block sideways and still read it: below 640px
+   the code wraps instead, so no line is clipped mid-token and the page itself
+   never scrolls sideways. A long unbroken URL breaks rather than widening the
+   column, and a wide table scrolls inside its own box. */
+@layer components {
+  .prose :where(pre) {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  /* Inline code is styled, not marked up: the plugin puts a decorative backtick
+     before and after every <code>, which reads as a stray character around a SKU
+     or a key in a body that was never written in Markdown. */
+  .prose :where(code):not(:where([class~="not-prose"], [class~="not-prose"] *))::before,
+  .prose :where(code):not(:where([class~="not-prose"], [class~="not-prose"] *))::after {
+    content: none;
+  }
+  .prose :where(a) {
+    overflow-wrap: anywhere;
+  }
+  .prose :where(table) {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  @media (max-width: 639px) {
+    .prose :where(pre) {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .prose :where(pre code) {
+      white-space: inherit;
+      overflow-wrap: inherit;
+    }
+  }
+}
