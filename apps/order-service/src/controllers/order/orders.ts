@@ -622,6 +622,7 @@ export const createOrder = async (
           total: true,
           status: true,
           refundStatus: true,
+          refundedMinor: true,
           userId: true,
           shop: { select: { sellerId: true } },
         },
@@ -648,6 +649,9 @@ export const createOrder = async (
       const fullyRefunded = intentTotalMinor > 0 && refundedMinor >= intentTotalMinor;
 
       let changed = { count: 0 };
+      // Which orders a partial refund was recorded on, for the sentence below:
+      // "no order was marked" is only true when nothing could place the money.
+      let placedOn: string[] = [];
       if (fullyRefunded) {
         // Only what this can honestly mark: a disputed order keeps its dispute
         // (its own events resolve it) and one already recorded as refunded needs
@@ -663,8 +667,79 @@ export const createOrder = async (
               ],
             }],
           },
-          data: { refundStatus: "refunded", updatedAt: new Date() },
+          // The amount too, not only the status. This is the one refund path no
+          // job revisits: the order is marked here and never looked at again, so
+          // a missing refundedMinor would leave a case decision believing nothing
+          // had been refunded and paying the buyer the whole total a second time.
+          // charge.amount_refunded is already in minor units, the unit
+          // refundedMinor and the case cap use. On a payment that covers more
+          // than one order this is the whole charge on each of them, which can
+          // only overstate what an order has refunded, and overstating makes a
+          // later decision refuse rather than pay again.
+          data: { refundStatus: "refunded", refundedMinor, updatedAt: new Date() },
         });
+      }
+
+      if (!fullyRefunded) {
+        // A partial refund still has to be recorded, and it is only unattributable
+        // when nothing says whose it was. Three cases, in order:
+        //
+        // 1. One order on the payment: attributable without guessing.
+        // 2. A refund that names an order in its metadata: processRefund stamps
+        //    metadata.orderId on every refund the platform creates, so our own
+        //    partial refunds come back attributable and must not be marked
+        //    unknown - that would block the case's next decision on the very
+        //    order it just refunded and leave the rest payable only by hand.
+        // 3. Several orders and no name: the only case where guessing would be
+        //    wrong, so the orders are marked and a person settles it.
+        // Stripe documents the charge's `refunds` as includable and not returned
+        // by default (it takes `expand` to fetch it), and a webhook payload is not
+        // something to count on for it. So the list is read when it is there and
+        // its absence means "no refund named an order": the payment is marked
+        // instead, which is safe but leaves a person to settle it. Attribution from
+        // metadata is best effort here, never assumed.
+        const ordersById = new Map(refundedOrders.map((order) => [order.id, order]));
+        const namedOrderIds = new Set<string>();
+        for (const refund of ((charge.refunds?.data ?? []) as any[])) {
+          const named = refund?.metadata?.orderId;
+          if (typeof named === "string" && ordersById.has(named)) namedOrderIds.add(named);
+        }
+
+        // The amount only: the order is not fully refunded, so its status is not
+        // "refunded". refundedMinor is what the case cap reads, and the charge's
+        // figure is cumulative for the whole payment while the order's is its own.
+        // A decision that recorded a refund Stripe still reports as pending can
+        // leave the order's figure ahead of the charge's, so assigning the charge
+        // over it would lower the cap and make the difference payable again: the
+        // higher of the two stands.
+        const recordedAtLeast = (orderId: string) => {
+          const existing = Math.max(
+            0,
+            Math.round(Number((ordersById.get(orderId) as any)?.refundedMinor ?? 0))
+          );
+          return Math.max(existing, refundedMinor);
+        };
+
+        if (refundedOrders.length === 1) {
+          placedOn = [refundedOrders[0].id];
+          await prisma.orders.updateMany({
+            where: { id: refundedOrders[0].id },
+            data: { refundedMinor: recordedAtLeast(refundedOrders[0].id), updatedAt: new Date() },
+          });
+        } else if (namedOrderIds.size > 0) {
+          placedOn = [...namedOrderIds];
+          for (const orderId of namedOrderIds) {
+            await prisma.orders.updateMany({
+              where: { id: orderId },
+              data: { refundedMinor: recordedAtLeast(orderId), updatedAt: new Date() },
+            });
+          }
+        } else {
+          await prisma.orders.updateMany({
+            where: { paymentIntentId: intentId, isDeleted: false },
+            data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
+          });
+        }
       }
 
       const amount = (refundedMinor / 100).toFixed(2);
@@ -672,7 +747,9 @@ export const createOrder = async (
       const headline = fullyRefunded ? "Refund recorded" : "Partial refund on a payment";
       const detail = fullyRefunded
         ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
-        : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). That is less than the orders cover, so no order was marked; check in Stripe which order it belonged to.`;
+        : placedOn.length > 0
+          ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded on order ${placedOn.join(", ")}. That is less than the order's total, so it is not marked refunded and a case can still refund the rest.`
+          : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, so the orders are marked and every case on them is on hold; settle it in Stripe and clear the mark from the case.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
 

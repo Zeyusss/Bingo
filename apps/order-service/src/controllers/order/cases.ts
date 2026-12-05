@@ -344,4 +344,81 @@ export const settleRefund = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * An admin settled an unattributed refund by hand and clears the mark.
+ *
+ * A partial refund on a payment that covers several orders moves money nothing
+ * can tie to an order, so the webhook marks the payment's orders and every case
+ * on them refuses to refund on top. Only a person can say where the money went.
+ * The amount is required because clearing the mark alone would put the order back
+ * to "nothing refunded" and let the next decision pay the whole total again.
+ *
+ * The amount is what to ADD: refundedMinor is a running total of everything that
+ * has gone back on this order, from case decisions, the webhook and earlier
+ * clears. Assigning it would erase the earlier refunds and raise the cap by their
+ * sum, which pays the buyer more than the order was worth.
+ */
+export const clearUnattributedRefund = async (req: Request, res: Response) => {
+  try {
+    const adminId = String((req as any).user?.id);
+    const orderCase = await prisma.order_cases.findUnique({ where: { id: String(req.params.id) } });
+    if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
+
+    const rawAmount = req.body?.amountMinor;
+    const amountMinor = Number(rawAmount);
+    if (
+      rawAmount === undefined ||
+      rawAmount === null ||
+      !Number.isInteger(amountMinor) ||
+      amountMinor < 0
+    ) {
+      return sendApiError(
+        res,
+        400,
+        "Say how much of the refund belongs to this order, in piastres, to add to what is already recorded. Use 0 if none of it did."
+      );
+    }
+
+    const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
+    if (!order) return sendApiError(res, 404, "The order this case is about no longer exists.");
+    if (!(order as any).refundUnattributedAt) {
+      return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
+    }
+    const orderTotalMinor = Math.round(Number(order.total ?? 0) * 100);
+    const alreadyRefunded = Math.max(0, Math.round(Number((order as any).refundedMinor ?? 0)));
+    const refundedTotal = alreadyRefunded + amountMinor;
+    if (refundedTotal > orderTotalMinor) {
+      const left = Math.max(0, orderTotalMinor - alreadyRefunded);
+      return sendApiError(
+        res,
+        400,
+        `This order already has ${(alreadyRefunded / 100).toFixed(2)} EGP recorded as refunded, and this amount is added to it. At most ${(left / 100).toFixed(2)} EGP more can be added to this order.`
+      );
+    }
+
+    const now = new Date();
+    await prisma.$transaction(async (tx: any) => {
+      await tx.orders.update({
+        where: { id: order.id },
+        // Added to what is already there, never assigned over it.
+        data: { refundUnattributedAt: null, refundedMinor: refundedTotal, updatedAt: now },
+      });
+      await tx.case_events.create({
+        data: {
+          caseId: orderCase.id,
+          at: now,
+          actorType: "admin",
+          actorId: adminId,
+          kind: "refund_attributed",
+          amountMinor,
+          note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
+        },
+      });
+    });
+    return res.status(200).json({ cleared: true, amountMinor, refundedMinor: refundedTotal });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not clear the refund mark.");
+  }
+};
+
 export const __testing = { isCashOrder };

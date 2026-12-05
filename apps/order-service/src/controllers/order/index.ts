@@ -26,4 +26,5 @@ export {
   decide,
   reopenCase,
   settleRefund,
+  clearUnattributedRefund,
 } from "./cases";
