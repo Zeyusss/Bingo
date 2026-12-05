@@ -28,12 +28,15 @@ const unauthorized = (url: string) => {
 };
 
 const track = (promise: Promise<unknown>) => {
-  const state = { outcome: "pending" };
+  const state: { outcome: string; status?: number } = { outcome: "pending" };
   // Attach immediately: a rejection nobody listens to is reported as an
   // unhandled rejection, which would hide what this test is checking.
   promise.then(
     () => (state.outcome = "resolved"),
-    () => (state.outcome = "rejected"),
+    (error: any) => {
+      state.outcome = "rejected";
+      state.status = error?.response?.status;
+    },
   );
   return state;
 };
@@ -77,4 +80,11 @@ it("rejects every request parked behind a refresh that fails", async () => {
   // Both settle. A parked promise that never settles is the bug this pins.
   expect(lead.outcome).toBe("rejected");
   expect(parked.outcome).toBe("rejected");
+
+  // And each rejects with its OWN request's status, not the refresh's 400. The
+  // order page chooses "sign in to see this order" over "we could not load this
+  // order" from that number, so a waiter rejecting with refreshError would put
+  // a signed-out buyer on the failure panel while this test stayed green.
+  expect(lead.status).toBe(401);
+  expect(parked.status).toBe(401);
 });
