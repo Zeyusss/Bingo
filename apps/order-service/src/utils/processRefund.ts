@@ -60,12 +60,12 @@ export const processRefund = async (order: {
   paymentMethod: string | null;
   paymentIntentId: string | null;
   total: number;
-}): Promise<{ refunded: boolean; message: string }> => {
+}): Promise<{ refunded: boolean; pending: boolean; message: string }> => {
   // One test for "is this a cash order", shared with the controllers: a label
   // written by an older build ("COD", "Cash-on-Delivery") is still cash, and a
   // cash order must never reach the card refund call.
   if (isCashOnDelivery(order.paymentMethod)) {
-    return { refunded: false, message: "COD order — no payment to refund." };
+    return { refunded: false, pending: false, message: "COD order — no payment to refund." };
   }
 
   const method = order.paymentMethod?.toLowerCase() ?? "";
@@ -73,6 +73,7 @@ export const processRefund = async (order: {
     // TODO: implement Paymob refund when Paymob is integrated
     return {
       refunded: false,
+      pending: false,
       message: "Paymob refund not yet implemented — process manually.",
     };
   }
@@ -82,6 +83,7 @@ export const processRefund = async (order: {
   if (!paymentIntentId) {
     return {
       refunded: false,
+      pending: false,
       message:
         "No paymentIntentId on record — process refund manually in Stripe dashboard.",
     };
@@ -95,11 +97,32 @@ export const processRefund = async (order: {
 
   // The idempotency key makes a repeated call for the same order return the
   // same refund instead of issuing a second one.
-  await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
+  const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
     idempotencyKey: `order-refund-${order.id}`,
   });
 
-  return { refunded: true, message: "Stripe refund issued successfully." };
+  // The answer decides what is true, not the fact that the call returned. A
+  // refund that comes back pending has not moved the money yet, and one that
+  // comes back failed or canceled has not moved it at all. Recording either as
+  // refunded tells the buyer their money is back when it is not, and leaves no
+  // job looking for it: the reconcile job only scans orders that are "pending".
+  const status = refund?.status;
+  if (status === "succeeded") {
+    return { refunded: true, pending: false, message: "Stripe refund issued successfully." };
+  }
+  if (status === "pending") {
+    return {
+      refunded: false,
+      pending: true,
+      message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+    };
+  }
+  // Thrown, not returned: the caller treats a throw as "no money moved" and runs
+  // the recovery path, which can confirm the refund at the provider or undo the
+  // cancellation. A failed answer is exactly that situation.
+  throw new Error(
+    `Stripe answered refund ${String(status ?? "(no status)")} for order ${order.id}; the money was not returned.`,
+  );
 };
 
 /**

@@ -1,5 +1,5 @@
 // Refunds: the provider call carries an idempotency key per order, so repeating it cannot refund twice.
-const create = jest.fn().mockResolvedValue({ id: "re_1" });
+const create = jest.fn().mockResolvedValue({ id: "re_1", status: "succeeded" });
 const list = jest.fn();
 const retrieve = jest.fn();
 jest.mock("stripe", () => class StripeMock { refunds = { create, list }; paymentIntents = { retrieve }; }, { virtual: true });
@@ -54,6 +54,34 @@ it("does not guess the flags, and does not refund, when the intent cannot be rea
     processRefund({ id: "order-4", paymentMethod: "Credit Card", paymentIntentId: "pi_4", total: 10 }),
   ).rejects.toThrow("stripe down");
   expect(create).not.toHaveBeenCalled();
+});
+
+it("says pending when the provider accepted the refund but has not settled it", async () => {
+  create.mockResolvedValueOnce({ id: "re_2", status: "pending" });
+  const result = await processRefund({ id: "order-5", paymentMethod: "Credit Card", paymentIntentId: "pi_5", total: 10 });
+  expect(result.refunded).toBe(false);
+  expect(result.pending).toBe(true);
+});
+
+it("treats a failed or canceled refund as no money moved", async () => {
+  for (const status of ["failed", "canceled"]) {
+    create.mockResolvedValueOnce({ id: "re_3", status });
+    await expect(
+      processRefund({ id: "order-6", paymentMethod: "Credit Card", paymentIntentId: "pi_6", total: 10 }),
+    ).rejects.toThrow(new RegExp(`refund ${status}`));
+  }
+});
+
+it("does not call a refund refunded when the provider answers without a status", async () => {
+  create.mockResolvedValueOnce({ id: "re_4" });
+  await expect(
+    processRefund({ id: "order-7", paymentMethod: "Credit Card", paymentIntentId: "pi_7", total: 10 }),
+  ).rejects.toThrow(/no status/);
+});
+
+it("marks the settled and the never-attempted cases as not pending", async () => {
+  expect((await processRefund({ id: "order-8", paymentMethod: "Credit Card", paymentIntentId: "pi_8", total: 10 })).pending).toBe(false);
+  expect((await processRefund({ id: "o", paymentMethod: "Cash on Delivery", paymentIntentId: null, total: 1 })).pending).toBe(false);
 });
 
 it("does not call the provider for cash on delivery or a missing payment intent", async () => {
