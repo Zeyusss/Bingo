@@ -68,6 +68,24 @@ describe("runCouponUsageReconcile", () => {
     expect(alert.mock.calls[0][0]).toContain("--max-fixes");
   });
 
+  it("reports progress instead of an alert when it wrote its slice", async () => {
+    // `stopped` is set on exactly the runs that do write when the backlog is over
+    // the ceiling, so the stuck alert has to be the run that wrote nothing.
+    const alert = jest.fn();
+    const reconcile = jest.fn().mockResolvedValue({
+      ...cleanResult,
+      differing: 57,
+      fixed: 50,
+      stopped: "57 coupons differ, more than the 50 a run may rewrite; this run rewrites the first 50 and the rest wait for the next",
+    });
+
+    await runCouponUsageReconcile({ prisma: {}, logger, reconcile: reconcile as any, alert });
+
+    expect(alert).not.toHaveBeenCalled();
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("fixed 50 of 57"));
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("7 left for the next run"));
+  });
+
   it("says nothing when the run wrote everything it found", async () => {
     const alert = jest.fn();
     const reconcile = jest.fn().mockResolvedValue({ ...cleanResult, differing: 2, fixed: 2 });

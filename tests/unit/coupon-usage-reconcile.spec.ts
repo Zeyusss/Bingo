@@ -13,7 +13,7 @@ type Coupon = { id: string; discountCode: string; usedCount?: number | null };
 const makePrisma = (
   coupons: Coupon[],
   rowsByCoupon: Record<string, number>,
-  { counterAbsent = false }: { counterAbsent?: boolean } = {},
+  { counterAbsent = false }: { counterAbsent?: boolean | string[] } = {},
 ) => {
   const writes: any[] = [];
   const prisma = {
@@ -38,7 +38,15 @@ const makePrisma = (
       }),
     },
     $runCommandRaw: jest.fn(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: counterAbsent ? 1 : 0 };
+      if (command?.count === "discount_codes") {
+        // Per-coupon when given a list, so a test can put unwritable coupons in
+        // front of fixable ones.
+        const id = command?.query?._id?.$oid;
+        const absent = Array.isArray(counterAbsent)
+          ? counterAbsent.includes(id)
+          : Boolean(counterAbsent);
+        return { n: absent ? 1 : 0 };
+      }
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     }),
   };
@@ -243,10 +251,40 @@ describe("reconcileCouponUsage", () => {
 
     expect(result.fixed).toBe(0);
     expect(result.unwritable).toBe(1);
-    expect(writes[0]).toEqual({ where: { id: "code-1", usedCount: 0 }, data: { usedCount: 2 } });
+    // Kept out of the write path entirely: a write that cannot match would only
+    // spend the ceiling on a coupon the job can never fix.
+    expect(writes).toHaveLength(0);
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
     );
+  });
+
+  it("does not let coupons it cannot write spend the ceiling", async () => {
+    // Two coupons with no usedCount come first in findMany's order, then two the
+    // job can fix, and a run may rewrite one. Before, the slice took the two
+    // unwritable ones and fixed nothing, every run, forever.
+    const coupons: Coupon[] = [
+      { id: "absent-1", discountCode: "ABSENT1", usedCount: null },
+      { id: "absent-2", discountCode: "ABSENT2", usedCount: null },
+      { id: "code-1", discountCode: "CODE1", usedCount: 0 },
+      { id: "code-2", discountCode: "CODE2", usedCount: 0 },
+    ];
+    const rows = { "absent-1": 1, "absent-2": 1, "code-1": 1, "code-2": 1 };
+    const { prisma, writes } = makePrisma(coupons, rows, { counterAbsent: ["absent-1", "absent-2"] });
+    const logger = makeLogger();
+
+    const first = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
+    const second = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
+    const third = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
+
+    expect([first.fixed, second.fixed, third.fixed]).toEqual([1, 1, 0]);
+    expect(first.unwritable).toBe(2);
+    expect(writes.map((write) => write.where.id)).toEqual(["code-1", "code-2"]);
+    expect(coupons.find((coupon) => coupon.id === "code-1")?.usedCount).toBe(1);
+    expect(coupons.find((coupon) => coupon.id === "code-2")?.usedCount).toBe(1);
+    // The backlog it reports is the work left that it can actually do.
+    expect(first.stopped).toContain("2 coupons differ");
+    expect(third.stopped).toBeUndefined();
   });
 
   it("sets a counter that is stored as zero", async () => {
