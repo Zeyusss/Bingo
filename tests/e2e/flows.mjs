@@ -1392,7 +1392,7 @@ await check("a coupon use is held at checkout, and a replaced checkout does not 
   await prisma.coupon_claims.delete({ where: { id: row.id } });
 
   const address = await prisma.address.create({
-    data: { userId: state.userId, label: "Claim", name: "E2E", phone: "201012345672", street: "3 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: false },
+    data: { userId: state.userId, label: "Work", name: "E2E", phone: "201012345672", street: "3 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: false },
   });
   const first = await call("POST", "/order/api/create-payment-session", {
     jar: userJar,
