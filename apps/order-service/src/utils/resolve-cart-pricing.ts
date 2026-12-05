@@ -141,13 +141,19 @@ export async function resolveCartFromDb(
     );
 
     // The key is rebuilt from the buyer's options and checked against the
-    // product's sizes and colors, never taken from the request. Options that
-    // do not validate drop the line to option-less (""), which is what an old
-    // cart line looks like: the order still goes through, and no client text
-    // reaches order_items.variantKey or the seller's order page.
+    // product's sizes and colors, never taken from the request. An option that
+    // does not validate stops the checkout with the cart's own message rather
+    // than dropping to an option-less line: an order for a size the buyer did
+    // pick, recorded as no size at all, ships the wrong thing and the seller
+    // cannot see it. A product with no options and none sent is valid and gets
+    // the key "", which is also what every cart line written before variants
+    // existed carries.
     const variant = resolveVariant(product, item.selectedOptions);
-    const variantKey = variant.ok ? variant.key : "";
-    const selectedOptions = variant.ok ? variant.options : {};
+    if (!variant.ok) {
+      throw new ValidationError(variant.message);
+    }
+    const variantKey = variant.key;
+    const selectedOptions = variant.options;
     if (seenLines.has(`${product.id}|${variantKey}`)) {
       throw new ValidationError(
         "The same item is in the cart twice. Refresh the cart and try again.",

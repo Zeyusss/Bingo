@@ -65,20 +65,44 @@ describe("resolveCartFromDb", () => {
     expect(cart[0].variantKey).toBe("color=blue|size=M");
   });
 
-  it("drops a forged option instead of ordering it", async () => {
+  it("refuses a forged size instead of ordering it", async () => {
     // The cart add path validates, but checkout takes the cart from the request
-    // body, so a crafted request can name anything. None of it may reach the
-    // order line, and the order still goes through as an option-less line.
+    // body, so a crafted request can name anything. It is refused with the
+    // cart's own message, not turned into an option-less order.
     db.products.findMany.mockResolvedValue([shirt]);
-    const { cart } = await resolveCartFromDb([
-      {
-        id: "product-1",
-        quantity: 1,
-        selectedOptions: { size: "Banana" },
-      },
+    await expect(
+      resolveCartFromDb([
+        {
+          id: "product-1",
+          quantity: 1,
+          selectedOptions: { color: "blue", size: "Banana" },
+        },
+      ]),
+    ).rejects.toThrow(/"Banana" is not an available size/);
+  });
+
+  it("refuses a size the product used to offer", async () => {
+    // The buyer picked M from a page that is now stale: the seller removed it.
+    db.products.findMany.mockResolvedValue([
+      { ...shirt, sizes: ["L"], colors: ["blue"] },
     ]);
-    expect(cart[0].variantKey).toBe("");
-    expect(cart[0].selectedOptions).toEqual({});
+    await expect(
+      resolveCartFromDb([
+        {
+          id: "product-1",
+          quantity: 1,
+          selectedOptions: { color: "blue", size: "M" },
+        },
+      ]),
+    ).rejects.toThrow(/"M" is not an available size/);
+  });
+
+  it("refuses a sized product with no size chosen", async () => {
+    // An order for a sized product with no size is the silent-wrong-ship case.
+    db.products.findMany.mockResolvedValue([shirt]);
+    await expect(
+      resolveCartFromDb([{ id: "product-1", quantity: 1 }]),
+    ).rejects.toThrow(/Choose a color for this product/);
   });
 
   it("ignores a client-sent variantKey that the options do not produce", async () => {
@@ -94,14 +118,15 @@ describe("resolveCartFromDb", () => {
     expect(cart[0].variantKey).toBe("color=blue|size=M");
   });
 
-  it("drops options the product does not offer at all", async () => {
+  it("refuses options the product does not have", async () => {
     // No sizes or colours on this product, and a 3000-char blob is not an
-    // option: both drop to the option-less line rather than failing the order.
-    const { cart } = await resolveCartFromDb([
-      { id: "product-1", quantity: 1, selectedOptions: { blob: "x".repeat(3000) } },
-    ]);
-    expect(cart[0].variantKey).toBe("");
-    expect(cart[0].selectedOptions).toEqual({});
+    // option: the checkout stops instead of ordering a line the buyer did not
+    // configure.
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, selectedOptions: { blob: "x".repeat(3000) } },
+      ]),
+    ).rejects.toThrow(/Unknown option "blob"/);
   });
 
   it("rejects oversized personalizationData", async () => {
@@ -112,12 +137,12 @@ describe("resolveCartFromDb", () => {
     ).rejects.toThrow(/too large/);
   });
 
-  it("treats selectedOptions that are not an object as no options", async () => {
-    const { cart } = await resolveCartFromDb([
-      { id: "product-1", quantity: 1, selectedOptions: "just a string" },
-    ]);
-    expect(cart[0].variantKey).toBe("");
-    expect(cart[0].selectedOptions).toEqual({});
+  it("refuses selectedOptions that are not an object", async () => {
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, selectedOptions: "just a string" },
+      ]),
+    ).rejects.toThrow(/Selected options must be an object/);
   });
   it("resolves two sizes of one product as two lines", async () => {
     // The guard used to compare the number of distinct product ids with the
@@ -140,8 +165,8 @@ describe("resolveCartFromDb", () => {
     db.products.findMany.mockResolvedValue([shirt]);
     await expect(
       resolveCartFromDb([
-        { id: "product-1", quantity: 1, selectedOptions: { size: "M" } },
-        { id: "product-1", quantity: 1, selectedOptions: { size: "M" } },
+        { id: "product-1", quantity: 1, selectedOptions: { color: "blue", size: "M" } },
+        { id: "product-1", quantity: 1, selectedOptions: { color: "blue", size: "M" } },
       ]),
     ).rejects.toThrow(/same item is in the cart twice/i);
   });
