@@ -351,26 +351,32 @@ export async function releaseReservation(details: {
         // One line failing must not skip the rest: a release that gives back
         // three of four holds is far better than one that gives back none.
         try {
-          // Whoever wins this transition owns the release; a second release
-          // for the same session finds nothing to claim and touches no stock.
-          const claimed = await prisma.stock_reservations.updateMany({
-            where: { id: row.id, state: "held" },
-            data: { state: "released" },
-          });
-          if (claimed.count !== 1) continue;
+          // The row's transition and the counter move are one write. Claiming the
+          // row and then failing to give the units back left the row saying
+          // released while the counter still held them, and nothing would ever
+          // find that stock again: the row is what makes the release happen once.
+          await prisma.$transaction(async (tx) => {
+            // Whoever wins this transition owns the release; a second release
+            // for the same session finds nothing to claim and touches no stock.
+            const claimed = await tx.stock_reservations.updateMany({
+              where: { id: row.id, state: "held" },
+              data: { state: "released" },
+            });
+            if (claimed.count !== 1) return;
 
-          const released = await prisma.products.updateMany({
-            where: { id: row.productId, reservedStock: { gte: row.quantity } },
-            data: {
-              stock: { increment: row.quantity },
-              reservedStock: { decrement: row.quantity },
-            },
+            const released = await tx.products.updateMany({
+              where: { id: row.productId, reservedStock: { gte: row.quantity } },
+              data: {
+                stock: { increment: row.quantity },
+                reservedStock: { decrement: row.quantity },
+              },
+            });
+            if (released.count === 0) {
+              logger.warning(
+                `Reservation row ${row.id} released but product ${row.productId} had no reserved stock to give back (qty ${row.quantity}, ${reason}).`,
+              );
+            }
           });
-          if (released.count === 0) {
-            logger.warning(
-              `Reservation row ${row.id} released but product ${row.productId} had no reserved stock to give back (qty ${row.quantity}, ${reason}).`,
-            );
-          }
         } catch (error) {
           logger.error(
             `Failed to release reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}, ${reason}): ${error}`,
