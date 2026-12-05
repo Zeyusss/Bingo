@@ -19,7 +19,11 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   commitReservation: jest.fn(),
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
-  stripe: { webhooks: { constructEvent: jest.fn() }, charges: { retrieve: jest.fn() } },
+  stripe: {
+    webhooks: { constructEvent: jest.fn() },
+    charges: { retrieve: jest.fn() },
+    refunds: { list: jest.fn() },
+  },
   logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: jest.fn(),
   handlePaidOrderOutOfStock: jest.fn(),
@@ -37,6 +41,7 @@ const db = prisma as any;
 const cache = redis as any;
 const webhooks = (stripe as any).webhooks;
 const charges = (stripe as any).charges;
+const refundsApi = (stripe as any).refunds;
 
 const makeRes = () => {
   const res: any = {};
@@ -81,7 +86,8 @@ beforeEach(() => {
   db.notifications.create.mockResolvedValue({});
   // The payload never carries `refunds`; the handler reads the charge once with
   // `expand: ['refunds']`. Tests that care about the list set it here.
-  charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [] } });
+  charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
+  refundsApi.list.mockResolvedValue({ data: [], has_more: false });
 });
 
 describe("charge.refunded", () => {
@@ -198,6 +204,64 @@ describe("charge.refunded", () => {
     // case on the payment is on hold, and the way out is the admin clear.
     expect(message).toContain("Nothing says which order it belonged to");
     expect(message).toContain("clear the mark from the case");
+  });
+
+  it("does not mark a payment unattributed when its money is already recorded", async () => {
+    // A replayed event, or a refund this platform issued and recorded before the
+    // webhook arrived. Nothing to write, and no unattributed mark: marking here
+    // would put every case on the payment on hold over money already on the books.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250, refundedMinor: 1000 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: { orderId: "o1" } }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
+    expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("does not count a failed or canceled refund as money returned", async () => {
+    // Stripe leaves these out of amount_refunded; counting them here would place
+    // money the buyer never got.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: {
+        data: [
+          { id: "re_ok", amount: 1000, status: "succeeded", metadata: {} },
+          { id: "re_bad", amount: 5000, status: "failed", metadata: {} },
+          { id: "re_gone", amount: 4000, status: "canceled", metadata: {} },
+        ],
+        has_more: false,
+      },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
+    expect(writes.map((d: any) => d.refundedMinor)).toEqual([1000]);
+  });
+
+  it("reads every page of a refund list rather than the first ten", async () => {
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }], has_more: true },
+    });
+    refundsApi.list.mockResolvedValue({
+      data: [{ id: "re_2", amount: 500, status: "succeeded", metadata: {} }],
+      has_more: false,
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1500, currency: "egp" });
+
+    expect(refundsApi.list).toHaveBeenCalledWith(
+      expect.objectContaining({ charge: "ch_1", starting_after: "re_1" }),
+      expect.any(Object),
+    );
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
+    expect(writes.map((d: any) => d.refundedMinor)).toEqual([1500]);
   });
 
   it("writes nothing when the same refund is delivered again", async () => {

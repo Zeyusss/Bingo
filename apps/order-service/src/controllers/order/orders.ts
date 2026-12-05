@@ -22,6 +22,16 @@ import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund
 // Stripe quickly, and a list that cannot be read is a reason to mark the payment
 // for a person, not to keep the request open.
 const REFUND_LIST_TIMEOUT_MS = 5_000;
+// Stripe pages refunds in tens. Five pages is fifty refunds on one charge, far
+// past anything this marketplace produces; the cap is there so a bad answer
+// cannot spin, and a list that hits it is logged rather than trusted.
+const REFUND_LIST_MAX_PAGES = 5;
+
+// A refund that failed or was canceled is not money returned: Stripe excludes it
+// from `charge.amount_refunded`, so counting it here would place money the buyer
+// never got and lower the cap on an order that is still owed it.
+const countsAsRefunded = (refund: any): boolean =>
+  refund?.status !== "failed" && refund?.status !== "canceled";
 
 const asAllocatableRefund = (refund: any): AllocatableRefund => ({
   id: String(refund?.id ?? ""),
@@ -29,23 +39,54 @@ const asAllocatableRefund = (refund: any): AllocatableRefund => ({
   orderId: typeof refund?.metadata?.orderId === "string" ? refund.metadata.orderId : null,
 });
 
+const keepRefunds = (list: any[]): AllocatableRefund[] =>
+  list.filter(countsAsRefunded).map(asAllocatableRefund);
+
+// Reads every refund on the charge, not just the first page.
 const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[] | null> => {
   const inline = (charge as any)?.refunds?.data;
-  if (Array.isArray(inline)) return inline.map(asAllocatableRefund);
   try {
-    const expanded = (await stripe.charges.retrieve(
-      charge.id,
-      { expand: ["refunds"] },
-      { timeout: REFUND_LIST_TIMEOUT_MS, maxNetworkRetries: 0 }
-    )) as Stripe.Charge;
-    const list = (expanded as any)?.refunds?.data;
-    if (!Array.isArray(list)) {
-      logger.error(
-        `Stripe returned charge ${charge.id} without a refund list; recording the payment as unattributed rather than guessing.`
-      );
-      return null;
+    let list: any[];
+    let hasMore: boolean;
+    if (Array.isArray(inline)) {
+      list = inline;
+      hasMore = Boolean((charge as any)?.refunds?.has_more);
+    } else {
+      const expanded = (await stripe.charges.retrieve(
+        charge.id,
+        { expand: ["refunds"] },
+        { timeout: REFUND_LIST_TIMEOUT_MS, maxNetworkRetries: 0 }
+      )) as Stripe.Charge;
+      const fetched = (expanded as any)?.refunds?.data;
+      if (!Array.isArray(fetched)) {
+        logger.error(
+          `Stripe returned charge ${charge.id} without a refund list; recording the payment as unattributed rather than guessing.`
+        );
+        return null;
+      }
+      list = fetched;
+      hasMore = Boolean((expanded as any)?.refunds?.has_more);
     }
-    return list.map(asAllocatableRefund);
+
+    const collected = [...list];
+    for (let page = 1; hasMore && page < REFUND_LIST_MAX_PAGES; page += 1) {
+      const last = collected[collected.length - 1]?.id;
+      if (!last) break;
+      const next = (await stripe.refunds.list(
+        { charge: charge.id, limit: 100, starting_after: last },
+        { timeout: REFUND_LIST_TIMEOUT_MS, maxNetworkRetries: 0 }
+      )) as any;
+      const pageData = Array.isArray(next?.data) ? next.data : [];
+      collected.push(...pageData);
+      hasMore = Boolean(next?.has_more);
+    }
+    if (hasMore) {
+      logger.error(
+        `Charge ${charge.id} has more refunds than ${REFUND_LIST_MAX_PAGES} pages; the allocation covers the first ${collected.length} and the rest are unplaced.`
+      );
+    }
+
+    return keepRefunds(collected);
   } catch (error) {
     logger.error(
       `Could not read the refund list for charge ${charge.id}: ${(error as Error)?.message}. Recording the payment as unattributed rather than guessing.`
@@ -693,6 +734,9 @@ export const createOrder = async (
       // Which orders a partial refund was recorded on, for the sentence below:
       // "no order was marked" is only true when nothing could place the money.
       let placedOn: string[] = [];
+      // True when the plan placed money that every order already records, so
+      // there is nothing to write and nothing to tell anyone.
+      let planAddedNothing = false;
       // Money the refund list could not place on any order. Never dropped silently.
       let unplacedMinor = 0;
 
@@ -758,11 +802,21 @@ export const createOrder = async (
               data: { refundedMinor: allocation.targetMinor, updatedAt: new Date() },
             });
           }
+        } else if (plan && plan.allocatedMinor > 0) {
+          // The plan placed the money and every order already records it: a
+          // replayed event, or a refund this platform issued, whose amount was
+          // written before the webhook arrived. Nothing to write, and nothing to
+          // hold: marking these orders unattributed would put every case on them
+          // on hold over money that is already on the books.
+          planAddedNothing = true;
+          placedOn = plan.allocations
+            .filter((allocation) => allocation.plannedMinor > 0)
+            .map((allocation) => allocation.orderId);
         } else {
-          // Nothing could be placed: either the list could not be read, or every
-          // order is already at its own total. Either way the money moved and no
-          // order says so, so a case on these orders must not decide a refund of
-          // its own until a person has looked.
+          // Nothing could be placed: the list could not be read, or no order had
+          // room for any of it. Either way the money moved and no order says so,
+          // so a case on these orders must not decide a refund of its own until a
+          // person has looked.
           await prisma.orders.updateMany({
             where: { paymentIntentId: intentId, isDeleted: false },
             data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
@@ -791,7 +845,11 @@ export const createOrder = async (
       // and a notice reading "0 order(s) are marked refunded" is worse than
       // silence: it looks like a refund nobody acted on. A partial refund still
       // needs a person, so that one is always told.
-      const alreadyRecorded = fullyRefunded && changed.count === 0;
+      // A full refund that changed nothing and a partial refund whose money is
+      // already recorded are the same thing to a reader: there is nothing to tell
+      // them that they do not already know.
+      const nothingNew = !fullyRefunded && planAddedNothing && unplacedMinor === 0;
+      const alreadyRecorded = (fullyRefunded && changed.count === 0) || nothingNew;
       if (!alreadyRecorded) try {
         const sellerIds = [
           ...new Set(refundedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
