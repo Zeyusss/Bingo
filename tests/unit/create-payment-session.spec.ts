@@ -176,6 +176,34 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_redemptions;
   });
 
+  it("holds no use when the coupon takes nothing off", async () => {
+    // The code resolves but its discount is 0, so the order it belongs to carries
+    // no coupon code. A claim here would spend the buyer's allowance on a
+    // discount that never applied, for as long as the claim lives.
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE10",
+      discount: 10,
+      discountAmount: 0,
+      discountType: "fixed",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
+    };
+    (db as any).coupon_claims = { count: jest.fn(), upsert: jest.fn() };
+    (db as any).coupon_redemptions = { count: jest.fn() };
+
+    const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+  });
+
   it("refuses the checkout when another session already holds the last use", async () => {
     (resolveCouponFromDb as jest.Mock).mockResolvedValue({
       code: "SAVE10",
