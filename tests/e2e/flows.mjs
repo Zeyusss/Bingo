@@ -522,13 +522,30 @@ await check("a coupon is counted when the order is placed and given back when it
   await prisma.products.update({ where: { id: state.productA.id }, data: { discount_codes: [coupon.id] } });
 
   const quantity = 1;
-  const subtotal = state.productA.regular_price * quantity;
   const cart = [{ id: state.productA.id, quantity, selectedOptions: {} }];
   const verify = await call("PUT", "/order/api/verify-coupon", { jar: userJar, body: { couponCode: code, cart } });
   expectStatus(verify, [200], "verify the coupon");
   expect(verify.json?.valid === true, `the coupon was refused: ${verify.json?.message}`);
   const discountAmount = Number(verify.json?.discountAmount ?? 0);
   expect(discountAmount > 0, `the coupon is worth ${discountAmount}`);
+  // Pin the rate itself. Everything else here is measured against
+  // verify-coupon's own discountAmount, so a code charging 50% instead of 10%
+  // would move both sides together and still pass. Only an amount worked out
+  // here, from the live product row, catches a wrong rate. The field carries
+  // EGP, the same unit as the subtotal (resolve-coupon.ts: lineTotal *
+  // discountValue / 100, rounded to 2dp), and a line is priced at the sale
+  // price capped by the regular price.
+  const liveA = await prisma.products.findUnique({
+    where: { id: state.productA.id },
+    select: { regular_price: true, sale_price: true },
+  });
+  const unitPrice = Math.min(liveA.sale_price ?? liveA.regular_price, liveA.regular_price);
+  const subtotal = unitPrice * quantity;
+  const expectedDiscount = Math.round(subtotal * 0.1 * 100) / 100;
+  expect(
+    Math.abs(discountAmount - expectedDiscount) < 0.01,
+    `a 10% code took ${discountAmount} off ${subtotal}, expected ${expectedDiscount}`,
+  );
   const total = Math.round((subtotal - discountAmount) * 100) / 100;
 
   const sessionId = `sess-${run}-coupon`;
