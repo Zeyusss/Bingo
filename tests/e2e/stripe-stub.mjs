@@ -27,6 +27,7 @@ export const startStripeStub = async (port = 12111) => {
   // on another intent must not steal a decline meant for this one.
   const declinesByIntent = new Map();
   let refundSeq = 0;
+  let intentSeq = 0;
 
   const intentFor = (id) =>
     intents.get(id) ?? { id, object: "payment_intent", status: "succeeded", transfer_data: null, application_fee_amount: null };
@@ -45,6 +46,46 @@ export const startStripeStub = async (port = 12111) => {
         idempotencyKey: req.headers["idempotency-key"] ?? null,
       };
       calls.push(call);
+
+      // Checkout reads the destination account before it charges, and creates the
+      // intent the buyer pays. Both are stubbed so the card path can run end to
+      // end without a provider: what is checked is the intent the service builds
+      // and what it does with the answer.
+      const accountMatch = /^\/v1\/accounts\/([^/]+)$/.exec(url.pathname);
+      if (req.method === "GET" && accountMatch) {
+        return json(res, 200, {
+          id: accountMatch[1],
+          object: "account",
+          charges_enabled: true,
+          payouts_enabled: true,
+        });
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/payment_intents") {
+        intentSeq += 1;
+        const id = `pi_stub_${intentSeq}`;
+        const intent = {
+          id,
+          object: "payment_intent",
+          status: "requires_payment_method",
+          amount: Number(params.amount ?? 0),
+          amount_received: 0,
+          currency: (params.currency ?? "egp").toLowerCase(),
+          client_secret: `${id}_secret_stub`,
+          transfer_data: params["transfer_data[destination]"]
+            ? { destination: params["transfer_data[destination]"] }
+            : null,
+          application_fee_amount: params.application_fee_amount
+            ? Number(params.application_fee_amount)
+            : null,
+          metadata: {
+            sessionId: params["metadata[sessionId]"] ?? null,
+            userId: params["metadata[userId]"] ?? null,
+          },
+        };
+        intents.set(id, intent);
+        return json(res, 200, intent);
+      }
 
       const intentMatch = /^\/v1\/payment_intents\/([^/]+)$/.exec(url.pathname);
       if (req.method === "GET" && intentMatch) {
