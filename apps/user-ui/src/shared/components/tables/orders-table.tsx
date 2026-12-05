@@ -7,6 +7,7 @@ import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
+import { refundLabel, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 
 const OrdersTable = () => {
     const router = useRouter();
@@ -26,7 +27,18 @@ const OrdersTable = () => {
         },{
             accessorKey : "status",
             header : "Status",
-
+            cell : (info:any) => {
+                const order = info.row.original;
+                const refund = refundStatusOf(order);
+                return (
+                    <div className="flex flex-col gap-0.5">
+                        <span>{info.getValue()}</span>
+                        {refund && (
+                            <span className="text-xs text-gray-600">{refundLabel(refund)}</span>
+                        )}
+                    </div>
+                );
+            },
         },{
             accessorKey:"total",
             header: "Total (EGP)",
@@ -59,7 +71,42 @@ const OrdersTable = () => {
         return <p className='text-sm text-gray-600'>Loading orders...</p>
 
   return (
-    <div className='overflow-x-auto'>
+    <>
+    {/* Phone: one stacked card per order so no column is ever clipped away. */}
+    <div className='flex flex-col gap-3 sm:hidden'>
+        {table.getRowModel().rows.map((row)=>{
+            const order = row.original;
+            const refund = refundStatusOf(order);
+            return (
+                <div key={row.id} className='border border-gray-200 rounded-md p-3 flex flex-col gap-1 text-sm'>
+                    <div className='flex items-center justify-between'>
+                        <span className='font-semibold text-gray-700'>Order #{order.id?.slice(-6)}</span>
+                        <span className='text-xs text-gray-500'>{new Date(order.createdAt)?.toLocaleDateString()}</span>
+                    </div>
+                    <div className='flex items-center justify-between'>
+                        <span>{order.status}</span>
+                        <span className='font-medium'>{formatEgp(order.total)}</span>
+                    </div>
+                    {refund && (
+                        <span className='text-xs text-gray-600'>{refundLabel(refund)}</span>
+                    )}
+                    <button
+                        onClick={()=>router.push(`/order/${order.id}`)}
+                        className='text-blue-600 hover:underline text-xs flex items-center gap-1 self-start mt-1'
+                    >
+                        Track Order <ArrowUpRight className='w-3 h-3'/>
+                    </button>
+                </div>
+            );
+        })}
+        {data?.length === 0 && (
+            <p className='text-center h-[30vh] items-center flex justify-center'>
+            No orders available yet!
+            </p>
+        )}
+    </div>
+    {/* Larger screens: the full table. */}
+    <div className='overflow-x-auto hidden sm:block'>
     <table className='w-full text-sm border-collapse'>
     <thead>
 {table.getHeaderGroups().map((headerGroup)=>(
@@ -105,6 +152,7 @@ const OrdersTable = () => {
         </p>
     )}
     </div>
+    </>
     )
 }
 
