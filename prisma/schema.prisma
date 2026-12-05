@@ -341,6 +341,11 @@ model order_items {
   price           Float
   selectedOptions Json?
   personalizationData Json?
+  // Which line of the product this is, in the same canonical form the cart
+  // uses ("color=Red|size=M", "" for none). Nullable, not a required default:
+  // orders placed before variants existed have no value here, and a required
+  // field that is absent makes Prisma throw when it reads the order page.
+  variantKey      String?
   order           orders   @relation(fields: [orderId], references: [id])
   product         products @relation(fields: [productId], references: [id], onDelete: Restrict)
   createdAt       DateTime @default(now())

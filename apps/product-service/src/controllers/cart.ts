@@ -333,9 +333,12 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
     });
     const room = product.stock - (otherLines._sum.quantity ?? 0);
     if (quantity > room) {
+      // The number the buyer is refused against is the room left after their
+      // other lines of this product, not the product's whole stock: saying
+      // "only 10 available" while refusing 2 of them cannot be reconciled.
       return res.status(400).json({
         success: false,
-        message: `Only ${product.stock} items available in stock`
+        message: `Only ${Math.max(room, 0)} more of this item can be added: the other lines in your cart already hold the rest`
       });
     }
 

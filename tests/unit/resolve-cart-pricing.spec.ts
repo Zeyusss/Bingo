@@ -7,7 +7,10 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import {
+  resolveCartFromDb,
+  serializeCartForSessionCompare,
+} from "../../apps/order-service/src/utils/resolve-cart-pricing";
 
 const db = prisma as any;
 
@@ -77,5 +80,94 @@ describe("resolveCartFromDb", () => {
         { id: "product-1", quantity: 1, selectedOptions: "just a string" },
       ]),
     ).rejects.toThrow(/must be an object/);
+  });
+  it("resolves two sizes of one product as two lines", async () => {
+    // The guard used to compare the number of distinct product ids with the
+    // number of lines, so a shirt in M and L was refused as an invalid id.
+    const { cart, subtotal } = await resolveCartFromDb([
+      { id: "product-1", quantity: 1, variantKey: "size=M" },
+      { id: "product-1", quantity: 2, variantKey: "size=L" },
+    ]);
+
+    expect(cart).toHaveLength(2);
+    expect(cart.map((line) => line.variantKey)).toEqual(["size=M", "size=L"]);
+    expect(subtotal).toBe(150);
+  });
+
+  it("still refuses the same line sent twice", async () => {
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, variantKey: "size=M" },
+        { id: "product-1", quantity: 1, variantKey: "size=M" },
+      ]),
+    ).rejects.toThrow(/same item is in the cart twice/i);
+  });
+
+  it("checks stock against the total the cart asks for, not per line", async () => {
+    // Two sizes of a product with 3 in stock: 2 + 2 passes line by line.
+    db.products.findMany.mockResolvedValue([{ ...product, stock: 3 }]);
+
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 2, variantKey: "size=M" },
+        { id: "product-1", quantity: 2, variantKey: "size=L" },
+      ]),
+    ).rejects.toThrow(/Only 3 available/);
+  });
+
+  it("treats a missing variantKey as the option-less line", async () => {
+    const { cart } = await resolveCartFromDb([{ id: "product-1", quantity: 1 }]);
+    expect(cart[0].variantKey).toBe("");
+  });
+});
+
+describe("serializeCartForSessionCompare", () => {
+  const line = (variantKey: string, quantity: number) => ({
+    id: "product-1",
+    title: "Shirt",
+    shopId: "shop-1",
+    quantity,
+    sale_price: 50,
+    regular_price: 80,
+    discount_codes: [],
+    selectedOptions: {},
+    personalizationData: null,
+    variantKey,
+  });
+
+  it("keeps two sizes of one product in a stable order", async () => {
+    const forward = serializeCartForSessionCompare([
+      line("size=M", 1),
+      line("size=L", 2),
+    ]);
+    const backward = serializeCartForSessionCompare([
+      line("size=L", 2),
+      line("size=M", 1),
+    ]);
+
+    expect(forward).toBe(backward);
+  });
+
+  it("compares a cart stored before variants existed equal to itself", async () => {
+    // The stored session cart has no variantKey at all; the fresh resolve of
+    // the same cart carries "". The two have to match, or every checkout that
+    // started before the deploy is told the price changed.
+    const stored = [
+      {
+        id: "product-1",
+        title: "Shirt",
+        shopId: "shop-1",
+        quantity: 1,
+        sale_price: 50,
+        regular_price: 80,
+        discount_codes: [],
+        selectedOptions: {},
+        personalizationData: null,
+      } as any,
+    ];
+
+    expect(serializeCartForSessionCompare(stored)).toBe(
+      serializeCartForSessionCompare([line("", 1)]),
+    );
   });
 });
