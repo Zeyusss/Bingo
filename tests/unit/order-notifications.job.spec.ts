@@ -16,6 +16,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import cron from "node-cron";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
+import { giveUpWhere } from "../../apps/order-service/src/utils/order-notify-filters";
 
 // Read before any beforeEach clears the mocks: the module registers its tick
 // once, at import.
@@ -238,8 +239,10 @@ describe("order notifications sweep", () => {
 
     expect(result.exhausted).toBe(1);
     // A terminal field, so the row leaves every later sweep...
+    // The write carries the attempts clause, so a resend that zeroed them
+    // disarms this give-up instead of re-abandoning the order it re-queued.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["o1"] } },
+      where: giveUpWhere(["o1"], 5),
       data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null },
     });
     // ...and an admin notification, because the buyer is owed a mail that will
@@ -259,8 +262,10 @@ describe("order notifications sweep", () => {
 
     expect(deps.sendEmail).not.toHaveBeenCalled();
     expect(result.exhausted).toBe(1);
+    // The write carries the attempts clause, so a resend that zeroed them
+    // disarms this give-up instead of re-abandoning the order it re-queued.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["o1"] } },
+      where: giveUpWhere(["o1"], 5),
       data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null },
     });
   });

@@ -722,6 +722,39 @@ await check("an admin resend sends the confirmation of a given-up order", async 
   expect(sent.notifiedAt != null, "the sweep mailed the resent order but did not mark it notified");
 });
 
+await check("a stale give-up cannot re-abandon an order an admin just resent", async () => {
+  const givenUpAt = new Date(Date.now() - 60_000);
+  const order = await seedConfirmationOrder("resend-stale", {
+    notifyPendingAt: givenUpAt,
+    notifyAttempts: 5,
+    lastNotifyError: "confirmation email did not send",
+  });
+
+  const resend = await call("POST", `/order/api/admin-resend-confirmation/${order.id}`, { jar: adminJar });
+  expectStatus(resend, [200], "admin resend");
+
+  // Reproduced, not simulated: a sweep that decided to give up from a read taken
+  // before the resend writes its give-up afterwards, with the job's own filter
+  // against real Mongo. The attempts the resend zeroed are what disarms it.
+  // The 5 here mirrors MAX_ATTEMPTS in the job: this suite cannot import the
+  // TypeScript helper, so a changed constant would leave this copy passing. The
+  // unit spec pins the helper itself.
+  const staleGiveUp = await prisma.orders.updateMany({
+    where: { id: { in: [order.id] }, notifyAttempts: { gte: 5 } },
+    data: { notifyAbandonedAt: new Date(), notifyLeaseUntil: null },
+  });
+  expect(
+    staleGiveUp.count === 0,
+    `the stale give-up matched ${staleGiveUp.count} order(s) after the resend`,
+  );
+  const after = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(after.notifyAbandonedAt == null, `the order is abandoned again: ${after.notifyAbandonedAt}`);
+
+  // The point of the guard: the mail the admin was told was queued still goes.
+  const mailed = await waitForMailNaming(user.email, "Order Confirmation", order.id, 1);
+  expect(mailed === 1, `${mailed} confirmation emails name order ${order.id} after a stale give-up`);
+});
+
 await check("the resend refuses what the sweep would never mail", async () => {
   const notified = await seedConfirmationOrder("resend-notified", {
     notifyPendingAt: new Date(),

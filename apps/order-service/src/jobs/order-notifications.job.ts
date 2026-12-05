@@ -4,7 +4,7 @@ import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
-import { stillOwed } from '../utils/order-notify-filters';
+import { giveUpWhere, stillOwed } from '../utils/order-notify-filters';
 
 const logger = createLogger('order-service');
 
@@ -213,10 +213,19 @@ const giveUp = async (
 ): Promise<void> => {
   const ids = group.map((order) => order.id);
   const orderId = orderIdOf(group);
-  await deps.prisma.orders.updateMany({
-    where: { id: { in: ids } },
+  const marked = await deps.prisma.orders.updateMany({
+    where: giveUpWhere(ids, MAX_ATTEMPTS),
     data: { notifyAbandonedAt: now, notifyLeaseUntil: null },
   });
+  if (marked.count === 0) {
+    // An admin resent it between the read that decided to give up and this
+    // write, so the attempts are back to 0 and the order is queued again. The
+    // give-up does not apply, and nobody should be told it does.
+    deps.logger.info(
+      `[order-notify] Order ${orderId}: a resend cleared its attempts while the give-up was being written, so it stays queued.`,
+    );
+    return;
+  }
   deps.logger.error(
     `[order-notify] Order ${orderId} (orders ${ids.join(', ')}) has failed ${attempts} times; it is no longer retried. Send its confirmation by hand.`,
   );
