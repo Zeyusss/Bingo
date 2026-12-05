@@ -2,6 +2,7 @@ import { NextFunction, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { logger } from "./shared";
 import { pathParam } from "@packages/middleware/params";
+import { NO_CONFIRMATION_STATUSES, resendableWhere } from "../../utils/order-notify-filters";
 
 // The confirmation sweep gives up after five failed attempts and marks the
 // order notifyAbandonedAt. Before this, the only trace was a log line and an
@@ -26,7 +27,14 @@ export const resendOrderConfirmation = async (
 
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
-      select: { id: true, status: true, notifiedAt: true, isDeleted: true },
+      select: {
+        id: true,
+        status: true,
+        notifiedAt: true,
+        refundStatus: true,
+        notifyLeaseUntil: true,
+        isDeleted: true,
+      },
     });
     if (!order || order.isDeleted) {
       return res.status(404).json({ message: "Order not found." });
@@ -37,18 +45,37 @@ export const resendOrderConfirmation = async (
         message: "The buyer has already been sent this order's confirmation.",
       });
     }
-    if (["Cancelled", "abandoned", "pending_payment"].includes(order.status)) {
+    // The sweep's due read leaves out an order with a refund on it, so queueing
+    // one here would answer "queued" for a mail that is never sent. A refund
+    // pending counts: the sweep will not mail it either.
+    if (order.refundStatus != null) {
+      return res.status(409).json({
+        message: "This order was refunded or is being refunded, so there is no confirmation to send.",
+      });
+    }
+    if (NO_CONFIRMATION_STATUSES.includes(order.status)) {
       return res.status(409).json({
         message: `This order is ${order.status}, so there is no confirmation to send.`,
       });
     }
+    // A sweep may be sending this order right now. Its lease is the claim that
+    // keeps two sends from happening, so this must not clear it underneath a
+    // run that is mid-send.
+    const now = new Date();
+    if (order.notifyLeaseUntil && order.notifyLeaseUntil > now) {
+      return res.status(409).json({
+        message: "A sweep is sending this order's confirmation now. Try again in a few minutes.",
+      });
+    }
 
-    // Conditional on notifiedAt still being unset, so two admins clicking at
-    // once queue one send, and a sweep that got there first wins.
+    // The sweep's own conditions for this order: nothing sent yet, no refund on
+    // it, no live lease. Two admins clicking at once queue one send, a sweep
+    // that got there first wins, and a cancel or refund landing between the read
+    // and this write loses the write instead of queueing a mail nothing sends.
     const queued = await prisma.orders.updateMany({
-      where: { id: orderId, notifiedAt: null },
+      where: resendableWhere(orderId, now),
       data: {
-        notifyPendingAt: new Date(),
+        notifyPendingAt: now,
         notifyAbandonedAt: null,
         notifyAttempts: 0,
         lastNotifyError: null,
@@ -56,6 +83,33 @@ export const resendOrderConfirmation = async (
       },
     });
     if (queued.count !== 1) {
+      // Say why the write lost, instead of blaming the buyer's mail: the three
+      // ways are a send that just landed, a sweep holding the lease, and an
+      // order that changed under us.
+      const fresh = await prisma.orders.findUnique({
+        where: { id: orderId },
+        select: { status: true, notifiedAt: true, refundStatus: true, notifyLeaseUntil: true },
+      });
+      if (fresh?.notifiedAt) {
+        return res.status(409).json({
+          message: "The buyer has already been sent this order's confirmation.",
+        });
+      }
+      if (fresh?.refundStatus != null) {
+        return res.status(409).json({
+          message: "This order was refunded or is being refunded, so there is no confirmation to send.",
+        });
+      }
+      if (fresh?.notifyLeaseUntil && fresh.notifyLeaseUntil > new Date()) {
+        return res.status(409).json({
+          message: "A sweep is sending this order's confirmation now. Try again in a few minutes.",
+        });
+      }
+      if (fresh && NO_CONFIRMATION_STATUSES.includes(fresh.status)) {
+        return res.status(409).json({
+          message: `This order is ${fresh.status}, so there is no confirmation to send.`,
+        });
+      }
       return res.status(409).json({
         message: "The buyer has already been sent this order's confirmation.",
       });

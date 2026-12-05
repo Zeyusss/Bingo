@@ -16,6 +16,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { resendOrderConfirmation } from "../../apps/order-service/src/controllers/order/order-confirmation";
+import { resendableWhere } from "../../apps/order-service/src/utils/order-notify-filters";
 
 const db = prisma as any;
 const makeRes = () => {
@@ -31,9 +32,21 @@ const run = async (id = "6b13f28e8447711147fe1907") => {
   return { res, next };
 };
 
+// The order the route reads: paid, never notified (so notifiedAt is absent, which
+// the mock shows as null), no refund, no lease.
+const resendableOrder = (over: Record<string, any> = {}) => ({
+  id: "o1",
+  status: "Paid",
+  notifiedAt: null,
+  refundStatus: null,
+  notifyLeaseUntil: null,
+  isDeleted: false,
+  ...over,
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
-  db.orders.findUnique.mockResolvedValue({ id: "o1", status: "Paid", notifiedAt: null, isDeleted: false });
+  db.orders.findUnique.mockResolvedValue(resendableOrder());
   db.orders.updateMany.mockResolvedValue({ count: 1 });
 });
 
@@ -42,8 +55,12 @@ describe("resending an order's confirmation", () => {
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(200);
+    // The where is the sweep's own conditions for this order, and its clause
+    // shape is asserted in optional-column-filters.spec.ts: a plain
+    // `notifiedAt: null` here matched no order that was never notified, so the
+    // route answered "already sent" to the one case it exists for.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "6b13f28e8447711147fe1907", notifiedAt: null },
+      where: resendableWhere("6b13f28e8447711147fe1907", expect.any(Date)),
       data: {
         notifyPendingAt: expect.any(Date),
         notifyAbandonedAt: null,
@@ -55,11 +72,48 @@ describe("resending an order's confirmation", () => {
   });
 
   it("refuses an order that already has the confirmation", async () => {
-    db.orders.findUnique.mockResolvedValue({ id: "o1", status: "Paid", notifiedAt: new Date(), isDeleted: false });
+    db.orders.findUnique.mockResolvedValue(resendableOrder({ notifiedAt: new Date() }));
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order with a refund on it, which the sweep will never mail", async () => {
+    for (const refundStatus of ["refunded", "pending", "disputed"]) {
+      db.orders.findUnique.mockResolvedValue(resendableOrder({ refundStatus }));
+      const { res } = await run();
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(String(res.json.mock.calls[0][0].message)).toMatch(/refund/i);
+      expect(db.orders.updateMany).not.toHaveBeenCalled();
+      jest.clearAllMocks();
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+    }
+  });
+
+  it("refuses while a sweep holds the lease, instead of clearing it mid-send", async () => {
+    db.orders.findUnique.mockResolvedValue(
+      resendableOrder({ notifyLeaseUntil: new Date(Date.now() + 60_000) }),
+    );
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0].message)).toMatch(/sweep is sending/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("says a sweep took it when the write loses the lease race", async () => {
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    // The pre-check read saw a free lease; the claim lost to a sweep that
+    // claimed in between, and the re-read is what tells the admin why.
+    db.orders.findUnique
+      .mockResolvedValueOnce(resendableOrder())
+      .mockResolvedValueOnce(resendableOrder({ notifyLeaseUntil: new Date(Date.now() + 60_000) }));
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0].message)).toMatch(/sweep is sending/i);
   });
 
   it("refuses when a sweep queued or sent it between the read and the write", async () => {
@@ -70,7 +124,7 @@ describe("resending an order's confirmation", () => {
   });
 
   it("refuses an order there is no confirmation for", async () => {
-    db.orders.findUnique.mockResolvedValue({ id: "o1", status: "Cancelled", notifiedAt: null, isDeleted: false });
+    db.orders.findUnique.mockResolvedValue(resendableOrder({ status: "Cancelled" }));
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(409);

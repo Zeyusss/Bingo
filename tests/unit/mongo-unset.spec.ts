@@ -19,9 +19,25 @@ describe("order filters on optional fields", () => {
   const files = [
     "apps/order-service/src/controllers/order/orders.ts",
     "apps/order-service/src/controllers/order/payment.ts",
+    "apps/order-service/src/controllers/order/order-confirmation.ts",
     "apps/order-service/src/jobs/order-lifecycle.job.ts",
+    "apps/order-service/src/jobs/order-notifications.job.ts",
+    "apps/order-service/src/utils/order-notify-filters.ts",
+    "apps/auth-service/src/utils/logout-sessions.ts",
+    "apps/auth-service/src/utils/token-version-guard.ts",
   ];
-  const optional = ["deliveryDisputedAt", "paymentIntentId", "recoveryEmailSentAt", "checkoutExpiresAt", "refundStatus"];
+  const optional = [
+    "deliveryDisputedAt",
+    "paymentIntentId",
+    "recoveryEmailSentAt",
+    "checkoutExpiresAt",
+    "refundStatus",
+    "notifiedAt",
+    "notifyAbandonedAt",
+    "notifyLeaseUntil",
+    "notifyPendingAt",
+    "tokenVersion",
+  ];
 
   // Multi-line aware: a lone `paymentIntentId: null,` inside a where that spans
   // several lines is caught too. A line is a filter unless it sits in a data
@@ -52,6 +68,14 @@ describe("order filters on optional fields", () => {
           const lastWrite = Math.max(ctx.lastIndexOf("data:"), ctx.lastIndexOf("create:"), ctx.lastIndexOf("set:"));
           if (lastWrite > ctx.lastIndexOf("where:")) continue;
           if (/unset\($/.test(before)) continue;
+          // A null arm paired with an isSet:false arm for the same field in the
+          // same OR is the tolerant form too, whether unset() wrote it or the
+          // query needed a third arm of its own (a lease also has an expiry).
+          // Read a window around the match rather than the enclosing braces: the
+          // pair sits in an OR array, not in the arm's own object.
+          const window = src.slice(Math.max(0, m.index - 300), m.index + 300);
+          const tolerant = new RegExp(`\\b${field}:\\s*\\{\\s*isSet:\\s*false\\s*\\}`);
+          if (tolerant.test(window)) continue;
           offenders.push(`${file}:${line}: ${field}`);
         }
       }

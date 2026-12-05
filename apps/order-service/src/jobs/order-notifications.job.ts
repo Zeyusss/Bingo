@@ -4,7 +4,7 @@ import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
-import { unset } from '@packages/libs/mongo/unset';
+import { stillOwed } from '../utils/order-notify-filters';
 
 const logger = createLogger('order-service');
 
@@ -56,25 +56,11 @@ export type NotifyDeps = {
 const orderIdOf = (group: OrderRow[]) => group[0].id;
 const emptyResult = () => ({ groups: 0, sent: 0, failed: 0, exhausted: 0, skipped: 0 });
 
-// An order is due when the claim marked it and nothing has been sent yet. The
-// status clause is what stops a buyer who cancelled (or was refunded) within the
-// two minutes before the sweep from being told their order was placed.
-// Every optional column is tested with unset(): on Mongo the claim writes only
-// notifyPendingAt, so notifiedAt, notifyAbandonedAt, notifyLeaseUntil and
-// refundStatus are absent, not null, and Prisma matches a plain null filter
-// against none of them. The first version of this query read nothing at all.
-//
-// refundStatus is in the clause because a refund made in the Stripe dashboard
-// writes refundStatus and leaves status Paid: without it the buyer is told
-// their order was placed after their money came back.
-const leaseFree = (now: Date) => ({
-  OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: null }, { notifyLeaseUntil: { lt: now } }],
-});
-const stillOwed = (now: Date) => ({
-  notifyPendingAt: { not: null },
-  status: { notIn: ['Cancelled', 'abandoned', 'pending_payment'] },
-  AND: [unset('notifiedAt'), unset('notifyAbandonedAt'), unset('refundStatus'), leaseFree(now)],
-});
+// The due read and the claim share their filter with the admin resend, in
+// utils/order-notify-filters.ts: every optional column in it goes through
+// unset(), and the clause shape is asserted in tests/unit/optional-column-filters
+// .spec.ts. The first version of this query used a plain null and read nothing
+// at all.
 const dueWhere = stillOwed;
 
 // One checkout session is one email: a cart from several shops becomes one

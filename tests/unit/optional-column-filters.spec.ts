@@ -1,0 +1,105 @@
+// A filter on an optional column that uses a plain null matches nothing on
+// Mongo, where an unwritten field is absent rather than null. The failure is
+// silent: the query runs, returns no rows, and the feature does nothing. Three
+// shipped bugs in one day were this exact shape - the confirmation sweep's due
+// read, the logout token-version bump, and the admin resend - and each passed
+// its unit tests, because a stubbed updateMany returns whatever the test told it
+// to regardless of the filter.
+//
+// So the wheres are pure exported functions and this file asserts their clause
+// shape without a database. A mocked prisma can never prove what a filter means.
+import { unset } from "../../packages/libs/mongo/unset";
+import {
+  leaseFree,
+  resendableWhere,
+  stillOwed,
+} from "../../apps/order-service/src/utils/order-notify-filters";
+import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
+
+// Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
+// in the same OR, which is the shape unset() emits. Walking the built where
+// catches a new clause that was written by hand with a bare null.
+const bareNullArms = (node: any, path = "where"): string[] => {
+  const out: string[] = [];
+  const visit = (value: any, at: string) => {
+    if (!value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      value.forEach((item, i) => visit(item, `${at}[${i}]`));
+      return;
+    }
+    if (Array.isArray(value.OR)) {
+      const arms = value.OR.filter((arm: any) => arm && typeof arm === "object" && !Array.isArray(arm));
+      const nullFields = arms
+        .filter((arm: any) => Object.values(arm).length === 1 && Object.values(arm)[0] === null)
+        .map((arm: any) => Object.keys(arm)[0]);
+      const absentFields = arms
+        .filter((arm: any) => {
+          const only = Object.values(arm);
+          return only.length === 1 && only[0] && typeof only[0] === "object" && (only[0] as any).isSet === false;
+        })
+        .map((arm: any) => Object.keys(arm)[0]);
+      for (const field of nullFields) {
+        if (!absentFields.includes(field)) out.push(`${at}.OR.${field}`);
+      }
+    }
+    for (const [key, child] of Object.entries(value)) visit(child, `${at}.${key}`);
+  };
+  visit(node, path);
+  return out;
+};
+
+const now = new Date("2026-12-05T12:00:00.000Z");
+
+describe("the confirmation sweep's filter", () => {
+  it("matches an absent column, not only a null one, on every optional field it filters", () => {
+    const where = stillOwed(now);
+
+    expect(where.AND).toEqual([
+      unset("notifiedAt"),
+      unset("notifyAbandonedAt"),
+      unset("refundStatus"),
+      {
+        OR: [
+          { notifyLeaseUntil: { isSet: false } },
+          { notifyLeaseUntil: null },
+          { notifyLeaseUntil: { lt: now } },
+        ],
+      },
+    ]);
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("leaves out the statuses that are not owed a confirmation", () => {
+    expect(stillOwed(now).status).toEqual({ notIn: ["Cancelled", "abandoned", "pending_payment"] });
+  });
+});
+
+describe("the admin resend's filter", () => {
+  it("is the sweep's own conditions for one order", () => {
+    const where = resendableWhere("6b13f28e8447711147fe1907", now);
+
+    expect(where.id).toBe("6b13f28e8447711147fe1907");
+    expect(where.AND).toEqual([unset("notifiedAt"), unset("refundStatus"), leaseFree(now)]);
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("refuses to queue an order the sweep would not mail", () => {
+    expect(resendableWhere("o1", now).status).toEqual({
+      notIn: ["Cancelled", "abandoned", "pending_payment"],
+    });
+  });
+});
+
+describe("the logout token-version guard", () => {
+  it("matches an absent column, which is how every account that never logged out is stored", () => {
+    expect(tokenVersionGuard({}, 0)).toEqual(unset("tokenVersion"));
+    expect(tokenVersionGuard({ tokenVersion: undefined }, 0)).toEqual(unset("tokenVersion"));
+    expect(tokenVersionGuard({ tokenVersion: null }, 0)).toEqual(unset("tokenVersion"));
+    expect(bareNullArms(tokenVersionGuard({}, 0))).toEqual([]);
+  });
+
+  it("guards on the exact version this call read when the row carries one", () => {
+    expect(tokenVersionGuard({ tokenVersion: 4 }, 4)).toEqual({ tokenVersion: 4 });
+    expect(tokenVersionGuard({ tokenVersion: 0 }, 0)).toEqual({ tokenVersion: 0 });
+  });
+});
