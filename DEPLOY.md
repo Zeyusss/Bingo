@@ -125,8 +125,8 @@ and types cannot.
 ## 2d. Coupon usage counters
 
 The order service recounts coupon usage itself now. A job in
-`apps/order-service/src/jobs/order-lifecycle.job.ts` runs every 6 hours
-(`23 */6 * * *`), counts `coupon_redemptions` rows per coupon, and corrects any
+`apps/order-service/src/jobs/order-lifecycle.job.ts` runs hourly
+(`23 * * * *`), counts `coupon_redemptions` rows per coupon, and corrects any
 `discount_codes.usedCount` that disagrees with that count. It logs every fix with
 the coupon id, the stored value and the counted value, plus a one-line summary
 each run. It never deletes a redemption row, a row whose coupon is gone is
@@ -136,8 +136,12 @@ one run may rewrite. Nothing to do at deploy time.
 To look at the state without waiting for the window, run the same code by hand.
 Dry run unless `--apply` is passed:
 
-    npx ts-node --transpile-only --compiler-options '{"module":"commonjs","target":"es2022","esModuleInterop":true}' apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts
-    ... --apply   # writes the corrected counters
+    DATABASE_URL='mongodb://...' npx ts-node --transpile-only --compiler-options '{"module":"commonjs","target":"es2022","esModuleInterop":true}' apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts
+    ... --apply                  # writes the corrected counters
+    ... --apply --max-fixes 200  # raise the per-run ceiling for a backlog
+
+`DATABASE_URL` has to be set in the environment: Prisma Client does not read
+`.env` on its own, so the command fails without it.
 
 This is for looking, and for a deliberate repair after an incident. Do not edit
 `usedCount` by hand: the next run puts it back to the counted rows anyway.

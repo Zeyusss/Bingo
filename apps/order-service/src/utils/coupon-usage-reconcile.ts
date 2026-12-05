@@ -17,6 +17,11 @@
 //   conditional on the value that was read. A use that lands between the read
 //   and the write bumps the counter, the filter misses, and the next run counts
 //   it; nothing is overwritten with a count taken before the change.
+// - Counting and writing go through Prisma, not raw commands: `groupBy` returns
+//   couponId as the string the rest of the code uses, and `updateMany` is the
+//   conditional write. A raw aggregate hands back ObjectIds and a cursor, and
+//   reading only its first batch would count coupons past it as zero rows and
+//   then write that zero.
 // - A run that would rewrite too many coupons, or that counts something not
 //   believable, stops and says so instead of rewriting the collection.
 
@@ -42,6 +47,21 @@ export const MAX_FIXES_PER_RUN = 50;
 // More rows than this for one coupon is not believable here. Reported and left
 // alone rather than written into usedCount.
 export const MAX_PLAUSIBLE_ROWS = 100000;
+
+// The one raw read left, and only on a missed write: Prisma cannot filter on an
+// absent field, so this is how coupon-data.ts asks the same question. A failed
+// lookup answers false, and the caller logs the ordinary miss.
+const counterIsAbsent = async (prisma: any, couponId: string): Promise<boolean> => {
+  try {
+    const res = await prisma.$runCommandRaw({
+      count: 'discount_codes',
+      query: { _id: { $oid: couponId }, usedCount: null },
+    });
+    return Number(res?.n ?? 0) > 0;
+  } catch {
+    return false;
+  }
+};
 
 const summaryLine = (result: ReconcileResult, applied: boolean): string =>
   `Coupon usage reconcile: checked ${result.checked} coupons, ${result.differing} differed, ` +
@@ -80,20 +100,18 @@ export const reconcileCouponUsage = async ({
     select: { id: true, discountCode: true, usedCount: true },
   });
 
-  // One aggregation, not a count per coupon. couponId is an ObjectId, and the
-  // rest of this file works in the hex strings Prisma hands out, so the group
-  // key is stringified here.
-  const grouped = await prisma.$runCommandRaw({
-    aggregate: 'coupon_redemptions',
-    pipeline: [
-      { $group: { _id: '$couponId', rows: { $sum: 1 } } },
-      { $project: { _id: 0, couponId: { $toString: '$_id' }, rows: 1 } },
-    ],
-    cursor: { batchSize: MAX_PLAUSIBLE_ROWS },
+  // One grouped count for the whole collection. Prisma returns couponId as the
+  // same string the coupon rows carry, and it pages the result itself, so a
+  // coupon past the first batch is still counted.
+  const grouped = await prisma.coupon_redemptions.groupBy({
+    by: ['couponId'],
+    _count: { _all: true },
   });
   const rowsByCoupon = new Map<string, number>();
-  for (const doc of grouped?.cursor?.firstBatch ?? []) {
-    if (typeof doc?.couponId === 'string') rowsByCoupon.set(doc.couponId, Number(doc.rows ?? 0));
+  for (const group of grouped ?? []) {
+    if (typeof group?.couponId === 'string') {
+      rowsByCoupon.set(group.couponId, Number(group._count?._all ?? 0));
+    }
   }
   const known = new Set(coupons.map((coupon: any) => coupon.id));
 
@@ -147,26 +165,22 @@ export const reconcileCouponUsage = async ({
 
   for (const item of differing) {
     // Conditional on what was read: a redemption that landed while this ran
-    // makes the write miss, and the next run counts it. `_id` is an ObjectId, so
-    // it is named as one. On a stored 0 the filter also accepts a null or absent
-    // usedCount: Prisma reads an absent field as 0, so the two look the same
-    // here, and a filter on 0 alone never matches an absent field (see
-    // coupon-data.ts).
-    const filter =
-      item.stored === 0
-        ? {
-            _id: { $oid: item.id },
-            $or: [{ usedCount: 0 }, { usedCount: null }, { usedCount: { $exists: false } }],
-          }
-        : { _id: { $oid: item.id }, usedCount: item.stored };
-    const written = await prisma.$runCommandRaw({
-      update: 'discount_codes',
-      updates: [{ q: filter, u: { $set: { usedCount: item.rows } } }],
+    // bumps the counter, this misses, and the next run counts it.
+    const written = await prisma.discount_codes.updateMany({
+      where: { id: item.id, usedCount: item.stored },
+      data: { usedCount: item.rows },
     });
-    if (Number(written?.nModified ?? 0) === 1) {
+    if (Number(written?.count ?? 0) === 1) {
       result.fixed += 1;
       logger.warning(
         `Coupon usage reconcile: coupon ${item.id} (${item.code}) stored usedCount ${item.stored}, rows said ${item.rows}. Set to ${item.rows}.`,
+      );
+    } else if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+      // Prisma reads an absent usedCount as 0, and a filter on 0 does not match
+      // an absent field, so this row can never be written here. That is the data
+      // problem coupon-data.ts already names, with the same fix.
+      logger.error(
+        `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
       );
     } else {
       logger.warning(
