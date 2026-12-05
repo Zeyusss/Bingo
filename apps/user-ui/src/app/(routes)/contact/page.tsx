@@ -1,6 +1,5 @@
 "use client";
 import React, { useState } from 'react';
-import emailjs from '@emailjs/browser';
 import { toast } from 'react-hot-toast';
 import { 
   Phone, 
@@ -50,37 +49,20 @@ const ContactPage: React.FC = () => {
     setIsSubmitting(true);
     
     try {
-      // Initialize EmailJS with your public key
-      emailjs.init('zaxpFVC-_4KzVZYw9');
-      
-      // Email to admin (you)
-      const adminEmailParams = {
-        from_name: formData.name,
-        from_email: formData.email,
-        phone: formData.phone,
-        subject: formData.subject,
-        message: formData.message,
-        inquiry_type: formData.inquiryType,
-        to_email: 'dght839@gmail.com'
-      };
+      // The mail is sent by our own server route. The provider keys, service id
+      // and template ids that used to sit in this file were readable by anyone
+      // who opened the page, and anything holding them could send mail through
+      // that account.
+      const response = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData),
+      });
 
-      // Send email to admin
-      await emailjs.send(
-        'service_v6o3ffk',
-        'template_dr5rtwt',
-        adminEmailParams
-      );
-
-      // Send confirmation email to user
-      await emailjs.send(
-        'service_v6o3ffk',
-        'template_hfzeanw',
-        {
-          to_name: formData.name,
-          message: formData.message,
-          to_email: formData.email
-        }
-      );
+      if (!response.ok) {
+        const answer = await response.json().catch(() => ({}));
+        throw new Error(answer?.error || 'We could not send that message.');
+      }
 
       setIsSubmitting(false);
       setIsSubmitted(true);
@@ -102,15 +84,15 @@ const ContactPage: React.FC = () => {
       }, 5000);
       
     } catch (error) {
-      console.error('Email sending failed:', error);
+      console.error('Contact form failed:', error);
       setIsSubmitting(false);
-      
-      // Show error toast with more details
-      if (error && typeof error === 'object' && 'text' in error) {
-        toast.error(`Failed to send message: ${error.text}`);
-      } else {
-        toast.error('Failed to send message. Please check your internet connection and try again.');
-      }
+      // The server's own sentence when it gave one: it knows whether the
+      // message was refused, rate limited or could not be sent at all.
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to send message. Please check your internet connection and try again.'
+      );
     }
   };
 
