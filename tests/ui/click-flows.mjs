@@ -442,7 +442,9 @@ async function main() {
     await open(p, `${SELLER_UI}/dashboard/create-product`);
     await fillProductForm(p, `no-retry-mug-${run}`, `No Retry Mug ${run}`);
     await p.getByRole("button", { name: /create product/i }).click();
-    for (let i = 0; i < 8; i++) await p.waitForTimeout(1000);
+    // Same ten-second window as the admin write flow: the old backoff's third
+    // retry lands between 7.0s and 7.7s, so a shorter window leaves no margin.
+    for (let i = 0; i < 10; i++) await p.waitForTimeout(1000);
     expect(writes === 1, `the create was attempted ${writes} time(s); a failed write must never be retried`);
     await p.unroute("**/product/api/create-product");
   });
