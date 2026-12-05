@@ -1,3 +1,4 @@
+import { stripHtmlTags } from "../../../utils/html/strip-html-tags";
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import "react-quill-new/dist/quill.snow.css";
 import ReactQuill from "react-quill-new";
@@ -45,7 +46,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
   // Calculate word and character count
   const calculateCounts = useCallback((content: string) => {
-    const textContent = content.replace(/<[^>]*>/g, "").trim();
+    const textContent = stripHtmlTags(content).trim();
     const words = textContent.split(/\s+/).filter((word) => word.length > 0);
     const chars = textContent.length;
 

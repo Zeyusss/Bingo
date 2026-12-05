@@ -1,3 +1,4 @@
+import { stripHtmlTags } from "packages/utils/html/strip-html-tags";
 import React, { useState, useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -44,7 +45,7 @@ const formatDate = (dateString: string) => {
 const truncate = (text: string, length: number) => {
   if (!text) return "";
   // Remove HTML tags and decode HTML entities
-  const plainText = text.replace(/<[^>]*>/g, "").replace(/&[^;]+;/g, " ");
+  const plainText = stripHtmlTags(text).replace(/&[^;]+;/g, " ");
   if (plainText.length <= length) return plainText;
   return plainText.substring(0, length) + "...";
 };
