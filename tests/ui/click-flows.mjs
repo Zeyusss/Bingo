@@ -119,6 +119,9 @@ async function seed() {
   await prisma.users.create({ data: { name: "Click Admin", email: data.admin.email, phone: "201000000021", password: await bcrypt.hash(PASSWORD, 10), role: "admin" } });
   data.freshUser = { email: `click-fresh-${run}@bingo.test`, password: PASSWORD };
   await prisma.users.create({ data: { name: "Fresh User", email: data.freshUser.email, phone: "201000000022", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
+  data.order = await prisma.orders.create({
+    data: { shopId: data.shop.id, userId: data.customer.id, products: [data.product.id], total: 80, status: "Pending", paymentMethod: "Cash on Delivery" },
+  });
   data.product2 = await prisma.products.create({
     data: {
       title: `Click Vase ${run}`, slug: `click-vase-${run}`, category: "home", subCategory: "kitchen",
@@ -259,6 +262,53 @@ async function main() {
     await open(p, `${USER_UI}/cart`);
     const empty = await p.getByText(/0 items? in your cart/i).first().isVisible().catch(() => false);
     expect(empty, `empty cart not shown, page is ${p.url()}`);
+  });
+
+  // A fetch that fails is not the same as a thing that does not exist. Each of
+  // these three used to land on one "Order not found" line: a signed-out buyer,
+  // a buyer opening someone else's order, and a server error.
+  await flow("order page: a signed-out link asks for sign in, not 'not found'", browser, async (p) => {
+    await open(p, `${USER_UI}/order/${data.order.id}`);
+    await p.getByText(/sign in to see this order/i).first().waitFor({ timeout: 30000 });
+    expect(!(await p.getByText(/order not found/i).first().isVisible().catch(() => false)), "a signed-out buyer was told the order does not exist");
+    await p.getByRole("link", { name: /sign in/i }).first().click();
+    await p.waitForURL((u) => /\/login/.test(u.pathname), { timeout: 30000 });
+  });
+
+  await flow("order page: another buyer's order is refused, not reported missing", browser, async (p) => {
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", data.freshUser.email, data.freshUser.password);
+    await open(p, `${USER_UI}/order/${data.order.id}`);
+    await p.getByText(/not on your account/i).first().waitFor({ timeout: 30000 });
+    expect(!(await p.getByText(/order not found/i).first().isVisible().catch(() => false)), "another buyer's order was reported as missing");
+  });
+
+  await flow("order page: a failed fetch offers a retry, and the retry loads the order", browser, async (p) => {
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
+    await open(p, `${USER_UI}/order/${data.order.id}`);
+    await p.getByText(/order #/i).first().waitFor({ timeout: 30000 });
+    await p.route("**/order/api/get-order-details/*", (route) =>
+      route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) }),
+    );
+    await p.reload({ waitUntil: "domcontentloaded" });
+    const retry = p.getByRole("button", { name: /try again/i }).first();
+    await retry.waitFor({ timeout: 30000 });
+    expect(!(await p.getByText(/order not found/i).first().isVisible().catch(() => false)), "a server error said the order does not exist");
+    await p.unroute("**/order/api/get-order-details/*");
+    await retry.click();
+    await p.getByText(/order #/i).first().waitFor({ timeout: 30000 });
+  });
+
+  // An unpublished product comes back as a 404 from the product service. The
+  // page used to throw that into the error boundary, which says the page broke.
+  await flow("product page: an unpublished product says it is gone, not 'something went wrong'", browser, async (p) => {
+    await prisma.products.update({ where: { id: data.product2.id }, data: { status: "Draft" } });
+    try {
+      await open(p, `${USER_UI}/product/${data.product2.slug}`);
+      await p.getByText(/no longer available/i).first().waitFor({ timeout: 30000 });
+      expect(!(await p.getByText(/something went wrong|application error/i).first().isVisible().catch(() => false)), "a removed product showed the error page");
+    } finally {
+      await prisma.products.update({ where: { id: data.product2.id }, data: { status: "Active" } });
+    }
   });
 
   await flow("admin: login opens the dashboard", browser, async (p) => {
