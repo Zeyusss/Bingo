@@ -135,6 +135,10 @@ export const reconcileCouponUsage = async ({
   // Real history that outlived its coupon: report it, count it into nothing,
   // delete nothing.
   const dangling = [...rowsByCoupon.keys()].filter((couponId) => !known.has(couponId));
+  // Rows, not coupons: an operator reading "dangling rows" wants the number of
+  // redemption rows pointing at a coupon that is gone, which is the rows each
+  // of those ids carries, not how many ids there are.
+  const danglingRows = dangling.reduce((sum, couponId) => sum + (rowsByCoupon.get(couponId) ?? 0), 0);
   for (const couponId of dangling) {
     const count = rowsByCoupon.get(couponId) ?? 0;
     logger.warning(
@@ -163,7 +167,7 @@ export const reconcileCouponUsage = async ({
     fixed: 0,
     wouldFix: 0,
     unwritable: 0,
-    danglingRows: dangling.length,
+    danglingRows,
   };
 
   if (differing.length > maxFixes) {

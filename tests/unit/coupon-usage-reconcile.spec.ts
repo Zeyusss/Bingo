@@ -137,12 +137,21 @@ describe("reconcileCouponUsage", () => {
 
   it("reports a row whose coupon is gone and counts it into nothing", async () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 2 }];
-    const { prisma, writes } = makePrisma(coupons, { "code-1": 2, "code-gone": 4 });
+    // Two coupons are gone, carrying 4 and 2 rows: the summary counts the rows
+    // (6), because that is what its label says, while the log names each coupon.
+    const { prisma, writes } = makePrisma(coupons, {
+      "code-1": 2,
+      "code-gone": 4,
+      "code-gone-too": 2,
+    });
     const logger = makeLogger();
 
     const result = await reconcileCouponUsage({ prisma, logger, apply: true });
 
-    expect(result).toMatchObject({ checked: 1, differing: 0, fixed: 0, danglingRows: 1 });
+    expect(result).toMatchObject({ checked: 1, differing: 0, fixed: 0, danglingRows: 6 });
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("4 redemption rows point at coupon code-gone"));
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("2 redemption rows point at coupon code-gone-too"));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("6 dangling rows skipped"));
     expect(writes).toHaveLength(0);
     expect(logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("point at coupon code-gone, which no longer exists"),
