@@ -32,22 +32,27 @@ import {
   settleRefund,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
-import { couponRateLimiter } from '../middleware/rateLimiter';
+import { caseAdminRateLimiter, caseBuyerRateLimiter, couponRateLimiter } from '../middleware/rateLimiter';
 
 const router: Router = express.Router();
 
 // Help requests and cases. A buyer asks, waits out the seller's window, then
 // opens a case; only an admin decides one.
-router.post("/help-request", isAuthenticated, hasUserAccount, createHelpRequest);
-router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, getHelpRequest);
-router.post("/cases", isAuthenticated, hasUserAccount, openCase);
-router.get("/cases", isAuthenticated, isAdmin, listCases);
-router.get("/cases/:orderId", isAuthenticated, getCase);
-router.post("/cases/:id/admin-request", isAuthenticated, isAdmin, requestSellerAnswer);
-router.post("/cases/:id/decision", isAuthenticated, isAdmin, decide);
-router.post("/cases/:id/reopen", isAuthenticated, isAdmin, reopenCase);
+// The limiter sits after isAuthenticated because it keys on the account, not the
+// address: two buyers behind one carrier NAT must not share a bucket, and a
+// signed-in account must not get a fresh one by changing network.
+router.post("/help-request", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, createHelpRequest);
+router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, getHelpRequest);
+router.post("/cases", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, openCase);
+router.get("/cases/:orderId", isAuthenticated, caseBuyerRateLimiter, getCase);
+router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
+router.post("/cases/:id/admin-request", isAuthenticated, isAdmin, caseAdminRateLimiter, requestSellerAnswer);
+// A decision and a settlement both reach a payment provider, so they carry the
+// strictest bucket of the set.
+router.post("/cases/:id/decision", isAuthenticated, isAdmin, caseAdminRateLimiter, decide);
+router.post("/cases/:id/reopen", isAuthenticated, isAdmin, caseAdminRateLimiter, reopenCase);
 // A cash payout is confirmed by a person, and that is what writes its ledger row.
-router.post("/cases/:id/settle-refund", isAuthenticated, isAdmin, settleRefund);
+router.post("/cases/:id/settle-refund", isAuthenticated, isAdmin, caseAdminRateLimiter, settleRefund);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);
