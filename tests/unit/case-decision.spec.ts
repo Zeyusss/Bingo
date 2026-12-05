@@ -66,9 +66,10 @@ beforeEach(() => {
 });
 
 describe("a case is decided once", () => {
-  it("refuses to settle a cash refund the order no longer has room for", async () => {
-    // A cash decision recorded an obligation without touching refundedMinor, and
-    // the payout is where the money actually leaves, so the cap belongs here too.
+  it("refuses to settle a cash refund whose reservation is gone", async () => {
+    // The decision held this amount on the order. If the hold is no longer there -
+    // released on a reopen, or never recorded - paying it out would move money the
+    // order has no record of, so settle refuses instead of trusting the case.
     prisma.order_cases.findUnique.mockResolvedValue({
       ...openCase,
       status: "decided",
@@ -77,13 +78,12 @@ describe("a case is decided once", () => {
       decisionAmountMinor: 30_00,
       refundKey: "case-refund-case-1",
     });
-    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 790_00 });
-    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 790_00 });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 0 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 0 });
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
-    expect(result).toMatchObject({ ok: false, code: 409, reason: "amount_above_total" });
-    expect((result as any).message).toContain("10.00 EGP left to refund");
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "not_reserved" });
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 
@@ -185,8 +185,11 @@ describe("cash writes no ledger row until an admin settles it", () => {
       refundStatus: "manual_pending",
       reopenedAt: null,
     });
+    // the decision already held the amount on the order
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(result).toEqual({ ok: true });
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         entryType: "cod_settlement",
@@ -201,6 +204,81 @@ describe("cash writes no ledger row until an admin settles it", () => {
     prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decidedAt: new Date(), refundStatus: "refunded" });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
     expect(result).toMatchObject({ ok: false, code: 409, reason: "not_manual_pending" });
+  });
+});
+
+describe("a cash refund holds its amount from the decision", () => {
+  const cash = () =>
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+
+  it("holds the amount once at the decision and counts it once through the payout", async () => {
+    // The whole cash path: the decision reserves, the admin settles, and the order
+    // is recorded for the amount exactly once. Adding it again at settle is the
+    // double count that made every cash refund settle as already paid.
+    cash();
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // an order with no amount on record takes the value outright; the write is
+    // still one write, and the second one below is what must not happen
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      data: expect.objectContaining({ refundedMinor: 80_00 }),
+    });
+
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+    expect(settled).toEqual({ ok: true });
+    // still one write to refundedMinor: settle confirms the hold, it does not add
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a cash decision the cap has no room for, rather than taking the card exception", async () => {
+    // A card refund may record past the total, because the provider has already
+    // moved that money. Cash has not moved at decision time, so the cap refuses.
+    // Forcing moneyMoved true for cash records past the total and turns this green
+    // the wrong way, which is what this test is here to catch.
+    cash();
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "nothing_left" });
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+
+  it("answers a refused cash decision with the cap's own sentence, not a write conflict", async () => {
+    // The admin sees this. "written by another caller" is about a race that did not
+    // happen, and it reads as "try again" for money that is simply not there.
+    cash();
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+
+    const full = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(full.message).toContain("already been refunded in full");
+    expect(full.message).not.toContain("another caller");
+
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 70_00 });
+    const partial = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 20_00,
+    } as any);
+    expect(partial).toMatchObject({ ok: false, code: 409, reason: "amount_above_total" });
+    expect(partial.message).toContain("10.00 EGP left to refund");
+    expect(partial.message).not.toContain("another caller");
   });
 });
 

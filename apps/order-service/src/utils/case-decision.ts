@@ -178,21 +178,24 @@ export const settleManualRefund = async (input: {
   const key =
     (orderCase as any).refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
 
-  // The payout moves money now, so this is the cap's last chance: it was never
-  // checked here before, and a cash decision recorded its obligation without
-  // touching refundedMinor at all.
+  // The decision recorded this amount as a reservation before the payout, so the
+  // cap was already applied there and the money is already on the order. Settling
+  // confirms it: it writes the ledger row and checks the reservation is still on
+  // the order, and it must not add the amount a second time or the order would be
+  // recorded twice for one payout.
   const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
   if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
   let refusal: any = null;
   await prisma.$transaction(async (tx: any) => {
-    const recorded = await recordRefundedMinor({
-      tx,
-      orderId: orderCase.orderId,
-      amountMinor,
-      orderTotalMinor: orderTotalMinorOf(order.total),
+    const fresh = await tx.orders.findUnique({
+      where: { id: orderCase.orderId },
+      select: { refundedMinor: true },
     });
-    if (!recorded.ok) {
-      refusal = recorded;
+    const reserved = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
+    if (reserved < amountMinor) {
+      // Nothing is held for this payout any more (released, or never recorded), so
+      // paying it out would move money the order has no record of.
+      refusal = { reason: "not_reserved", alreadyRefunded: reserved, remaining: reserved };
       return;
     }
     await tx.ledger_entries.create({
@@ -225,7 +228,11 @@ export const settleManualRefund = async (input: {
     });
   });
   if (refusal) {
-    return { ok: false, code: 409, reason: refusal.reason, message: refundedMinorRefusal(refusal) };
+    const message =
+      refusal.reason === "not_reserved"
+        ? "This order no longer holds a reservation for this cash refund, so paying it out would move money the order has no record of. Check the case before settling."
+        : refundedMinorRefusal(refusal);
+    return { ok: false, code: 409, reason: refusal.reason, message };
   }
   return { ok: true };
 };
@@ -431,8 +438,9 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // replay from refunding twice, so re-running these writes cannot refund twice
     // and cannot leave a ledger row behind from an attempt that lost.
     for (let attempt = 1; attempt <= 3; attempt++) {
+      let outcome: any = null;
       try {
-        await prisma.$transaction(async (tx: any) => {
+        outcome = await prisma.$transaction(async (tx: any) => {
           // refundedMinor is a running total that another caller - a case's manual
           // clear, the webhook - may have moved since the read before the provider
           // call, and on a card refund that read is a network round trip old. The
@@ -455,7 +463,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               moneyMoved: refundStatus !== "manual_pending",
             });
             if (!recorded.ok) {
-              throw Object.assign(new Error("refundedMinor was written by another caller"), { code: "P2034" });
+              // A lost race is the only thing the retry can fix. A cap refusal is
+              // an answer: telling the admin a write conflict happened when the
+              // money simply is not there is a sentence about nothing.
+              if (recorded.reason === "conflict") {
+                throw Object.assign(new Error("refundedMinor was written by another caller"), { code: "P2034" });
+              }
+              return { capRefusal: recorded };
             }
             if (recorded.overTotal) {
               // A log line is read by whoever reads logs. The admin who decided the
@@ -544,8 +558,8 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               ...(check.refunds ? { refundStatus } : {}),
             },
           });
+          return { capRefusal: null };
         });
-        break;
       } catch (error: any) {
         if (isWriteConflict(error) && attempt < 3) {
           // A short backoff, so three attempts do not collide with the same
@@ -555,6 +569,16 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         }
         throw error;
       }
+      if (outcome?.capRefusal) {
+        await release();
+        return {
+          ok: false,
+          code: 409,
+          reason: outcome.capRefusal.reason,
+          message: refundedMinorRefusal(outcome.capRefusal),
+        };
+      }
+      break;
     }
   } catch (error: any) {
     // Nothing was written, so the case is still open and the claim is given back.

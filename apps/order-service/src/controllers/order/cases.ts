@@ -11,7 +11,7 @@ import {
   canTransition,
 } from "../../utils/case-rules";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
-import { orderTotalMinor, refundedMinorRefusal, withRefundedMinor } from "../../utils/order-refund-record";
+import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const isCashOrder = (order: any) => !order?.paymentIntentId;
 
@@ -305,10 +305,26 @@ export const reopenCase = async (req: Request, res: Response) => {
       return sendApiError(res, 409, `A case that is ${orderCase.status} cannot be reopened.`);
     }
     const now = new Date();
+    // A cash decision held its amount as a reservation until an admin paid it out.
+    // Reopening says the payout is not happening, so the reservation has to come
+    // back off or the order can never refund that amount again. The release only
+    // takes what is there, so reopening twice cannot take it twice.
+    let releaseRefused: string | null = null;
     await prisma.$transaction(async (tx: any) => {
+      if (orderCase.refundStatus === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
+        const released = await releaseRefundedMinor({
+          tx,
+          orderId: orderCase.orderId,
+          amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
+        });
+        if (!released.ok && released.reason === "conflict") {
+          throw Object.assign(new Error("the order's refunded total moved while releasing the reservation"), { code: "P2034" });
+        }
+        if (!released.ok) releaseRefused = released.reason;
+      }
       await tx.order_cases.update({
         where: { id: orderCase.id },
-        data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null },
+        data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null, refundStatus: null, decisionAmountMinor: null },
       });
       await tx.case_events.create({
         data: {
@@ -324,7 +340,7 @@ export const reopenCase = async (req: Request, res: Response) => {
       });
     });
     await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now });
-    return res.status(200).json({ reopened: true });
+    return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
     return sendApiError(res, 500, error?.message || "Could not reopen the case.");
   }

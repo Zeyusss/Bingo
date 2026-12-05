@@ -108,6 +108,35 @@ export const recordRefundedMinor = async (input: {
 };
 
 /**
+ * Give a reservation back, when the payout it was made for never happens.
+ *
+ * A decision records what it is about to refund before the money moves, so the cap
+ * is right at decision time. If that payout is cancelled or fails, the record has
+ * to come back off or the order can never refund that amount again. The decrement
+ * is guarded so it cannot take the field below zero and cannot be applied twice: a
+ * second release for the same money finds nothing to take and reports that, which
+ * is what makes it idempotent.
+ */
+export const releaseRefundedMinor = async (input: {
+  tx: any;
+  orderId: string;
+  amountMinor: number;
+}): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "nothing_to_release" | "conflict" }> => {
+  const fresh = await input.tx.orders.findUnique({
+    where: { id: input.orderId },
+    select: { refundedMinor: true },
+  });
+  const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
+  if (recorded < input.amountMinor) return { ok: false, reason: "nothing_to_release" };
+  const written = await input.tx.orders.updateMany({
+    where: { id: input.orderId, refundedMinor: recorded },
+    data: { refundedMinor: { decrement: input.amountMinor }, updatedAt: new Date() },
+  });
+  if (written?.count === 0) return { ok: false, reason: "conflict" };
+  return { ok: true, refundedTotal: recorded - input.amountMinor };
+};
+
+/**
  * Did the database refuse a write because another one got there first?
  *
  * Prisma on Mongo does not report a lost race as a zero-count update: the
