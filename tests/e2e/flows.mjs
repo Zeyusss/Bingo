@@ -736,6 +736,9 @@ await check("a stale give-up cannot re-abandon an order an admin just resent", a
   // Reproduced, not simulated: a sweep that decided to give up from a read taken
   // before the resend writes its give-up afterwards, with the job's own filter
   // against real Mongo. The attempts the resend zeroed are what disarms it.
+  // The 5 here mirrors MAX_ATTEMPTS in the job: this suite cannot import the
+  // TypeScript helper, so a changed constant would leave this copy passing. The
+  // unit spec pins the helper itself.
   const staleGiveUp = await prisma.orders.updateMany({
     where: { id: { in: [order.id] }, notifyAttempts: { gte: 5 } },
     data: { notifyAbandonedAt: new Date(), notifyLeaseUntil: null },
