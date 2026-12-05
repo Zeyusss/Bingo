@@ -1,0 +1,146 @@
+// Two sweeps that keep the case record true without a person awake.
+//
+// 1. A seller who says nothing for 48 hours loses the case in the buyer's favour.
+//    The decision goes through decideCase, so it is claimed, refunded and
+//    recorded exactly like an admin's decision, and an admin can still override it
+//    afterwards.
+// 2. The frozen state is repaired in both directions: an order still marked frozen
+//    whose case is decided or closed is released, and an open case whose order was
+//    never frozen gets its freeze. That pair is what stops an order sitting frozen
+//    forever behind a closed case.
+import cron from "node-cron";
+import { randomUUID } from "crypto";
+import prisma from "@packages/libs/prisma";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+import { acquireCronLock } from "@packages/libs/cron-lock";
+import { recordJobRun } from "@packages/libs/job-runs";
+import { decideCase, setFundsFrozen } from "../utils/case-decision";
+
+const logger = createLogger("order-service");
+
+export const AUTO_DECIDE_BATCH = 25;
+const LOCK_MS = 5 * 60 * 1000;
+const OPEN_STATUSES = ["open", "awaiting_seller", "awaiting_admin"];
+
+/**
+ * Which cases a sweep may decide. Exported as a query shape so a test can pin the
+ * two conditions that matter: the seller's clock has run out, and the order's
+ * money is actually held. A case whose funds are not frozen is not decided by a
+ * machine.
+ */
+export const autoDecideWhere = (now: Date) => ({
+  status: "awaiting_seller",
+  adminRequestDueAt: { lte: now },
+  fundsFrozenAt: { not: null },
+  // A plain `decidedAt: null` matches nothing on Mongo when the column was never
+  // written, which is every open case. Both arms are needed.
+  AND: [{ OR: [{ decidedAt: null }, { decidedAt: { isSet: false } }] }],
+});
+
+/** Orders still marked frozen whose case is no longer open. */
+export const staleFreezeWhere = () => ({
+  fundsFrozenAt: { not: null },
+  openCaseId: { not: null },
+});
+
+/** Open cases whose order carries no freeze. */
+export const missingFreezeWhere = () => ({
+  status: { in: OPEN_STATUSES },
+  // Same reason as above, for both columns: an open case has usually never
+  // written either field, and `null` alone would match none of them.
+  AND: [
+    { OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] },
+    { OR: [{ decidedAt: null }, { decidedAt: { isSet: false } }] },
+  ],
+});
+
+export type SweepResult = {
+  runId: string;
+  decided: string[];
+  refused: Array<{ caseId: string; reason: string }>;
+  released: string[];
+  frozen: string[];
+};
+
+export const runCaseSweep = async (input: {
+  prisma?: any;
+  now?: Date;
+  runId?: string;
+  decide?: typeof decideCase;
+} = {}): Promise<SweepResult> => {
+  const db = input.prisma ?? prisma;
+  const now = input.now ?? new Date();
+  const runId = input.runId ?? randomUUID();
+  const decide = input.decide ?? decideCase;
+  const result: SweepResult = { runId, decided: [], refused: [], released: [], frozen: [] };
+
+  const due = await db.order_cases.findMany({ where: autoDecideWhere(now), take: AUTO_DECIDE_BATCH });
+  for (const orderCase of due) {
+    const decision = await decide({
+      caseId: orderCase.id,
+      actorId: "system",
+      actorType: "system",
+      outcome: "full_refund",
+      reasonCode: "seller_silent",
+      // Which sweep run decided it, so a bad sweep is traceable to the run that
+      // produced it rather than to "the job" in general.
+      note: `sweep run ${runId}`,
+      auto: true,
+      now,
+    });
+    if (decision.ok) {
+      result.decided.push(orderCase.id);
+      logger.info(`[case-sweep] run ${runId} decided ${orderCase.id} for the buyer after seller silence`);
+    } else {
+      result.refused.push({ caseId: orderCase.id, reason: decision.reason });
+      logger.warning(`[case-sweep] run ${runId} left ${orderCase.id} alone: ${decision.reason}`);
+    }
+  }
+
+  const stale = await db.orders.findMany({ where: staleFreezeWhere(), take: AUTO_DECIDE_BATCH });
+  for (const order of stale) {
+    const orderCase = await db.order_cases.findUnique({ where: { id: order.openCaseId } });
+    const caseIsOpen = orderCase && OPEN_STATUSES.includes(orderCase.status) && !orderCase.decidedAt;
+    if (caseIsOpen) continue;
+    await setFundsFrozen({ orderId: order.id, caseId: order.openCaseId, frozen: false, now });
+    result.released.push(order.id);
+  }
+
+  const missing = await db.order_cases.findMany({ where: missingFreezeWhere(), take: AUTO_DECIDE_BATCH });
+  for (const orderCase of missing) {
+    const order = await db.orders.findUnique({ where: { id: orderCase.orderId } });
+    if (!order || order.fundsFrozenAt) continue;
+    await setFundsFrozen({ orderId: order.id, caseId: orderCase.id, frozen: true, now });
+    result.frozen.push(orderCase.id);
+  }
+
+  return result;
+};
+
+// Every fifteen minutes: the seller's clock is measured in hours, so a tighter
+// tick buys nothing, and each run is a handful of reads when nothing is due.
+export const caseSweepJob = cron.schedule("*/15 * * * *", async () => {
+  if (!(await acquireCronLock("case-sweep", LOCK_MS))) return;
+  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  try {
+    const result = await runCaseSweep();
+    if (result.decided.length || result.released.length || result.frozen.length || result.refused.length) {
+      logger.info(`[case-sweep] ${JSON.stringify(result)} in ${Date.now() - started}ms`);
+    }
+    await recordJobRun("case_sweep", {
+      status: "Success",
+      startedAt,
+      durationMs: Date.now() - started,
+      details: result,
+    });
+  } catch (error) {
+    logger.error(`[case-sweep] Sweep failed: ${error}`);
+    await recordJobRun("case_sweep", {
+      status: "Failed",
+      startedAt,
+      durationMs: Date.now() - started,
+      error: String(error),
+    });
+  }
+});

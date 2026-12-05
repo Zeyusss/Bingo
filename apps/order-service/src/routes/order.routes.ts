@@ -21,11 +21,30 @@ import {
   getOrderWhatsAppLink,
   resolveDeliveryDispute,
   resendOrderConfirmation,
+  createHelpRequest,
+  getHelpRequest,
+  openCase,
+  listCases,
+  getCase,
+  requestSellerAnswer,
+  decide,
+  reopenCase,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { couponRateLimiter } from '../middleware/rateLimiter';
 
 const router: Router = express.Router();
+
+// Help requests and cases. A buyer asks, waits out the seller's window, then
+// opens a case; only an admin decides one.
+router.post("/help-request", isAuthenticated, hasUserAccount, createHelpRequest);
+router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, getHelpRequest);
+router.post("/cases", isAuthenticated, hasUserAccount, openCase);
+router.get("/cases", isAuthenticated, isAdmin, listCases);
+router.get("/cases/:orderId", isAuthenticated, getCase);
+router.post("/cases/:id/admin-request", isAuthenticated, isAdmin, requestSellerAnswer);
+router.post("/cases/:id/decision", isAuthenticated, isAdmin, decide);
+router.post("/cases/:id/reopen", isAuthenticated, isAdmin, reopenCase);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);
