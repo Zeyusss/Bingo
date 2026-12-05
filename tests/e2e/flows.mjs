@@ -320,7 +320,14 @@ await check("a token without an id (old format) is refused", async () => {
   expect(r.status >= 400, `got ${r.status}`);
 });
 
-await check("logout makes the refresh token stop working", async () => {
+await check("logout ends the access token too, on an account that never logged out", async () => {
+  // Nothing writes tokenVersion except the logout bump, so a fresh account has
+  // the column absent. Measured here rather than argued from the code: the guard
+  // used to be a plain null, which matches no absent row, so the bump landed on
+  // nothing and the access token stayed valid for the rest of its 15 minutes.
+  const before = await prisma.users.findUnique({ where: { id: state.userId }, select: { tokenVersion: true } });
+  expect(before.tokenVersion === null || before.tokenVersion === undefined, `a new account already has tokenVersion ${before.tokenVersion}`);
+
   const saved = userJar.c.refresh_token;
   const out = await call("POST", "/api/logout-user", { jar: userJar });
   expectStatus(out, [200], "logout");
@@ -328,6 +335,10 @@ await check("logout makes the refresh token stop working", async () => {
   j.c.refresh_token = saved;
   const r = await call("POST", "/api/refresh-token", { jar: j, body: { role: "user" } });
   expect(r.status >= 400, `refresh after logout returned ${r.status}`);
+
+  const after = await prisma.users.findUnique({ where: { id: state.userId }, select: { tokenVersion: true } });
+  expect(after.tokenVersion === 1, `after logout the stored tokenVersion is ${JSON.stringify(after.tokenVersion)}, expected 1`);
+
   await call("POST", "/api/login-user", { jar: userJar, body: { email: user.email, password: user.password } });
 });
 
