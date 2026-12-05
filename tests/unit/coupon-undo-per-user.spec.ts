@@ -1,0 +1,129 @@
+// The undo of a cancellation puts the buyer's redemption row back. That row is
+// what the per-user limit counts, so with it in place the same buyer cannot
+// spend the same code again on the order that was just restored. This runs the
+// real cancelOrder and the real resolveCouponFromDb to show the before and
+// after, without modelling anything the driver does not do.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
+
+const rows: { couponId: string; userId: string; orderId: string; createdAt: Date }[] = [];
+
+const tx = {
+  orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  coupon_redemptions: {
+    findMany: jest.fn(),
+    deleteMany: jest.fn(),
+    create: jest.fn(async (args: any) => {
+      rows.push({ ...args.data });
+      return {};
+    }),
+  },
+  discount_codes: {
+    findUnique: jest.fn(),
+    updateMany: jest.fn(),
+  },
+};
+const coupon = {
+  id: "code-1",
+  discountCode: "SAVE10",
+  usedCount: 4,
+  maxUses: null,
+  perUserLimit: 1,
+  expiresAt: null,
+  sellerId: "seller-1",
+  discountType: "percentage",
+  discountValue: 10,
+};
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    $transaction: jest.fn((fn: any) => fn(tx)),
+    orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
+    order_items: { findMany: jest.fn() },
+    shops: {
+      findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+    notifications: { create: jest.fn().mockResolvedValue({}) },
+    discount_codes: { findUnique: jest.fn(async () => coupon) },
+    coupon_redemptions: {
+      count: jest.fn(async (args: any) =>
+        rows.filter(
+          (row) => row.couponId === args.where.couponId && row.userId === args.where.userId,
+        ).length,
+      ),
+    },
+  },
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  (globalThis as any).__logger = logger;
+  return { createLogger: () => logger };
+});
+const processRefund = jest.fn();
+const refundAlreadyIssued = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => processRefund(...a),
+  refundAlreadyIssued: (...a: any[]) => refundAlreadyIssued(...a),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { cancelOrder } from "../../apps/order-service/src/controllers/order";
+import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
+
+const db = prisma as any;
+const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  rows.length = 0;
+  db.orders.findUnique.mockResolvedValue({
+    id: oid,
+    userId: "user-1",
+    isDeleted: false,
+    total: 100,
+    status: "Paid",
+    paymentMethod: "Credit Card",
+    paymentIntentId: null,
+    deliveryStatus: null,
+    couponCode: "SAVE10",
+  });
+  db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 1 }]);
+  // The cancel gives the use back and the undo's compare-and-set loses to a use
+  // that landed meanwhile, which is one of the paths that used to skip the row.
+  tx.discount_codes.updateMany
+    .mockResolvedValueOnce({ count: 1 })
+    .mockResolvedValue({ count: 0 });
+  tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: null });
+  tx.coupon_redemptions.findMany.mockResolvedValue([
+    { couponId: "code-1", createdAt: new Date("2026-01-01") },
+  ]);
+  tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+  processRefund.mockRejectedValue(new Error("provider down"));
+  refundAlreadyIssued.mockResolvedValue(false);
+});
+
+it("closes the per-user reuse with the row the undo puts back", async () => {
+  // Before the undo the buyer's row is gone, so the per-user check passes and
+  // the code only stops later, at the cart.
+  await expect(resolveCouponFromDb("SAVE10", [], "user-1")).rejects.toThrow(
+    /No eligible product/i,
+  );
+
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  await cancelOrder({ params: { orderId: oid }, user: { id: "user-1" } } as any, res, jest.fn());
+
+  expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ couponId: "code-1", userId: "user-1", orderId: oid }),
+  });
+  // With the row back, the per-user limit sees the use and refuses this buyer
+  // on the order that was just restored.
+  await expect(resolveCouponFromDb("SAVE10", [], "user-1")).rejects.toThrow(
+    /already used this coupon/i,
+  );
+});
