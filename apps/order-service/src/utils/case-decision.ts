@@ -18,6 +18,13 @@ import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
+import {
+  isDuplicateKey,
+  isWriteConflict,
+  orderTotalMinor as orderTotalMinorOf,
+  recordRefundedMinor,
+  refundedMinorRefusal,
+} from "./order-refund-record";
 
 const logger = createLogger("order-service");
 
@@ -171,7 +178,43 @@ export const settleManualRefund = async (input: {
   // decision's key, or a later legitimate settlement collides with it.
   const key =
     (orderCase as any).refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
-  await prisma.$transaction(async (tx: any) => {
+
+  // The decision recorded this amount as a reservation before the payout, so the
+  // cap was already applied there and the money is already on the order. Settling
+  // confirms it: it writes the ledger row and checks the reservation is still on
+  // the order, and it must not add the amount a second time or the order would be
+  // recorded twice for one payout.
+  const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
+  if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
+  let refusal: any = null;
+  // Two admins settling the same refund at the same time both find the hold and
+  // both insert the ledger row. Mongo does not report the loser as a duplicate
+  // key: both transactions see the row absent, the first to commit wins, and the
+  // other is aborted at commit as a write conflict. So the conflict is read the
+  // same way a duplicate is - by looking for the row the other settle wrote - and
+  // only a conflict that left no row is retried.
+  const settledAlready = async () =>
+    Boolean(await prisma.ledger_entries.findFirst({ where: { idempotencyKey: `${key}-settled` } }));
+  const alreadySettled = {
+    ok: false as const,
+    code: 409 as const,
+    reason: "already_settled",
+    message: "This cash refund has already been settled, so nothing more was written.",
+  };
+  for (let attempt = 1; ; attempt++) {
+  try {
+    await prisma.$transaction(async (tx: any) => {
+    const fresh = await tx.orders.findUnique({
+      where: { id: orderCase.orderId },
+      select: { refundedMinor: true },
+    });
+    const reserved = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
+    if (reserved < amountMinor) {
+      // Nothing is held for this payout any more (released, or never recorded), so
+      // paying it out would move money the order has no record of.
+      refusal = { reason: "not_reserved", alreadyRefunded: reserved, remaining: reserved };
+      return;
+    }
     await tx.ledger_entries.create({
       data: {
         orderId: orderCase.orderId,
@@ -200,7 +243,35 @@ export const settleManualRefund = async (input: {
         note: input.reference ? `reference ${input.reference}` : null,
       },
     });
-  });
+    });
+  } catch (error: any) {
+    if (isDuplicateKey(error)) return alreadySettled;
+    if (isWriteConflict(error)) {
+      // The other settle got there first. If its row is there, the money is
+      // settled and this admin is told so in one plain sentence; if it is not,
+      // this one lost to something else and gets one more try.
+      if (await settledAlready()) return alreadySettled;
+      if (attempt < 2) continue;
+      return {
+        ok: false,
+        code: 409,
+        reason: "settle_not_recorded",
+        message: "This settlement could not be recorded because the order kept changing. Nothing more was written; reload and try again.",
+      };
+    }
+    // Never the driver's message: it carries a file path and a code excerpt, and
+    // this response is read by an admin.
+    throw error;
+  }
+  break;
+  }
+  if (refusal) {
+    const message =
+      refusal.reason === "not_reserved"
+        ? "This order no longer holds a reservation for this cash refund, so paying it out would move money the order has no record of. Check the case before settling."
+        : refundedMinorRefusal(refusal);
+    return { ok: false, code: 409, reason: refusal.reason, message };
+  }
   return { ok: true };
 };
 
@@ -400,8 +471,65 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   try {
-    await prisma.$transaction(async (tx: any) => {
-      await tx.order_cases.update({
+    // The transaction is retried on a write conflict, and only the transaction.
+    // The provider call above already moved any money and its refundKey keeps a
+    // replay from refunding twice, so re-running these writes cannot refund twice
+    // and cannot leave a ledger row behind from an attempt that lost.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      let outcome: any = null;
+      try {
+        outcome = await prisma.$transaction(async (tx: any) => {
+          // refundedMinor is a running total that another caller - a case's manual
+          // clear, the webhook - may have moved since the read before the provider
+          // call, and on a card refund that read is a network round trip old. The
+          // add is therefore guarded inside the transaction and the total is read
+          // there, so the sum is the sum and not the later value.
+          if (check.refunds) {
+            const recorded = await recordRefundedMinor({
+              tx,
+              orderId: existing.orderId,
+              amountMinor: check.amountMinor,
+              orderTotalMinor: orderTotalMinorOf(order.total),
+              // THIS IS THE ONE PLACE THE CAP DOES NOT REFUSE, and it must stay
+              // that way. A card refund has already left by the time this
+              // transaction runs, and refusing to record it would leave real money
+              // off the books and payable again - the worse failure by far.
+              // Over-recording only blocks a future refund and a person can correct
+              // it; under-recording lets the same money go out twice. A cash refund
+              // has not left yet (an admin settles it later, and settleManualRefund
+              // caps and records it there), so the exception does not apply to it.
+              moneyMoved: refundStatus !== "manual_pending",
+            });
+            if (!recorded.ok) {
+              // A lost race is the only thing the retry can fix. A cap refusal is
+              // an answer: telling the admin a write conflict happened when the
+              // money simply is not there is a sentence about nothing.
+              if (recorded.reason === "conflict") {
+                throw Object.assign(new Error("refundedMinor was written by another caller"), { code: "P2034" });
+              }
+              return { capRefusal: recorded };
+            }
+            if (recorded.overTotal) {
+              // A log line is read by whoever reads logs. The admin who decided the
+              // case needs to see that this order went past its total, so it is a
+              // case event too.
+              logger.warning(
+                `Order ${existing.orderId} is recorded past its total after case ${input.caseId} refunded ${check.amountMinor}: refundedMinor is now ${recorded.refundedTotal}. Money moved, so it is recorded; a person should look.`,
+              );
+              await tx.case_events.create({
+                data: {
+                  caseId: input.caseId,
+                  at: now,
+                  actorType: "system",
+                  actorId: null,
+                  kind: "refund_over_total",
+                  amountMinor: check.amountMinor,
+                  note: `This decision took order ${existing.orderId} past its total: ${recorded.refundedTotal} minor units is recorded against an order worth ${orderTotalMinorOf(order.total)}. The money had already left, so it is recorded; a person should look.`,
+                },
+              });
+            }
+          }
+          await tx.order_cases.update({
         where: { id: input.caseId },
         data: {
           status: "decided",
@@ -458,17 +586,38 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // The refund is recorded on the order too: the cancel guard reads
       // refundStatus, and refundedMinor is what caps a later decision at what is
       // left rather than at the order total.
-      await tx.orders.update({
-        where: { id: existing.orderId },
-        data: {
-          fundsFrozenAt: null,
-          openCaseId: null,
-          ...(check.refunds
-            ? { refundStatus, refundedMinor: alreadyRefunded + check.amountMinor }
-            : {}),
-        },
-      });
-    });
+          await tx.orders.update({
+            where: { id: existing.orderId },
+            data: {
+              fundsFrozenAt: null,
+              openCaseId: null,
+              // refundedMinor was written by recordRefundedMinor above, as an
+              // increment, so nothing here assigns over it.
+              ...(check.refunds ? { refundStatus } : {}),
+            },
+          });
+          return { capRefusal: null };
+        });
+      } catch (error: any) {
+        if (isWriteConflict(error) && attempt < 3) {
+          // A short backoff, so three attempts do not collide with the same
+          // in-flight writer and lose every one of them.
+          await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+          continue;
+        }
+        throw error;
+      }
+      if (outcome?.capRefusal) {
+        await release();
+        return {
+          ok: false,
+          code: 409,
+          reason: outcome.capRefusal.reason,
+          message: refundedMinorRefusal(outcome.capRefusal),
+        };
+      }
+      break;
+    }
   } catch (error: any) {
     // Nothing was written, so the case is still open and the claim is given back.
     // What to say depends on whether money moved: a refunding outcome reaches the

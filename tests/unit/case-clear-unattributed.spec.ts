@@ -5,7 +5,7 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), del: jest.fn() } }));
 jest.mock("@packages/libs/prisma", () => {
-  const tx = { orders: { update: jest.fn() }, case_events: { create: jest.fn() } };
+  const tx = { orders: { findUnique: jest.fn(), updateMany: jest.fn() }, case_events: { create: jest.fn() } };
   const prisma: any = {
     order_cases: { findUnique: jest.fn() },
     orders: { findUnique: jest.fn() },
@@ -50,16 +50,28 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.order_cases.findUnique.mockResolvedValue({ id: "case-1", orderId: "order-1" });
   db.orders.findUnique.mockResolvedValue({ ...marked });
+  // the read inside the transaction is the authoritative one
+  tx.orders.findUnique.mockResolvedValue({
+    refundedMinor: null,
+    refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
+  });
+  tx.orders.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("clearing an unattributed refund", () => {
-  it("clears the mark, records the amount on the order and names the admin who did it", async () => {
+  it("clears the mark, adds the amount to the order and names the admin who did it", async () => {
     const res = await run({ amountMinor: 30_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
+    // the amount is added by the one writer, guarded on what it read
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      data: { refundedMinor: 30_00, updatedAt: expect.any(Date) },
+    });
+    // and the mark is cleared in the same transaction, never without the amount
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1" },
-      data: { refundUnattributedAt: null, refundedMinor: 30_00, updatedAt: expect.any(Date) },
+      data: { refundUnattributedAt: null, updatedAt: expect.any(Date) },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -77,13 +89,13 @@ describe("clearing an unattributed refund", () => {
     // another 10.00. Assigning 10.00 over the 20.00 would leave the cap at 70.00
     // when only 30.00 had gone back, and the next full refund would pay the buyer
     // 20.00 more than the order was worth.
-    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 20_00 });
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: new Date() });
     const res = await run({ amountMinor: 10_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
-      data: { refundUnattributedAt: null, refundedMinor: 30_00, updatedAt: expect.any(Date) },
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 20_00 },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -94,14 +106,123 @@ describe("clearing an unattributed refund", () => {
     });
   });
 
-  it("accepts an amount that brings the order exactly to its total", async () => {
-    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 70_00 });
+  it("keeps the sum when a decision writes refundedMinor between the read and the write", async () => {
+    // The window the review found: the admin reads 20.00, a case decision writes
+    // 30.00, and an assigning write would put 30.00 back to 30.00 and lose the
+    // 20.00. The guarded increment matches nothing on the stale value, so the
+    // clear re-reads and adds to the fresh one instead.
+    // the mark is read inside the transaction too, so the value moves on the
+    // second attempt and not on the second call
+    let phase = 0;
+    tx.orders.findUnique.mockImplementation(async () => ({
+      refundedMinor: phase === 0 ? 20_00 : 30_00,
+      refundUnattributedAt: new Date(),
+    }));
+    tx.orders.updateMany.mockImplementation(async () => {
+      const result = phase === 0 ? { count: 0 } : { count: 1 };
+      phase = 1;
+      return result;
+    });
+
     const res = await run({ amountMinor: 10_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
-      data: { refundUnattributedAt: null, refundedMinor: 80_00, updatedAt: expect.any(Date) },
+    // the first attempt was guarded on the stale 20.00 and wrote nothing
+    expect(tx.orders.updateMany.mock.calls[0][0].where).toEqual({ id: "order-1", refundedMinor: 20_00 });
+    expect(tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toEqual({ increment: 10_00 });
+    // the second is guarded on the fresh 30.00, and the total it reports is the sum
+    expect(tx.orders.updateMany.mock.calls[1][0].where).toEqual({ id: "order-1", refundedMinor: 30_00 });
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 10_00, refundedMinor: 40_00 });
+    expect(tx.case_events.create).toHaveBeenCalledTimes(1);
+    expect(tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ note: expect.stringContaining("now 40.00 EGP") }),
+    });
+  });
+
+  it("retries when Mongo refuses the write as a conflict instead of failing the admin", async () => {
+    // On a real replica set the guarded write matches inside the snapshot and the
+    // conflict only shows up at commit, as P2034. That is the same race, so it has
+    // to take the retry path, not escape as a 500 with Prisma's message.
+    db.$transaction
+      .mockRejectedValueOnce(Object.assign(new Error("write conflict or a deadlock"), { code: "P2034" }))
+      .mockImplementationOnce(async (fn: any) => fn(tx));
+
+    const res = await run({ amountMinor: 30_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(tx.case_events.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a real failure with a plain sentence, not Prisma's message", async () => {
+    db.$transaction.mockRejectedValueOnce(
+      Object.assign(new Error("Invalid prisma.orders.updateMany() invocation at /app/src/orders.ts:12"), { code: "P2010" })
+    );
+
+    const res = await run({ amountMinor: 30_00 });
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "Could not clear the refund mark. Nothing was saved, so try again.",
+    });
+  });
+
+  it("refuses the second of two concurrent clears, because the mark is read in the transaction", async () => {
+    // Both requests pass the read outside the transaction. The second finds the
+    // mark already cleared inside its own transaction, so it neither adds an
+    // amount nor writes a second refund_attributed event.
+    let reads = 0;
+    tx.orders.findUnique.mockImplementation(async () => {
+      reads += 1;
+      // first clear: the mark is there, 20.00 recorded
+      if (reads <= 2) return { refundedMinor: 20_00, refundUnattributedAt: new Date() };
+      // second clear: the first one has cleared the mark and recorded 40.00
+      return { refundedMinor: 40_00, refundUnattributedAt: null };
+    });
+
+    const first = await run({ amountMinor: 20_00 });
+    const second = await run({ amountMinor: 20_00 });
+
+    expect(first.status).toHaveBeenCalledWith(200);
+    expect(second.status).toHaveBeenCalledWith(409);
+    expect(tx.case_events.create).toHaveBeenCalledTimes(1);
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2); // one amount add, one mark clear
+  });
+
+  it("gives up rather than writing over a total that keeps moving", async () => {
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: new Date() });
+    tx.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(3);
+  });
+
+  it("adds on top of what a decision recorded earlier, in sequence", async () => {
+    // A decision refunded 30.00 and wrote it; the clear then adds its 10.00 to that
+    // 30.00 and the order stands at 40.00, not 10.00.
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundUnattributedAt: new Date() });
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 30_00 },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
+    });
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 10_00, refundedMinor: 40_00 });
+  });
+
+  it("accepts an amount that brings the order exactly to its total", async () => {
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 70_00, refundUnattributedAt: new Date() });
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 70_00 },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
     });
   });
 
@@ -109,9 +230,9 @@ describe("clearing an unattributed refund", () => {
     const res = await run({ amountMinor: 0 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
-      data: { refundUnattributedAt: null, refundedMinor: 0, updatedAt: expect.any(Date) },
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      data: { refundedMinor: 0, updatedAt: expect.any(Date) },
     });
   });
 
@@ -119,18 +240,18 @@ describe("clearing an unattributed refund", () => {
     const res = await run({});
 
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(tx.orders.update).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses an amount that would take the order past its total, and says how much room is left", async () => {
-    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 70_00 });
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 70_00, refundUnattributedAt: new Date() });
     const res = await run({ amountMinor: 20_00 });
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("At most 10.00 EGP more") })
+      expect.objectContaining({ message: expect.stringContaining("10.00 EGP left to refund") })
     );
-    expect(tx.orders.update).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses when the order is not marked, rather than writing an amount nothing asked for", async () => {
@@ -138,6 +259,6 @@ describe("clearing an unattributed refund", () => {
     const res = await run({ amountMinor: 30_00 });
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(tx.orders.update).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 });

@@ -11,8 +11,10 @@ import {
   canTransition,
 } from "../../utils/case-rules";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const isCashOrder = (order: any) => !order?.paymentIntentId;
+
 
 /** The buyer's own order, or nothing. A wrong id and someone else's look the same. */
 const ownedOrder = async (orderId: string, userId: string) => {
@@ -303,10 +305,43 @@ export const reopenCase = async (req: Request, res: Response) => {
       return sendApiError(res, 409, `A case that is ${orderCase.status} cannot be reopened.`);
     }
     const now = new Date();
+    // A cash decision held its amount as a reservation until an admin paid it out.
+    // Reopening says the payout is not happening, so the reservation has to come
+    // back off or the order can never refund that amount again. The release only
+    // takes what is there, so reopening twice cannot take it twice.
+    let releaseRefused: string | null = null;
     await prisma.$transaction(async (tx: any) => {
+      if (orderCase.refundStatus === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
+        const released = await releaseRefundedMinor({
+          tx,
+          orderId: orderCase.orderId,
+          amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
+        });
+        if (!released.ok && released.reason === "conflict") {
+          throw Object.assign(new Error("the order's refunded total moved while releasing the reservation"), { code: "P2034" });
+        }
+        if (!released.ok) {
+          // The hold is not there to take back, which means this case's amount is
+          // still counted against the order for a payout that is not happening. The
+          // cap stays eaten until a person looks, so the case records it rather
+          // than only answering the admin with a boolean.
+          releaseRefused = released.reason;
+          await tx.case_events.create({
+            data: {
+              caseId: orderCase.id,
+              at: now,
+              actorType: "system",
+              actorId: null,
+              kind: "reservation_release_skipped",
+              amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
+              note: `Reopening this case could not release its cash reservation: the order records less than the ${Math.round(Number(orderCase.decisionAmountMinor))} minor units this case was holding. That amount is still counted against the order and should be checked by a person.`,
+            },
+          });
+        }
+      }
       await tx.order_cases.update({
         where: { id: orderCase.id },
-        data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null },
+        data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null, refundStatus: null, decisionAmountMinor: null },
       });
       await tx.case_events.create({
         data: {
@@ -322,7 +357,7 @@ export const reopenCase = async (req: Request, res: Response) => {
       });
     });
     await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now });
-    return res.status(200).json({ reopened: true });
+    return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
     return sendApiError(res, 500, error?.message || "Could not reopen the case.");
   }
@@ -340,7 +375,10 @@ export const settleRefund = async (req: Request, res: Response) => {
     if (!result.ok) return sendApiError(res, result.code, result.message);
     return res.status(200).json({ settled: true });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not settle the refund.");
+    // The admin reads this response. A driver message carries a file path and a
+    // code excerpt, so the detail goes to the log and the admin gets a sentence.
+    console.error("settle refund failed", error);
+    return sendApiError(res, 500, "The settlement could not be recorded. Nothing more was written; reload and try again.");
   }
 };
 
@@ -384,40 +422,64 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     if (!(order as any).refundUnattributedAt) {
       return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
     }
-    const orderTotalMinor = Math.round(Number(order.total ?? 0) * 100);
-    const alreadyRefunded = Math.max(0, Math.round(Number((order as any).refundedMinor ?? 0)));
-    const refundedTotal = alreadyRefunded + amountMinor;
-    if (refundedTotal > orderTotalMinor) {
-      const left = Math.max(0, orderTotalMinor - alreadyRefunded);
-      return sendApiError(
-        res,
-        400,
-        `This order already has ${(alreadyRefunded / 100).toFixed(2)} EGP recorded as refunded, and this amount is added to it. At most ${(left / 100).toFixed(2)} EGP more can be added to this order.`
-      );
-    }
-
     const now = new Date();
-    await prisma.$transaction(async (tx: any) => {
-      await tx.orders.update({
-        where: { id: order.id },
-        // Added to what is already there, never assigned over it.
-        data: { refundUnattributedAt: null, refundedMinor: refundedTotal, updatedAt: now },
-      });
-      await tx.case_events.create({
-        data: {
-          caseId: orderCase.id,
-          at: now,
-          actorType: "admin",
-          actorId: adminId,
-          kind: "refund_attributed",
-          amountMinor,
-          note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
-        },
-      });
+
+    // refundedMinor is a running total that case decisions write too, so the add,
+    // the cap check against the fresh value, the guarded increment and the retry
+    // all live in one helper. This endpoint only says what the clear means.
+    const outcome = await withRefundedMinor({
+      orderId: order.id,
+      amountMinor,
+      orderTotalMinor: orderTotalMinor(order.total),
+      // The mark is read again inside the transaction, because the read above is
+      // only a fast path: two concurrent clears both pass it, and without this the
+      // second would add its amount and write its own event on a mark the first had
+      // already cleared.
+      precondition: async (tx: any) => {
+        const fresh = await tx.orders.findUnique({
+          where: { id: order.id },
+          select: { refundUnattributedAt: true },
+        });
+        if (!fresh?.refundUnattributedAt) {
+          return {
+            reason: "not_marked",
+            message: "This order's payment is not marked as having an unattributed refund.",
+          };
+        }
+        return null;
+      },
+      write: async (tx: any, refundedTotal: number) => {
+        await tx.case_events.create({
+          data: {
+            caseId: orderCase.id,
+            at: now,
+            actorType: "admin",
+            actorId: adminId,
+            kind: "refund_attributed",
+            amountMinor,
+            note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
+          },
+        });
+        // The mark is cleared in the same transaction that records the amount, so
+        // an order can never be unmarked without its refund being on the books.
+        await tx.orders.updateMany({
+          where: { id: order.id },
+          data: { refundUnattributedAt: null, updatedAt: now },
+        });
+      },
     });
-    return res.status(200).json({ cleared: true, amountMinor, refundedMinor: refundedTotal });
+
+    if (!outcome.ok) {
+      if (outcome.message) return sendApiError(res, 409, outcome.message);
+      return sendApiError(res, outcome.reason === "conflict" ? 409 : 400, refundedMinorRefusal(outcome));
+    }
+    return res.status(200).json({ cleared: true, amountMinor, refundedMinor: outcome.refundedTotal });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not clear the refund mark.");
+    // The message here reaches an admin's screen, and a Prisma error carries a
+    // file path and a code excerpt: nothing of it is shown. The transaction did
+    // not commit, so nothing was written and saying so is safe.
+    console.error("clear-unattributed failed", error);
+    return sendApiError(res, 500, "Could not clear the refund mark. Nothing was saved, so try again.");
   }
 };
 

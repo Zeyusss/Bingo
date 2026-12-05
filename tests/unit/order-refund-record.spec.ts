@@ -1,7 +1,11 @@
 // What an order records about its refund. The case decision caps itself at the
 // order total minus refundedMinor, so a path that writes the status without the
 // amount lets a later decision pay the buyer the whole order again.
-import { orderTotalMinor, refundRecord } from "../../apps/order-service/src/utils/order-refund-record";
+// the module now also holds the one writer of refundedMinor, which needs the
+// client; this spec only reads the pure helpers
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { $transaction: jest.fn() } }));
+
+import { orderTotalMinor, refundRecord, releaseRefundedMinor } from "../../apps/order-service/src/utils/order-refund-record";
 
 describe("orderTotalMinor", () => {
   it.each([
@@ -30,5 +34,40 @@ describe("refundRecord", () => {
     // The amount is committed either way: the reconciliation job will finish it,
     // and a case must not decide it again on top.
     expect(refundRecord(false, 120)).toEqual({ refundStatus: "pending", refundedMinor: 120_00 });
+  });
+});
+
+describe("releaseRefundedMinor", () => {
+  const txWith = (recorded: number, written = 1) => ({
+    orders: {
+      findUnique: jest.fn(async () => ({ refundedMinor: recorded })),
+      updateMany: jest.fn(async () => ({ count: written })),
+    },
+  });
+
+  it("takes the reservation back off the order", async () => {
+    const tx = txWith(80_00);
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
+    expect(result).toEqual({ ok: true, refundedTotal: 50_00 });
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 80_00 },
+      data: expect.objectContaining({ refundedMinor: { decrement: 30_00 } }),
+    });
+  });
+
+  it("does not take it twice", async () => {
+    // A reopen, a cancelled payout and a retry of either can all land here. The
+    // second release finds less than it was asked to take and reports that instead
+    // of pushing the order's total below zero or off the books.
+    const tx = txWith(50_00);
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 80_00 });
+    expect(result).toEqual({ ok: false, reason: "nothing_to_release" });
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("reports a lost race so the caller can retry rather than assume it released", async () => {
+    const tx = txWith(80_00, 0);
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
+    expect(result).toEqual({ ok: false, reason: "conflict" });
   });
 });

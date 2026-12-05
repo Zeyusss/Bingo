@@ -862,7 +862,8 @@ model case_events {
   actorType  String
   actorId    String?
   // opened | admin_requested | seller_answered | decision | auto_decision |
-  // refund_issued | refund_failed | refund_attributed | reopened | closed
+  // refund_issued | refund_failed | refund_attributed | refund_over_total |
+  // refund_settled | reservation_release_skipped | reopened | closed
   kind       String
   fromStatus String?
   toStatus   String?
