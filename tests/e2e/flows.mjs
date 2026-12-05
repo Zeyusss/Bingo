@@ -507,6 +507,76 @@ await check("a paid order cancelled refunds through the provider and settles", a
   expect(seen.refundStatus === "refunded", `the buyer sees refundStatus ${seen.refundStatus}`);
 });
 
+// ---------- a coupon applied at checkout, and given back on cancel ----------
+await check("a coupon is counted when the order is placed and given back when it is cancelled", async () => {
+  const code = `E2E-${run}`;
+  const created = await call("POST", "/product/api/create-discount-code", {
+    jar: sellerJar,
+    body: { public_name: `E2E ${run}`, discountType: "percentage", discountValue: 10, discountCode: code, maxUses: 5, perUserLimit: 1 },
+  });
+  expectStatus(created, [201], "create discount code");
+  const coupon = await prisma.discount_codes.findUnique({ where: { discountCode: code } });
+  expect(Boolean(coupon), "the discount code was not created");
+  expect((coupon.usedCount ?? 0) === 0, `usedCount starts at ${coupon.usedCount}`);
+  // A code only discounts products that carry it.
+  await prisma.products.update({ where: { id: state.productA.id }, data: { discount_codes: [coupon.id] } });
+
+  const quantity = 1;
+  const subtotal = state.productA.regular_price * quantity;
+  const cart = [{ id: state.productA.id, quantity, selectedOptions: {} }];
+  const verify = await call("PUT", "/order/api/verify-coupon", { jar: userJar, body: { couponCode: code, cart } });
+  expectStatus(verify, [200], "verify the coupon");
+  expect(verify.json?.valid === true, `the coupon was refused: ${verify.json?.message}`);
+  const discountAmount = Number(verify.json?.discountAmount ?? 0);
+  expect(discountAmount > 0, `the coupon is worth ${discountAmount}`);
+  const total = Math.round((subtotal - discountAmount) * 100) / 100;
+
+  const sessionId = `sess-${run}-coupon`;
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [state.productA.id],
+      total,
+      couponCode: code,
+      status: "pending_payment",
+      sessionId,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: state.productA.id, quantity, price: state.productA.regular_price, selectedOptions: {} }] },
+    },
+  });
+  await redis.set(`payment-session:${sessionId}`, JSON.stringify({
+    userId: state.userId,
+    shippingAddressId: "addr",
+    sellers: [],
+    totalAmount: total,
+    coupon: { code, discountAmount },
+    cart,
+  }), "EX", 600);
+
+  const placed = await call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId } });
+  expectStatus(placed, [201], "place the order with a coupon");
+  const placedOrder = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(placedOrder.status === "Pending", `order status after placing is ${placedOrder.status}`);
+  expect(Math.abs(Number(placedOrder.total) - total) < 0.01, `the order total is ${placedOrder.total}, expected ${total}`);
+  const counted = await prisma.discount_codes.findUnique({ where: { discountCode: code } });
+  expect(counted.usedCount === 1, `usedCount after placing is ${counted.usedCount}`);
+  const redemptions = await prisma.coupon_redemptions.count({ where: { couponId: coupon.id, orderId: order.id } });
+  expect(redemptions === 1, `${redemptions} redemption rows for the order`);
+
+  const cancelled = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(cancelled, [200], "cancel the order with a coupon");
+  const givenBack = await prisma.discount_codes.findUnique({ where: { discountCode: code } });
+  expect(givenBack.usedCount === 0, `usedCount after cancelling is ${givenBack.usedCount}`);
+  const left = await prisma.coupon_redemptions.count({ where: { couponId: coupon.id } });
+  expect(left === 0, `${left} redemption rows left after cancelling`);
+  // The point of giving the use back: the code is usable again, for this buyer too.
+  const again = await call("PUT", "/order/api/verify-coupon", { jar: userJar, body: { couponCode: code, cart } });
+  expectStatus(again, [200], "verify the coupon again");
+  expect(again.json?.valid === true, `the code was not usable again: ${again.json?.message}`);
+});
+
 await check("seller creates a product through the API, missing images refused", async () => {
   // creating products needs a verified seller; set the state a passed review would set
   await prisma.sellers.update({ where: { id: state.sellerId }, data: { isVerified: true } });
