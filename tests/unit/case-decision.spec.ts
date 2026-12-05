@@ -298,6 +298,62 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
   });
 });
 
+describe("a refunding decision refuses money that already moved outside the case", () => {
+  it("refuses when the order is under a bank dispute, and says why", async () => {
+    // A dispute takes the money back without raising charge.amount_refunded, so
+    // the amount ceiling cannot catch this: the order's own state has to.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "disputed" });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "order_refund_blocked" });
+    expect(result.message).toContain("bank dispute");
+    expect(result.message).toContain("still open");
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses when a refund on the order's payment could not be attributed to an order", async () => {
+    // A partial refund at the provider on a payment covering several orders moves
+    // money without saying whose. Deciding a refund on top would pay twice.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundUnattributedAt: new Date() });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", amountMinor: 10_00 });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "order_refund_blocked" });
+    expect(result.message).toContain("could not be attributed");
+  });
+
+  it("still lets an admin close a disputed case as no refund or a replacement", async () => {
+    // Those move no money, so refusing them would leave the case stuck forever.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "disputed" });
+
+    const closed = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+    expect(closed).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 0 });
+    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { fundsFrozenAt: null, openCaseId: null },
+    });
+  });
+
+  it("refuses a full refund on an order a charge.refunded webhook already refunded", async () => {
+    // The webhook records the amount now, so the cap refuses before any provider
+    // call: the old shape asked Stripe for a refund of an exhausted charge and
+    // left the order frozen behind a failed decision.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "refunded", refundedMinor: 80_00 });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, reason: "nothing_left" });
+    expect(resolveProvider).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the order says refunded even if the amount was never recorded", async () => {
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "refunded" });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "order_refund_blocked" });
+    expect(resolveProvider).not.toHaveBeenCalled();
+  });
+});
+
 describe("the freeze has one writer", () => {
   it("writes the order and the case together", async () => {
     await setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true });

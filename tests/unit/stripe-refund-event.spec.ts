@@ -104,7 +104,24 @@ describe("charge.refunded", () => {
   it("leaves the order alone and asks a person when the refund is partial", async () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
-    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // No order is marked refunded: the write that happens is the unattributed
+    // mark, which says the money moved without saying whose it was.
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
+    expect(writes.every((data: any) => data.refundStatus === undefined)).toBe(true);
+    const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
+    expect(message).toContain("less than the orders cover");
+  });
+
+  it("marks the orders when a partial refund cannot be attributed to one of them", async () => {
+    // The money moved and nobody can say which order it belonged to, so the
+    // orders are marked instead of guessed at: a case decision then refuses a
+    // refund of its own rather than paying the buyer twice for one award.
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { paymentIntentId: "pi_1", isDeleted: false },
+      data: { refundUnattributedAt: expect.any(Date), updatedAt: expect.any(Date) },
+    });
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     expect(message).toContain("less than the orders cover");
   });
@@ -178,7 +195,9 @@ describe("charge.refunded", () => {
     ]);
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
 
-    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
+    expect(writes.every((data: any) => data.refundStatus === undefined)).toBe(true);
+    expect(writes[0].refundUnattributedAt).toEqual(expect.any(Date));
   });
 });
 

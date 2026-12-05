@@ -676,6 +676,18 @@ export const createOrder = async (
         });
       }
 
+      if (!fullyRefunded) {
+        // The money moved and nobody can say which order it belonged to, so the
+        // orders are marked rather than guessed at. Without this a case on one of
+        // them would read "nothing refunded yet", refund the whole order on top
+        // of a partial refund Stripe already made, and pay the buyer twice for
+        // one award.
+        await prisma.orders.updateMany({
+          where: { paymentIntentId: intentId, isDeleted: false },
+          data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
+        });
+      }
+
       const amount = (refundedMinor / 100).toFixed(2);
       const expected = (intentTotalMinor / 100).toFixed(2);
       const headline = fullyRefunded ? "Refund recorded" : "Partial refund on a payment";

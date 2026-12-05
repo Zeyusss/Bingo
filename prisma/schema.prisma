@@ -416,6 +416,11 @@ model orders {
   refundStatus            String?
   // What case decisions have refunded on this order so far, in minor units, so a
   // second decision is capped at what is left rather than at the order total.
+  // Set when a refund at the payment provider could not be attributed to this
+  // order (a partial refund on a payment that covers several orders). The money
+  // moved, so a case must not decide a refund of its own on top: the decision
+  // refuses while this is set and asks a person to look.
+  refundUnattributedAt DateTime?
   refundedMinor           Int?
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of
