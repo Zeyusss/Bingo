@@ -233,6 +233,30 @@ model coupon_redemptions {
   createdAt DateTime @default(now())
 }
 
+// A use of a coupon that a checkout in progress is holding. The per-user limit
+// used to be checked against redemptions, which are only written once the money
+// arrives, so several sessions could pass the same check together and every one
+// of them kept the discount. A claim is written when the session is created and
+// deleted on every way a session can end, so the limit is enforced against the
+// uses that are actually in flight.
+//
+// usedCount keeps counting redemptions only: a claim is counted against the cap
+// by adding live claims to usedCount, never by incrementing it, because the
+// usage reconcile compares usedCount with the redemption rows and would undo a
+// reservation it cannot see.
+model coupon_claims {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  couponId  String   @db.ObjectId
+  userId    String   @db.ObjectId
+  sessionId String   @db.ObjectId
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId])
+  @@index([couponId, expiresAt])
+  @@index([couponId, userId, expiresAt])
+}
+
 enum productStatus {
   Active
   Pending
