@@ -76,6 +76,11 @@ it("still uses the real API with NODE_ENV unset and no host", () => {
 // one fails the check rather than quietly widening the window.
 const root = join(__dirname, "../..");
 const read = (file: string) => readFileSync(join(root, file), "utf8");
+// Counts the literal `await stripe.` in a slice. A provider call made inside a
+// Promise.all, or hidden behind a helper that returns a promise, is invisible to
+// this, so the counts below are a floor on the calls a path makes rather than a
+// proof of all of them: keep provider calls awaited directly here and the count
+// stays honest.
 const awaitedStripeCalls = (src: string) => (src.match(/await stripe\./g) ?? []).length;
 
 it("bounds the provider calls each path actually makes inside the window it must fit", () => {

@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { normalizePhone, phoneVariants } from "../../utils/auth.helper";
 import { signAccessToken } from "../../utils/access-token";
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
@@ -281,25 +282,35 @@ export const createStripeConnectLink = async (
 
       let account;
       try {
-        // Keyed on the seller, so a retry after a timeout replays the account
-        // Stripe already created instead of opening a second one. Without it a
-        // timeout that fires after Stripe created the account leaves an orphan
-        // Connect account behind every retry, and the 4s client timeout makes
-        // that likelier than the 8s one did.
-        account = await stripe.accounts.create(
-          {
-            type: "standard",
-            email: seller?.email,
-            country: countryCode,
-            capabilities: {
-              card_payments: { requested: true },
-              transfers: {
-                requested: true,
-              },
+        // Keyed on the seller AND the body, so a retry after a timeout replays
+        // the account Stripe already created instead of opening a second one.
+        // Without any key, a timeout that fires after Stripe created the account
+        // leaves an orphan Connect account behind every retry, and the 4s client
+        // timeout makes that likelier than the 8s one did.
+        //
+        // The body is in the key because Stripe binds a key to its parameters: a
+        // create that failed on a bad email or a capability the country cannot
+        // have, retried with corrected details, would answer with an idempotency
+        // error instead of creating the account. A corrected attempt is a
+        // different body, so it gets its own key and can succeed.
+        const connectParams = {
+          type: "standard" as const,
+          email: seller?.email,
+          country: countryCode,
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: {
+              requested: true,
             },
           },
-          { idempotencyKey: `connect-account-${sellerId}` },
-        );
+        };
+        const connectBody = createHash("sha256")
+          .update(JSON.stringify(connectParams))
+          .digest("hex")
+          .slice(0, 16);
+        account = await stripe.accounts.create(connectParams, {
+          idempotencyKey: `connect-account-${sellerId}-${connectBody}`,
+        });
       } catch (error: any) {
         // Never let this pass as a generic failure: without this account the
         // seller cannot be paid by card at all.
