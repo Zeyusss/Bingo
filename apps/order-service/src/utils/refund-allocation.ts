@@ -210,22 +210,23 @@ export const planRefundAllocation = (
     }
   }
 
-  // The orders between them record more than this charge says moved. The excess
-  // is money the refund list does not describe, so it is the record that has taken
-  // the room, and a pool split by each order's total would report money placed
-  // that no order can take - which is how an unnamed refund went invisible while
-  // the orders looked fully accounted for.
+  // What the orders already record between them. The pool may only place what the
+  // charge says moved and the record does not already hold: placing it against the
+  // record and then planning it as if it were absolute ratchets the record past
+  // the charge, one event at a time.
   const recordedTotal = sorted.reduce((sum, order) => sum + wholeMinor(order.refundedMinor), 0);
-  const recordAheadOfCharge = recordedTotal > refundedMinor;
+  const placeablePool = Math.min(pool, Math.max(0, refundedMinor - recordedTotal));
 
-  // Then everything that named no order, or named one with no room left.
+  // Then everything that named no order, or named one with no room left. The room
+  // is what the order has left below its own total once the record and its named
+  // refunds are counted, because pool money is planned on top of both.
   const poolRoom = new Map<string, number>();
   for (const order of sorted) {
-    const absolute = room.get(order.id) ?? 0;
-    const headroom = Math.max(0, wholeMinor(order.totalMinor) - wholeMinor(order.refundedMinor));
-    poolRoom.set(order.id, recordAheadOfCharge ? Math.min(absolute, headroom) : absolute);
+    const total = wholeMinor(order.totalMinor);
+    const base = Math.max(wholeMinor(order.refundedMinor), namedPlaced.get(order.id) ?? 0);
+    poolRoom.set(order.id, Math.max(0, total - base));
   }
-  const { placed, leftover } = splitProportionally(pool, sorted, poolRoom);
+  const { placed, leftover } = splitProportionally(placeablePool, sorted, poolRoom);
   for (const [orderId, amount] of placed) {
     if (amount <= 0) continue;
     const ids = refundIds.get(orderId) ?? [];
@@ -237,12 +238,10 @@ export const planRefundAllocation = (
     const alreadyMinor = wholeMinor(order.refundedMinor);
     const namedMinor = namedPlaced.get(order.id) ?? 0;
     const poolMinor = placed.get(order.id) ?? 0;
-    // Named money is absolute. Pool money is absolute too, spread over the orders'
-    // own totals - except in the drift case, where the room it used was the
-    // record's, so it goes on top of what the order already holds.
-    const plannedMinor = recordAheadOfCharge
-      ? Math.max(alreadyMinor, namedMinor) + poolMinor
-      : namedMinor + poolMinor;
+    // Named money is absolute: the refund says which order it belongs to. Pool
+    // money goes on top of what the order already holds, because that is the room
+    // it was placed against.
+    const plannedMinor = Math.max(alreadyMinor, namedMinor) + poolMinor;
     // The higher of the two stands: a decision that recorded a refund Stripe still
     // reports as pending can leave the order ahead of this list, and writing the
     // plan over it would lower the cap and make the difference payable again.
@@ -262,12 +261,22 @@ export const planRefundAllocation = (
     0
   );
 
+  // Pool money the plan did not place is either already recorded, which is a
+  // replay and needs nothing, or money nobody can act on. The record covers it
+  // only up to what the charge says moved: when the orders already record more
+  // than that, the excess explains nothing and the pool is left reported.
+  const poolNotPlaced = pool - placeablePool;
+  const namedTotal = sorted.reduce((sum, order) => sum + (namedPlaced.get(order.id) ?? 0), 0);
+  const coveredByRecord =
+    recordedTotal > refundedMinor
+      ? 0
+      : Math.min(poolNotPlaced, Math.max(0, recordedTotal - namedTotal));
+  const unallocatedMinor = Math.max(0, leftover + poolNotPlaced - coveredByRecord);
+
   return {
     allocations,
     allocatedMinor,
-    // Only what genuinely fitted nowhere. A plan that placed everything reports
-    // zero here even when the caller's own total was larger.
-    unallocatedMinor: Math.max(0, leftover),
+    unallocatedMinor,
     refundedMinor,
   };
 };
