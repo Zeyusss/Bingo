@@ -93,9 +93,11 @@ describe("gateway proxy error handler", () => {
     const handlerMounts = source.match(/proxyErrorHandler:/g) || [];
     const stamps = source.match(/stampProxyStart\(/g) || [];
     expect(handlerMounts.length).toBeGreaterThan(0);
-    // One stamp inside makeProxyOptions covers every mount built from it; the
-    // webhook mount is built by hand and needs its own.
-    expect(stamps.length).toBeGreaterThanOrEqual(2);
+    // One stamp inside makeProxyOptions covers every handler built from it, so
+    // the counts only balance if every hand-built mount stamps its own. A count
+    // of "at least two" would pass with a third hand-built mount unstamped,
+    // which is exactly the drift this test exists to catch.
+    expect(stamps.length).toBeGreaterThanOrEqual(handlerMounts.length);
     expect(source).toMatch(/makeProxyErrorHandler\('POST \/order\/api\/create-order/);
     const webhookMount = source.slice(
       source.indexOf('"/order/api/create-order"'),
