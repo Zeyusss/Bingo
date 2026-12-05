@@ -257,3 +257,29 @@ describe("row 24: an answer that arrives for a cart the buyer has left", () => {
     expect(await pending).toBeNull();
   });
 });
+
+// The three-failure sentence is a notice, not an error: the coupon is still
+// applied and nothing the buyer did was lost. It must not sit in the red box
+// that says a request failed, and the background check must not fire the shared
+// "this was not sent" toast while the buyer has sent nothing.
+describe("row 24: a quiet re-check, and a notice instead of an error", () => {
+  const page = require("fs").readFileSync(
+    require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/page.tsx"),
+    "utf8",
+  );
+
+  it("sends the re-check with the quiet flag, so a refusal shows no toast", () => {
+    expect(page).toMatch(/verify-coupon[\s\S]{0,300}quiet: true/);
+  });
+
+  it("puts the three-failure sentence in a notice, not the error box", () => {
+    expect(page).toContain("setCouponNotice(couponUncheckedMessage(storedCouponCode))");
+    expect(page).not.toContain("setError(couponUncheckedMessage(storedCouponCode))");
+    // Amber, next to the red box rather than inside it.
+    expect(page).toMatch(/couponNotice && \([\s\S]{0,200}bg-amber-50/);
+  });
+
+  it("clears the notice once the server gives a real answer", () => {
+    expect(page).toMatch(/count: 0 \};\s*setCouponNotice\(""\)/);
+  });
+});

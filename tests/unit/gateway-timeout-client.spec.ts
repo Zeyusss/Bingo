@@ -89,3 +89,49 @@ it("says a request is still working after nine seconds, then stops saying it", a
   await pending;
   expect(toast.dismiss).toHaveBeenCalledWith("still-working-toast");
 });
+
+// A background re-check is not something the buyer did. When it is rate limited
+// the shared sentence - "The server is busy, so this was not sent" - is wrong on
+// both counts: nothing of theirs was being sent, and nothing was lost. The
+// request carries `quiet` and the client says nothing at all.
+describe("a quiet request says nothing when it fails", () => {
+  const rateLimited = () => async (config: any) => {
+    const error: any = new Error("429");
+    error.config = { ...config, method: "put", url: "/order/api/verify-coupon" };
+    error.response = { status: 429, data: { message: "Too many requests" }, headers: {} };
+    throw error;
+  };
+
+  it("fires no toast for a rate-limited re-check the buyer did not make", async () => {
+    answerWith(rateLimited());
+    await expect(
+      instance.put("/order/api/verify-coupon", { couponCode: "SAVE10" }, { quiet: true } as any),
+    ).rejects.toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.loading).not.toHaveBeenCalled();
+  });
+
+  it("still tells the buyer when a request they made is refused", async () => {
+    answerWith(rateLimited());
+    await expect(
+      instance.put("/order/api/verify-coupon", { couponCode: "SAVE10" }),
+    ).rejects.toBeTruthy();
+    expect(toast.error).toHaveBeenCalledWith(
+      "The server is busy, so this was not sent. Try again in a moment.",
+      expect.objectContaining({ id: "rate-limit-toast" }),
+    );
+  });
+
+  it("does not show the gateway's sentence for a quiet request that timed out", async () => {
+    answerWith(async (config: any) => {
+      const error: any = new Error("timeout");
+      error.config = { ...config, url: "/order/api/verify-coupon", method: "put" };
+      error.response = { status: 504, data: timeoutBody, headers: {} };
+      throw error;
+    });
+    await expect(
+      instance.put("/order/api/verify-coupon", { couponCode: "SAVE10" }, { quiet: true } as any),
+    ).rejects.toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});

@@ -50,6 +50,8 @@ const CartPage = () => {
   const [couponCartSignature, setCouponCartSignature] = useState("");
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const [error, setError] = useState("");
+  // A notice, not an error: the coupon is still applied and nothing was lost.
+  const [couponNotice, setCouponNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [showAddressModal, setShowAddressModal] = useState(false);
   // An empty cart and a cart that has not arrived yet look the same otherwise.
@@ -155,9 +157,15 @@ const CartPage = () => {
       void reverifyCouponForCart({
         code: storedCouponCode,
         cart,
+        // Quiet: the buyer did not send this, so a failure says nothing here.
+        // The three-failure notice below is the only thing they ever read.
         verify: (code, lines) =>
           axiosInstance
-            .put("/order/api/verify-coupon", { couponCode: code, cart: lines })
+            .put(
+              "/order/api/verify-coupon",
+              { couponCode: code, cart: lines },
+              { quiet: true } as any
+            )
             .then((res) => res.data),
         currentSignature: () => cartSignatureRef.current,
         isLatest: () => token === couponCheckToken.current,
@@ -176,7 +184,7 @@ const CartPage = () => {
           }
           couponRetries.current.count += 1;
           if (couponRetries.current.count >= 3) {
-            setError(couponUncheckedMessage(storedCouponCode));
+            setCouponNotice(couponUncheckedMessage(storedCouponCode));
             return;
           }
           if (retryTimer.current) clearTimeout(retryTimer.current);
@@ -185,6 +193,7 @@ const CartPage = () => {
         }
         // A real answer resets the count: the next cart edit starts at one.
         couponRetries.current = { signature: cartSignatureNow, count: 0 };
+        setCouponNotice("");
         if (transition.signature) setCouponCartSignature(transition.signature);
         setStoredCouponCode(transition.coupon.code);
         setDiscountAmount(transition.coupon.discountAmount);
@@ -569,6 +578,13 @@ const CartPage = () => {
                 {error && (
                   <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg">
                     <p className="text-red-600 text-sm">{error}</p>
+                  </div>
+                )}
+
+                {/* A notice, not an error: the coupon is still applied. */}
+                {couponNotice && (
+                  <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                    <p className="text-amber-800 text-sm">{couponNotice}</p>
                   </div>
                 )}
               </div>
