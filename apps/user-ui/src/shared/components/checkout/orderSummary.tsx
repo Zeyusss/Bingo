@@ -1,6 +1,7 @@
 'use client'
 import React from 'react'
 import { formatEgp } from "@packages/utils/currency";
+import { cartUnitPrice } from "apps/user-ui/src/utils/cart-price";
 
 // What the buyer is paying for. It sits on the page, not inside the card form:
 // when card payment cannot be offered, the summary and the total are still the
@@ -15,8 +16,9 @@ const OrderSummary = ({
   totalAmount: number | null;
 }) => {
   const discount = typeof coupon?.discountAmount === 'number' ? coupon.discountAmount : 0;
-  const linePrice = (item: any) => item?.sale_price ?? item?.price ?? 0;
-  const subtotal = cartItems.reduce((sum, item) => sum + linePrice(item) * item.quantity, 0);
+  // The same unit price the cart page showed, from the same helper.
+  const linePrice = (item: any) => cartUnitPrice(item);
+  const subtotal = cartItems.reduce((sum, item) => sum + linePrice(item) * (item.quantity || 1), 0);
   // What the server will charge, in EGP, instead of a sum worked out here,
   // which can differ (coupon rounding, a price change since the cart).
   const total = typeof totalAmount === 'number' ? totalAmount : subtotal - discount;

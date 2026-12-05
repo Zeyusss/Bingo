@@ -1,0 +1,105 @@
+// A coupon that was checked once and then left applied.
+//
+// The cart page verified a code against the cart it had at that moment and kept
+// the answer: the discount amount, the percent and the product it applied to.
+// Nothing re-checked it when the buyer then changed the cart, so a code for a
+// product they had just removed, a code that no longer reaches its minimum, or
+// a percentage whose amount had moved stayed "applied" - and the total at the
+// bottom of the page kept subtracting a discount the checkout would not give.
+//
+// This re-checks the stored code whenever the cart changes, and clears it with
+// a sentence the buyer can read when it no longer applies.
+
+import { lineKeyOf } from "apps/user-ui/src/utils/variant-key";
+import { cartAmount } from "apps/user-ui/src/utils/cart-price";
+
+/** The coupon as the cart page keeps it: the code plus what it takes off. */
+export interface AppliedCoupon {
+  code: string;
+  discountAmount: number;
+  discountPercent: number;
+  discountProductId: string;
+}
+
+/** What a re-check leaves behind, and what the buyer should be told. */
+export interface CouponCheck {
+  coupon: AppliedCoupon | null;
+  /** "" when there is nothing to say. A sentence otherwise. */
+  message: string;
+  /** The cart this answer belongs to. */
+  signature: string;
+}
+
+const lineQuantity = (item: any): number => {
+  const raw = typeof item?.quantity === "string" ? parseFloat(item.quantity) : item?.quantity;
+  const quantity = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : 1;
+  return quantity > 0 ? quantity : 0;
+};
+
+/**
+ * The cart's shape: which lines it holds and how many of each. A coupon depends
+ * on exactly this, so the same signature means the same discount.
+ */
+export function cartSignature(items: any[] | null | undefined): string {
+  if (!Array.isArray(items) || items.length === 0) return "";
+  return items
+    .map((item) => `${item?.id ?? ""}|${lineKeyOf(item)}:${lineQuantity(item)}`)
+    .sort()
+    .join(";");
+}
+
+/** Told to the buyer when a coupon stops applying. */
+export function couponRemovedMessage(code: string, reason?: unknown): string {
+  const said = typeof reason === "string" ? reason.trim() : "";
+  if (said) return `Coupon "${code}" was removed: ${said}`;
+  return `Coupon "${code}" no longer applies to your cart, so it was removed.`;
+}
+
+/** Told to the buyer when the re-check itself could not run. */
+export function couponUncheckedMessage(code: string): string {
+  return `We could not check coupon "${code}" after your cart changed, so it was removed. Apply it again if you still want to use it.`;
+}
+
+/**
+ * Re-checks a stored coupon against the cart as it is now.
+ *
+ * `verify` is the verify-coupon call, so this can be tested without a server.
+ * When the check cannot run, the coupon is cleared rather than kept: the page
+ * must not show a discount the checkout may refuse, and applying a code again
+ * is one click. The caller decides what to do with the answer.
+ */
+export async function reverifyCoupon(
+  code: string,
+  cart: any[] | null | undefined,
+  verify: (code: string, cart: any[]) => Promise<any>
+): Promise<CouponCheck> {
+  const trimmed = typeof code === "string" ? code.trim() : "";
+  const signature = cartSignature(cart);
+  if (!trimmed) return { coupon: null, message: "", signature };
+  if (!Array.isArray(cart) || cart.length === 0) {
+    return { coupon: null, message: couponRemovedMessage(trimmed), signature };
+  }
+
+  let data: any;
+  try {
+    data = await verify(trimmed, cart);
+  } catch {
+    return { coupon: null, message: couponUncheckedMessage(trimmed), signature };
+  }
+
+  if (!data || !data.valid) {
+    return { coupon: null, message: couponRemovedMessage(trimmed, data?.message), signature };
+  }
+
+  return {
+    coupon: {
+      code: trimmed,
+      discountAmount: cartAmount(data.discountAmount),
+      discountPercent: cartAmount(data.discount),
+      discountProductId:
+        typeof data.discountedProductId === "string" ? data.discountedProductId : "",
+    },
+    message: "",
+    signature,
+  };
+}

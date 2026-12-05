@@ -8,13 +8,15 @@ import { useStore } from "apps/user-ui/src/store";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import InterestedInCard from "./InterestedInCard";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
 import { isLine, lineKeyOf } from "apps/user-ui/src/utils/variant-key";
+import { cartLineTotal, cartSubtotal, cartUnitPrice } from "apps/user-ui/src/utils/cart-price";
+import { cartSignature, reverifyCoupon } from "apps/user-ui/src/utils/cart-coupon";
 
 const CartPage = () => {
   const router = useRouter();
@@ -38,6 +40,9 @@ const CartPage = () => {
   const [discountPercent, setDiscountPercent] = useState(0);
   const [discountAmount, setDiscountAmount] = useState(0);
   const [storedCouponCode, setStoredCouponCode] = useState("");
+  // The cart the stored coupon was checked against. When the cart changes, the
+  // coupon is checked again.
+  const [couponCartSignature, setCouponCartSignature] = useState("");
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -80,10 +85,9 @@ const CartPage = () => {
     return () => clearTimeout(timer);
   }, [cartStillLoading]);
 
-  const subtotal = cart.reduce(
-    (total: number, item: any) => total + item.quantity * item.sale_price,
-    0
-  );
+  // One number for the rows, the line totals and the cart total: the same
+  // helper the side cart and the checkout summary use.
+  const subtotal = cartSubtotal(cart);
 
   const { data: addresses = [] } = useQuery<any[], Error>({
     queryKey: ["shipping-addresses"],
@@ -106,6 +110,38 @@ const CartPage = () => {
       router.replace("/login");
     }
   }, [isLoading, user, router]);
+
+  // The coupon was checked against the cart as it was then. Changing the cart
+  // changes what the coupon is worth, or whether it applies at all, so the
+  // stored code is checked again and cleared with a plain sentence when it no
+  // longer applies. A slow answer for an older cart is dropped: only the newest
+  // check may write the discount.
+  const cartSignatureNow = cartSignature(cart);
+  const couponCheckToken = useRef(0);
+  useEffect(() => {
+    if (!storedCouponCode || cartUnknown) return;
+    if (cartSignatureNow === couponCartSignature) return;
+    const token = ++couponCheckToken.current;
+    void reverifyCoupon(storedCouponCode, cart, (code, lines) =>
+      axiosInstance
+        .put("/order/api/verify-coupon", { couponCode: code, cart: lines })
+        .then((res) => res.data)
+    ).then((result) => {
+      if (token !== couponCheckToken.current) return;
+      setCouponCartSignature(result.signature);
+      if (result.coupon) {
+        setDiscountAmount(result.coupon.discountAmount);
+        setDiscountPercent(result.coupon.discountPercent);
+        setDiscountProductId(result.coupon.discountProductId);
+        return;
+      }
+      setStoredCouponCode("");
+      setDiscountAmount(0);
+      setDiscountPercent(0);
+      setDiscountProductId("");
+      if (result.message) setError(result.message);
+    });
+  }, [cartSignatureNow, couponCartSignature, storedCouponCode, cartUnknown, cart]);
 
   if (isLoading) {
     return (
@@ -177,6 +213,7 @@ const CartPage = () => {
         setDiscountAmount(parseFloat(res.data.discountAmount));
         setDiscountPercent(res.data.discount);
         setDiscountProductId(res.data.discountedProductId);
+        setCouponCartSignature(cartSignature(cart));
         setCouponCode("");
       } else {
         setDiscountAmount(0);
@@ -382,7 +419,7 @@ const CartPage = () => {
                       {/* Price */}
                       <td className="px-6 py-6 text-center">
                         <div className="font-semibold text-gray-900 text-lg">
-                          {formatEgp(item.price || item.sale_price || item.regular_price || 0)}
+                          {formatEgp(cartUnitPrice(item))}
                         </div>
                         <div className="text-xs text-gray-500 mt-1">per item</div>
                       </td>
@@ -422,7 +459,7 @@ const CartPage = () => {
                       {/* Subtotal */}
                       <td className="px-6 py-6 text-right">
                         <div className="font-bold text-orange-500 text-lg">
-                          {formatEgp(item.quantity * (item.price || item.sale_price || item.regular_price || 0))}
+                          {formatEgp(cartLineTotal(item))}
                         </div>
                       </td>
                     </tr>
@@ -549,6 +586,12 @@ const CartPage = () => {
                   Add address
                 </button>
               </div>
+              {storedCouponCode && discountAmount > 0 && (
+                <div className="flex justify-between mb-2 text-green-600">
+                  <span>Discount ({storedCouponCode})</span>
+                  <span>-{formatEgp(discountAmount)}</span>
+                </div>
+              )}
               <hr className="my-3" />
               <div className="flex justify-between text-lg font-semibold">
                 <span>Total</span>
