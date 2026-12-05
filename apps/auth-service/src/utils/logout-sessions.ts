@@ -1,5 +1,6 @@
 import * as jwt from "jsonwebtoken";
 import prisma from "@packages/libs/prisma";
+import { unset } from "@packages/libs/mongo/unset";
 
 // Logout only has the cookies the browser is dropping: the route has no auth
 // middleware. The refresh tokens are revoked from those cookies already, but the
@@ -78,9 +79,14 @@ export const bumpTokenVersionFromCookies = async (
       // logout that moved it first wins, and this write matches nothing rather
       // than writing an older generation back over the newer one. Matching
       // nothing is not a failure here - the session it was asked to end is dead.
+      // The no-version case has to match an absent field, not a null one: no
+      // code writes tokenVersion except this bump, so every account that has
+      // never logged out has the field missing, and Prisma's plain null matches
+      // none of those rows. That filter is why the bump landed on nothing and
+      // logout only ever revoked the refresh token.
       const guard =
         row.tokenVersion === null || row.tokenVersion === undefined
-          ? { tokenVersion: null }
+          ? unset("tokenVersion")
           : { tokenVersion: current };
       const data = { tokenVersion: current + 1 };
       if (isSeller) {
