@@ -800,9 +800,14 @@ export const createOrder = async (
         // write conflicts too, nothing is claimed as placed and the payment is held.
         let toWrite = plan ? plan.allocations.filter((allocation) => allocation.addedMinor > 0) : [];
         let writeConflict = false;
+        // What the plan wanted to add and the guard refused to write. This is the
+        // figure a person reconciles against: the rebuilt plan's own unallocated
+        // remainder says nothing about money that was planned and never written.
+        let unrecordedMinor = 0;
         for (let attempt = 0; plan && attempt < 2; attempt += 1) {
           toWrite = plan.allocations.filter((allocation) => allocation.addedMinor > 0);
           let conflicted = false;
+          unrecordedMinor = toWrite.reduce((sum, allocation) => sum + allocation.addedMinor, 0);
           for (const allocation of toWrite) {
             const written = await prisma.orders.updateMany({
               where:
@@ -825,6 +830,7 @@ export const createOrder = async (
               conflicted = true;
               break;
             }
+            unrecordedMinor -= allocation.addedMinor;
           }
           writeConflict = conflicted;
           if (!conflicted || attempt === 1) break;
@@ -852,7 +858,7 @@ export const createOrder = async (
           // It is not placed, and the payment is held: a second writer's figure
           // stands and this event's share is for a person to settle.
           logger.warning(
-            `[stripe] Charge ${charge.id} (payment ${intentId}): an order changed while the refund was being recorded, so the plan was rebuilt and still did not match. Nothing was lowered; ${unplacedMinor} minor units are unplaced. Needs reconciliation.`
+            `[stripe] Charge ${charge.id} (payment ${intentId}): an order changed while the refund was being recorded, so the plan was rebuilt and still did not match. Nothing was lowered, and ${unrecordedMinor} minor units the plan wanted to add were not written. Needs reconciliation.`
           );
         } else if (toWrite.length > 0) {
           placedOn = toWrite.map((allocation) => allocation.orderId);

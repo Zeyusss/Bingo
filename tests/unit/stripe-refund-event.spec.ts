@@ -338,6 +338,78 @@ describe("charge.refunded", () => {
     expect(logged).toContain("Refund drift on charge ch_1");
   });
 
+  it("keeps the writes that landed when a later one conflicts, and rebuilds over them", async () => {
+    // Two orders on one 50.00 charge, split 30.00 / 40.00 of a 100.00 payment, so
+    // the split is 30.00 and 20.00. The first write lands. The second finds the
+    // order already at 20.00, written by someone else in the gap. The landed write
+    // must not be undone, the other writer's figure must stand, and exactly one
+    // rebuild must happen over the fresh read.
+    const store: Record<string, number> = { o1: 0, o2: 0 };
+    db.orders.findMany.mockImplementation(async () => [
+      { ...order, id: "o1", total: 60, refundedMinor: store.o1 },
+      { ...order, id: "o2", total: 40, refundedMinor: store.o2, shop: { sellerId: "seller-2" } },
+    ]);
+    let refundWrites = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args.data?.refundedMinor === undefined) return { count: 1 };
+      refundWrites += 1;
+      if (refundWrites === 2) {
+        // The other writer recorded the same 20.00 this plan wanted, first.
+        store.o2 = 2000;
+        return { count: 0 };
+      }
+      store[args.where.id] = args.data.refundedMinor;
+      return { count: 1 };
+    });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
+
+    // The landed write stands and the other writer's figure stands: nothing was
+    // taken below what each order had recorded.
+    expect(store.o1).toBeGreaterThanOrEqual(3000);
+    expect(store.o2).toBeGreaterThanOrEqual(2000);
+    // Exactly one rebuild, and every write of the figure is guarded.
+    expect(db.orders.findMany).toHaveBeenCalledTimes(2);
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => typeof w.data?.refundedMinor === "number");
+    expect(writes.length).toBeGreaterThanOrEqual(2);
+    expect(
+      writes.every((w: any) => w.where?.refundedMinor !== undefined || w.where?.OR !== undefined),
+    ).toBe(true);
+  });
+
+  it("reports the money it planned and never wrote when both attempts conflict", async () => {
+    // The order keeps changing under the handler, so both writes miss. The warning
+    // a person reconciles against must be the 20.00 the plan wanted to add, not the
+    // rebuilt plan's own unallocated remainder, which is 0 because the pool fitted.
+    const store: Record<string, number> = { o1: 0 };
+    db.orders.findMany.mockImplementation(async () => [
+      { ...order, id: "o1", total: 8000, refundedMinor: store.o1 },
+    ]);
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args.data?.refundedMinor === undefined) return { count: 1 };
+      store.o1 = 5000;
+      return { count: 0 };
+    });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 2000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 2000, currency: "egp" });
+
+    expect(store.o1).toBe(5000);
+    const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(logged).toContain("2000 minor units the plan wanted to add were not written");
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
+  });
+
   it("marks both orders when a refund fits nowhere", async () => {
     // Two orders each already recording its own total, and an unnamed 50.00 on a
     // payment that was worth 300.00. No order has room for it, so it must not look
