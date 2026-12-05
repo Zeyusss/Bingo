@@ -441,16 +441,42 @@ describe("charge.refunded", () => {
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
   });
 
-  it("says no live order had room rather than that the list could not be read", async () => {
-    // The list reads fine: it names an order that is no longer on the payment (a
-    // soft-deleted order, which this read filters out), so its 100.00 has no order
-    // to land on while the payment is worth 200.00 and is not fully refunded. That
-    // is not a list that failed to load, and the log has to say which it is.
-    // The list reads fine, and it accounts for 250.00 on a payment that is worth
-    // 200.00: the orders cannot take the extra 50.00, and the charge says only
-    // 100.00 moved, so this is not the fully-refunded path and the orders do not
-    // already record the difference. That is not a list that failed to load, and
-    // the log has to say which it is.
+  it("places a refund that names an order missing from the payment", async () => {
+    // The production shape: two live orders worth 200.00 between them, a 100.00
+    // refund that names an order which is not on this payment any more, and
+    // amount_refunded equal to that one refund, as Stripe reports it. The money
+    // has no named order to land on, so the plan spreads it across the live ones
+    // and nothing is left unplaced - and the log must not claim the list failed
+    // to load.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 100, refundedMinor: 0 },
+      { ...order, id: "o2", total: 100, refundedMinor: 0, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: {
+        data: [{ id: "re_1", amount: 10000, status: "succeeded", metadata: { orderId: "o-gone" } }],
+        has_more: false,
+      },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
+
+    const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(logged).not.toContain("could not be read");
+    expect(logged).not.toContain("could not be placed on any live order");
+    expect(logged).toContain("recorded across order o1, o2");
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => typeof w.data?.refundedMinor === "number");
+    expect(writes.map((w: any) => w.data.refundedMinor)).toEqual([5000, 5000]);
+  });
+
+  it("names both figures when the refund list is ahead of the charge", async () => {
+    // The list is Stripe's own refund objects, so it is the record of money that
+    // moved: the write follows the list even when the charge's figure is behind,
+    // which a refund landing between the event and the list read produces. The log
+    // names both figures and says which one is behind, and the test pins the
+    // amount actually written so the sentence cannot drift from the behaviour.
     db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 200, refundedMinor: 0 }]);
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
@@ -462,8 +488,19 @@ describe("charge.refunded", () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
 
     const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
-    expect(logged).toContain("the refund list was read and accounts for 25000 minor units");
-    expect(logged).toContain("5000 of it could not be placed on any live order");
+    expect(logged).toContain("reports 10000 minor units refunded but its refund list accounts for 25000");
+    expect(logged).toContain("15000 more");
+    expect(logged).toContain("the write follows the list and the charge's figure is the one that is behind");
+    expect(logged).toContain("the next event carries the higher figure");
+    // The behaviour the sentence describes: the order records the list's money,
+    // 200.00, on a charge whose own figure says 100.00 moved.
+    const written = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => typeof w.data?.refundedMinor === "number");
+    expect(written.map((w: any) => w.data.refundedMinor)).toEqual([20000]);
+    // And the remainder the orders could not take is still named as the third
+    // case, not as a list that could not be read.
+    expect(logged).toContain("could not be placed on any live order");
     expect(logged).not.toContain("its refund list could not be read");
   });
 

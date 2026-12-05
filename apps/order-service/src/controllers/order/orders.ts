@@ -949,6 +949,17 @@ export const createOrder = async (
           logger.warning(
             `[stripe] Charge ${charge.id} (payment ${intentId}) reports ${refundedMinor} minor units refunded but its refund list only accounts for ${plan.refundedMinor}: ${refundedMinor - plan.refundedMinor} is unaccounted for. Needs reconciliation.`
           );
+        } else if (plan && plan.refundedMinor > refundedMinor) {
+          // The other direction: the list accounts for more than the charge's own
+          // figure. The refund objects are the record of money that moved, so the
+          // write follows the list and the charge's figure is the one that is
+          // behind - a refund that landed between the event and the list read
+          // looks exactly like this, and the next event carries the higher figure.
+          // Said plainly so a reader can tell that benign race from a real
+          // discrepancy.
+          logger.warning(
+            `[stripe] Charge ${charge.id} (payment ${intentId}) reports ${refundedMinor} minor units refunded but its refund list accounts for ${plan.refundedMinor}, ${plan.refundedMinor - refundedMinor} more. The refund objects are the record of money that moved, so the write follows the list and the charge's figure is the one that is behind: a refund that landed while the list was being read looks like this, and the next event carries the higher figure. If no later event moves it, check the difference in Stripe.`
+          );
         }
 
         // Three different situations, and the log has to name the one that fired,
