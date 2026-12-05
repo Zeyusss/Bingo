@@ -88,11 +88,17 @@ export const createRateLimiter = (options: RateLimitOptions) => {
 
 // Strict limiter for coupon validation endpoints: guessing codes costs one
 // request per try, and the limit is what makes that uneconomical.
+// The buyer's coupon checks. Per account, not per address: the cart page
+// re-checks a stored coupon whenever the cart changes, so an active buyer would
+// otherwise spend a bucket shared with everyone behind the same NAT - and the
+// 429 would land on a discount they are entitled to. Twenty in fifteen minutes
+// still leaves coupon guessing nowhere: a code is eight characters.
 export const couponRateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  maxRequests: 10,
+  maxRequests: 20,
   message: 'Too many coupon attempts. Please wait 15 minutes before trying again.',
   name: 'coupon',
+  byUser: true,
 });
 
 // The buyer's case routes: asking for help, opening a case, reading one. Per

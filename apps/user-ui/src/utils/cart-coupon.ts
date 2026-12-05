@@ -28,6 +28,14 @@ export interface CouponCheck {
   message: string;
   /** The cart this answer belongs to. */
   signature: string;
+  /**
+   * True when the check got no answer at all - a rate limit or a network
+   * failure - as opposed to an answer saying the coupon does not apply. The
+   * caller keeps the coupon on this and tries again: a buyer editing their cart
+   * must not lose a discount they are entitled to because a limiter counted
+   * the edits.
+   */
+  retry: boolean;
 }
 
 const lineQuantity = (item: any): number => {
@@ -55,9 +63,57 @@ export function couponRemovedMessage(code: string, reason?: unknown): string {
   return `Coupon "${code}" no longer applies to your cart, so it was removed.`;
 }
 
-/** Told to the buyer when the re-check itself could not run. */
+/** Told to the buyer when the re-check kept failing. The coupon stays applied. */
 export function couponUncheckedMessage(code: string): string {
-  return `We could not check coupon "${code}" after your cart changed, so it was removed. Apply it again if you still want to use it.`;
+  return `We could not re-check coupon "${code}" after your cart changed. It is still applied, and checkout will confirm it.`;
+}
+
+/** The coupon as the page holds it while the buyer is looking at it. */
+export interface CouponOnScreen {
+  code: string;
+  discountAmount: number;
+  discountPercent: number;
+  discountProductId: string;
+}
+
+/** What the page should do with a check's answer. */
+export interface CouponTransition {
+  /** What to show. Unchanged from the screen when `retry` is true. */
+  coupon: CouponOnScreen;
+  /** True when the page should keep the coupon and try again, saying nothing. */
+  retry: boolean;
+  /** A sentence for the buyer, "" for none. */
+  message: string;
+  /** The cart to record as checked, or null when nothing should change. */
+  signature: string | null;
+}
+
+/**
+ * The page's rule for a check's answer, in one place so it can be tested.
+ *
+ * A check that got no answer - a 429 from the verify-coupon limiter, a dropped
+ * request - is not a verdict on the coupon: the buyer keeps the discount that
+ * is on screen and the check comes back later. Only an answer saying the coupon
+ * does not apply takes it away.
+ */
+export function couponTransition(
+  onScreen: CouponOnScreen,
+  check: CouponCheck
+): CouponTransition {
+  if (check.retry) {
+    return { coupon: onScreen, retry: true, message: "", signature: null };
+  }
+  return {
+    coupon: check.coupon ?? {
+      code: "",
+      discountAmount: 0,
+      discountPercent: 0,
+      discountProductId: "",
+    },
+    retry: false,
+    message: check.message,
+    signature: check.signature,
+  };
 }
 
 /**
@@ -102,20 +158,27 @@ export async function reverifyCoupon(
 ): Promise<CouponCheck> {
   const trimmed = typeof code === "string" ? code.trim() : "";
   const signature = cartSignature(cart);
-  if (!trimmed) return { coupon: null, message: "", signature };
+  if (!trimmed) return { coupon: null, message: "", signature, retry: false };
   if (!Array.isArray(cart) || cart.length === 0) {
-    return { coupon: null, message: couponRemovedMessage(trimmed), signature };
+    return { coupon: null, message: couponRemovedMessage(trimmed), signature, retry: false };
   }
 
   let data: any;
   try {
     data = await verify(trimmed, cart);
   } catch {
-    return { coupon: null, message: couponUncheckedMessage(trimmed), signature };
+    // No answer: a rate limit (429) or a network failure. Not a verdict on the
+    // coupon, so the caller keeps it and tries again.
+    return { coupon: null, message: "", signature, retry: true };
   }
 
   if (!data || !data.valid) {
-    return { coupon: null, message: couponRemovedMessage(trimmed, data?.message), signature };
+    return {
+      coupon: null,
+      message: couponRemovedMessage(trimmed, data?.message),
+      signature,
+      retry: false,
+    };
   }
 
   return {
@@ -128,5 +191,6 @@ export async function reverifyCoupon(
     },
     message: "",
     signature,
+    retry: false,
   };
 }

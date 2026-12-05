@@ -16,7 +16,12 @@ import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
 import { isLine, lineKeyOf } from "apps/user-ui/src/utils/variant-key";
 import { cartLineTotal, cartSubtotal, cartUnitPrice } from "apps/user-ui/src/utils/cart-price";
-import { cartSignature, reverifyCouponForCart } from "apps/user-ui/src/utils/cart-coupon";
+import {
+  cartSignature,
+  couponTransition,
+  couponUncheckedMessage,
+  reverifyCouponForCart,
+} from "apps/user-ui/src/utils/cart-coupon";
 
 const CartPage = () => {
   const router = useRouter();
@@ -112,45 +117,78 @@ const CartPage = () => {
   }, [isLoading, user, router]);
 
   // The coupon was checked against the cart as it was then. Changing the cart
-  // changes what the coupon is worth, or whether it applies at all, so the
-  // stored code is checked again and cleared with a plain sentence when it no
-  // longer applies. A slow answer for an older cart is dropped: only the newest
-  // check may write the discount.
+  // changes what it is worth, or whether it applies at all, so the stored code
+  // is checked again.
+  //
+  // Three rules, all of them because this check now runs on its own:
+  // - debounced, because a buyer clicking the quantity up three times is one
+  //   cart, not three checks, and the verify-coupon limiter counts every call;
+  // - the coupon is cleared only on an answer saying it does not apply. A 429
+  //   or a dropped request is not a verdict, so the coupon stays and the check
+  //   retries quietly; a buyer must not lose a discount they are entitled to
+  //   because they edited their cart;
+  // - an answer that belongs to a cart no longer on screen changes nothing.
   const cartSignatureNow = cartSignature(cart);
   const couponCheckToken = useRef(0);
-  // The cart on screen, for an answer that lands after the buyer has moved on.
+  const couponRetries = useRef(0);
+  const [couponCheckNonce, setCouponCheckNonce] = useState(0);
   const cartSignatureRef = useRef(cartSignatureNow);
   cartSignatureRef.current = cartSignatureNow;
+
   useEffect(() => {
     if (!storedCouponCode || cartUnknown) return;
     if (cartSignatureNow === couponCartSignature) return;
     const token = ++couponCheckToken.current;
-    void reverifyCouponForCart({
-      code: storedCouponCode,
-      cart,
-      verify: (code, lines) =>
-        axiosInstance
-          .put("/order/api/verify-coupon", { couponCode: code, cart: lines })
-          .then((res) => res.data),
-      currentSignature: () => cartSignatureRef.current,
-      isLatest: () => token === couponCheckToken.current,
-    }).then((result) => {
-      // An answer for a cart that is no longer on screen changes nothing.
-      if (!result) return;
-      setCouponCartSignature(result.signature);
-      if (result.coupon) {
-        setDiscountAmount(result.coupon.discountAmount);
-        setDiscountPercent(result.coupon.discountPercent);
-        setDiscountProductId(result.coupon.discountProductId);
-        return;
-      }
-      setStoredCouponCode("");
-      setDiscountAmount(0);
-      setDiscountPercent(0);
-      setDiscountProductId("");
-      if (result.message) setError(result.message);
-    });
-  }, [cartSignatureNow, couponCartSignature, storedCouponCode, cartUnknown, cart]);
+    let cancelled = false;
+    const debounce = setTimeout(() => {
+      void reverifyCouponForCart({
+        code: storedCouponCode,
+        cart,
+        verify: (code, lines) =>
+          axiosInstance
+            .put("/order/api/verify-coupon", { couponCode: code, cart: lines })
+            .then((res) => res.data),
+        currentSignature: () => cartSignatureRef.current,
+        isLatest: () => token === couponCheckToken.current,
+      }).then((result) => {
+        if (cancelled || !result) return;
+        const transition = couponTransition(
+          { code: storedCouponCode, discountAmount, discountPercent, discountProductId },
+          result
+        );
+        if (transition.retry) {
+          // No answer: the coupon stays exactly as it is, and the check comes
+          // back. Only after it keeps failing does the buyer hear about it, and
+          // even then the coupon is not taken away.
+          couponRetries.current += 1;
+          if (couponRetries.current >= 3) {
+            setError(couponUncheckedMessage(storedCouponCode));
+            return;
+          }
+          setTimeout(() => setCouponCheckNonce((n) => n + 1), 4000);
+          return;
+        }
+        couponRetries.current = 0;
+        if (transition.signature) setCouponCartSignature(transition.signature);
+        setStoredCouponCode(transition.coupon.code);
+        setDiscountAmount(transition.coupon.discountAmount);
+        setDiscountPercent(transition.coupon.discountPercent);
+        setDiscountProductId(transition.coupon.discountProductId);
+        if (transition.message) setError(transition.message);
+      });
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(debounce);
+    };
+  }, [
+    cartSignatureNow,
+    couponCartSignature,
+    storedCouponCode,
+    cartUnknown,
+    cart,
+    couponCheckNonce,
+  ]);
 
   if (isLoading) {
     return (

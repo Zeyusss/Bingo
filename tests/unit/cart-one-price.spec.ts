@@ -18,6 +18,7 @@ import {
 import {
   cartSignature,
   couponRemovedMessage,
+  couponTransition,
   couponUncheckedMessage,
   reverifyCoupon,
   reverifyCouponForCart,
@@ -150,15 +151,41 @@ describe("row 24: a coupon is re-checked when the cart changes", () => {
     expect(result.message).toBe('Coupon "SAVE10" no longer applies to your cart, so it was removed.');
   });
 
-  it("clears it, and says the check failed, when the check itself could not run", async () => {
+  it("asks to retry, and says nothing, when the check got no answer", async () => {
     const verify = jest.fn().mockRejectedValue(new Error("network"));
 
     const result = await reverifyCoupon("SAVE10", cart, verify);
 
-    expect(result.coupon).toBeNull();
-    expect(result.message).toBe(couponUncheckedMessage("SAVE10"));
-    // A failed check must not read like the coupon stopped applying.
+    expect(result.retry).toBe(true);
+    // Nothing is removed and nothing is said: no answer is not a verdict.
+    expect(result.message).toBe("");
     expect(result.message).not.toBe(couponRemovedMessage("SAVE10"));
+  });
+
+  it("keeps the coupon on screen when the check is rate limited", async () => {
+    // The verify-coupon limiter answers 429 after a burst of cart edits. The
+    // buyer's discount must survive it: the page keeps what is on screen and
+    // checks again.
+    const rateLimited = Object.assign(new Error("Request failed with status code 429"), {
+      response: { status: 429 },
+    });
+    const verify = jest.fn().mockRejectedValue(rateLimited);
+    const onScreen = {
+      code: "SAVE10",
+      discountAmount: 40,
+      discountPercent: 10,
+      discountProductId: "p1",
+    };
+
+    const check = await reverifyCoupon("SAVE10", cart, verify);
+    const transition = couponTransition(onScreen, check);
+
+    expect(check.retry).toBe(true);
+    expect(transition.retry).toBe(true);
+    // The coupon that is on screen is exactly what stays on screen.
+    expect(transition.coupon).toEqual(onScreen);
+    expect(transition.message).toBe("");
+    expect(transition.signature).toBeNull();
   });
 
   it("says nothing at all when no coupon was applied", async () => {
