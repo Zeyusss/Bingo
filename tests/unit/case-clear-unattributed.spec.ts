@@ -5,7 +5,7 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), del: jest.fn() } }));
 jest.mock("@packages/libs/prisma", () => {
-  const tx = { orders: { update: jest.fn() }, case_events: { create: jest.fn() } };
+  const tx = { orders: { findUnique: jest.fn(), updateMany: jest.fn() }, case_events: { create: jest.fn() } };
   const prisma: any = {
     order_cases: { findUnique: jest.fn() },
     orders: { findUnique: jest.fn() },
@@ -50,15 +50,21 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.order_cases.findUnique.mockResolvedValue({ id: "case-1", orderId: "order-1" });
   db.orders.findUnique.mockResolvedValue({ ...marked });
+  // the read inside the transaction is the authoritative one
+  tx.orders.findUnique.mockResolvedValue({
+    refundedMinor: null,
+    refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
+  });
+  tx.orders.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("clearing an unattributed refund", () => {
-  it("clears the mark, records the amount on the order and names the admin who did it", async () => {
+  it("clears the mark, adds the amount to the order and names the admin who did it", async () => {
     const res = await run({ amountMinor: 30_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
       data: { refundUnattributedAt: null, refundedMinor: 30_00, updatedAt: expect.any(Date) },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
@@ -77,13 +83,13 @@ describe("clearing an unattributed refund", () => {
     // another 10.00. Assigning 10.00 over the 20.00 would leave the cap at 70.00
     // when only 30.00 had gone back, and the next full refund would pay the buyer
     // 20.00 more than the order was worth.
-    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 20_00 });
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: new Date() });
     const res = await run({ amountMinor: 10_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
-      data: { refundUnattributedAt: null, refundedMinor: 30_00, updatedAt: expect.any(Date) },
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 20_00 },
+      data: { refundUnattributedAt: null, refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -94,14 +100,52 @@ describe("clearing an unattributed refund", () => {
     });
   });
 
-  it("accepts an amount that brings the order exactly to its total", async () => {
-    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 70_00 });
+  it("keeps the sum when a decision writes refundedMinor between the read and the write", async () => {
+    // The window the review found: the admin reads 20.00, a case decision writes
+    // 30.00, and an assigning write would put 30.00 back to 30.00 and lose the
+    // 20.00. The guarded increment matches nothing on the stale value, so the
+    // clear re-reads and adds to the fresh one instead.
+    tx.orders.findUnique
+      .mockResolvedValueOnce({ refundedMinor: 20_00, refundUnattributedAt: new Date() })
+      .mockResolvedValueOnce({ refundedMinor: 30_00, refundUnattributedAt: new Date() });
+    tx.orders.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
     const res = await run({ amountMinor: 10_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
-      data: { refundUnattributedAt: null, refundedMinor: 80_00, updatedAt: expect.any(Date) },
+    // the first attempt was guarded on the stale 20.00 and wrote nothing
+    expect(tx.orders.updateMany.mock.calls[0][0].where).toEqual({ id: "order-1", refundedMinor: 20_00 });
+    expect(tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toEqual({ increment: 10_00 });
+    // the second is guarded on the fresh 30.00, and the total it reports is the sum
+    expect(tx.orders.updateMany.mock.calls[1][0].where).toEqual({ id: "order-1", refundedMinor: 30_00 });
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 10_00, refundedMinor: 40_00 });
+    expect(tx.case_events.create).toHaveBeenCalledTimes(1);
+    expect(tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ note: expect.stringContaining("now 40.00 EGP") }),
+    });
+  });
+
+  it("gives up rather than writing over a total that keeps moving", async () => {
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: new Date() });
+    tx.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(3);
+  });
+
+  it("accepts an amount that brings the order exactly to its total", async () => {
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 70_00, refundUnattributedAt: new Date() });
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 70_00 },
+      data: { refundUnattributedAt: null, refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
     });
   });
 
@@ -109,8 +153,8 @@ describe("clearing an unattributed refund", () => {
     const res = await run({ amountMinor: 0 });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
       data: { refundUnattributedAt: null, refundedMinor: 0, updatedAt: expect.any(Date) },
     });
   });
@@ -119,25 +163,25 @@ describe("clearing an unattributed refund", () => {
     const res = await run({});
 
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(tx.orders.update).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses an amount that would take the order past its total, and says how much room is left", async () => {
-    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 70_00 });
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 70_00, refundUnattributedAt: new Date() });
     const res = await run({ amountMinor: 20_00 });
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("At most 10.00 EGP more") })
     );
-    expect(tx.orders.update).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses when the order is not marked, rather than writing an amount nothing asked for", async () => {
-    db.orders.findUnique.mockResolvedValue({ id: "order-1", total: 80 });
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: null });
     const res = await run({ amountMinor: 30_00 });
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(tx.orders.update).not.toHaveBeenCalled();
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 });

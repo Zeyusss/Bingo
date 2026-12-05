@@ -381,41 +381,90 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
 
     const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
     if (!order) return sendApiError(res, 404, "The order this case is about no longer exists.");
-    if (!(order as any).refundUnattributedAt) {
-      return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
-    }
     const orderTotalMinor = Math.round(Number(order.total ?? 0) * 100);
-    const alreadyRefunded = Math.max(0, Math.round(Number((order as any).refundedMinor ?? 0)));
-    const refundedTotal = alreadyRefunded + amountMinor;
-    if (refundedTotal > orderTotalMinor) {
-      const left = Math.max(0, orderTotalMinor - alreadyRefunded);
-      return sendApiError(
-        res,
-        400,
-        `This order already has ${(alreadyRefunded / 100).toFixed(2)} EGP recorded as refunded, and this amount is added to it. At most ${(left / 100).toFixed(2)} EGP more can be added to this order.`
-      );
-    }
-
     const now = new Date();
-    await prisma.$transaction(async (tx: any) => {
-      await tx.orders.update({
-        where: { id: order.id },
-        // Added to what is already there, never assigned over it.
-        data: { refundUnattributedAt: null, refundedMinor: refundedTotal, updatedAt: now },
+
+    // refundedMinor is a running total that case decisions write too, so this is a
+    // read-modify-write with a second writer in the room: two admins clearing at
+    // once, or an admin and a decision. Reading it outside the transaction and
+    // assigning the result would erase whatever landed in between, and the cap
+    // would drop by that amount so the next decision could pay it again. So the
+    // read is inside the transaction, the write is an increment guarded by the
+    // value that was read, and a write that loses the race starts again on the
+    // fresh value instead of overwriting it.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const outcome: any = await prisma.$transaction(async (tx: any) => {
+        const fresh = await tx.orders.findUnique({
+          where: { id: order.id },
+          select: { refundedMinor: true, refundUnattributedAt: true },
+        });
+        if (!fresh) {
+          return { ok: false, code: 404, message: "The order this case is about no longer exists." };
+        }
+        if (!fresh.refundUnattributedAt) {
+          return {
+            ok: false,
+            code: 409,
+            message: "This order's payment is not marked as having an unattributed refund.",
+          };
+        }
+        const already = Math.max(0, Math.round(Number(fresh.refundedMinor ?? 0)));
+        if (already + amountMinor > orderTotalMinor) {
+          const left = Math.max(0, orderTotalMinor - already);
+          return {
+            ok: false,
+            code: 400,
+            message: `This order already has ${(already / 100).toFixed(2)} EGP recorded as refunded, and this amount is added to it. At most ${(left / 100).toFixed(2)} EGP more can be added to this order.`,
+          };
+        }
+
+        // The guard is the value just read, so a writer that got there first makes
+        // this match nothing. An order with no amount on record needs the absent
+        // arm too: Prisma on Mongo does not match a plain null against a field
+        // that was never set.
+        const unset = fresh.refundedMinor === null || fresh.refundedMinor === undefined;
+        const written = await tx.orders.updateMany({
+          where: {
+            id: order.id,
+            ...(unset
+              ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
+              : { refundedMinor: already }),
+          },
+          data: {
+            // An increment, never an assignment: this can only add to what the
+            // order has refunded, and the guard keeps the sum inside the total.
+            refundedMinor: unset ? amountMinor : { increment: amountMinor },
+            refundUnattributedAt: null,
+            updatedAt: now,
+          },
+        });
+        if (written.count === 0) return { ok: false, retry: true };
+
+        const refundedTotal = already + amountMinor;
+        await tx.case_events.create({
+          data: {
+            caseId: orderCase.id,
+            at: now,
+            actorType: "admin",
+            actorId: adminId,
+            kind: "refund_attributed",
+            amountMinor,
+            note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
+          },
+        });
+        return { ok: true, refundedTotal };
       });
-      await tx.case_events.create({
-        data: {
-          caseId: orderCase.id,
-          at: now,
-          actorType: "admin",
-          actorId: adminId,
-          kind: "refund_attributed",
-          amountMinor,
-          note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
-        },
-      });
-    });
-    return res.status(200).json({ cleared: true, amountMinor, refundedMinor: refundedTotal });
+
+      if (outcome?.ok) {
+        return res.status(200).json({ cleared: true, amountMinor, refundedMinor: outcome.refundedTotal });
+      }
+      if (!outcome?.retry) return sendApiError(res, outcome?.code ?? 500, outcome?.message ?? "Could not clear the refund mark.");
+    }
+    return sendApiError(
+      res,
+      409,
+      "This order's refund total kept changing while this was saving, so nothing was written. Reload the case and try again."
+    );
   } catch (error: any) {
     return sendApiError(res, 500, error?.message || "Could not clear the refund mark.");
   }
