@@ -262,4 +262,62 @@ describe("serializeCartForSessionCompare", () => {
       serializeCartForSessionCompare([line("", 1)]),
     );
   });
+
+  // The cases below guard the pricing path itself: what a cart is allowed to
+  // contain, and what the buyer is charged when it is. They were not covered
+  // before, so a change to the resolver could have altered any of them
+  // silently.
+  it("rejects an empty cart", async () => {
+    await expect(resolveCartFromDb([])).rejects.toThrow(/empty or invalid/);
+  });
+
+  it("rejects the same product twice instead of charging one of the lines", async () => {
+    // Two lines with one id would resolve to two lines and one price each,
+    // with no way to tell which quantity the stock check used.
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1 },
+        { id: "product-1", quantity: 2 },
+      ]),
+    ).rejects.toThrow(/must include a valid product id/);
+  });
+
+  it("rejects a quantity that is not a whole number of at least one", async () => {
+    for (const quantity of [0, -1, 1.5, NaN]) {
+      await expect(
+        resolveCartFromDb([{ id: "product-1", quantity }]),
+      ).rejects.toThrow(/Invalid quantity for product Mug/);
+    }
+  });
+
+  it("rejects a quantity above the stock left", async () => {
+    await expect(
+      resolveCartFromDb([{ id: "product-1", quantity: 11 }]),
+    ).rejects.toThrow(/Insufficient stock for Mug. Only 10 available./);
+  });
+
+  it("rejects a product that is not in the catalogue", async () => {
+    await expect(
+      resolveCartFromDb([{ id: "product-9", quantity: 1 }]),
+    ).rejects.toThrow(/unavailable or does not exist/);
+  });
+
+  it("measures the extras cap in UTF-8 bytes, not characters", async () => {
+    // Arabic is two bytes per character: 1,200 characters is 2,400 bytes, over
+    // the 2,048 cap, even though it is 1,200 characters long.
+    const arabic = "\u0645\u0631\u062d\u0628\u0627".repeat(240);
+    expect(arabic.length).toBe(1200);
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, selectedOptions: { note: arabic } },
+      ]),
+    ).rejects.toThrow(/too large/);
+
+    // Under the cap it goes through untouched.
+    const short = "\u0645\u0631\u062d\u0628\u0627".repeat(100);
+    const { cart } = await resolveCartFromDb([
+      { id: "product-1", quantity: 1, selectedOptions: { note: short } },
+    ]);
+    expect(cart[0].selectedOptions).toEqual({ note: short });
+  });
 });
