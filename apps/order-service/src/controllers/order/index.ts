@@ -13,5 +13,6 @@ export { getUserOrders } from "./orders";
 export { getRecentOrders } from "./orders";
 export { getAdminOrders } from "./orders";
 export { cancelOrder } from "./orders";
+export { resendOrderConfirmation } from "./order-confirmation";
 export { getSellerAbandonmentAnalytics } from "./analytics";
 export { getAdminAbandonmentAnalytics } from "./analytics";

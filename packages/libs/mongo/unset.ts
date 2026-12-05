@@ -9,6 +9,12 @@
 //
 // It returns an OR clause. Put it in an AND array so it cannot collide with an
 // OR the query already has:  where: { AND: [unset("deliveryDisputedAt")] }
+//
+// Rule: any filter on an optional column goes through unset(). Write the where
+// as an exported pure function and assert its clause shape in
+// tests/unit/optional-column-filters.spec.ts. A wrong shape does not throw - it
+// matches no rows and the feature silently does nothing, which is how the
+// confirmation sweep, the logout bump and the admin resend each shipped dead.
 export const unset = (field: string) => ({
   OR: [{ [field]: null }, { [field]: { isSet: false } }],
 });

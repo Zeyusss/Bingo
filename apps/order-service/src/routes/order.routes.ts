@@ -20,6 +20,7 @@ import {
   confirmCashOnDelivery,
   getOrderWhatsAppLink,
   resolveDeliveryDispute,
+  resendOrderConfirmation,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { couponRateLimiter } from '../middleware/rateLimiter';
@@ -53,6 +54,8 @@ router.put("/cancel-order/:orderId", isAuthenticatedFresh, hasUserAccount, cance
 router.post("/confirm-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, confirmDeliveryReceived);
 router.post("/dispute-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, disputeDelivery);
 router.post("/resolve-delivery-dispute/:orderId", isAuthenticatedFresh, isAdmin, resolveDeliveryDispute);
+// The control the give-up notification tells an admin to use.
+router.post("/admin-resend-confirmation/:orderId", isAuthenticatedFresh, isAdmin, resendOrderConfirmation);
 router.get("/get-user-orders", isAuthenticated, hasUserAccount, getUserOrders);
 router.get("/get-recent-orders", isAuthenticated, isAdmin, getRecentOrders);
 router.get ("/get-admin-orders",isAuthenticated,isAdmin,getAdminOrders)
