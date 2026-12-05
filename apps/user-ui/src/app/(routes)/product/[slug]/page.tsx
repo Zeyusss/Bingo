@@ -14,7 +14,11 @@ type ProductResult =
 
 async function fetchProductDetails(slug: string): Promise<ProductResult> {
   try {
-    const response = await axiosInstance.get(`/product/api/get-product/${slug}`);
+    // A slug is user input: encode it so a slash or a space cannot reshape the
+    // request path.
+    const response = await axiosInstance.get(
+      `/product/api/get-product/${encodeURIComponent(slug)}`,
+    );
     return { kind: "found", product: response.data.product };
   } catch (error: any) {
     if (error?.response?.status === 404) return { kind: "gone" };

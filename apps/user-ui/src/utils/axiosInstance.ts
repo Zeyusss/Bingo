@@ -289,7 +289,10 @@ axiosInstance.interceptors.response.use(
     }
 
     if (status >= 500) {
-      toast.error("Server maintenance in progress. Retrying...", {
+      // Nothing retries this request: the caller decides, and on the order page
+      // that is the Try again button. The words used to promise a retry that
+      // never happened.
+      toast.error("The server had a problem with that request. Try again in a moment.", {
         id: "server-maintenance-toast",
         duration: 4000,
       });

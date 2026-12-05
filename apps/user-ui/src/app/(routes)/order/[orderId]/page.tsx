@@ -91,6 +91,9 @@ const page = () => {
   };
 
   useEffect(() => {
+    // A second order opened before the first answers must not render the first
+    // order's data under the second order's link.
+    let stale = false;
     const fetchOrder = async () => {
       setLoading(true);
       setLoadError(null);
@@ -98,8 +101,10 @@ const page = () => {
         const res = await axiosInstance.get(
           `/order/api/get-order-details/${orderId}`
         );
+        if (stale) return;
         setOrder(res.data.order);
       } catch (error: any) {
+        if (stale) return;
         // The server already knows which of these it is: 401 means the session
         // is gone, 403 means the order is not on this account, 404 means it is
         // not there. Anything else (a 500, a dropped connection) is worth
@@ -111,10 +116,13 @@ const page = () => {
         else setLoadError("failed");
         console.error("Failed to fetch order details", error);
       } finally {
-        setLoading(false);
+        if (!stale) setLoading(false);
       }
     };
     if (orderId) fetchOrder();
+    return () => {
+      stale = true;
+    };
   }, [orderId, reloadKey]);
 
   if (loading) {
@@ -130,7 +138,8 @@ const page = () => {
       <div className="max-w-md mx-auto px-4 py-20 text-center">
         <p className="text-lg font-semibold text-gray-900">Sign in to see this order</p>
         <p className="mt-2 text-sm text-gray-600">
-          Your session has ended, so we cannot show it here. Signing in again brings you back to this order.
+          Your session has ended, so we cannot show it here. Sign in again and open this link, or find the
+          order in your account.
         </p>
         <Link
           href="/login"
@@ -164,7 +173,8 @@ const page = () => {
       <div className="max-w-md mx-auto px-4 py-20 text-center">
         <p className="text-lg font-semibold text-gray-900">We could not find that order</p>
         <p className="mt-2 text-sm text-gray-600">
-          The link may be wrong, or the order is no longer available. You can check your orders from your account.
+          The link may be wrong, or the order may have been removed. You can check your orders from your
+          account.
         </p>
         <Link href="/profile" className="mt-6 inline-block text-sm font-medium text-blue-600 underline">
           Go to my account
@@ -189,10 +199,6 @@ const page = () => {
         </button>
       </div>
     );
-  }
-
-  if (!order) {
-    return <p className="text-center text-sm text-red-500">Order not found.</p>;
   }
 
   const fallbackImg = "/placeholder.png";
