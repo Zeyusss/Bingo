@@ -9,6 +9,7 @@ jest.mock("@packages/libs/prisma", () => ({
       findMany: jest.fn(),
       updateMany: jest.fn(),
     },
+    $transaction: jest.fn(),
   },
 }));
 
@@ -46,6 +47,9 @@ const tx = () => ({
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // A transaction hands the callback the same mocked collections, so a write made
+  // inside it is still visible to the assertions below.
+  db.$transaction.mockImplementation(async (fn: any) => fn(tx()));
   db.products.updateMany.mockResolvedValue({ count: 1 });
   // No rows by default: a session from before the table existed.
   db.stock_reservations.count.mockResolvedValue(0);
@@ -241,6 +245,48 @@ describe("releaseReservation", () => {
       where: { id: "product-1", reservedStock: { gte: 2 } },
       data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
     });
+  });
+
+  it("claims the row and moves the counter in one transaction", async () => {
+    // The row's transition is what makes a release happen once, so it cannot be
+    // committed on its own: a release that marked the row and then failed to give
+    // the units back lost that stock for good.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+
+    await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(db.stock_reservations.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs a counter move that fails inside the transaction and releases the next row", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+      { id: "row-2", productId: "product-2", quantity: 1 },
+    ]);
+    db.products.updateMany.mockRejectedValueOnce(new Error("write conflict"));
+
+    await releaseReservation({
+      sessionId: "session-1",
+      items: [
+        { productId: "product-1", quantity: 2 },
+        { productId: "product-2", quantity: 1 },
+      ],
+      reason: "test release",
+    });
+
+    // The failed row is rolled back with its claim, and the other row still goes.
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(db.products.updateMany).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing the second time it is called for the same session", async () => {
