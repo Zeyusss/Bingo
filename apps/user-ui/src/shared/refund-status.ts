@@ -32,6 +32,21 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   return value === "refunded" || value === "pending" || value === "manual" ? value : null;
 };
 
+type CancelRefund = { refunded?: boolean; pending?: boolean } | null | undefined;
+
+/**
+ * The order state right after a successful cancel. The cancel response carries
+ * the refund outcome (`refund`), so the buyer sees the refund line the moment
+ * they cancel, without a reload. A cash order carries no refund field, and its
+ * refundStatus stays unset: nothing was paid online, so there is no refund.
+ */
+export const orderAfterCancel = <T extends OrderRefund>(order: T, refund: CancelRefund): T => ({
+  ...order,
+  status: "Cancelled",
+  deliveryStatus: "Cancelled",
+  refundStatus: refund?.refunded ? "refunded" : refund?.pending ? "pending" : refund ? "manual" : (order.refundStatus ?? null),
+});
+
 // Each line is a full sentence that stands on its own after the "Refund:" label.
 // "pending" means the refund was not confirmed - the provider may not have it
 // at all - so it must never read as money on its way. The reconciliation job

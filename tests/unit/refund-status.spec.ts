@@ -1,4 +1,5 @@
 import {
+  orderAfterCancel,
   refundLabel,
   refundLine,
   refundStatusOf,
@@ -30,6 +31,33 @@ describe("refundStatusOf", () => {
   it("says nothing when the row carries no state it understands", () => {
     expect(refundStatusOf({ ...card, refundStatus: null })).toBe(null);
     expect(refundStatusOf({ ...card, refundStatus: "disputed" })).toBe(null);
+  });
+});
+
+describe("orderAfterCancel", () => {
+  // The cancel response carries the refund outcome; the page must show the
+  // refund line from it, so the buyer sees it the moment they cancel, not
+  // after a reload.
+  it("shows the pending line right after a cancel whose refund is still unconfirmed", () => {
+    const paid = { paymentMethod: "Credit Card", status: "Paid", refundStatus: null };
+    const cancelled = orderAfterCancel(paid, { refunded: false, pending: true });
+    expect(cancelled.status).toBe("Cancelled");
+    expect(refundStatusOf(cancelled)).toBe("pending");
+  });
+
+  it("shows the refunded line right after a cancel whose refund the provider accepted", () => {
+    const paid = { paymentMethod: "Credit Card", status: "Paid", refundStatus: null };
+    expect(refundStatusOf(orderAfterCancel(paid, { refunded: true }))).toBe("refunded");
+  });
+
+  it("shows the manual line right after a cancel the provider refused", () => {
+    const paid = { paymentMethod: "Credit Card", status: "Paid", refundStatus: null };
+    expect(refundStatusOf(orderAfterCancel(paid, { refunded: false, pending: false }))).toBe("manual");
+  });
+
+  it("still shows no line for a cash on delivery cancel", () => {
+    const cod = { paymentMethod: "Cash on Delivery", status: "Pending", refundStatus: null };
+    expect(refundStatusOf(orderAfterCancel(cod, undefined))).toBe(null);
   });
 });
 
