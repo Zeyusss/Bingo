@@ -16,6 +16,16 @@ export const stripeClientOptions = () => {
   const host = process.env.STRIPE_API_HOST;
   const base = { apiVersion: STRIPE_API_VERSION } as const;
   if (!host) return base;
+  // The override exists for the end-to-end run, which talks to a stub and holds
+  // no real secret. In a live process it can only do harm: a stray variable in a
+  // container would point the service at something else while it still signs
+  // requests with the real key, and every charge and refund would go there.
+  // Refusing here makes that a startup failure with a name, not a silent reroute.
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "STRIPE_API_HOST is set while NODE_ENV is production: refusing to point a live Stripe client at a non-production host.",
+    );
+  }
   return {
     ...base,
     host,
