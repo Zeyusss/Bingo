@@ -82,6 +82,35 @@ describe("abandonOrder", () => {
     expect(deps.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
   });
 
+  it("gives back the coupon use the abandoned session held", async () => {
+    // The checkout held a use of its coupon. Left behind, the claim would keep
+    // the buyer's allowance spent for its whole window and refuse them a code
+    // they never got to use.
+    const releaseClaim = jest.fn().mockResolvedValue(1);
+    const deps = makeDeps({ releaseCouponClaim: releaseClaim });
+
+    await abandonOrder("order-1", order, deps as any);
+
+    expect(releaseClaim).toHaveBeenCalledWith({
+      prisma: deps.prisma,
+      sessionId: "session-1",
+    });
+  });
+
+  it("still abandons the order when the coupon claim cannot be released", async () => {
+    const deps = makeDeps({
+      releaseCouponClaim: jest.fn().mockRejectedValue(new Error("claims unavailable")),
+    });
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    expect(claimed).toBe(true);
+    expect(deps.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("coupon use its session session-1 held could not be released"),
+    );
+  });
+
   it("keeps the intent while a sibling order of the same session is still pending", async () => {
     // One session's orders share a single payment intent: a multi-shop cart.
     // Cancelling it here would take the payment path away from an order the
