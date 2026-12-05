@@ -1,5 +1,6 @@
 "use client";
 
+import { stripHtmlTags } from "packages/utils/html/strip-html-tags";
 import React, { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
@@ -24,8 +25,7 @@ const formatDate = (dateString: string) => {
 const truncate = (text: string, length: number) => {
   if (!text) return "";
  
-  const plainText = text
-    .replace(/<[^>]*>/g, "")
+  const plainText = stripHtmlTags(text)
     .replace(/&[^;]+;/g, " ") 
     .replace(/https?:\/\/[^\s]+/g, "") 
     .replace(/\s+/g, " ") 

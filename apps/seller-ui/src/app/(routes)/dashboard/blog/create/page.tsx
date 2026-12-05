@@ -1,4 +1,5 @@
 "use client";
+import { stripHtmlTags } from "packages/utils/html/strip-html-tags";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -266,7 +267,7 @@ const CreateBlogPage = () => {
                   <p className="mt-1 text-sm text-red-600">{errors.content}</p>
                 )}
                 <div className="mt-1 text-xs text-gray-500">
-                  {content.replace(/<[^>]*>/g, '').length}/100 characters minimum
+                  {stripHtmlTags(content).length}/100 characters minimum
                 </div>
               </div>
             </fieldset>
