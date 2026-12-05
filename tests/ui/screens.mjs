@@ -117,12 +117,28 @@ async function seed() {
   return { adminEmail, buyer, buyerRow, seller, shop, variantProduct };
 }
 
-async function loginUser(page, email) {
-  await page.goto(`${USER_UI}/login`, { waitUntil: "domcontentloaded" });
-  await page.getByPlaceholder("zeyus@example.com").fill(email);
-  await page.getByPlaceholder("Your Password").fill(PASSWORD);
-  await page.locator('button[type="submit"]').first().click();
-  await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30000 });
+// Log in through the API and hand the cookies to the browser, rather than typing
+// into the login form. The form is covered by ui.mjs and click-flows.mjs; what
+// this script needs is a signed-in browser, and driving it this way does not
+// depend on a redirect that a first compile can outlast.
+async function loginViaApi(ctx, path, email) {
+  const res = await fetch(`${GATEWAY}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": freshIp() },
+    body: JSON.stringify({ email, password: PASSWORD }),
+  });
+  if (!res.ok) throw new Error(`login ${path} answered ${res.status}: ${(await res.text()).slice(0, 150)}`);
+  const lines = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  const cookies = lines
+    .map((line) => {
+      const [pair] = line.split(";");
+      const at = pair.indexOf("=");
+      return { name: pair.slice(0, at).trim(), value: pair.slice(at + 1).trim(), domain: "localhost", path: "/" };
+    })
+    .filter((cookie) => cookie.name && cookie.value);
+  if (!cookies.length) throw new Error(`login ${path} set no cookies`);
+  await ctx.addCookies(cookies);
+  return cookies.length;
 }
 
 async function main() {
@@ -132,7 +148,8 @@ async function main() {
   const page = await ctx.newPage();
 
   // 1. A variant line into the cart
-  await loginUser(page, data.buyer.email);
+  const cookieCount = await loginViaApi(ctx, "/api/login-user", data.buyer.email);
+  console.log(`buyer signed in with ${cookieCount} cookies`);
   await page.goto(`${USER_UI}/product/${data.variantProduct.slug}`, { waitUntil: "domcontentloaded" });
   await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
   await capture(page, "product page with a colour and a size", "before choosing the variant");
@@ -167,12 +184,9 @@ async function main() {
   await capture(page, "cart after the server refused the quantity change", JSON.stringify({ stillEnabled, ...afterRefusal }));
 
   // 5. Seller dashboard and the product card
-  const sellerPage = await ctx.newPage();
-  await sellerPage.goto(`${SELLER_UI}/login`, { waitUntil: "domcontentloaded" });
-  await sellerPage.getByPlaceholder("Enter your email").fill(data.seller.email);
-  await sellerPage.getByPlaceholder("Enter your password").fill(PASSWORD);
-  await sellerPage.locator('button[type="submit"]').first().click();
-  await sellerPage.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30000 });
+  const sellerCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await loginViaApi(sellerCtx, "/api/login-seller", data.seller.email);
+  const sellerPage = await sellerCtx.newPage();
   await sellerPage.goto(`${SELLER_UI}/dashboard`, { waitUntil: "domcontentloaded" });
   await sellerPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
   await capture(sellerPage, "seller dashboard", "prices must not be in dollars");
@@ -191,12 +205,9 @@ async function main() {
   });
 
   // 7. The admin search
-  const adminPage = await ctx.newPage();
-  await adminPage.goto(`${ADMIN_UI}/`, { waitUntil: "domcontentloaded" });
-  await adminPage.getByPlaceholder("Support@bingo.com").fill(data.adminEmail);
-  await adminPage.getByPlaceholder("***********").fill(PASSWORD);
-  await adminPage.locator('button[type="submit"]').first().click();
-  await adminPage.waitForURL(/dashboard/, { timeout: 30000 });
+  const adminCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await loginViaApi(adminCtx, "/api/login-admin", data.adminEmail);
+  const adminPage = await adminCtx.newPage();
   await adminPage.goto(`${ADMIN_UI}/dashboard/abandoned-carts`, { waitUntil: "domcontentloaded" });
   await adminPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
   await capture(adminPage, "admin abandoned carts, no search", "the list before searching");
