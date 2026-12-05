@@ -528,7 +528,11 @@ export const createPaymentSession = async (
           // this transaction so a refused checkout leaves no stock, no order and
           // no claim behind, and the idempotent upsert makes a retry of the same
           // session refresh its own claim rather than take a second use.
-          if (validatedCoupon?.code) {
+          // A code that resolves but takes nothing off holds no use: the order it
+          // would belong to carries no coupon code (the shop's discount is 0), so
+          // a claim here would spend the buyer's allowance on a discount that
+          // never applied, and keep it spent for the claim's whole life.
+          if (validatedCoupon?.code && validatedCoupon.discountAmount > 0) {
             const coupon = await tx.discount_codes.findUnique({
               where: { discountCode: validatedCoupon.code },
               select: { id: true, perUserLimit: true, maxUses: true, usedCount: true },
