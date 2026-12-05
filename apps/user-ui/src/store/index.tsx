@@ -58,7 +58,7 @@ type Store = {
     location: any,
     deviceInfo: any,
     variantKey?: string
-  ) => void;
+  ) => Promise<void>;
   addToWishlist: (
     product: Product,
     user: any,
@@ -452,30 +452,56 @@ export const useStore = create<Store>()(
         set({ showSideCart: false });
       },
 
-      updateCartItemQuantity: (id, quantity, user, location, deviceInfo, variantKey) => {
+      updateCartItemQuantity: async (id, quantity, user, location, deviceInfo, variantKey) => {
+        if (!user?.id) return;
+
+        const inLines = (item: Product) =>
+          variantKey === undefined ? item.id === id : isLine(item, id, variantKey);
+
+        const line = get().cart.find(inLines);
+        if (!line) return;
+
+        const previous = line.quantity ?? 1;
+        const itemStock = line.stock ?? 0;
+        // Same clamp as before: never below 1, never above a known stock.
+        const next =
+          quantity <= 0
+            ? 1
+            : itemStock > 0 && quantity > itemStock
+              ? itemStock
+              : quantity;
+        if (next === previous) return;
+
+        // Shown at once, so the button feels like it worked...
         set((state) => ({
-          cart: state.cart.map((item) => {
-            if (variantKey === undefined ? item.id === id : isLine(item, id, variantKey)) {
-              const itemStock = item.stock ?? 0;
-              
-              if (quantity <= 0) {
-                return { ...item, quantity: 1 };
-              } else if (itemStock > 0 && quantity > itemStock) {
-                return { ...item, quantity: itemStock }; 
-              } else {
-                return { ...item, quantity };
-              }
-            }
-            return item;
-          }),
+          cart: state.cart.map((item) =>
+            inLines(item) ? { ...item, quantity: next } : item,
+          ),
         }));
+
+        try {
+          await cartApi.updateCartItemQuantity(id, next, variantKey ?? "");
+        } catch (error) {
+          // ...but a number the server refused must not stay on screen: the
+          // buyer would come back to the old one. Put the line back and say
+          // what the server said.
+          set((state) => ({
+            cart: state.cart.map((item) =>
+              inLines(item) ? { ...item, quantity: previous } : item,
+            ),
+          }));
+          toast.error(
+            errorMessage(error, 'This quantity could not be saved. Try again.'),
+          );
+          return;
+        }
 
         //send analytics event via API
         if (user?.id && location && deviceInfo) {
           trackEvent({
               userId: user?.id,
               productId: id,
-              shopId: get().cart.find((item) => item.id === id)?.shopId,
+              shopId: line.shopId,
               action: "update_cart_quantity",
               country: location?.country || "Unknown",
               city: location?.city || "Unknown",
