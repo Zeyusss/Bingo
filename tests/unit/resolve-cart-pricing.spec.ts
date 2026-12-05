@@ -279,7 +279,7 @@ describe("serializeCartForSessionCompare", () => {
         { id: "product-1", quantity: 1 },
         { id: "product-1", quantity: 2 },
       ]),
-    ).rejects.toThrow(/must include a valid product id/);
+    ).rejects.toThrow(/The same item is in the cart twice/);
   });
 
   it("rejects a quantity that is not a whole number of at least one", async () => {
@@ -303,21 +303,22 @@ describe("serializeCartForSessionCompare", () => {
   });
 
   it("measures the extras cap in UTF-8 bytes, not characters", async () => {
-    // Arabic is two bytes per character: 1,200 characters is 2,400 bytes, over
-    // the 2,048 cap, even though it is 1,200 characters long.
-    const arabic = "\u0645\u0631\u062d\u0628\u0627".repeat(240);
-    expect(arabic.length).toBe(1200);
+    // The cap is 4,096 bytes. Arabic is two bytes per character, so 2,050
+    // characters is 4,100 bytes: over the cap, while a character count would put
+    // it comfortably under it.
+    const arabic = "\u0645\u0631\u062d\u0628\u0627".repeat(410);
+    expect(arabic.length).toBe(2050);
     await expect(
       resolveCartFromDb([
-        { id: "product-1", quantity: 1, selectedOptions: { note: arabic } },
+        { id: "product-1", quantity: 1, personalizationData: { note: arabic } },
       ]),
     ).rejects.toThrow(/too large/);
 
     // Under the cap it goes through untouched.
     const short = "\u0645\u0631\u062d\u0628\u0627".repeat(100);
     const { cart } = await resolveCartFromDb([
-      { id: "product-1", quantity: 1, selectedOptions: { note: short } },
+      { id: "product-1", quantity: 1, personalizationData: { note: short } },
     ]);
-    expect(cart[0].selectedOptions).toEqual({ note: short });
+    expect(cart[0].personalizationData).toEqual({ note: short });
   });
 });
