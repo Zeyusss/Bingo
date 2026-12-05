@@ -7,6 +7,12 @@ import { errorMessage, isClientRejection } from "../utils/api-error";
 import toast from "react-hot-toast";
 import { isLine, lineKeyOf, type SelectedOptions } from "../utils/variant-key";
 
+// The newest quantity request for each cart line, keyed by product and variant.
+// A line's buttons can be clicked again before the first answer arrives; without
+// this, a slow failure for the earlier click rolls the line back to a number a
+// later, successful click had already replaced.
+const quantityRequests = new Map<string, number>();
+
 type Product = {
   id: string;
   title: string;
@@ -58,7 +64,7 @@ type Store = {
     location: any,
     deviceInfo: any,
     variantKey?: string
-  ) => void;
+  ) => Promise<void>;
   addToWishlist: (
     product: Product,
     user: any,
@@ -452,30 +458,71 @@ export const useStore = create<Store>()(
         set({ showSideCart: false });
       },
 
-      updateCartItemQuantity: (id, quantity, user, location, deviceInfo, variantKey) => {
+      updateCartItemQuantity: async (id, quantity, user, location, deviceInfo, variantKey) => {
+        if (!user?.id) return;
+
+        // The server updates the line whose key is "" when no variant key is
+        // sent, so the local match has to use that same key. Matching by
+        // product id alone moved every line of that product while only the
+        // option-less one changed on the server.
+        const key = variantKey ?? "";
+        const inLines = (item: Product) => isLine(item, id, key);
+
+        const line = get().cart.find(inLines);
+        if (!line) return;
+
+        const previous = line.quantity ?? 1;
+        const itemStock = line.stock ?? 0;
+        // Same clamp as before: never below 1, never above a known stock.
+        const next =
+          quantity <= 0
+            ? 1
+            : itemStock > 0 && quantity > itemStock
+              ? itemStock
+              : quantity;
+        if (next === previous) return;
+
+        // This click is now the newest for the line. An answer that belongs to
+        // an older click must not touch the line any more.
+        const lineKey = `${id}::${key}`;
+        const requestId = (quantityRequests.get(lineKey) ?? 0) + 1;
+        quantityRequests.set(lineKey, requestId);
+        const isNewestRequest = () => quantityRequests.get(lineKey) === requestId;
+
+        // Shown at once, so the button feels like it worked...
         set((state) => ({
-          cart: state.cart.map((item) => {
-            if (variantKey === undefined ? item.id === id : isLine(item, id, variantKey)) {
-              const itemStock = item.stock ?? 0;
-              
-              if (quantity <= 0) {
-                return { ...item, quantity: 1 };
-              } else if (itemStock > 0 && quantity > itemStock) {
-                return { ...item, quantity: itemStock }; 
-              } else {
-                return { ...item, quantity };
-              }
-            }
-            return item;
-          }),
+          cart: state.cart.map((item) =>
+            inLines(item) ? { ...item, quantity: next } : item,
+          ),
         }));
+
+        try {
+          await cartApi.updateCartItemQuantity(id, next, variantKey ?? "");
+        } catch (error) {
+          // A newer click already owns this line, so this failure says nothing
+          // about the number on screen: rolling back now would put a value the
+          // server never refused in place of the one it did accept.
+          if (!isNewestRequest()) return;
+          // ...but a number the server refused must not stay on screen: the
+          // buyer would come back to the old one. Put the line back and say
+          // what the server said.
+          set((state) => ({
+            cart: state.cart.map((item) =>
+              inLines(item) ? { ...item, quantity: previous } : item,
+            ),
+          }));
+          toast.error(
+            errorMessage(error, 'This quantity could not be saved. Try again.'),
+          );
+          return;
+        }
 
         //send analytics event via API
         if (user?.id && location && deviceInfo) {
           trackEvent({
               userId: user?.id,
               productId: id,
-              shopId: get().cart.find((item) => item.id === id)?.shopId,
+              shopId: line.shopId,
               action: "update_cart_quantity",
               country: location?.country || "Unknown",
               city: location?.city || "Unknown",

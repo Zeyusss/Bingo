@@ -21,7 +21,7 @@ const CartPage = () => {
   const { user, isLoading } = useUser();
   const location = useLocationTracking();
   const deviceInfo = useDeviceTracking();
-  const { getAuthenticatedCart, removeFromCart } = useStore();
+  const { getAuthenticatedCart, removeFromCart, updateCartItemQuantity } = useStore();
   
 
   const cart = getAuthenticatedCart(user);
@@ -75,35 +75,41 @@ const CartPage = () => {
     return null;
   }
 
+  // Both buttons go through the store, which persists the line to the update
+  // endpoint and puts the old number back if the server refuses. Changing the
+  // store directly here left the page showing a quantity the server never
+  // took, so the buyer came back to the old number.
   const decreaseQuantity = (id: string, variantKey: string) => {
-    useStore.setState((state: any) => ({
-      cart: state.cart.map((item: any) =>
-        isLine(item, id, variantKey) && item.quantity > 1
-          ? { ...item, quantity: item.quantity - 1 }
-          : item
-      ),
-    }));
+    const line = cart.find((item: any) => isLine(item, id, variantKey));
+    const currentQuantity = line?.quantity ?? 1;
+    if (!line || currentQuantity <= 1) return;
+    void updateCartItemQuantity(
+      id,
+      currentQuantity - 1,
+      user,
+      location,
+      deviceInfo,
+      variantKey
+    );
   };
 
   const increaseQuantity = (id: string, variantKey: string) => {
-    useStore.setState((state: any) => ({
-      cart: state.cart.map((item: any) => {
-        if (isLine(item, id, variantKey)) {
-          const currentQuantity = item.quantity ?? 1;
-          const stock = item.stock ?? 0;
-          
-          // Stop at stock when it is known. When stock is not recorded the
-          // button stays enabled (the server checks stock at checkout); the
-          // quantity used to drop to 0 here.
-          if (stock > 0 && currentQuantity >= stock) {
-            return item;
-          }
-
-          return { ...item, quantity: currentQuantity + 1 };
-        }
-        return item;
-      }),
-    }));
+    const line = cart.find((item: any) => isLine(item, id, variantKey));
+    if (!line) return;
+    const currentQuantity = line.quantity ?? 1;
+    const stock = line.stock ?? 0;
+    // Stop at stock when it is known. When stock is not recorded the button
+    // stays enabled (the server checks stock at checkout); the quantity used
+    // to drop to 0 here.
+    if (stock > 0 && currentQuantity >= stock) return;
+    void updateCartItemQuantity(
+      id,
+      currentQuantity + 1,
+      user,
+      location,
+      deviceInfo,
+      variantKey
+    );
   };
 
   const removeItem = (id: string, variantKey: string) => {
