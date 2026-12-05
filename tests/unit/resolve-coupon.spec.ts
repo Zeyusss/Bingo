@@ -1,9 +1,14 @@
 // Coupons: expired codes are refused, older codes without expiresAt keep working, amounts are capped.
 const findUnique = jest.fn();
 const findMany = jest.fn();
+const countRedemptions = jest.fn();
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { discount_codes: { findUnique }, shops: { findMany } },
+  default: {
+    discount_codes: { findUnique },
+    shops: { findMany },
+    coupon_redemptions: { count: countRedemptions },
+  },
 }));
 
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
@@ -22,6 +27,8 @@ const code = (over: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   findUnique.mockReset();
   findMany.mockReset().mockResolvedValue([{ id: "shop1", sellerId: "s1" }]);
+  // No redemptions by default: a code the buyer has never used.
+  countRedemptions.mockReset().mockResolvedValue(0);
 });
 
 it("refuses a code whose expiry date has passed", async () => {
@@ -89,4 +96,26 @@ it("leaves lines without the code out of the discount", async () => {
   const r = await resolveCouponFromDb("SAVE10", [tagged, other]);
   expect(r.discountAmount).toBe(20);
   expect(r.discountedProductIds).toEqual(["p1"]);
+});
+
+it("refuses a one-per-user code the buyer has already redeemed", async () => {
+  // The redemption row is what this counts. An undone cancellation that did
+  // not put the row back left the buyer's allowance looking unused, and the
+  // same code went through again on the order that was just restored.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  countRedemptions.mockResolvedValue(1);
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "You have already used this coupon.",
+  );
+  expect(countRedemptions).toHaveBeenCalledWith({
+    where: { couponId: "d1", userId: "user-1" },
+  });
+});
+
+it("allows the code while the buyer is under the per-user limit", async () => {
+  findUnique.mockResolvedValue(code({ perUserLimit: 2 }));
+  countRedemptions.mockResolvedValue(1);
+
+  expect((await resolveCouponFromDb("SAVE10", [line()], "user-1")).discountAmount).toBe(10);
 });
