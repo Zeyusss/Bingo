@@ -7,6 +7,7 @@ const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 const Redis = require("ioredis");
 const WebSocket = require("ws");
+import { startStripeStub } from "./stripe-stub.mjs";
 
 const GATEWAY = "http://localhost:8080";
 const MAIL = "http://localhost:8025";
@@ -436,6 +437,74 @@ await check("two cancels at once end in one cancel, stock back once, no 5xx", as
   expect(wins === 1, `${wins} cancels succeeded (${statuses})`);
   const p = await prisma.products.findUnique({ where: { id: state.productA.id } });
   expect(p.stock === 2, `stock after cancel race is ${p.stock}, expected 2`);
+});
+
+// ---------- a card order cancelled, refunded through the provider ----------
+// The refund is the money path nothing ran end to end: the arithmetic is unit
+// tested, the provider call was not. The services point at a local stub for this
+// run (STRIPE_API_HOST/PORT/PROTOCOL in the workflow), so the same code that
+// talks to Stripe runs here and the order has to settle itself afterwards.
+const stripeStub = await startStripeStub();
+
+await check("a paid order cancelled refunds through the provider and settles", async () => {
+  const product = state.productA;
+  const quantity = 2;
+  const total = product.regular_price * quantity;
+  const intentId = `pi_e2e_${run}`;
+  // The sale the order represents: stock and totalSales as if it had been bought.
+  const sold = await prisma.products.update({
+    where: { id: product.id },
+    data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
+  });
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "Paid",
+      paymentMethod: "stripe",
+      paymentIntentId: intentId,
+      sessionId: `sess-${run}-refund`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  const callsBefore = stripeStub.calls.length;
+
+  const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(r, [200], "cancel a paid order");
+  expect(r.json?.refund?.refunded === true, `the response says refunded=${JSON.stringify(r.json?.refund)}`);
+
+  const settled = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(settled.status === "Cancelled", `order status is ${settled.status}`);
+  expect(settled.deliveryStatus === "Cancelled", `delivery status is ${settled.deliveryStatus}`);
+  expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
+
+  const back = await prisma.products.findUnique({ where: { id: product.id } });
+  expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
+  expect(back.totalSales === sold.totalSales - quantity, `totalSales is ${back.totalSales}, expected ${sold.totalSales - quantity}`);
+
+  const made = stripeStub.calls.slice(callsBefore);
+  const intentReads = made.filter((c) => c.method === "GET" && c.path === `/v1/payment_intents/${intentId}`);
+  expect(intentReads.length === 1, `the intent was read ${intentReads.length} times`);
+  const refunds = made.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(refunds.length === 1, `${refunds.length} refunds were created`);
+  const refund = refunds[0];
+  // Stripe charges in minor units: the refund is the order's share, in piastres.
+  expect(refund.params.amount === String(Math.round(total * 100)), `refund amount is ${refund.params.amount}, expected ${Math.round(total * 100)}`);
+  expect(refund.params.payment_intent === intentId, `refund intent is ${refund.params.payment_intent}`);
+  expect(refund.params["metadata[orderId]"] === order.id, `refund metadata orderId is ${refund.params["metadata[orderId]"]}`);
+  expect(refund.idempotencyKey === `order-refund-${order.id}`, `idempotency key is ${refund.idempotencyKey}`);
+
+  // The buyer's own view: their order list shows it cancelled, not paid.
+  const mine = await call("GET", "/order/api/get-user-orders", { jar: userJar });
+  expectStatus(mine, [200], "buyer order list");
+  const seen = (mine.json?.orders || []).find((o) => o.id === order.id);
+  expect(Boolean(seen), "the cancelled order is missing from the buyer's order list");
+  expect(seen.status === "Cancelled", `the buyer sees status ${seen.status}`);
+  expect(seen.refundStatus === "refunded", `the buyer sees refundStatus ${seen.refundStatus}`);
 });
 
 await check("seller creates a product through the API, missing images refused", async () => {
