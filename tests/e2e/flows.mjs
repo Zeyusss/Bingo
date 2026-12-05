@@ -1369,6 +1369,15 @@ await check("a coupon is counted when the order is placed and given back when it
 
 // ---------- the coupon use is held from checkout, not counted at payment ----------
 await check("a coupon use is held at checkout, and a replaced checkout does not count against the buyer", async () => {
+  // Its own product and its own sessions: this phase holds stock, and the checks
+  // after it need the main product's units.
+  const claimProduct = await prisma.products.create({
+    data: {
+      title: `Claim Cup ${run}`, slug: `claim-cup-${run}`, category: "home", subCategory: "decor",
+      short_description: "short", detailed_description: "long", stock: 5, regular_price: 100, sale_price: 100,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: state.shopId,
+    },
+  });
   const code = `E2E-CLAIM-${run}`;
   const created = await call("POST", "/product/api/create-discount-code", {
     jar: sellerJar,
@@ -1377,7 +1386,7 @@ await check("a coupon use is held at checkout, and a replaced checkout does not 
   expectStatus(created, [201], "create the claim discount code");
   const coupon = await prisma.discount_codes.findUnique({ where: { discountCode: code } });
   expect(Boolean(coupon), "the claim discount code was not created");
-  await prisma.products.update({ where: { id: state.productA.id }, data: { discount_codes: [coupon.id] } });
+  await prisma.products.update({ where: { id: claimProduct.id }, data: { discount_codes: [coupon.id] } });
 
   // The column is a plain String. A checkout session id is a randomUUID, and
   // typing it as an ObjectId made Prisma reject every claim with "Malformed
@@ -1391,12 +1400,16 @@ await check("a coupon use is held at checkout, and a replaced checkout does not 
   expect(readBack && readBack.sessionId === uuid, `the claim stored session ${readBack?.sessionId}`);
   await prisma.coupon_claims.delete({ where: { id: row.id } });
 
-  const address = await prisma.address.create({
-    data: { userId: state.userId, label: "Work", name: "E2E", phone: "201012345672", street: "3 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: false },
+  const homeAddress = await prisma.address.create({
+    data: { userId: state.userId, label: "Home", name: "E2E", phone: "201012345672", street: "3 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: false },
   });
+  const workAddress = await prisma.address.create({
+    data: { userId: state.userId, label: "Work", name: "E2E", phone: "201012345672", street: "4 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: false },
+  });
+  const cart = [{ id: claimProduct.id, quantity: 1, selectedOptions: {} }];
   const first = await call("POST", "/order/api/create-payment-session", {
     jar: userJar,
-    body: { cart: [{ id: state.productA.id, quantity: 1, selectedOptions: {} }], selectedAddressId: address.id, coupon: { code } },
+    body: { cart, selectedAddressId: homeAddress.id, coupon: { code } },
   });
   expectStatus(first, [200, 201], "open a checkout with a coupon");
   const sessionOne = first.json.sessionId;
@@ -1406,12 +1419,12 @@ await check("a coupon use is held at checkout, and a replaced checkout does not 
   const heldMinutes = Math.round((held.expiresAt.getTime() - Date.now()) / 60000);
   expect(heldMinutes > 20, `the claim expires in ${heldMinutes} minutes`);
 
-  // A different cart replaces the session. The buyer's own earlier claim is not a
-  // second use: this used to come back 409 "already used" before the old claim
-  // was released, so every retry failed until the claim expired.
+  // A different delivery address replaces the session. The buyer's own earlier
+  // claim is not a second use: this used to come back 409 "already used" before
+  // the old claim was released, so every retry failed until the claim expired.
   const second = await call("POST", "/order/api/create-payment-session", {
     jar: userJar,
-    body: { cart: [{ id: state.productA.id, quantity: 2, selectedOptions: {} }], selectedAddressId: address.id, coupon: { code } },
+    body: { cart, selectedAddressId: workAddress.id, coupon: { code } },
   });
   expectStatus(second, [200, 201], "replace the checkout with the same coupon");
   expect(second.json.sessionId !== sessionOne, "the replacing checkout reused the old session");
@@ -1419,6 +1432,12 @@ await check("a coupon use is held at checkout, and a replaced checkout does not 
   expect(Boolean(replacement), "the replacing checkout holds no claim");
   const leftOnOld = await prisma.coupon_claims.count({ where: { sessionId: sessionOne } });
   expect(leftOnOld === 0, `the replaced session still holds ${leftOnOld} claim(s)`);
+
+  // Give the units back: this phase is done and the checks after it need stock.
+  await prisma.orders.deleteMany({ where: { sessionId: { in: [sessionOne, second.json.sessionId] } } });
+  await prisma.stock_reservations.deleteMany({ where: { sessionId: { in: [sessionOne, second.json.sessionId] } } });
+  await prisma.products.update({ where: { id: claimProduct.id }, data: { reservedStock: 0 } });
+  await redis.del(`payment-session:${sessionOne}`, `payment-session:${second.json.sessionId}`, `payment-session-user:${state.userId}`);
 });
 
 await check("seller creates a product through the API, missing images refused", async () => {
