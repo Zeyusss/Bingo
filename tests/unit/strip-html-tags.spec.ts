@@ -9,10 +9,9 @@ describe("stripHtmlTags", () => {
     expect(stripHtmlTags("<p>Hello <strong>there</strong></p>")).toBe("Hello there");
   });
 
-  it("keeps going until no tag can be formed, so a re-formed tag does not survive", () => {
-    // One pass leaves "<script>" behind out of the remainder. What matters is the
-    // guarantee, not the leftover text: no "<" is left, so nothing can parse as a
-    // tag again. The leftover letters are junk a preview shows, not markup.
+  it("leaves no tag-shaped text, whatever the nesting", () => {
+    // The property, not a bug that existed: no "<" survives, so nothing can parse
+    // as a tag again. The leftover letters are junk a preview shows, not markup.
     const once = "<scr<script>ipt>alert(1)</scr</script>ipt>";
     expect(stripHtmlTags(once)).not.toContain("<");
     expect(stripHtmlTags(once)).toContain("alert(1)");
