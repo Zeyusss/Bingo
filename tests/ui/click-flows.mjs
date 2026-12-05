@@ -85,6 +85,30 @@ const login = async (p, url, emailPh, passPh, email, password) => {
   }
   throw new Error("login did not leave the login page after 3 tries");
 };
+// The admin console answers a failed sign-in by sending the browser back to its
+// own root, so "we left /login" is not proof of a session. This waits for the
+// orders page itself and retries the sign-in once. If it still never renders, the
+// error carries the page's own text and URL, so the next failure says what was on
+// screen instead of only that a locator was missing.
+const loginAdmin = async (p) => {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await login(p, `${ADMIN_UI}/`, "Support@bingo.com", "***********", data.admin.email, data.admin.password);
+    await open(p, `${ADMIN_UI}/dashboard/orders`);
+    try {
+      await p.getByPlaceholder(/search by full order id/i).waitFor({ timeout: 20000 });
+      return;
+    } catch (error) {
+      if (attempt === 2) {
+        const body = await p.locator("body").innerText().catch(() => "(no text)");
+        throw new Error(
+          `the admin orders page never rendered its search box (url ${p.url()}): ${body.replace(/\s+/g, " ").slice(0, 300)}`,
+          { cause: error },
+        );
+      }
+    }
+  }
+};
+
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
 
 // ---------- test data ----------
@@ -378,7 +402,7 @@ async function main() {
   // the real consoles: a failed read must still be retried, a failed write must
   // never be, and no toast may promise a retry that does not happen.
   await flow("admin: a failed read retries itself", browser, async (p) => {
-    await login(p, `${ADMIN_UI}/`, "Support@bingo.com", "***********", data.admin.email, data.admin.password);
+    await loginAdmin(p);
     let attempts = 0;
     await p.route("**/order/api/get-admin-orders*", async (route) => {
       attempts += 1;
@@ -403,7 +427,7 @@ async function main() {
   });
 
   await flow("admin: a failed write is not retried, and no toast promises one", browser, async (p) => {
-    await login(p, `${ADMIN_UI}/`, "Support@bingo.com", "***********", data.admin.email, data.admin.password);
+    await loginAdmin(p);
     let writes = 0;
     await p.route("**/order/api/admin-resend-confirmation/*", async (route) => {
       writes += 1;
