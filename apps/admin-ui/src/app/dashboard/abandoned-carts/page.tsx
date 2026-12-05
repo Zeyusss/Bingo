@@ -123,20 +123,17 @@ export default function AbandonedCartsPage() {
       if (response.ok) {
         toast.success("Recovery email sent successfully!", {
           duration: 4000,
-          position: "top-right",
         });
         fetchAbandonedCarts(); 
       } else {
         toast.error("Failed to send recovery email", {
           duration: 4000,
-          position: "top-right",
         });
       }
     } catch (error) {
       console.error("Error sending recovery email:", error);
       toast.error("Error sending recovery email. Please try again.", {
         duration: 4000,
-        position: "top-right",
       });
     }
   };
