@@ -42,7 +42,9 @@ const page = () => {
         deliveryConfirmedAt: new Date().toISOString(),
       }));
     } catch (error: any) {
-      toast.error(error?.response?.data?.message || "Could not confirm the order.");
+      if (!(error as any)?.__timeoutToastShown) {
+        toast.error(error?.response?.data?.message || "Could not confirm the order.");
+      }
     } finally {
       setConfirming(false);
     }
@@ -62,7 +64,9 @@ const page = () => {
         deliveryDisputedAt: new Date().toISOString(),
       }));
     } catch (error: any) {
-      toast.error(error?.response?.data?.message || "Could not open a case.");
+      if (!(error as any)?.__timeoutToastShown) {
+        toast.error(error?.response?.data?.message || "Could not open a case.");
+      }
     } finally {
       setDisputing(false);
     }
@@ -84,7 +88,9 @@ const page = () => {
       // moment the buyer cancels, not after a reload.
       setOrder((prev: any) => (prev ? orderAfterCancel(prev, res?.data?.refund) : prev));
     } catch (error: any) {
-      toast.error(error?.response?.data?.message || "Failed to cancel order.");
+      if (!(error as any)?.__timeoutToastShown) {
+        toast.error(error?.response?.data?.message || "Failed to cancel order.");
+      }
     } finally {
       setCancelling(false);
     }

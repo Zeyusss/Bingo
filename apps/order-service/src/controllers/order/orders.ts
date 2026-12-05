@@ -2064,6 +2064,13 @@ export const cancelOrder = async (
       return res.status(403).json({ success: false, message: "Forbidden." });
     }
 
+    // A second click on Cancel is not a failure: the first one worked. Saying
+    // "only paid or pending orders can be cancelled" to a buyer who has just
+    // cancelled reads as if their cancellation was rejected.
+    if (order.status === "Cancelled") {
+      return sendApiError(res, 409, "This order is already cancelled.");
+    }
+
     // Paid orders can be cancelled, and so can cash on delivery orders that are still pending.
     const isCashOnDelivery = isCashOnDeliveryOrder(order.paymentMethod);
     const canCancelStatus =
