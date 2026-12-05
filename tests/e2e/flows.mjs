@@ -58,9 +58,7 @@ const call = async (method, path, { jar, body, ip, headers = {} } = {}) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const otpFromMail = async (to) => {
   for (let i = 0; i < 30; i++) {
-    // MailHog pages its list, and by this point the suite has sent a lot of OTP
-  // mail: ask for enough of it that an older confirmation is still counted.
-  const list = await (await fetch(`${MAIL}/api/v1/messages?limit=500`)).json();
+    const list = await (await fetch(`${MAIL}/api/v1/messages`)).json();
     const hit = (list.messages || []).find((m) => (m.To || []).some((t) => t.Address === to));
     if (hit) {
       const msg = await (await fetch(`${MAIL}/api/v1/message/${hit.ID}`)).json();
@@ -74,23 +72,23 @@ const otpFromMail = async (to) => {
 
 // How many mails with this subject the buyer has. Counted rather than "some
 // arrived", because a paid order that emails twice is the bug this checks.
-// What MailHog actually holds for this address, so a wrong count says why.
-const mailSample = async (to) => {
+// The catcher in this workflow is Mailpit, and its message summaries carry a
+// top-level `Subject` string and a `To` array, not the Content tree MailHog
+// nests them in. Reading Content here is why a count came back 0 while the
+// mail was sitting in the catcher.
+const mailFor = async (to) => {
+  // Mailpit pages its list, and by this point the suite has sent a lot of OTP
+  // mail: ask for enough of it that an older confirmation is still counted.
   const list = await (await fetch(`${MAIL}/api/v1/messages?limit=500`)).json();
-  return (list.messages || [])
-    .filter((m) => (m.To || []).some((t) => t.Address === to))
-    .slice(-5)
-    .map((m) => (m.Content?.Headers?.Subject || []).join(" "));
+  return (list.messages || []).filter((m) => (m.To || []).some((t) => t.Address === to));
 };
 
-const mailCount = async (to, subject) => {
-  const list = await (await fetch(`${MAIL}/api/v1/messages`)).json();
-  return (list.messages || []).filter((m) => {
-    const to_ = (m.To || []).some((t) => t.Address === to);
-    const subj = (m.Content?.Headers?.Subject || []).join(" ");
-    return to_ && subj.includes(subject);
-  }).length;
-};
+// What the catcher actually holds for this address, so a wrong count says why.
+const mailSample = async (to) =>
+  (await mailFor(to)).slice(0, 5).map((m) => String(m.Subject ?? ""));
+
+const mailCount = async (to, subject) =>
+  (await mailFor(to)).filter((m) => String(m.Subject ?? "").includes(subject)).length;
 
 // Stripe signs `${timestamp}.${rawBody}` with the webhook secret; the service
 // verifies exactly that, so the flow has to sign the bytes it sends.
@@ -591,7 +589,7 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   const emailAfter = await mailCount(user.email, "Order Confirmation");
   expect(
     emailAfter === emailBefore + 1,
-    `${emailAfter - emailBefore} confirmation emails for one payment; MailHog holds for ${user.email}: ${JSON.stringify(await mailSample(user.email))}`,
+    `${emailAfter - emailBefore} confirmation emails for one payment; the mail catcher holds for ${user.email}: ${JSON.stringify(await mailSample(user.email))}`,
   );
 
   // Stripe redelivers. The same event twice must not pay twice, take stock
