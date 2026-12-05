@@ -210,6 +210,9 @@ describe("order notifications sweep", () => {
       expect(clauses).toContain(`{"OR":[{"${field}":null},{"${field}":{"isSet":false}}]}`);
     }
     expect(where.notifiedAt).toBeUndefined();
+    // A never-claimed row has no lease field at all. Without the absent arm it
+    // matches neither null nor "before now", and the sweep reads nothing.
+    expect(clauses).toContain('{"notifyLeaseUntil":{"isSet":false}}');
     // A dashboard refund leaves status Paid and sets refundStatus, so the
     // buyer is not told their order was placed after the money came back.
     // A buyer who cancelled or was refunded before the sweep must not be told
