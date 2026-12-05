@@ -243,7 +243,11 @@ const giveUp = async (
     await deps.prisma.notifications.create({
       data: {
         title: 'Order confirmation could not be sent',
-        message: `The buyer of order ${orderId} has paid and has not been sent a confirmation after ${attempts} attempts. Last error: ${group[0].lastNotifyError ?? 'unknown'}. Send it from the order page, then mark it done.`,
+        // Says what a person can actually do. There is no "send it" control on
+        // the order page: the admin action behind this notice is
+        // POST /order/api/admin-resend-confirmation/:orderId, which puts the
+        // order back in front of the sweep.
+        message: `The buyer of order ${orderId} has paid and has not been sent a confirmation after ${attempts} attempts. Last error: ${group[0].lastNotifyError ?? 'unknown'}. Nothing retries it on its own. Either resend it from Orders (Resend confirmation), or send it from your own mail client using the order's items and total.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,
