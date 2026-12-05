@@ -1366,7 +1366,9 @@ export const resolveDeliveryDispute = async (
         // means the provider definitely has no refund, which keeps the wording a
         // failed refund gets; null, or a check that threw, is the unknown case.
         refundOutcome = state === true ? "refunded" : "pending";
-        refundUnknown = state === null;
+        // == null, not === null: an undefined answer from the check is just as
+        // unknown as a null one, and it must not fall through to "it failed".
+        refundUnknown = state == null;
       }
       if (refundOutcome !== "pending") {
         await prisma.orders
