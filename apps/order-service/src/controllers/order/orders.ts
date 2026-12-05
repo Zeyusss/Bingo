@@ -1984,6 +1984,10 @@ export const resolveDeliveryDispute = async (
         // unknown as a null one, and it must not fall through to "it failed".
         refundUnknown = state == null;
       }
+      // "pending" is not written here: a pending refund stays pending so the
+      // reconciliation job keeps watching it, and only a settled or a hand
+      // refund reaches this write. The note therefore has one non-manual case,
+      // which is that there is nothing to explain.
       if (refundOutcome !== "pending") {
         await prisma.orders
           .update({
@@ -1994,9 +1998,7 @@ export const resolveDeliveryDispute = async (
               refundNote:
                 refundOutcome === "manual"
                   ? refundMessage || "The payment provider did not send this refund."
-                  : refundOutcome === "pending"
-                    ? refundMessage || "The refund is with the payment provider and has not settled yet."
-                    : null,
+                  : null,
               refundOwedMinor:
                 refundOutcome === "refunded"
                   ? null
@@ -2398,8 +2400,14 @@ export const getRefundsNeedingAttention = async (
 // is still "manual_pending", settled through the case's own route) and the ones
 // no case owns, which the reconciliation job marked "manual" after the provider
 // refused. Nothing could clear the second kind, so the list only ever grew. This
-// is that clear. It does not move money: it records that a person did, which is
-// why it takes the order's own current status as a guard rather than a flag.
+// is that clear.
+//
+// It is the same settlement the case route records, for the orders that have no
+// case: the order's status flips and a cod_settlement ledger row is written in
+// one transaction, so a hand payout is traceable whichever route recorded it.
+// Only "manual" is accepted. "manual_pending" is a case decision's own state:
+// settling it here would flip the order and leave the case waiting with no
+// ledger row, so that one is refused and sent to the case route.
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,
@@ -2412,7 +2420,14 @@ export const settleManualOrderRefund = async (
       select: { id: true, refundStatus: true, refundOwedMinor: true, total: true, refundedMinor: true },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
-    if (!["manual", "manual_pending"].includes(String(order.refundStatus ?? ""))) {
+    if (order.refundStatus === "manual_pending") {
+      return sendApiError(
+        res,
+        409,
+        "A case owns this refund. Settle it from the case, so the case and the ledger agree."
+      );
+    }
+    if (order.refundStatus !== "manual") {
       return sendApiError(
         res,
         409,
@@ -2420,30 +2435,73 @@ export const settleManualOrderRefund = async (
       );
     }
 
-    // The status read above is the guard: two admins clicking at once both see
-    // "manual", and only the first write finds it still there.
-    const settled = await prisma.orders.updateMany({
-      where: { id: orderId, refundStatus: order.refundStatus as string },
-      data: {
-        refundStatus: "refunded",
-        // refundedMinor already carries the committed amount, written by
-        // whichever path put this order in the queue. Adding it again here would
-        // record one payout twice.
-        refundOwedMinor: null,
-        refundNote: null,
-      },
+    // What the person sent. refundOwedMinor is what the paths that committed
+    // this refund recorded; the subtraction is the fallback for an order written
+    // before that field existed.
+    const owedMinor = Math.max(
+      0,
+      Math.round(
+        Number(
+          order.refundOwedMinor ??
+            Math.max(0, orderTotalMinor(order.total) - Number(order.refundedMinor ?? 0))
+        )
+      )
+    );
+
+    let wrote = false;
+    await prisma.$transaction(async (tx: any) => {
+      // The status read above is the guard: two admins clicking at once both see
+      // "manual", and only the first write finds it still there.
+      const settled = await tx.orders.updateMany({
+        where: { id: orderId, refundStatus: "manual" },
+        data: {
+          refundStatus: "refunded",
+          // refundedMinor already carries the committed amount, written by
+          // whichever path put this order in the queue. Adding it again here
+          // would record one payout twice.
+          refundOwedMinor: null,
+          refundNote: null,
+        },
+      });
+      if (settled.count !== 1) return;
+      if (owedMinor > 0) {
+        // The same row the case route writes for a hand payout, under this
+        // order's own key so a retry cannot record the same payout twice.
+        await tx.ledger_entries.create({
+          data: {
+            orderId,
+            caseId: null,
+            account: "platform",
+            entryType: "cod_settlement",
+            amountMinor: owedMinor,
+            currency: "EGP",
+            direction: "debit",
+            reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
+            idempotencyKey: `order-hand-refund-${orderId}-settled`,
+          },
+        });
+      }
+      wrote = true;
     });
-    if (settled.count !== 1) {
+
+    if (!wrote) {
       return sendApiError(
         res,
         409,
         "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
       );
     }
+    if (owedMinor === 0) {
+      // Nothing was owed, so there is no payout to record. Said out loud rather
+      // than left as a silent zero-amount ledger row.
+      logger.warning(
+        `Admin ${req.user?.id ?? "unknown"} settled order ${orderId} with nothing recorded as owed; no ledger row was written.`
+      );
+    }
     logger.info(
-      `Admin ${req.user?.id ?? "unknown"} marked order ${orderId} refunded by hand (was ${order.refundStatus}, owed ${order.refundOwedMinor ?? "unknown"} minor units).`
+      `Admin ${req.user?.id ?? "unknown"} marked order ${orderId} refunded by hand (${owedMinor} minor units).`
     );
-    return res.status(200).json({ settled: true });
+    return res.status(200).json({ settled: true, amountMinor: owedMinor });
   } catch (error) {
     return next(error);
   }

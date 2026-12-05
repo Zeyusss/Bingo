@@ -74,8 +74,10 @@ const RefundsTable = ({
                   number someone still has to act on. */}
               {refundOutstanding(row) > 0 ? (
                 <>
-                  <div className="font-semibold">{formatEgp(refundOutstanding(row))}</div>
-                  <div className="text-xs text-gray-500">
+                  <div className="font-semibold whitespace-nowrap">
+                    {formatEgp(refundOutstanding(row))}
+                  </div>
+                  <div className="text-xs text-gray-500 whitespace-nowrap">
                     of {formatEgp(Number(row.total ?? 0))}
                   </div>
                 </>
@@ -83,7 +85,10 @@ const RefundsTable = ({
                 <div className="text-gray-600">Nothing left to refund</div>
               )}
             </td>
-            <td className="px-4 py-3 max-w-md">
+            {/* A minimum width, not only a maximum: with only max-w-md the
+                column squeezed to ~130px and one sentence stacked over eight
+                lines. The table scrolls inside its wrapper instead. */}
+            <td className="px-4 py-3 min-w-[16rem] max-w-md">
               <div>{refundReason(row)}</div>
               {row.refundNote && (
                 <div className="text-xs text-gray-500 mt-1 break-all">
@@ -100,15 +105,22 @@ const RefundsTable = ({
               )}
             </td>
             <td className="px-4 py-3 whitespace-nowrap">
-              {onSettle && (
-                <button
-                  onClick={() => onSettle(row.id)}
-                  disabled={settling === row.id}
-                  className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-                >
-                  {settling === row.id ? "Recording..." : "Mark settled"}
-                </button>
-              )}
+              {/* Only the orders no case owns. A "manual_pending" refund is a
+                  case decision's own state: settling it here would leave the
+                  case waiting with no ledger row. */}
+              {row.refundStatus === "manual" && refundOutstanding(row) > 0 ? (
+                onSettle && (
+                  <button
+                    onClick={() => onSettle(row.id)}
+                    disabled={settling === row.id}
+                    className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                  >
+                    {settling === row.id ? "Recording..." : "Mark settled"}
+                  </button>
+                )
+              ) : row.refundStatus === "manual_pending" ? (
+                <span className="text-xs text-gray-500">Settled through the case</span>
+              ) : null}
             </td>
           </tr>
         ))

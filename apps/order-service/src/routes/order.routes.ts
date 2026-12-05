@@ -35,7 +35,12 @@ import {
   clearUnattributedRefund,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
-import { caseAdminRateLimiter, caseBuyerRateLimiter, couponRateLimiter } from '../middleware/rateLimiter';
+import {
+  caseAdminRateLimiter,
+  caseBuyerRateLimiter,
+  couponRateLimiter,
+  refundQueueAdminRateLimiter,
+} from '../middleware/rateLimiter';
 
 const router: Router = express.Router();
 
@@ -100,7 +105,7 @@ router.get(
   "/admin-refunds-needing-attention",
   isAuthenticated,
   isAdmin,
-  caseAdminRateLimiter,
+  refundQueueAdminRateLimiter,
   getRefundsNeedingAttention
 );
 // A person paid the buyer; this records it so the row leaves the queue.
@@ -108,7 +113,7 @@ router.post(
   "/admin-settle-refund/:orderId",
   isAuthenticated,
   isAdmin,
-  caseAdminRateLimiter,
+  refundQueueAdminRateLimiter,
   settleManualOrderRefund
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);

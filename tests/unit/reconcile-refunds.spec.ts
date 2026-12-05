@@ -66,6 +66,11 @@ const makeOrder = (overrides: any = {}) => ({
   updatedAt: cancelledAt,
   refundAttempts: null,
   refundLastAttemptAt: null,
+  // A row that can actually exist: the cancel path committed the whole total as
+  // a reservation, and recorded what a person still has to send. A fixture
+  // without refundedMinor made the old subtraction look right.
+  refundedMinor: 100_00,
+  refundOwedMinor: 100_00,
   ...overrides,
 });
 
@@ -218,6 +223,10 @@ describe("settlePendingRefund", () => {
         data: {
           refundStatus: "manual",
           refundedMinor: 100_00,
+          // Read from the order, not recomputed: refundedMinor already holds the
+          // whole total as a reservation, so subtracting it would write 0 and
+          // the queue would read "nothing left to refund" on an order that owes
+          // everything.
           refundOwedMinor: 100_00,
           refundNote: "The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.",
         },

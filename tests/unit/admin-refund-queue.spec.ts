@@ -9,12 +9,15 @@ jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
 }));
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
     orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
-  },
-}));
+    ledger_entries: { create: jest.fn() },
+  };
+  // The settle route writes the order and the ledger row in one transaction.
+  client.$transaction = jest.fn((fn: any) => fn(client));
+  return { __esModule: true, default: client };
+});
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("@packages/libs/logs/structured-logger", () => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
@@ -327,7 +330,7 @@ describe("settleManualOrderRefund", () => {
     const { res } = await settle();
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(body(res)).toEqual({ settled: true });
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
     const write = db.orders.updateMany.mock.calls[0][0];
     // Guarded on the status it read: two admins clicking at once cannot both win.
     expect(write.where).toEqual({ id: "o1", refundStatus: "manual" });
@@ -339,6 +342,54 @@ describe("settleManualOrderRefund", () => {
     // refundedMinor already holds the committed amount; adding it again would
     // record one payout twice.
     expect(write.data).not.toHaveProperty("refundedMinor");
+
+    // The payout is traceable: the same ledger row the case route writes, under
+    // this order's own key, in the same transaction.
+    expect(db.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        entryType: "cod_settlement",
+        amountMinor: 40000,
+        currency: "EGP",
+        direction: "debit",
+        idempotencyKey: "order-hand-refund-o1-settled",
+      }),
+    });
+  });
+
+  it("refuses a refund a case owns, and points at the case", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual_pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toContain("case");
+    // Nothing written: the case route is the only one that may settle it, so the
+    // case and the ledger cannot disagree.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("settles a row with nothing recorded as owed, and says so instead of writing a zero row", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: null,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
   it("refuses an order that has no refund waiting for a person", async () => {
@@ -411,5 +462,115 @@ describe("the refund queue page", () => {
   it("offers the settle action, and asks first", () => {
     expect(page).toContain("window.confirm");
     expect(page).toContain("admin-settle-refund");
+  });
+});
+
+describe("the settle action is only for the orders no case owns", () => {
+  const row = {
+    id: "66f1a2b3c4d5e6f708091234",
+    status: "Cancelled",
+    total: 400,
+    refundOwedMinor: 40000,
+    refundStatus: "manual",
+    refundAttempts: 2,
+    refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    refundedMinor: 40000,
+    user: { id: "u1", name: "Nour", email: "nour@example.com" },
+    shop: { id: "s1", name: "Cairo Crafts" },
+  };
+
+  it("offers Mark settled on a manual row", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, { rows: [row], onSettle: () => {} })
+    );
+    expect(html).toContain("Mark settled");
+  });
+
+  it("does not offer it on a case's manual_pending row, and says where it is settled", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [{ ...row, refundStatus: "manual_pending" }],
+        onSettle: () => {},
+      })
+    );
+    expect(html).not.toContain("Mark settled");
+    expect(html).toContain("Settled through the case");
+  });
+});
+
+// The admin dashboard's own request layer, which is not the buyer's: the flag has
+// to reach the interceptor through the queue's options or the page's quiet read
+// is only a comment.
+describe("the dashboard's quiet flag actually travels", () => {
+  const read = (p: string) =>
+    require("fs").readFileSync(require("path").join(__dirname, "../../apps/admin-ui/src/utils", p), "utf8");
+
+  it("is part of the queue's options and is put on the request", () => {
+    const manager = read("requestManager.ts");
+    expect(manager).toContain("quiet?: boolean");
+    expect(manager).toMatch(/options\.quiet \? \{ quiet: true \}/);
+  });
+
+  it("silences the shared 5xx and 429 toasts", () => {
+    const client = read("axiosInstance.tsx");
+    expect(client).toContain("const quiet = Boolean((originalRequest as any)?.quiet);");
+    expect(client).toContain("status >= 500 && showToast && !quiet");
+    expect(client).toContain("if (showToast && !quiet) {");
+  });
+
+  it("is passed by the page as a request option, not as an axios key", () => {
+    const page = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
+      "utf8",
+    );
+    expect(page).toContain("requestOptions: { quiet: true }");
+    expect(page).not.toMatch(/\{ quiet: true \} as any/);
+  });
+});
+
+describe("the queue's remaining layout and empty-state rules", () => {
+  const row = {
+    id: "66f1a2b3c4d5e6f708091234",
+    status: "Cancelled",
+    total: 1250,
+    refundOwedMinor: 125000,
+    refundStatus: "manual",
+    refundAttempts: 2,
+    refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    refundedMinor: 125000,
+    user: { id: "u1", name: "Nour", email: "nour@example.com" },
+    shop: { id: "s1", name: "Cairo Crafts" },
+  };
+
+  it("keeps the amount on one line, currency included", () => {
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
+    expect(html).toContain("whitespace-nowrap");
+    expect(html).toMatch(/font-semibold whitespace-nowrap">1,250\.00 EGP/);
+  });
+
+  it("gives the reason column a minimum width so one sentence does not stack", () => {
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
+    expect(html).toContain("min-w-[16rem]");
+  });
+
+  it("does not offer Mark settled when nothing is owed", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [{ ...row, refundOwedMinor: null, refundedMinor: 125000 }],
+        onSettle: () => {},
+      })
+    );
+    expect(html).toContain("Nothing left to refund");
+    expect(html).not.toContain("Mark settled");
+  });
+});
+
+describe("the count line when the queue could not be read", () => {
+  it("says it is not known instead of claiming zero", () => {
+    const page = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
+      "utf8",
+    );
+    expect(page).toContain("how many refunds need a person is not known");
   });
 });

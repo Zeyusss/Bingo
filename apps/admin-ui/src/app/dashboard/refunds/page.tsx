@@ -34,7 +34,7 @@ const RefundsNeedingAttentionPage = () => {
       // toast fired once per retry, stacking five of them beside it.
       const res = await axiosInstance.get(
         `/order/api/admin-refunds-needing-attention?page=${wantedPage}&limit=${PAGE_SIZE}`,
-        { quiet: true } as any
+        { requestOptions: { quiet: true } }
       );
       setRows(Array.isArray(res.data?.orders) ? res.data.orders : []);
       setTotal(Number(res.data?.total ?? 0));
@@ -70,7 +70,7 @@ const RefundsNeedingAttentionPage = () => {
       await axiosInstance.post(
         `/order/api/admin-settle-refund/${id}`,
         {},
-        { quiet: true } as any
+        { requestOptions: { quiet: true } }
       );
       await load(page);
       setNotice("Marked refunded. The order has left the queue.");
@@ -128,7 +128,11 @@ const RefundsNeedingAttentionPage = () => {
 
       <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
         <span>
-          {total} {total === 1 ? "refund needs" : "refunds need"} a person
+          {/* An unread queue is not an empty one: the count is unknown, and
+              saying "0 refunds need a person" would clear it falsely. */}
+          {error
+            ? "The queue could not be read, so how many refunds need a person is not known."
+            : `${total} ${total === 1 ? "refund needs" : "refunds need"} a person`}
         </span>
         <div className="flex items-center gap-2">
           <button

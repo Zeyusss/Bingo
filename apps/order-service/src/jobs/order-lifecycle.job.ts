@@ -699,6 +699,11 @@ export type PendingRefundOrder = {
   updatedAt: Date;
   refundAttempts?: number | null;
   refundLastAttemptAt?: Date | null;
+  // What is already recorded against the order, and the last thing the provider
+  // said. Both are read by the sweep and written back into the queue row.
+  refundedMinor?: number | null;
+  refundNote?: string | null;
+  refundOwedMinor?: number | null;
 };
 
 export type SettleRefundDeps = {
@@ -743,9 +748,17 @@ export const settlePendingRefund = async (
   // What a person would still have to send: the order total less whatever has
   // already gone back. refundedMinor alone cannot say it, because every commit
   // writes the whole total there as a reservation.
+  // refundOwedMinor first: every path that commits a refund writes the whole
+  // total into refundedMinor as a reservation, so the subtraction alone reads
+  // zero on exactly the rows that owe everything.
   const owedMinor = Math.max(
     0,
-    orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0)),
+    Math.round(
+      Number(
+        order.refundOwedMinor ??
+          Math.max(0, orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))),
+      ),
+    ),
   );
 
   const notifyBuyer = async (title: string, message: string) => {
@@ -999,6 +1012,7 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('ord
         // provider said: the queue row's amount and reason are built from both.
         refundedMinor: true,
         refundNote: true,
+        refundOwedMinor: true,
       },
       take: 50,
     });
