@@ -63,12 +63,18 @@ const refundIsLive = (refund: { status?: string | null }) =>
  * Abstracted to support multiple payment providers.
  * When Paymob is integrated, add a case for paymentMethod === "paymob".
  */
-export const processRefund = async (order: {
-  id: string;
-  paymentMethod: string | null;
-  paymentIntentId: string | null;
-  total: number;
-}): Promise<{ refunded: boolean; pending: boolean; message: string }> => {
+export const processRefund = async (
+  order: {
+    id: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+    total: number;
+  },
+  // The caller may name the amount (a partial refund from a case decision) and
+  // the key it must be issued under. Both default to today's behaviour, so the
+  // existing callers are unchanged: the whole order, under its own key.
+  options: { amountMinor?: number; idempotencyKey?: string } = {},
+): Promise<{ refunded: boolean; pending: boolean; message: string }> => {
   // One test for "is this a cash order", shared with the controllers: a label
   // written by an older build ("COD", "Cash-on-Delivery") is still cash, and a
   // cash order must never reach the card refund call.
@@ -101,12 +107,15 @@ export const processRefund = async (order: {
   // legacy orders share one PaymentIntent, and cancelling one must not refund
   // the others. A zero/unknown total means the call is for the whole intent
   // (the out-of-stock path closes the entire session on purpose).
-  const amount = toMinorUnits(order.total);
+  const amount =
+    typeof options.amountMinor === "number" && Number.isFinite(options.amountMinor)
+      ? Math.round(options.amountMinor)
+      : toMinorUnits(order.total);
 
   // The idempotency key makes a repeated call for the same order return the
   // same refund instead of issuing a second one.
   const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
-    idempotencyKey: `order-refund-${order.id}`,
+    idempotencyKey: options.idempotencyKey || `order-refund-${order.id}`,
   });
 
   // The answer decides what is true, not the fact that the call returned. A
