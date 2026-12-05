@@ -1,0 +1,417 @@
+import cron from 'node-cron';
+import prisma from '@packages/libs/prisma';
+import { sendEmail } from '@packages/mail';
+import { createLogger } from '@packages/libs/logs/structured-logger';
+import { acquireCronLock } from '@packages/libs/cron-lock';
+import { recordJobRun } from '@packages/libs/job-runs';
+import { unset } from '@packages/libs/mongo/unset';
+
+const logger = createLogger('order-service');
+
+// ─── The confirmation email and the seller/admin alerts ─────────────────────
+// These used to be sent inside the Stripe webhook. A slow or unreachable SMTP
+// server then held the delivery open until Stripe gave up, and a crash between
+// marking the order paid and sending the mail lost it silently: the retry found
+// the order already claimed and acknowledged it. Now the claim writes
+// `notifyPendingAt` in the same transaction, and this job sends what is owed.
+//
+// The marker is what makes it safe to sweep: an order only appears here once
+// something set `notifyPendingAt`, so orders from before this existed are never
+// emailed late.
+export const MAX_ATTEMPTS = 5;
+// Sessions per run, not rows: one checkout is one email, so the batch has to be
+// chosen by session or a two-shop cart lands in two batches and mails twice.
+const BATCH_SESSIONS = 25;
+// One send can take as long as the SMTP socket timeout. The lease is longer
+// than that, so a claimed group is only up for grabs again after the run that
+// took it has finished or died.
+const LEASE_MS = 3 * 60 * 1000;
+// The tick is every two minutes. The lock only stops a second replica starting
+// the same tick, so it must expire before the next one: a longer TTL turns the
+// two-minute cadence into four. Exactly-once comes from the per-group claim
+// below; this lock fails open when Redis is down and is not the guard.
+const LOCK_MS = 110 * 1000;
+
+type OrderRow = {
+  id: string;
+  sessionId: string | null;
+  shopId: string;
+  userId: string;
+  total: number;
+  discountAmount: number | null;
+  couponCode: string | null;
+  shippingAddressSnapshot: any;
+  paymentMethod: string | null;
+  notifyAttempts: number | null;
+  lastNotifyError?: string | null;
+  items: { productId: string; quantity: number; price: number; selectedOptions?: any }[];
+};
+
+export type NotifyDeps = {
+  prisma: any;
+  sendEmail: typeof sendEmail;
+  logger: Pick<ReturnType<typeof createLogger>, 'info' | 'warning' | 'error'>;
+};
+
+const orderIdOf = (group: OrderRow[]) => group[0].id;
+const emptyResult = () => ({ groups: 0, sent: 0, failed: 0, exhausted: 0, skipped: 0 });
+
+// An order is due when the claim marked it and nothing has been sent yet. The
+// status clause is what stops a buyer who cancelled (or was refunded) within the
+// two minutes before the sweep from being told their order was placed.
+// Every optional column is tested with unset(): on Mongo the claim writes only
+// notifyPendingAt, so notifiedAt, notifyAbandonedAt, notifyLeaseUntil and
+// refundStatus are absent, not null, and Prisma matches a plain null filter
+// against none of them. The first version of this query read nothing at all.
+//
+// refundStatus is in the clause because a refund made in the Stripe dashboard
+// writes refundStatus and leaves status Paid: without it the buyer is told
+// their order was placed after their money came back.
+const leaseFree = (now: Date) => ({
+  OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: null }, { notifyLeaseUntil: { lt: now } }],
+});
+const stillOwed = (now: Date) => ({
+  notifyPendingAt: { not: null },
+  status: { notIn: ['Cancelled', 'abandoned', 'pending_payment'] },
+  AND: [unset('notifiedAt'), unset('notifyAbandonedAt'), unset('refundStatus'), leaseFree(now)],
+});
+const dueWhere = stillOwed;
+
+// One checkout session is one email: a cart from several shops becomes one
+// order per shop, and the buyer should get one message naming all of them.
+const buildEmail = async (
+  deps: NotifyDeps,
+  group: OrderRow[],
+  buyer: { name: string; email: string },
+) => {
+  const first = group[0];
+  const orderIds = group.map((order) => order.id);
+  const userUiUrl = process.env.USER_UI_URL || 'http://localhost:3000';
+
+  let shippingAddress = 'N/A';
+  const snapshot = first.shippingAddressSnapshot as any;
+  if (snapshot) {
+    shippingAddress = `${snapshot.name}, ${snapshot.street}, ${snapshot.city}, ${snapshot.country}, ${snapshot.zip}`;
+  }
+
+  const discountAmount = group.reduce((sum, order) => sum + (order.discountAmount || 0), 0);
+  const subtotal = group.reduce((sum, order) => sum + order.total, 0) + discountAmount;
+  const shippingFee = 0;
+
+  const productIds = group.flatMap((order) => order.items.map((item) => item.productId));
+  const products = await deps.prisma.products.findMany({
+    where: { id: { in: productIds } },
+    select: { id: true, title: true },
+  });
+  const titleById = new Map<string, string>(products.map((p: any) => [p.id, p.title]));
+
+  const orderItems = group.flatMap((order) =>
+    order.items.map((item) => ({
+      title: titleById.get(item.productId) || 'Product',
+      quantity: item.quantity,
+      price: item.price,
+      selectedOptions: item.selectedOptions || {},
+    })),
+  );
+
+  return {
+    subject: 'Your Bingo Order Confirmation',
+    template: 'order-confirmation',
+    data: {
+      name: buyer.name,
+      orderId: first.id,
+      orderDate: new Date().toLocaleDateString(),
+      paymentMethod: first.paymentMethod ?? '',
+      shippingAddress,
+      couponCode: first.couponCode || null,
+      subtotal,
+      discountAmount,
+      shippingFee,
+      total: subtotal - discountAmount + shippingFee,
+      orderItems,
+      orderTrackingUrl: `${userUiUrl}/order/${first.id}`,
+      orderIds,
+      trackingLinks: orderIds.map((id) => ({ id, url: `${userUiUrl}/order/${id}` })),
+    },
+  };
+};
+
+// Sends what one session owes: the buyer's confirmation and, once per shop, the
+// seller's alert, plus one for an admin. Returns false when the mail did not go
+// out, which leaves the marker unset so the next run retries it.
+const notifyGroup = async (deps: NotifyDeps, group: OrderRow[]): Promise<boolean> => {
+  const orderId = orderIdOf(group);
+  const buyer = await deps.prisma.users.findUnique({
+    where: { id: group[0].userId },
+    select: { name: true, email: true },
+  });
+  if (!buyer?.email) {
+    deps.logger.error(
+      `[order-notify] Order ${orderId} is owed a confirmation but user ${group[0].userId} has no email. Nothing to send.`,
+    );
+    return false;
+  }
+
+  const mail = await buildEmail(deps, group, buyer);
+  const sent = await deps.sendEmail(buyer.email, mail.subject, mail.template, mail.data);
+  if (!sent) {
+    deps.logger.error(
+      `[order-notify] Confirmation for order ${orderId} (${buyer.email}) did not send; it stays queued and retries.`,
+    );
+    return false;
+  }
+
+  try {
+    const shopIds = [...new Set(group.map((order) => order.shopId))];
+    const shops = await deps.prisma.shops.findMany({
+      where: { id: { in: shopIds } },
+      select: { id: true, sellerId: true },
+    });
+    const productIds = group.flatMap((order) => order.items.map((item) => item.productId));
+    const products = await deps.prisma.products.findMany({
+      where: { id: { in: productIds } },
+      select: { id: true, title: true },
+    });
+    const titleById = new Map<string, string>(products.map((p: any) => [p.id, p.title]));
+
+    for (const shop of shops) {
+      const shopOrder = group.find((order) => order.shopId === shop.id);
+      const firstItem = shopOrder?.items[0];
+      const title = (firstItem && titleById.get(firstItem.productId)) || 'new item';
+      await deps.prisma.notifications.create({
+        data: {
+          title: 'New Order Received',
+          message: `A customer just ordered ${title} from your shop.`,
+          creatorId: group[0].userId,
+          receiverId: shop.sellerId,
+          redirect_link: `/order/${shopOrder?.id ?? orderId}`,
+        },
+      });
+    }
+
+    const adminUser = await deps.prisma.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (adminUser) {
+      await deps.prisma.notifications.create({
+        data: {
+          title: 'Platform Order Alert',
+          message: `A new order was placed by ${buyer.name}`,
+          creatorId: group[0].userId,
+          receiverId: adminUser.id,
+          redirect_link: `/dashboard/orders`,
+        },
+      });
+    }
+  } catch (error) {
+    // The buyer already has their confirmation, so the orders are marked sent
+    // and the seller alert is reported instead of being retried: resending the
+    // email to retry a notification would mail the buyer twice.
+    deps.logger.error(
+      `[order-notify] Order ${orderId}: confirmation sent, but a seller or admin notification failed: ${error}`,
+    );
+  }
+
+  return true;
+};
+
+// The retries are gone. A buyer who paid is owed a confirmation that will never
+// be sent on its own, so it becomes something a person can see and finish
+// rather than one more log line nobody reads.
+const giveUp = async (
+  deps: NotifyDeps,
+  group: OrderRow[],
+  attempts: number,
+  now: Date,
+): Promise<void> => {
+  const ids = group.map((order) => order.id);
+  const orderId = orderIdOf(group);
+  await deps.prisma.orders.updateMany({
+    where: { id: { in: ids } },
+    data: { notifyAbandonedAt: now, notifyLeaseUntil: null },
+  });
+  deps.logger.error(
+    `[order-notify] Order ${orderId} (orders ${ids.join(', ')}) has failed ${attempts} times; it is no longer retried. Send its confirmation by hand.`,
+  );
+  try {
+    const adminUser = await deps.prisma.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    await deps.prisma.notifications.create({
+      data: {
+        title: 'Order confirmation could not be sent',
+        message: `The buyer of order ${orderId} has paid and has not been sent a confirmation after ${attempts} attempts. Last error: ${group[0].lastNotifyError ?? 'unknown'}. Send it from the order page, then mark it done.`,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/orders`,
+      },
+    });
+  } catch (error) {
+    deps.logger.error(
+      `[order-notify] Could not raise an admin notification for order ${orderId} after ${attempts} failed attempts: ${error}`,
+    );
+  }
+};
+
+export const runOrderNotifications = async (deps: NotifyDeps) => {
+  const now = new Date();
+  const due = dueWhere(now);
+
+  // Chosen by session first, then widened: every order of one checkout has to
+  // travel in the same message, or a session split across the batch boundary
+  // gets two emails naming different orders.
+  const candidates = await deps.prisma.orders.findMany({
+    where: due,
+    orderBy: { notifyPendingAt: 'asc' },
+    take: BATCH_SESSIONS * 10,
+    select: { id: true, sessionId: true },
+  });
+  if (candidates.length === 0) return emptyResult();
+
+  const sessionIds: string[] = [];
+  const soloIds: string[] = [];
+  const seen = new Set<string>();
+  for (const row of candidates as { id: string; sessionId: string | null }[]) {
+    const key = row.sessionId ?? row.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (row.sessionId) sessionIds.push(row.sessionId);
+    else soloIds.push(row.id);
+    if (seen.size >= BATCH_SESSIONS) break;
+  }
+
+  const rows = await deps.prisma.orders.findMany({
+    where: {
+      ...due,
+      OR: [
+        ...(sessionIds.length ? [{ sessionId: { in: sessionIds } }] : []),
+        ...(soloIds.length ? [{ id: { in: soloIds } }] : []),
+      ],
+    },
+    include: { items: true },
+  });
+
+  const groups = new Map<string, OrderRow[]>();
+  for (const order of rows as OrderRow[]) {
+    const key = order.sessionId ?? order.id;
+    const list = groups.get(key) ?? [];
+    list.push(order);
+    groups.set(key, list);
+  }
+  if (groups.size === 0) return emptyResult();
+
+  let sent = 0;
+  let failed = 0;
+  let exhausted = 0;
+  let skipped = 0;
+
+  for (const group of groups.values()) {
+    const ids = group.map((order) => order.id);
+    const attemptsSoFar = Math.max(...group.map((order) => order.notifyAttempts ?? 0));
+
+    // The cap is enforced here rather than as a query filter, so a row that
+    // reached it without being marked (a crash between the two writes in an
+    // older build) is still read and given up on instead of disappearing.
+    if (attemptsSoFar >= MAX_ATTEMPTS) {
+      await giveUp(deps, group, attemptsSoFar, now);
+      exhausted += 1;
+      continue;
+    }
+
+    // Claim before sending. Two replicas (or two overlapping runs) both reading
+    // the same due row is normal; only the one that moves the lease wins, so
+    // the buyer gets one email even when a batch is slower than the lock.
+    // The same conditions as the read, so an order cancelled or refunded between
+    // the read and the claim loses the claim and gets no confirmation.
+    const claimed = await deps.prisma.orders.updateMany({
+      where: { id: { in: ids }, ...stillOwed(now) },
+      data: { notifyLeaseUntil: new Date(now.getTime() + LEASE_MS) },
+    });
+    if (claimed.count !== ids.length) {
+      skipped += 1;
+      continue;
+    }
+
+    // Send first, mark after. A process that dies between the two sends this
+    // confirmation again once the lease runs out, and so does a send that timed
+    // out but did deliver. Marking first would trade that duplicate for silently
+    // losing the only confirmation a paying buyer gets, which is worse. The lease
+    // bounds the duplicate to a crash in that window; no ordering removes it.
+    try {
+      const ok = await notifyGroup(deps, group);
+      if (ok) {
+        await deps.prisma.orders.updateMany({
+          where: { id: { in: ids } },
+          data: { notifiedAt: new Date(), lastNotifyError: null, notifyLeaseUntil: null },
+        });
+        sent += 1;
+      } else {
+        failed += 1;
+        const attempts = attemptsSoFar + 1;
+        const givingUp = attempts >= MAX_ATTEMPTS;
+        await deps.prisma.orders.updateMany({
+          where: { id: { in: ids } },
+          data: {
+            notifyAttempts: { increment: 1 },
+            lastNotifyError: 'confirmation email did not send',
+            notifyLeaseUntil: null,
+          },
+        });
+        if (givingUp) {
+          exhausted += 1;
+          await giveUp(deps, group, attempts, new Date());
+        }
+      }
+    } catch (error) {
+      failed += 1;
+      const attempts = attemptsSoFar + 1;
+      const givingUp = attempts >= MAX_ATTEMPTS;
+      await deps.prisma.orders.updateMany({
+        where: { id: { in: ids } },
+        data: {
+          notifyAttempts: { increment: 1 },
+          lastNotifyError: String(error).slice(0, 500),
+          notifyLeaseUntil: null,
+        },
+      });
+      deps.logger.error(`[order-notify] Order ${orderIdOf(group)} failed to notify: ${error}`);
+      if (givingUp) {
+        exhausted += 1;
+        await giveUp(deps, group, attempts, new Date());
+      }
+    }
+  }
+
+  return { groups: groups.size, sent, failed, exhausted, skipped };
+};
+
+// Every two minutes: a buyer waiting on a confirmation should not wait longer
+// than that, and the work is a handful of reads when nothing is due.
+export const orderNotificationsJob = cron.schedule('*/2 * * * *', async () => {
+  if (!(await acquireCronLock('order-notifications', LOCK_MS))) return;
+  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  try {
+    const result = await runOrderNotifications({ prisma, sendEmail, logger });
+    if (result.sent > 0 || result.failed > 0 || result.exhausted > 0) {
+      logger.info(`[order-notify] ${JSON.stringify(result)} in ${Date.now() - started}ms`);
+    }
+    await recordJobRun('order_notifications', {
+      status: 'Success',
+      startedAt,
+      durationMs: Date.now() - started,
+      details: result,
+    });
+  } catch (error) {
+    logger.error(`[order-notify] Sweep failed: ${error}`);
+    await recordJobRun('order_notifications', {
+      status: 'Failed',
+      startedAt,
+      durationMs: Date.now() - started,
+      error: String(error),
+    });
+  }
+});
