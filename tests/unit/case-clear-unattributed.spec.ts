@@ -46,6 +46,32 @@ const marked = {
   refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
 };
 
+describe("a clear that adds nothing", () => {
+  it("unmarks the order on a fully refunded order instead of refusing the amount", async () => {
+    // The admin is only saying none of this refund belonged to the order. The order
+    // is already refunded in full, and "there is nothing left to refund" is an
+    // answer to a question they did not ask.
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 80_00 });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 80_00,
+      refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
+    });
+
+    const res = await run({ amountMinor: 0 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 0, refundedMinor: 80_00 });
+    // the mark is cleared and the event recorded, but nothing is added to the total
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: expect.objectContaining({ refundUnattributedAt: null }),
+    });
+    expect(tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ kind: "refund_attributed", amountMinor: 0 }),
+    });
+  });
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   db.order_cases.findUnique.mockResolvedValue({ id: "case-1", orderId: "order-1" });
@@ -230,9 +256,12 @@ describe("clearing an unattributed refund", () => {
     const res = await run({ amountMinor: 0 });
 
     expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 0, refundedMinor: 0 });
+    // nothing is added to the order's total: the only write clears the mark
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
-      data: { refundedMinor: 0, updatedAt: expect.any(Date) },
+      where: { id: "order-1" },
+      data: expect.objectContaining({ refundUnattributedAt: null }),
     });
   });
 
