@@ -85,11 +85,11 @@ axiosInstance.interceptors.response.use(
       
       if (showToast) {
         if (rateLimitCount === 1) {
-          showToast('Server is busy. Retrying automatically...', 'loading');
+          showToast('Server is busy. Please wait a moment...', 'loading');
         } else if (rateLimitCount <= 3) {
           showToast('High traffic detected. Please wait...', 'loading');
         } else {
-          showToast('System overloaded. Retrying with smart delays...', 'error');
+          showToast('System overloaded. Please wait a moment...', 'error');
         }
       }
       
@@ -149,7 +149,7 @@ axiosInstance.interceptors.response.use(
     if (error.response?.status >= 500 && showToast) {
       if (currentTime - lastServerErrorToastAt > SERVER_ERROR_TOAST_WINDOW_MS) {
         lastServerErrorToastAt = currentTime;
-        showToast('Server error. Retrying automatically...', 'error');
+        showToast('The server had a problem with that request. Try again in a moment.', 'error');
       }
     }
 

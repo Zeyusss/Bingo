@@ -84,7 +84,7 @@ axiosInstance.interceptors.response.use(
       
       if (showToast) {
         if (rateLimitCount === 1) {
-          showToast('Dashboard busy. Retrying automatically...', 'loading');
+          showToast('Dashboard busy. Please wait a moment...', 'loading');
         } else if (rateLimitCount <= 3) {
           showToast('High traffic detected. Please wait...', 'loading');
         } else {
@@ -141,7 +141,7 @@ axiosInstance.interceptors.response.use(
 
 
     if (error.response?.status >= 500 && showToast) {
-      showToast('Server error. Retrying automatically...', 'error');
+      showToast('The server had a problem with that request. Try again in a moment.', 'error');
     }
 
     return Promise.reject(error);

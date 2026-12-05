@@ -8,6 +8,8 @@ const bcrypt = require("bcryptjs");
 const Redis = require("ioredis");
 const WebSocket = require("ws");
 import crypto from "crypto";
+import http from "http";
+import { spawn } from "child_process";
 import { startStripeStub } from "./stripe-stub.mjs";
 
 const GATEWAY = "http://localhost:8080";
@@ -182,6 +184,105 @@ await check("health: every service answers /health and /ready", async () => {
     if (usesRedis) expect(body.checks?.redis === "ok", `${name} redis check: ${JSON.stringify(body.checks)}`);
   }
 });
+
+// ---------- gateway timeouts ----------
+// A service that accepts the connection and never answers used to hang the
+// buyer's request with no response at all: the proxies carried no timeout. These
+// checks run their own gateway on a short leash, pointed at a listener that
+// accepts and stays silent, then at a closed port, so both answers are real
+// rather than stubbed.
+const GATEWAY_DIST = "apps/api-gateway/dist";
+
+const startGatewayOn = async (port, env) => {
+  const child = spawn(process.execPath, ["main.js"], {
+    cwd: GATEWAY_DIST,
+    env: { ...process.env, PORT: String(port), ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  child.stdout.on("data", (d) => (log += d));
+  child.stderr.on("data", (d) => (log += d));
+  try {
+    for (let i = 0; i < 150; i++) {
+      if (child.exitCode !== null) throw new Error(`gateway on ${port} exited: ${log.slice(-300)}`);
+      try {
+        const r = await fetch(`http://localhost:${port}/gateway-health`);
+        if (r.ok) return { child, log: () => log };
+      } catch {}
+      await sleep(100);
+    }
+    throw new Error(`gateway on ${port} never answered: ${log.slice(-300)}`);
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+};
+
+// Accepts the connection, reads the request, never answers.
+const stall = http.createServer(() => {});
+await new Promise((resolve) => stall.listen(0, "127.0.0.1", resolve));
+const stallUrl = `http://127.0.0.1:${stall.address().port}`;
+
+await check("gateway: a stalled upstream answers 504 in bounded time", async () => {
+  const { child, log } = await startGatewayOn(8081, {
+    PRODUCT_SERVICE_URL: stallUrl,
+    PROXY_TIMEOUT_MS: "1500",
+  });
+  try {
+    const started = Date.now();
+    const r = await fetch("http://localhost:8081/product/api/get-products", { signal: AbortSignal.timeout(10000) });
+    const took = Date.now() - started;
+    const body = await r.json().catch(() => ({}));
+    expect(r.status === 504, `a stalled upstream answered ${r.status} ${JSON.stringify(body).slice(0, 150)}`);
+    expect(body.code === "upstream_timeout", `code is ${body.code}`);
+    // A GET submitted nothing, so it is told to try again, not to confirm.
+    expect(/try again/i.test(body.message || ""), `message reads: ${body.message}`);
+    expect(took < 6000, `the answer took ${took}ms against a 1500ms leash`);
+    expect(/timeout on \/product/.test(log()), `no timeout was logged with its mount: ${log().slice(-400)}`);
+  } finally {
+    child.kill();
+  }
+});
+
+await check("gateway: an unreachable upstream answers 502, not a hang", async () => {
+  const { child } = await startGatewayOn(8082, {
+    PRODUCT_SERVICE_URL: "http://127.0.0.1:1",
+    PROXY_TIMEOUT_MS: "1500",
+  });
+  try {
+    const r = await fetch("http://localhost:8082/product/api/get-products", { signal: AbortSignal.timeout(10000) });
+    const body = await r.json().catch(() => ({}));
+    expect(r.status === 502, `a closed port answered ${r.status} ${JSON.stringify(body).slice(0, 150)}`);
+    expect(body.code === "upstream_unreachable", `code is ${body.code}`);
+  } finally {
+    child.kill();
+  }
+});
+
+await check("gateway: a timed-out POST says the request may still be completing", async () => {
+  const { child } = await startGatewayOn(8083, {
+    ORDER_SERVICE_URL: stallUrl,
+    PROXY_TIMEOUT_MS: "1500",
+  });
+  try {
+    const r = await fetch("http://localhost:8083/order/api/confirm-cash-on-delivery", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "00000000-0000-0000-0000-000000000000" }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = await r.json().catch(() => ({}));
+    expect(r.status === 504, `a stalled POST answered ${r.status}`);
+    // The money rule: a timed-out POST may have done its work and lost only the
+    // answer, so it must not read as "failed, try again".
+    expect(/may still be completing/i.test(body.message || ""), `message reads: ${body.message}`);
+    expect(!/try again in a moment/i.test(body.message || ""), `a POST got the GET wording: ${body.message}`);
+  } finally {
+    child.kill();
+  }
+});
+
+await new Promise((resolve) => stall.close(resolve));
 
 if (MODE === "early") {
   // Runs right after the stack starts, before anything else uses the login limiter.

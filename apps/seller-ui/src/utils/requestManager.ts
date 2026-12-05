@@ -1,3 +1,5 @@
+import { canRetryMethod, isRetryableRequest } from "@packages/utils/http/retry-policy";
+
 export interface RequestOptions {
   priority?: 'high' | 'medium' | 'low';
   retries?: number;
@@ -332,7 +334,7 @@ class RequestManager {
         // A 429 means the request was refused, not carried out, so repeating it
         // is safe whatever the method.
         // A caller that asked for no retries at all still gets none.
-        if (request.retryCount < rateLimitRetryLimit(request.options)) {
+        if (canRetryMethod(config) && request.retryCount < rateLimitRetryLimit(request.options)) {
           request.retryCount++;
           const delay = this.calculateBackoffDelay(request.retryCount);
           setTimeout(() => {
@@ -353,7 +355,7 @@ class RequestManager {
         error,
         this.MAX_RETRIES,
       );
-      if (this.isRetryableError(error) && request.retryCount < retryBudget) {
+      if (this.isRetryableError(error, config) && request.retryCount < retryBudget) {
         request.retryCount++;
         const delay = this.calculateBackoffDelay(request.retryCount);
         setTimeout(() => {
@@ -426,12 +428,12 @@ class RequestManager {
   }
 
 
-  private isRetryableError(error: any): boolean {
-    if (!error.response) return true; 
-    
-    const status = error.response.status;
-    return status >= 500 || status === 429 || status === 408;
+  // The rule lives in one place now, so the two consoles cannot drift:
+  // @packages/utils/http/retry-policy. Reads may be retried, writes never.
+  private isRetryableError(error: any, config?: any): boolean {
+    return isRetryableRequest(error, config);
   }
+
 
 
   getStatus() {
