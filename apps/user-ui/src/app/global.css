@@ -406,6 +406,13 @@
     max-width: 100%;
     overflow-x: auto;
   }
+  /* Inline code is styled, not marked up: the plugin puts a decorative backtick
+     before and after every <code>, which reads as a stray character around a SKU
+     or a key in a body that was never written in Markdown. */
+  .prose :where(code):not(:where([class~="not-prose"], [class~="not-prose"] *))::before,
+  .prose :where(code):not(:where([class~="not-prose"], [class~="not-prose"] *))::after {
+    content: none;
+  }
   .prose :where(a) {
     overflow-wrap: anywhere;
   }
