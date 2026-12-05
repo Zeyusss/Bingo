@@ -180,6 +180,48 @@ describe("cash writes no ledger row until an admin settles it", () => {
   });
 });
 
+describe("what a failed transaction tells the admin", () => {
+  it("says a refund was issued when the outcome refunded, because it may have been", async () => {
+    prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result.message).toContain("The refund was issued, but the decision could not be recorded");
+    expect(result.message).toContain("Retrying is safe");
+  });
+
+  it("says a cash decision that failed to record paid nothing out", async () => {
+    // A cash refund moves when an admin settles it, so there is no provider to
+    // check and nothing has left the platform.
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result.message).toContain("No money has been paid out");
+    expect(result.message).not.toContain("Check the provider");
+  });
+
+  it("says nothing changed when the outcome moved no money", async () => {
+    prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+    expect(result.message).toContain("Nothing changed and no money moved");
+    expect(result.message).not.toContain("refund was issued");
+  });
+});
+
+describe("what the buyer is told about a refund", () => {
+  it("does not say the refund landed when the provider only accepted it", async () => {
+    provider(async () => ({ provider: "stripe", refunded: false, pending: true, message: "accepted" }));
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    const notice = prisma.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("has been accepted by the payment provider");
+    expect(notice.message).not.toContain("We refunded");
+  });
+
+  it("says the refund was issued when it was", async () => {
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    const notice = prisma.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("We refunded 80.00 EGP");
+  });
+});
+
 describe("a provider failure leaves the case recoverable", () => {
   it("records the failure and does not decide the case", async () => {
     provider(async () => {
