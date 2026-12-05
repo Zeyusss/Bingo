@@ -647,6 +647,9 @@ await check("a declined refund is retried once, with the repair key", async () =
     `repair idempotency key is ${creates[1].idempotencyKey}`
   );
   expect(creates[1].params.amount === String(Math.round(total * 100)), `repair amount is ${creates[1].params.amount}`);
+  // A repair for the wrong intent would refund money that was never taken for
+  // this order, and every other assertion here would still pass.
+  expect(creates[1].params.payment_intent === intentId, `repair intent is ${creates[1].params.payment_intent}, expected ${intentId}`);
   const settled = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(settled.status === "Cancelled", `order status is ${settled.status}`);
   expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
