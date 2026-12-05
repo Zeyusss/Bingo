@@ -187,6 +187,21 @@ export const settleManualRefund = async (input: {
   const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
   if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
   let refusal: any = null;
+  // Two admins settling the same refund at the same time both find the hold and
+  // both insert the ledger row. Mongo does not report the loser as a duplicate
+  // key: both transactions see the row absent, the first to commit wins, and the
+  // other is aborted at commit as a write conflict. So the conflict is read the
+  // same way a duplicate is - by looking for the row the other settle wrote - and
+  // only a conflict that left no row is retried.
+  const settledAlready = async () =>
+    Boolean(await prisma.ledger_entries.findFirst({ where: { idempotencyKey: `${key}-settled` } }));
+  const alreadySettled = {
+    ok: false as const,
+    code: 409 as const,
+    reason: "already_settled",
+    message: "This cash refund has already been settled, so nothing more was written.",
+  };
+  for (let attempt = 1; ; attempt++) {
   try {
     await prisma.$transaction(async (tx: any) => {
     const fresh = await tx.orders.findUnique({
@@ -230,19 +245,25 @@ export const settleManualRefund = async (input: {
     });
     });
   } catch (error: any) {
-    // Two admins settling the same refund at the same time both find the hold and
-    // both try to write the ledger row; the key stops the second one. The money is
-    // settled either way, so the second admin is told that, in one plain sentence,
-    // instead of being shown the driver's message.
-    if (isDuplicateKey(error)) {
+    if (isDuplicateKey(error)) return alreadySettled;
+    if (isWriteConflict(error)) {
+      // The other settle got there first. If its row is there, the money is
+      // settled and this admin is told so in one plain sentence; if it is not,
+      // this one lost to something else and gets one more try.
+      if (await settledAlready()) return alreadySettled;
+      if (attempt < 2) continue;
       return {
         ok: false,
         code: 409,
-        reason: "already_settled",
-        message: "This cash refund has already been settled, so nothing more was written.",
+        reason: "settle_not_recorded",
+        message: "This settlement could not be recorded because the order kept changing. Nothing more was written; reload and try again.",
       };
     }
+    // Never the driver's message: it carries a file path and a code excerpt, and
+    // this response is read by an admin.
     throw error;
+  }
+  break;
   }
   if (refusal) {
     const message =

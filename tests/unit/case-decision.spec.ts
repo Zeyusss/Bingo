@@ -15,6 +15,7 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn() },
     case_events: { create: jest.fn() },
     notifications: { create: jest.fn() },
+    ledger_entries: { findFirst: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
@@ -60,6 +61,7 @@ beforeEach(() => {
   // the guarded increment reads the order inside the transaction
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  prisma.ledger_entries.findFirst.mockResolvedValue(null);
   redis.set.mockResolvedValue("OK");
   redis.del.mockResolvedValue(1);
   provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
@@ -230,6 +232,81 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect((second as any).message).toBe("This cash refund has already been settled, so nothing more was written.");
     expect((second as any).message).not.toMatch(/unique|constraint|prisma|idempotencyKey|\/src\//i);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a lost commit as a double settle, because Mongo reports it as a write conflict", async () => {
+    // The case the duplicate-key catch misses: both settles see the ledger row
+    // absent, the first to commit wins, and Mongo aborts the other at commit as
+    // P2034. The loser looks for the row the winner wrote and answers with the
+    // same sentence, never with the driver's message.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.$transaction.mockRejectedValueOnce(
+      Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }),
+    );
+    prisma.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1", idempotencyKey: "case-refund-case-1-settled" });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-2" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "already_settled" });
+    expect((result as any).message).toBe("This cash refund has already been settled, so nothing more was written.");
+    expect((result as any).message).not.toMatch(/conflict|prisma|P2034|\/src\//i);
+    expect(prisma.ledger_entries.findFirst).toHaveBeenCalledWith({
+      where: { idempotencyKey: "case-refund-case-1-settled" },
+    });
+  });
+
+  it("retries a write conflict that left no ledger row", async () => {
+    // A conflict from something else is not a double settle: nothing is there, so
+    // the settle is tried once more rather than telling the admin it already ran.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.$transaction.mockRejectedValueOnce(
+      Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }),
+    );
+    prisma.ledger_entries.findFirst.mockResolvedValue(null);
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+    expect(result).toEqual({ ok: true });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a conflict that never clears with a plain sentence", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.$transaction
+      .mockRejectedValueOnce(Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }))
+      .mockRejectedValueOnce(Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }));
+    prisma.ledger_entries.findFirst.mockResolvedValue(null);
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "settle_not_recorded" });
+    expect((result as any).message).not.toMatch(/conflict|prisma|P2034|\/src\//i);
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 
   it("refuses to settle a case with no cash refund waiting", async () => {

@@ -375,7 +375,10 @@ export const settleRefund = async (req: Request, res: Response) => {
     if (!result.ok) return sendApiError(res, result.code, result.message);
     return res.status(200).json({ settled: true });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not settle the refund.");
+    // The admin reads this response. A driver message carries a file path and a
+    // code excerpt, so the detail goes to the log and the admin gets a sentence.
+    console.error("settle refund failed", error);
+    return sendApiError(res, 500, "The settlement could not be recorded. Nothing more was written; reload and try again.");
   }
 };
 
