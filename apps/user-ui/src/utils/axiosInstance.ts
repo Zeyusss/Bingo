@@ -188,12 +188,35 @@ const isProtectedRoute = () => {
   return protectedRoutes.some((route) => path.startsWith(route));
 };
 
+// The gateway now bounds a stalled request at 30 seconds. Without this, those
+// 30 seconds are a frozen screen: nothing on it says the request is still alive.
+// At nine seconds a single toast says so, and it is dismissed the moment the
+// request settles either way.
+const STILL_WORKING_MS = 9_000;
+const stillWorkingToast = (config: any) => {
+  if (typeof window === "undefined") return;
+  config.__stillWorkingTimer = setTimeout(() => {
+    toast.loading("Still working on that…", {
+      id: "still-working-toast",
+      duration: 30_000,
+    });
+  }, STILL_WORKING_MS);
+};
+const clearStillWorkingToast = (config: any) => {
+  if (config?.__stillWorkingTimer) {
+    clearTimeout(config.__stillWorkingTimer);
+    config.__stillWorkingTimer = undefined;
+    hotToast.dismiss("still-working-toast");
+  }
+};
+
 axiosInstance.interceptors.request.use(
   (config: any) => {
     config.metadata = {
       startTime: Date.now(),
       retryCount: config.metadata?.retryCount || 0,
     };
+    stillWorkingToast(config);
     return config;
   },
   (error) => {
@@ -204,6 +227,7 @@ axiosInstance.interceptors.request.use(
 axiosInstance.interceptors.response.use(
   (response) => {
     const config = response.config as any;
+    clearStillWorkingToast(config);
     if (config.metadata) {
       if (rateLimitState.consecutiveErrors > 0) {
         rateLimitState.consecutiveErrors = Math.max(
@@ -217,6 +241,23 @@ axiosInstance.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
     const status = error?.response?.status;
+    clearStillWorkingToast(originalRequest);
+
+    // A 504 from the gateway means the service did not answer in time. On a POST
+    // the work may still be completing and only the answer was lost, so the
+    // gateway's own sentence is what the buyer reads, and nothing here retries:
+    // a second attempt could place a second order. The order settles through the
+    // webhook, and the buyer is told to check rather than to pay again.
+    if (status === 504 && error?.response?.data?.code === "upstream_timeout") {
+      const gatewayMessage = error.response.data.message;
+      toast.error(
+        typeof gatewayMessage === "string" && gatewayMessage
+          ? gatewayMessage
+          : "The server took too long to answer. Try again in a moment.",
+        { id: "gateway-timeout-toast", duration: 8_000 },
+      );
+      return Promise.reject(error);
+    }
 
     if (status === 429) {
       const retryAfter = error.response?.headers["retry-after"];
