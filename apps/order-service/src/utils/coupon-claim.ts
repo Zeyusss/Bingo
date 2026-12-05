@@ -11,7 +11,13 @@
 // usedCount at checkout would put a number there the usage reconcile cannot
 // explain, and that job would set it back down.
 
+// Only a floor: a checkout passes its own expiry, which is the session's maximum
+// life. This is what a caller with no session clock falls back to.
 export const CLAIM_TTL_MS = 20 * 60 * 1000;
+
+// A little past the session's own cap, so the claim never expires while a
+// checkout it belongs to can still be paid.
+export const CLAIM_GRACE_MS = 5 * 60 * 1000;
 
 export type ClaimRefusal = "per-user" | "cap";
 
@@ -26,29 +32,45 @@ export const claimCouponForCheckout = async ({
   couponId,
   userId,
   sessionId,
+  replacedSessionId,
   perUserLimit,
   maxUses,
   usedCount,
+  expiresAt: expiresAtInput,
   now = Date.now(),
 }: {
   prisma: any;
   couponId: string;
   userId: string;
   sessionId: string;
+  // The checkout this one is replacing. Its claim is the buyer's own, so it is
+  // not counted against them: changing the cart and checking out again must not
+  // read as a second use. The old claim is left in place rather than deleted
+  // here, because this runs inside the order transaction and a rollback has to
+  // leave the old session's hold exactly where it was.
+  replacedSessionId?: string | null;
   perUserLimit?: number | null;
   maxUses?: number | null;
   usedCount?: number | null;
+  // How long the use is held: the session's own maximum life, not a fixed
+  // window, so a checkout that may still be paid cannot lose its claim first.
+  expiresAt?: Date;
   now?: number;
 }): Promise<ClaimResult> => {
-  const expiresAt = new Date(now + CLAIM_TTL_MS);
+  const expiresAt = expiresAtInput ?? new Date(now + CLAIM_TTL_MS);
+  const ownSessions = [sessionId, replacedSessionId].filter(
+    (id): id is string => Boolean(id),
+  );
+  // Neither this session's own claim nor the replaced one's counts against the
+  // buyer: the first is the use being refreshed, the second is a checkout they
+  // are still the owner of.
+  const notOwnSessions = { sessionId: { in: ownSessions } };
 
   if (perUserLimit != null) {
     const [redeemed, held] = await Promise.all([
       prisma.coupon_redemptions.count({ where: { couponId, userId } }),
-      // Its own claim does not count against it: a session asking again is
-      // refreshing the use it already holds, not taking a second one.
       prisma.coupon_claims.count({
-        where: { couponId, userId, ...liveBefore(now), NOT: { sessionId } },
+        where: { couponId, userId, ...liveBefore(now), NOT: notOwnSessions },
       }),
     ]);
     if (Number(redeemed) + Number(held) >= perUserLimit) {
@@ -57,7 +79,11 @@ export const claimCouponForCheckout = async ({
   }
 
   if (maxUses != null) {
-    const held = await prisma.coupon_claims.count({ where: { couponId, ...liveBefore(now) } });
+    // The caller's own claims are excluded here too: a buyer replacing their
+    // own checkout must not be told the code is used up because of it.
+    const held = await prisma.coupon_claims.count({
+      where: { couponId, ...liveBefore(now), NOT: notOwnSessions },
+    });
     if (Number(usedCount ?? 0) + Number(held) >= maxUses) {
       return { ok: false, reason: "cap" };
     }

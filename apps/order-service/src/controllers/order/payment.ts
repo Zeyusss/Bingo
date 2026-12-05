@@ -9,8 +9,8 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 
 import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
-import { claimCouponForCheckout, releaseCouponClaim } from "../../utils/coupon-claim";
-import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldRows, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
+import { CLAIM_GRACE_MS, claimCouponForCheckout, releaseCouponClaim } from "../../utils/coupon-claim";
+import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldRows, MAX_CHECKOUT_MS, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
 
@@ -346,8 +346,9 @@ export const createPaymentSession = async (
           },
         });
         closeReplacedSession = async () => {
-          // The replaced checkout held a use of its coupon; that session is over,
-          // so the use goes back before this one takes its own.
+          // The replaced checkout's coupon use goes back once this one has
+          // committed. It was excluded from this checkout's limit check, so this
+          // only keeps the row from outliving the session it belongs to.
           try {
             await releaseCouponClaim({ prisma, sessionId: existingSessionId });
           } catch (error) {
@@ -538,9 +539,16 @@ export const createPaymentSession = async (
                 couponId: coupon.id,
                 userId,
                 sessionId,
+                // The checkout this one replaces is the buyer's own: its claim
+                // is excluded from both counts rather than released here, so a
+                // rollback cannot lose the hold the old session still owns.
+                replacedSessionId: existingSessionId,
                 perUserLimit: coupon.perUserLimit,
                 maxUses: coupon.maxUses,
                 usedCount: coupon.usedCount,
+                // Held for as long as this checkout can still be paid, not for
+                // a fixed window that a long checkout would outlive.
+                expiresAt: new Date(Date.now() + MAX_CHECKOUT_MS + CLAIM_GRACE_MS),
               });
               if (!claim.ok) {
                 throw new ValidationError(

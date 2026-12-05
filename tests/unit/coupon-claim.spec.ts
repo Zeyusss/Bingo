@@ -22,7 +22,11 @@ const makePrisma = (
     if (where.couponId && row.couponId !== where.couponId) return false;
     if (where.userId && row.userId !== where.userId) return false;
     if (where.sessionId && row.sessionId !== where.sessionId) return false;
-    if (where.NOT?.sessionId && row.sessionId === where.NOT.sessionId) return false;
+    const notOwn = where.NOT?.sessionId;
+    if (notOwn) {
+      const excluded: string[] = Array.isArray(notOwn.in) ? notOwn.in : [notOwn];
+      if (excluded.includes(row.sessionId)) return false;
+    }
     if (where.expiresAt?.gt && !(row.expiresAt > where.expiresAt.gt)) return false;
     if (where.expiresAt?.lte && !(row.expiresAt <= where.expiresAt.lte)) return false;
     return true;
@@ -120,6 +124,53 @@ describe("claimCouponForCheckout", () => {
     const result = await claimCouponForCheckout({ ...base, prisma, perUserLimit: 1 });
 
     expect(result.ok).toBe(true);
+  });
+
+  it("does not count the replaced checkout against the buyer who is replacing it", async () => {
+    // The buyer changes their cart and checks out again with the same code. Their
+    // own earlier session holds a use, and it must not read as a second one: the
+    // 409 used to come back before the old claim was released, so every retry
+    // failed until the claim expired.
+    const { prisma } = makePrisma();
+    await claimCouponForCheckout({ ...base, prisma, perUserLimit: 1 });
+
+    const replacing = await claimCouponForCheckout({
+      couponId: "c1",
+      userId: "u1",
+      sessionId: "s2",
+      replacedSessionId: "s1",
+      prisma,
+      perUserLimit: 1,
+      maxUses: 3,
+      usedCount: 2,
+    });
+
+    expect(replacing.ok).toBe(true);
+  });
+
+  it("still refuses a buyer whose own claim is not the one being replaced", async () => {
+    const { prisma } = makePrisma();
+    await claimCouponForCheckout({ ...base, prisma, perUserLimit: 1 });
+
+    const third = await claimCouponForCheckout({
+      couponId: "c1",
+      userId: "u1",
+      sessionId: "s3",
+      replacedSessionId: "s2",
+      prisma,
+      perUserLimit: 1,
+    });
+
+    expect(third).toEqual({ ok: false, reason: "per-user" });
+  });
+
+  it("takes the expiry it is given, so a long checkout keeps its claim", async () => {
+    const { prisma, store } = makePrisma();
+    const expiresAt = new Date(Date.now() + 90 * 60 * 1000);
+
+    await claimCouponForCheckout({ ...base, prisma, perUserLimit: 1, expiresAt });
+
+    expect(store.claims[0].expiresAt).toBe(expiresAt);
   });
 
   it("refuses when the code's global cap is held by claims", async () => {

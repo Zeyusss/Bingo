@@ -248,7 +248,11 @@ model coupon_claims {
   id        String   @id @default(auto()) @map("_id") @db.ObjectId
   couponId  String   @db.ObjectId
   userId    String   @db.ObjectId
-  sessionId String   @db.ObjectId
+  // A checkout session id is a crypto.randomUUID(), not an ObjectId: orders and
+  // stock_reservations keep it as a plain String, and marking it ObjectId here
+  // made Prisma reject every claim with "Malformed ObjectID" and fail the whole
+  // checkout.
+  sessionId String
   expiresAt DateTime
   createdAt DateTime @default(now())
 
