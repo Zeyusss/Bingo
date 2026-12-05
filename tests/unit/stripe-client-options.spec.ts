@@ -66,12 +66,19 @@ it("still uses the real API with NODE_ENV unset and no host", () => {
 // The default is 80 seconds and two retries. Anything a webhook awaits has to
 // finish inside Stripe's own ~20 second window, or the retry Stripe sends races
 // the delivery that is still running.
-it("bounds every client's wait well inside a webhook's budget", () => {
+//
+// The arithmetic has to be about the handler, not about one request: the refund
+// path reads the intent and then creates the refund, two calls, and each of them
+// can spend the single retry. Bounding one call's arithmetic at 17 seconds left
+// the handler at 23.5 seconds measured, which is why this check counts both.
+it("bounds a handler that makes two provider calls inside a webhook's budget", () => {
   delete process.env.STRIPE_API_HOST;
   const options = stripeClientOptions();
   expect(options.timeout).toBe(STRIPE_TIMEOUT_MS);
   expect(options.maxNetworkRetries).toBe(STRIPE_MAX_RETRIES);
-  expect(options.timeout * (options.maxNetworkRetries + 1)).toBeLessThan(20_000);
+  const perCall = options.timeout * (options.maxNetworkRetries + 1);
+  const twoCalls = perCall * 2;
+  expect(twoCalls).toBeLessThan(20_000);
 });
 
 it("keeps the bound when the client is pointed at the stub", () => {

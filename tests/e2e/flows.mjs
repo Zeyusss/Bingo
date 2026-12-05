@@ -916,9 +916,11 @@ await check("a provider that never answers cannot hold a refund request open", a
   const took = Date.now() - started;
   stripeStub.closeHanging();
 
-  // 8s timeout plus one retry and its backoff is about 17s; the SDK default
-  // alone would be 80s before any retry.
-  expect(took < 30_000, `the cancel took ${took}ms with the provider never answering`);
+  // 4s timeout plus one retry is about 8.5s per call, and the refund path makes
+  // two calls, so a handler that spent both ceilings would be at about 17s. The
+  // threshold is under the ~20s Stripe gives a delivery, not under 30s: a bound
+  // that a 23.5s handler passes is not a bound.
+  expect(took < 20_000, `the cancel took ${took}ms with the provider never answering`);
   const stalled = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
   expect(stalled.length >= 1, "the refund was never attempted, so nothing was stalled");
   // The status code is not the measurement here. Whether the cancel stands or
