@@ -283,3 +283,15 @@ describe("row 24: a quiet re-check, and a notice instead of an error", () => {
     expect(page).toMatch(/count: 0 \};\s*setCouponNotice\(""\)/);
   });
 });
+
+describe("row 24: a fresh coupon clears the old notice", () => {
+  it("clears the re-check notice when a coupon is applied", () => {
+    const page = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/page.tsx"),
+      "utf8",
+    );
+    // Right after the server says the coupon is valid, before anything is
+    // stored: the notice described the old coupon, not this one.
+    expect(page).toMatch(/res\.data\.valid\) \{[\s\S]{0,300}setCouponNotice\(""\)/);
+  });
+});

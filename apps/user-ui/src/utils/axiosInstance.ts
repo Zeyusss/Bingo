@@ -290,30 +290,31 @@ axiosInstance.interceptors.response.use(
       // is "retrying automatically" when nothing will retry it.
       const mayRetry = canRetryMethod(originalRequest);
 
-      if (!mayRetry) {
-        // A quiet request is a background check the buyer did not make, so the
-        // shared sentence - "this was not sent" - is both wrong and alarming.
-        if (!originalRequest?.quiet) {
+      // None of these say anything for a quiet request: a background check the
+      // buyer did not make gets no "this was not sent" and no "retrying
+      // automatically", because neither is theirs to read.
+      if (!originalRequest?.quiet) {
+        if (!mayRetry) {
           toast.error("The server is busy, so this was not sent. Try again in a moment.", {
             id: "rate-limit-toast",
             duration: 8000,
           });
+        } else if (rateLimitState.consecutiveErrors === 1) {
+          toast.loading("Optimizing your experience...", {
+            id: "rate-limit-toast",
+            duration: 3000,
+          });
+        } else if (rateLimitState.consecutiveErrors === 3) {
+          toast.loading("High traffic detected. Please wait a moment...", {
+            id: "rate-limit-toast",
+            duration: 5000,
+          });
+        } else if (rateLimitState.consecutiveErrors >= 5) {
+          toast.error("Server is busy. Retrying automatically...", {
+            id: "rate-limit-toast",
+            duration: 8000,
+          });
         }
-      } else if (rateLimitState.consecutiveErrors === 1) {
-        toast.loading("Optimizing your experience...", {
-          id: "rate-limit-toast",
-          duration: 3000,
-        });
-      } else if (rateLimitState.consecutiveErrors === 3) {
-        toast.loading("High traffic detected. Please wait a moment...", {
-          id: "rate-limit-toast",
-          duration: 5000,
-        });
-      } else if (rateLimitState.consecutiveErrors >= 5) {
-        toast.error("Server is busy. Retrying automatically...", {
-          id: "rate-limit-toast",
-          duration: 8000,
-        });
       }
 
       if (

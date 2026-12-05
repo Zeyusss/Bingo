@@ -135,3 +135,45 @@ describe("a quiet request says nothing when it fails", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 });
+
+// The retryable branch has its own three sentences - "Optimizing your
+// experience", "High traffic detected", "Retrying automatically". A background
+// read must not show any of them either: the buyer did nothing, so there is
+// nothing of theirs to retry. Without the guard the quiet call below toasts.
+describe("a quiet read that is retried says nothing", () => {
+  const alwaysRateLimited = async (config: any) => {
+    const error: any = new Error("429");
+    error.config = { ...config, method: "get" };
+    error.response = { status: 429, data: { message: "Too many requests" }, headers: {} };
+    throw error;
+  };
+
+  // A fresh client per call: the rate-limit counter lives in the module, and
+  // this test needs the first 429 (the "Optimizing your experience" branch).
+  const freshClient = () => {
+    let fresh: any;
+    jest.isolateModules(() => {
+      fresh = require("../../apps/user-ui/src/utils/axiosInstance").default;
+    });
+    fresh.defaults.adapter = alwaysRateLimited;
+    return fresh;
+  };
+
+  // The request's own retry count is already spent, so each call is one attempt
+  // and the toast branch is reached without waiting out a backoff.
+  const spent = { metadata: { retryCount: 3 } };
+
+  it("fires nothing for a quiet read, and still speaks for a request the buyer made", async () => {
+    await expect(
+      freshClient().get("/product/api/get-products", { ...spent, quiet: true }),
+    ).rejects.toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.loading).not.toHaveBeenCalled();
+
+    await expect(freshClient().get("/product/api/get-products", spent)).rejects.toBeTruthy();
+    expect(toast.loading).toHaveBeenCalledWith(
+      "Optimizing your experience...",
+      expect.objectContaining({ id: "rate-limit-toast" }),
+    );
+  });
+});

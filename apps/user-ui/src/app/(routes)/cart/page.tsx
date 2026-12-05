@@ -356,6 +356,9 @@ const CartPage = () => {
       });
 
       if (res.data.valid) {
+        // A fresh coupon, freshly checked: any "we could not re-check it"
+        // notice belongs to the old one and must not sit beside this.
+        setCouponNotice("");
         setStoredCouponCode(couponCode.trim());
         setDiscountAmount(parseFloat(res.data.discountAmount));
         setDiscountPercent(res.data.discount);
