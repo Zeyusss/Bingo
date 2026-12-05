@@ -149,6 +149,28 @@ async function seed() {
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
 
+// The seller product form, filled the same way in both flows that drive it: one
+// that creates a product and one that proves a failed create is not retried.
+const fillProductForm = async (p, slugValue, title) => {
+  await p.getByPlaceholder("Enter product title").fill(title);
+  await p.getByPlaceholder("Enter a short product description").fill("A mug made from the form");
+  await p.getByPlaceholder("e.g. Modern, Organic").fill("mug,form");
+  await p.getByPlaceholder("1 Year / No Warranty").fill("1 Year");
+  await p.getByPlaceholder("product-title-slug").fill(slugValue);
+  const catSelect = p.locator("select").filter({ has: p.locator("option", { hasText: "Select Category" }) });
+  await catSelect.waitFor({ timeout: 20000 });
+  await catSelect.selectOption({ index: 1 });
+  await p.locator("select").filter({ has: p.locator("option", { hasText: "Select Subcategory" }) }).selectOption({ index: 1 });
+  const editor = p.locator('[contenteditable="true"]').first();
+  await editor.click();
+  await p.keyboard.insertText(`<b>x</b> ${words(110)}`);
+  await p.getByPlaceholder("e.g., 20").fill("100");
+  await p.getByPlaceholder("e.g., 15").fill("80");
+  await p.getByPlaceholder("e.g., 100").fill("7");
+  await p.locator("#image-upload-0").setInputFiles({ name: "mug.png", mimeType: "image/png", buffer: PNG });
+  await p.waitForTimeout(2500);
+};
+
 async function main() {
   await seed();
   const browser = await chromium.launch();
@@ -205,23 +227,7 @@ async function main() {
 
     await open(p, `${SELLER_UI}/dashboard/create-product`);
     const slugValue = `form-mug-${run}`;
-    await p.getByPlaceholder("Enter product title").fill(`Form Mug ${run}`);
-    await p.getByPlaceholder("Enter a short product description").fill("A mug made from the form");
-    await p.getByPlaceholder("e.g. Modern, Organic").fill("mug,form");
-    await p.getByPlaceholder("1 Year / No Warranty").fill("1 Year");
-    await p.getByPlaceholder("product-title-slug").fill(slugValue);
-    const catSelect = p.locator("select").filter({ has: p.locator("option", { hasText: "Select Category" }) });
-    await catSelect.waitFor({ timeout: 20000 });
-    await catSelect.selectOption({ index: 1 });
-    await p.locator("select").filter({ has: p.locator("option", { hasText: "Select Subcategory" }) }).selectOption({ index: 1 });
-    const editor = p.locator('[contenteditable="true"]').first();
-    await editor.click();
-    await p.keyboard.insertText(`<b>x</b> ${words(110)}`);
-    await p.getByPlaceholder("e.g., 20").fill("100");
-    await p.getByPlaceholder("e.g., 15").fill("80");
-    await p.getByPlaceholder("e.g., 100").fill("7");
-    await p.locator("#image-upload-0").setInputFiles({ name: "mug.png", mimeType: "image/png", buffer: PNG });
-    await p.waitForTimeout(2500);
+    await fillProductForm(p, slugValue, `Form Mug ${run}`);
     await p.getByRole("button", { name: /create product/i }).click();
     await p.waitForURL(/all-products/, { timeout: 30000 });
 
@@ -365,6 +371,67 @@ async function main() {
     await p.waitForLoadState("networkidle", { timeout: 60000 }).catch(() => {});
     const broken = await p.getByText(/something went wrong|application error/i).first().isVisible().catch(() => false);
     expect(!broken, "the dashboard shows an error page");
+  });
+
+  // The two consoles are where refunds, cancels and resends are clicked, and
+  // their request managers retried a failed POST until #439. These flows drive
+  // the real consoles: a failed read must still be retried, a failed write must
+  // never be, and no toast may promise a retry that does not happen.
+  await flow("admin: a failed read retries itself", browser, async (p) => {
+    await login(p, `${ADMIN_UI}/`, "Support@bingo.com", "***********", data.admin.email, data.admin.password);
+    let attempts = 0;
+    await p.route("**/order/api/get-admin-orders*", async (route) => {
+      attempts += 1;
+      if (attempts <= 2) {
+        return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) });
+      }
+      return route.continue();
+    });
+    await open(p, `${ADMIN_UI}/dashboard/orders`);
+    for (let i = 0; i < 25 && attempts < 3; i++) await p.waitForTimeout(1000);
+    expect(attempts >= 3, `the read was attempted ${attempts} time(s); a 5xx on a read is retried`);
+    await p.unroute("**/order/api/get-admin-orders*");
+  });
+
+  await flow("admin: a failed write is not retried, and no toast promises one", browser, async (p) => {
+    await login(p, `${ADMIN_UI}/`, "Support@bingo.com", "***********", data.admin.email, data.admin.password);
+    let writes = 0;
+    await p.route("**/order/api/admin-resend-confirmation/*", async (route) => {
+      writes += 1;
+      return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) });
+    });
+    await open(p, `${ADMIN_UI}/dashboard/orders`);
+    const resend = p.getByRole("button", { name: /resend confirmation/i }).first();
+    await resend.waitFor({ timeout: 30000 });
+    await resend.click();
+    // Long enough for the old backoff (1s, 2s, 4s) to have fired twice.
+    let promised = false;
+    for (let i = 0; i < 8; i++) {
+      await p.waitForTimeout(1000);
+      const body = await p.locator("body").innerText().catch(() => "");
+      if (/retrying/i.test(body)) promised = true;
+    }
+    expect(writes === 1, `the write was attempted ${writes} time(s); a failed write must never be retried`);
+    expect(!promised, "the console promised a retry it does not do for a write");
+    await p.unroute("**/order/api/admin-resend-confirmation/*");
+  });
+
+  await flow("seller: a failed write is not retried", browser, async (p) => {
+    await p.route("**/product/api/upload-product-image", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ fileId: `fake-${run}`, file_url: `https://ik.imagekit.io/dummy/click-${run}.webp` }) }),
+    );
+    let writes = 0;
+    await p.route("**/product/api/create-product", async (route) => {
+      writes += 1;
+      return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) });
+    });
+    await login(p, `${SELLER_UI}/login`, "Enter your email", "Enter your password", seller.email, seller.password);
+    await open(p, `${SELLER_UI}/dashboard/create-product`);
+    await fillProductForm(p, `no-retry-mug-${run}`, `No Retry Mug ${run}`);
+    await p.getByRole("button", { name: /create product/i }).click();
+    for (let i = 0; i < 8; i++) await p.waitForTimeout(1000);
+    expect(writes === 1, `the create was attempted ${writes} time(s); a failed write must never be retried`);
+    await p.unroute("**/product/api/create-product");
   });
 
   // Signed out, and a blocked/demoted account (403), must still land on login: the
