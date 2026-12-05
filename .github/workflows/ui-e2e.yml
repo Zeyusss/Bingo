@@ -165,6 +165,10 @@ jobs:
         if: always()
         run: node tests/ui/ui.mjs
 
+      - name: Screenshot states for the UI review
+        if: always()
+        run: node tests/ui/screens.mjs
+
       - name: Service logs
         if: always()
         run: |
