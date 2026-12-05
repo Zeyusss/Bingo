@@ -523,7 +523,7 @@ await check("a live refund nobody can attribute stops another one being issued",
   const quantity = 1;
   const total = product.regular_price * quantity;
   const intentId = `pi_e2e_orphan_${run}`;
-  await prisma.products.update({
+  const sold = await prisma.products.update({
     where: { id: product.id },
     data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
   });
@@ -560,7 +560,7 @@ await check("a live refund nobody can attribute stops another one being issued",
   expect(settled.refundStatus === "pending", `refund status is ${settled.refundStatus}, expected pending`);
   expect(r.json?.refund?.pending === true, `the response says ${JSON.stringify(r.json?.refund)}`);
   const back = await prisma.products.findUnique({ where: { id: product.id } });
-  expect(back.stock === product.stock, `stock is ${back.stock}, expected ${product.stock}`);
+  expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
 });
 
 // A real checkout creates the intent with the seller's destination and the
@@ -616,7 +616,8 @@ await check("a card order cannot be cancelled twice, and the second cancel refun
   const quantity = 1;
   const total = product.regular_price * quantity;
   const intentId = `pi_e2e_twice_${run}`;
-  await prisma.products.update({
+  // The live row, not the seed-time snapshot: earlier checks have moved the stock.
+  const sold = await prisma.products.update({
     where: { id: product.id },
     data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
   });
@@ -648,7 +649,7 @@ await check("a card order cannot be cancelled twice, and the second cancel refun
   expect(settled.status === "Cancelled", `order status is ${settled.status}`);
   expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
   const back = await prisma.products.findUnique({ where: { id: product.id } });
-  expect(back.stock === product.stock, `stock is ${back.stock}, expected ${product.stock}`);
+  expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
 });
 
 // A refund whose answer was lost, or that the provider declined, is recovered
