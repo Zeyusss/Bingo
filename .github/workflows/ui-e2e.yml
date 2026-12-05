@@ -110,11 +110,30 @@ jobs:
             (cd "$root" && /tmp/e2e/start.sh "${pair%%:*}" "${pair##*:}")
           done
           for i in $(seq 1 60); do curl -sf localhost:8080/gateway-health && break; sleep 2; done
-          down=0
-          for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do (echo > /dev/tcp/localhost/$p) 2>/dev/null && echo "port $p up" || { echo "port $p DOWN"; down=1; }; done
-          # a service that never came up means the checks below ran against a
-          # broken stack; fail here with its log instead of a green run
-          if [ "$down" = 1 ]; then tail -n 50 /tmp/e2e/*.log; exit 1; fi
+          # Wait for all ten ports, not just the gateway. The gateway answers
+          # about two seconds in, and a service that binds a moment later was
+          # reported DOWN and failed the job as if it had crashed. The budget is
+          # the same 60 x 2s as before, so a service that never comes up still
+          # fails the job; only the ones that were merely late pass now.
+          waited=0
+          down=""
+          for i in $(seq 1 60); do
+            down=""
+            for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do
+              (echo > /dev/tcp/localhost/$p) 2>/dev/null || down="$down $p"
+            done
+            if [ -z "$down" ]; then break; fi
+            waited=$((waited + 2))
+            sleep 2
+          done
+          if [ -n "$down" ]; then
+            # A service that never came up means the checks below would run
+            # against a broken stack; fail here with the list and its log.
+            echo "ports still down after ${waited}s:${down}"
+            tail -n 50 /tmp/e2e/*.log
+            exit 1
+          fi
+          echo "all ten service ports up after ${waited}s"
 
       - name: Start the three UIs
         run: |
