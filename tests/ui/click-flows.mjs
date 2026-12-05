@@ -276,7 +276,9 @@ async function main() {
       await p.getByText(/sign in to see this order/i).first().waitFor({ timeout: 30000 });
     } catch (error) {
       const shown = await p.locator("body").innerText().catch(() => "(no text)");
-      throw new Error(`a signed-out buyer saw: ${shown.replace(/\s+/g, " ").slice(0, 300)}`);
+      throw new Error(`a signed-out buyer saw: ${shown.replace(/\s+/g, " ").slice(0, 300)}`, {
+        cause: error,
+      });
     }
     expect(!(await p.getByText(/order not found/i).first().isVisible().catch(() => false)), "a signed-out buyer was told the order does not exist");
     await p.getByRole("link", { name: /sign in/i }).first().click();
