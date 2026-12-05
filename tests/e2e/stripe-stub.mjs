@@ -23,7 +23,9 @@ export const startStripeStub = async (port = 12111) => {
   // The refunds that exist on each intent, so a check can seed one and the
   // service's own recovery path can see it.
   const refundsByIntent = new Map();
-  let failNextCreates = 0;
+  // Declines are counted per intent, not globally: a check that creates a refund
+  // on another intent must not steal a decline meant for this one.
+  const declinesByIntent = new Map();
   let refundSeq = 0;
 
   const intentFor = (id) =>
@@ -50,8 +52,9 @@ export const startStripeStub = async (port = 12111) => {
       }
 
       if (req.method === "POST" && url.pathname === "/v1/refunds") {
-        if (failNextCreates > 0) {
-          failNextCreates -= 1;
+        const declinedFor = params.payment_intent ?? null;
+        if ((declinesByIntent.get(declinedFor) ?? 0) > 0) {
+          declinesByIntent.set(declinedFor, declinesByIntent.get(declinedFor) - 1);
           call.failed = true;
           return json(res, 402, {
             error: { type: "card_error", code: "card_declined", message: "stripe stub: refund declined on request" },
@@ -99,9 +102,9 @@ export const startStripeStub = async (port = 12111) => {
       list.push({ id: `re_seeded_${list.length + 1}`, object: "refund", currency: "egp", payment_intent: intentId, ...refund });
       refundsByIntent.set(intentId, list);
     },
-    /** Answer the next N refund creates with a decline, the way a real one can. */
-    failNextCreates: (n = 1) => {
-      failNextCreates = n;
+    /** Answer the next N refund creates on this intent with a decline, the way a real one can. */
+    failNextCreates: (intentId, n = 1) => {
+      declinesByIntent.set(intentId, n);
     },
     close: () => new Promise((resolve) => server.close(resolve)),
   };

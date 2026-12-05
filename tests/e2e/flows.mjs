@@ -514,6 +514,55 @@ await check("a paid order cancelled refunds through the provider and settles", a
   expect(seen.refundStatus === "refunded", `the buyer sees refundStatus ${seen.refundStatus}`);
 });
 
+// The one branch that stops a buyer being paid twice: a live refund on the intent
+// that carries no order id is either this order's money refunded by hand or
+// another legacy order's share, and issuing another would refund one of them
+// twice. The service must issue nothing and leave the order for a person.
+await check("a live refund nobody can attribute stops another one being issued", async () => {
+  const product = state.productA;
+  const quantity = 1;
+  const total = product.regular_price * quantity;
+  const intentId = `pi_e2e_orphan_${run}`;
+  await prisma.products.update({
+    where: { id: product.id },
+    data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
+  });
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "Paid",
+      paymentMethod: "stripe",
+      paymentIntentId: intentId,
+      sessionId: `sess-${run}-orphan`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  // Live, no order id, and not this order's amount: it cannot be attributed to
+  // anyone, which is exactly the case that must not be retried.
+  stripeStub.seedRefund(intentId, { status: "succeeded", amount: Math.round(total * 100) + 500, metadata: null });
+  // The first attempt declines, so the cancel goes down the recovery path.
+  stripeStub.failNextCreates(intentId, 1);
+
+  const before = stripeStub.calls.length;
+  const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(r, [200], "cancel with an unattributable live refund");
+  const creates = stripeStub.calls.slice(before).filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(creates.length === 1, `${creates.length} refund creates, expected only the declined attempt`);
+  expect(creates[0].failed === true, "the only create was not the declined attempt");
+
+  const settled = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(settled.status === "Cancelled", `order status is ${settled.status}`);
+  expect(settled.refundStatus === "pending", `refund status is ${settled.refundStatus}, expected pending`);
+  expect(r.json?.refund?.pending === true, `the response says ${JSON.stringify(r.json?.refund)}`);
+  const back = await prisma.products.findUnique({ where: { id: product.id } });
+  expect(back.stock === product.stock, `stock is ${back.stock}, expected ${product.stock}`);
+});
+
 // A real checkout creates the intent with the seller's destination and the
 // platform's application fee (payment.ts:195-207). Refunding one of those
 // without reverse_transfer and refund_application_fee takes the buyer's money
@@ -633,7 +682,7 @@ await check("a declined refund is retried once, with the repair key", async () =
   // An earlier attempt on this intent failed, and the next create declines too,
   // which is what sends the cancel down the recovery path.
   stripeStub.seedRefund(intentId, { status: "failed", amount: Math.round(total * 100), metadata: { orderId: order.id } });
-  stripeStub.failNextCreates(1);
+  stripeStub.failNextCreates(intentId, 1);
 
   const before = stripeStub.calls.length;
   const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
