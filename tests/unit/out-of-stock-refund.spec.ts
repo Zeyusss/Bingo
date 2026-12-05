@@ -83,6 +83,7 @@ describe("handlePaidOrderOutOfStock", () => {
       data: {
         status: "Cancelled",
         refundStatus: "refunded",
+        refundedMinor: 120_00,
         paymentIntentId: "pi_1",
       },
     });
@@ -91,6 +92,7 @@ describe("handlePaidOrderOutOfStock", () => {
       data: {
         status: "Cancelled",
         refundStatus: "refunded",
+        refundedMinor: 80_00,
         paymentIntentId: "pi_1",
       },
     });

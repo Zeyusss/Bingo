@@ -11,6 +11,7 @@ import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
+import { orderTotalMinor, refundRecord } from "../../utils/order-refund-record";
 
 // create order
 export const createOrder = async (
@@ -254,7 +255,7 @@ export const createOrder = async (
               where: { id: order.id, status: order.status },
               data: {
                 status: "Cancelled",
-                refundStatus: refunded ? "refunded" : "pending",
+                ...refundRecord(refunded, order.total),
                 paymentIntentId: paymentIntent.id,
               },
             });
@@ -274,14 +275,18 @@ export const createOrder = async (
           // An order the cron moved to abandoned between the read and the claim
           // lost that claim; it is still unrefunded in the books, so close it
           // here. A pending order the cron has not touched cannot lose here.
-          await prisma.orders.updateMany({
-            where: { sessionId, status: "abandoned", id: { in: orders.map((o: any) => o.id) } },
-            data: {
-              status: "Cancelled",
-              refundStatus: refunded ? "refunded" : "pending",
-              paymentIntentId: paymentIntent.id,
-            },
-          });
+          // One order at a time, because what the order records about its own
+          // refund is per order: refundedMinor is that order's amount.
+          for (const order of orders) {
+            await prisma.orders.updateMany({
+              where: { id: order.id, status: "abandoned" },
+              data: {
+                status: "Cancelled",
+                ...refundRecord(refunded, order.total),
+                paymentIntentId: paymentIntent.id,
+              },
+            });
+          }
           if (releasedItems.length > 0) {
             await releaseReservation({
               sessionId,
@@ -345,7 +350,7 @@ export const createOrder = async (
             where: { id: order.id, status: order.status },
             data: {
               status: "Cancelled",
-              refundStatus: refunded ? "refunded" : "pending",
+              ...refundRecord(refunded, order.total),
               paymentIntentId: paymentIntent.id,
             },
           });
@@ -1607,7 +1612,10 @@ export const resolveDeliveryDispute = async (
       }
       if (refundOutcome !== "pending") {
         await prisma.orders
-          .update({ where: { id: orderId }, data: { refundStatus: refundOutcome } })
+          .update({
+            where: { id: orderId },
+            data: { refundStatus: refundOutcome, refundedMinor: orderTotalMinor(order.total) },
+          })
           .catch((e: any) =>
             logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
           );
@@ -2422,7 +2430,14 @@ export const cancelOrder = async (
           ? "pending"
           : "manual";
     await prisma.orders
-      .update({ where: { id: orderId }, data: { refundStatus } })
+      .update({
+        where: { id: orderId },
+        // A cash on delivery order records nothing: nothing was ever taken, so a
+        // refundedMinor on it would read as money committed that never existed.
+        data: refundStatus
+          ? { refundStatus, refundedMinor: orderTotalMinor(order.total) }
+          : { refundStatus },
+      })
       .catch((e: any) =>
         logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
       );

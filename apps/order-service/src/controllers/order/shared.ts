@@ -8,6 +8,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent } from "../../utils/coupon-data";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
+import { refundRecord } from "../../utils/order-refund-record";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -159,7 +160,7 @@ export const handlePaidOrderOutOfStock = async (details: {
       where: { id: order.id, status: order.status },
       data: {
         status: "Cancelled",
-        refundStatus: refunded ? "refunded" : "pending",
+        ...refundRecord(refunded, order.total),
         paymentIntentId: details.paymentReference,
       },
     });

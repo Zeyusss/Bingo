@@ -95,7 +95,7 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     // Claimed per order, so only the run that closes an order releases its stock.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "o1", status: "pending_payment" },
-      data: { status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" },
+      data: expect.objectContaining({ status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" }),
     });
     expect(res.status).toHaveBeenCalledWith(200);
   });
