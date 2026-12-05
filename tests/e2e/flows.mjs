@@ -92,6 +92,11 @@ const adminEmail = `admin-${run}@bingo.test`;
 
 const MODE = process.argv[2] || "main";
 
+// The Stripe stub the services are pointed at (STRIPE_API_HOST/PORT/PROTOCOL in
+// the workflow). Started here with the other fixtures: a check that reaches the
+// provider before the refund checks must not find the port closed.
+const stripeStub = await startStripeStub();
+
 // ---------- health and readiness ----------
 await check("health: every service answers /health and /ready", async () => {
   const gw = await fetch(GATEWAY + "/health");
@@ -444,8 +449,6 @@ await check("two cancels at once end in one cancel, stock back once, no 5xx", as
 // tested, the provider call was not. The services point at a local stub for this
 // run (STRIPE_API_HOST/PORT/PROTOCOL in the workflow), so the same code that
 // talks to Stripe runs here and the order has to settle itself afterwards.
-const stripeStub = await startStripeStub();
-
 await check("a paid order cancelled refunds through the provider and settles", async () => {
   const product = state.productA;
   const quantity = 2;
@@ -497,6 +500,10 @@ await check("a paid order cancelled refunds through the provider and settles", a
   expect(refund.params.payment_intent === intentId, `refund intent is ${refund.params.payment_intent}`);
   expect(refund.params["metadata[orderId]"] === order.id, `refund metadata orderId is ${refund.params["metadata[orderId]"]}`);
   expect(refund.idempotencyKey === `order-refund-${order.id}`, `idempotency key is ${refund.idempotencyKey}`);
+  // A plain charge moved no money to a seller and took no fee, so neither flag
+  // may be sent: Stripe rejects both on such an intent.
+  expect(!("reverse_transfer" in refund.params), `a plain charge sent reverse_transfer=${refund.params.reverse_transfer}`);
+  expect(!("refund_application_fee" in refund.params), `a plain charge sent refund_application_fee=${refund.params.refund_application_fee}`);
 
   // The buyer's own view: their order list shows it cancelled, not paid.
   const mine = await call("GET", "/order/api/get-user-orders", { jar: userJar });
@@ -505,6 +512,145 @@ await check("a paid order cancelled refunds through the provider and settles", a
   expect(Boolean(seen), "the cancelled order is missing from the buyer's order list");
   expect(seen.status === "Cancelled", `the buyer sees status ${seen.status}`);
   expect(seen.refundStatus === "refunded", `the buyer sees refundStatus ${seen.refundStatus}`);
+});
+
+// A real checkout creates the intent with the seller's destination and the
+// platform's application fee (payment.ts:195-207). Refunding one of those
+// without reverse_transfer and refund_application_fee takes the buyer's money
+// out of the platform balance while the seller keeps their share and the
+// platform keeps a fee for a sale that was undone.
+await check("a marketplace refund takes the money back from the seller and the fee back", async () => {
+  const product = state.productA;
+  const quantity = 1;
+  const total = product.regular_price * quantity;
+  const intentId = `pi_e2e_dest_${run}`;
+  stripeStub.setIntent(intentId, {
+    transfer_data: { destination: `acct_e2e_${run}` },
+    application_fee_amount: Math.round(total * 10),
+  });
+  await prisma.products.update({
+    where: { id: product.id },
+    data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
+  });
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "Paid",
+      paymentMethod: "stripe",
+      paymentIntentId: intentId,
+      sessionId: `sess-${run}-dest`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  const before = stripeStub.calls.length;
+
+  const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(r, [200], "cancel a marketplace order");
+  const made = stripeStub.calls.slice(before);
+  const refunds = made.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(refunds.length === 1, `${refunds.length} refunds were created`);
+  const refund = refunds[0];
+  expect(refund.params.reverse_transfer === "true", `reverse_transfer is ${refund.params.reverse_transfer}, expected true`);
+  expect(refund.params.refund_application_fee === "true", `refund_application_fee is ${refund.params.refund_application_fee}, expected true`);
+  expect(refund.params.amount === String(Math.round(total * 100)), `refund amount is ${refund.params.amount}`);
+  const settled = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
+});
+
+await check("a card order cannot be cancelled twice, and the second cancel refunds nothing", async () => {
+  const product = state.productA;
+  const quantity = 1;
+  const total = product.regular_price * quantity;
+  const intentId = `pi_e2e_twice_${run}`;
+  await prisma.products.update({
+    where: { id: product.id },
+    data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
+  });
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "Paid",
+      paymentMethod: "stripe",
+      paymentIntentId: intentId,
+      sessionId: `sess-${run}-twice`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  const first = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(first, [200], "first cancel of a card order");
+
+  const before = stripeStub.calls.length;
+  const second = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expect(second.status >= 400 && second.status < 500, `the second cancel answered ${second.status}`);
+  const made = stripeStub.calls.slice(before).filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(made.length === 0, `${made.length} refunds were created by the second cancel`);
+
+  const settled = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(settled.status === "Cancelled", `order status is ${settled.status}`);
+  expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
+  const back = await prisma.products.findUnique({ where: { id: product.id } });
+  expect(back.stock === product.stock, `stock is ${back.stock}, expected ${product.stock}`);
+});
+
+// A refund whose answer was lost, or that the provider declined, is recovered
+// through refundAlreadyIssued: it reads the intent's refunds and, when every
+// attempt failed, issues exactly one more for this order's own share with the
+// repair key. Without it a buyer whose first refund failed waits forever.
+await check("a declined refund is retried once, with the repair key", async () => {
+  const product = state.productA;
+  const quantity = 1;
+  const total = product.regular_price * quantity;
+  const intentId = `pi_e2e_repair_${run}`;
+  await prisma.products.update({
+    where: { id: product.id },
+    data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
+  });
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "Paid",
+      paymentMethod: "stripe",
+      paymentIntentId: intentId,
+      sessionId: `sess-${run}-repair`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  // An earlier attempt on this intent failed, and the next create declines too,
+  // which is what sends the cancel down the recovery path.
+  stripeStub.seedRefund(intentId, { status: "failed", amount: Math.round(total * 100), metadata: { orderId: order.id } });
+  stripeStub.failNextCreates(1);
+
+  const before = stripeStub.calls.length;
+  const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(r, [200], "cancel after a declined refund");
+  const creates = stripeStub.calls.slice(before).filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(creates.length === 2, `${creates.length} refund creates, expected the declined attempt and one repair`);
+  expect(creates[0].failed === true, "the first create was not the declined one");
+  expect(creates[1].failed !== true, "the repair create was declined too");
+  expect(
+    creates[1].idempotencyKey === `order-refund-repair-${order.id}-1`,
+    `repair idempotency key is ${creates[1].idempotencyKey}`
+  );
+  expect(creates[1].params.amount === String(Math.round(total * 100)), `repair amount is ${creates[1].params.amount}`);
+  const settled = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(settled.status === "Cancelled", `order status is ${settled.status}`);
+  expect(settled.refundStatus === "refunded", `refund status is ${settled.refundStatus}`);
+  expect(r.json?.refund?.refunded === true, `the response says refunded=${JSON.stringify(r.json?.refund)}`);
 });
 
 await check("seller creates a product through the API, missing images refused", async () => {

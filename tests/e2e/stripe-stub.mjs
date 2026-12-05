@@ -1,72 +1,108 @@
-// A local stand-in for the Stripe API, for the end-to-end refund.
+// A local stand-in for the Stripe API, for the end-to-end refund paths.
 //
 // A refund cannot be exercised against the real API without moving money, so the
-// services are pointed here (STRIPE_API_HOST/PORT/PROTOCOL) and the refund runs
-// through the same code the live one does: the intent is read, the refund is
-// created with the order's share and the idempotency key, and the answer is what
-// settles the order. What this proves is the service's own behaviour - the
-// amount, the metadata, the idempotency key, and what the order looks like after
-// - not that Stripe accepts it. No real provider is called.
+// services are pointed here (STRIPE_API_HOST/PORT/PROTOCOL) and the same code
+// that talks to Stripe runs against this. What it proves is the request the
+// service builds - the amount, the intent, the metadata, the idempotency key,
+// and which of reverse_transfer / refund_application_fee it sends for the kind
+// of intent it is refunding - and what the service does with the answer. It does
+// not prove Stripe accepts any of it, and no real provider is called.
 import http from "http";
+
+const json = (res, status, body) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
 
 export const startStripeStub = async (port = 12111) => {
   const calls = [];
+  // What each intent looks like to the service. A real checkout creates the
+  // intent with a destination and an application fee, so the default here is a
+  // plain charge and a check that needs a marketplace refund says so first.
+  const intents = new Map();
+  // The refunds that exist on each intent, so a check can seed one and the
+  // service's own recovery path can see it.
+  const refundsByIntent = new Map();
+  let failNextCreates = 0;
+  let refundSeq = 0;
+
+  const intentFor = (id) =>
+    intents.get(id) ?? { id, object: "payment_intent", status: "succeeded", transfer_data: null, application_fee_amount: null };
+
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
     req.on("end", () => {
       const url = new URL(req.url, "http://stub");
       const params = Object.fromEntries(new URLSearchParams(raw));
-      calls.push({
+      const call = {
         method: req.method,
         path: url.pathname,
         query: Object.fromEntries(url.searchParams),
         params,
         idempotencyKey: req.headers["idempotency-key"] ?? null,
-      });
-      const send = (body) => {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
       };
+      calls.push(call);
+
       const intentMatch = /^\/v1\/payment_intents\/([^/]+)$/.exec(url.pathname);
       if (req.method === "GET" && intentMatch) {
-        return send({
-          id: intentMatch[1],
-          object: "payment_intent",
-          status: "succeeded",
-          // No destination transfer and no application fee, so the refund carries
-          // neither reverse_transfer nor refund_application_fee: Stripe rejects
-          // both on an intent that did not move money to a seller.
-          transfer_data: null,
-          application_fee_amount: null,
-        });
+        return json(res, 200, intentFor(intentMatch[1]));
       }
+
       if (req.method === "POST" && url.pathname === "/v1/refunds") {
-        return send({
-          id: `re_stub_${calls.length}`,
+        if (failNextCreates > 0) {
+          failNextCreates -= 1;
+          call.failed = true;
+          return json(res, 402, {
+            error: { type: "card_error", code: "card_declined", message: "stripe stub: refund declined on request" },
+          });
+        }
+        const intentId = params.payment_intent ?? null;
+        const refund = {
+          id: `re_stub_${++refundSeq}`,
           object: "refund",
           status: "succeeded",
           amount: Number(params.amount ?? 0),
           currency: "egp",
-          payment_intent: params.payment_intent ?? null,
+          payment_intent: intentId,
           metadata: { orderId: params["metadata[orderId]"] ?? null },
-        });
+        };
+        const list = refundsByIntent.get(intentId) ?? [];
+        list.push(refund);
+        refundsByIntent.set(intentId, list);
+        call.refundId = refund.id;
+        return json(res, 200, refund);
       }
+
       if (req.method === "GET" && url.pathname === "/v1/refunds") {
-        return send({ object: "list", data: [], has_more: false, url: "/v1/refunds" });
+        const intentId = url.searchParams.get("payment_intent");
+        const data = intentId ? refundsByIntent.get(intentId) ?? [] : [];
+        return json(res, 200, { object: "list", data, has_more: false, url: "/v1/refunds" });
       }
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          error: { type: "invalid_request_error", message: `stripe stub: no route for ${req.method} ${url.pathname}` },
-        })
-      );
+
+      json(res, 404, {
+        error: { type: "invalid_request_error", message: `stripe stub: no route for ${req.method} ${url.pathname}` },
+      });
     });
   });
+
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+
   return {
     port,
     calls,
+    /** Give an intent a destination and an application fee, the way checkout does. */
+    setIntent: (id, shape) => intents.set(id, { id, object: "payment_intent", status: "succeeded", ...shape }),
+    /** Put a refund that already exists on an intent, for the recovery path. */
+    seedRefund: (intentId, refund) => {
+      const list = refundsByIntent.get(intentId) ?? [];
+      list.push({ id: `re_seeded_${list.length + 1}`, object: "refund", currency: "egp", payment_intent: intentId, ...refund });
+      refundsByIntent.set(intentId, list);
+    },
+    /** Answer the next N refund creates with a decline, the way a real one can. */
+    failNextCreates: (n = 1) => {
+      failNextCreates = n;
+    },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 };
