@@ -120,6 +120,67 @@ describe("cart quantity persistence", () => {
     expect(api.updateCartItemQuantity).not.toHaveBeenCalled();
   });
 
+  it("keeps the newer number when an earlier click fails afterwards", async () => {
+    let failFirst: (reason?: any) => void = () => {};
+    api.updateCartItemQuantity
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          failFirst = reject;
+        }),
+      )
+      .mockResolvedValueOnce({ success: true });
+
+    const first = useStore
+      .getState()
+      .updateCartItemQuantity("product-1", 3, user, null, null, "size=M");
+    const second = useStore
+      .getState()
+      .updateCartItemQuantity("product-1", 4, user, null, null, "size=M");
+    await second;
+    expect(cartOf().find((item) => item.variantKey === "size=M").quantity).toBe(4);
+
+    failFirst(new Error("Network Error"));
+    await first;
+
+    // The server took 4, so the line stays on 4: the failed click was about a
+    // number nobody is looking at any more.
+    expect(cartOf().find((item) => item.variantKey === "size=M").quantity).toBe(4);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("rolls back to the number the earlier click landed when the newest click fails", async () => {
+    api.updateCartItemQuantity
+      .mockResolvedValueOnce({ success: true })
+      .mockRejectedValueOnce(new Error("Network Error"));
+
+    await useStore
+      .getState()
+      .updateCartItemQuantity("product-1", 3, user, null, null, "size=M");
+    expect(cartOf().find((item) => item.variantKey === "size=M").quantity).toBe(3);
+
+    await useStore
+      .getState()
+      .updateCartItemQuantity("product-1", 4, user, null, null, "size=M");
+
+    // Back to the number the server did accept, not to the one before both clicks.
+    expect(cartOf().find((item) => item.variantKey === "size=M").quantity).toBe(3);
+    expect(toast.error).toHaveBeenCalledWith("Network Error");
+  });
+
+  it("moves only the option-less line when no variant key is given", async () => {
+    useStore.setState({ cart: [line("", 2), line("size=M", 5)] });
+    api.updateCartItemQuantity.mockResolvedValue({ success: true });
+
+    await useStore
+      .getState()
+      .updateCartItemQuantity("product-1", 3, user, null, null);
+
+    // The server updates the line with no variant key, so only that line moves.
+    expect(api.updateCartItemQuantity).toHaveBeenCalledWith("product-1", 3, "");
+    expect(cartOf().find((item) => item.variantKey === "").quantity).toBe(3);
+    expect(cartOf().find((item) => item.variantKey === "size=M").quantity).toBe(5);
+  });
+
   it("clamps to a known stock before sending", async () => {
     useStore.setState({ cart: [line("size=M", 2, 3)] });
     api.updateCartItemQuantity.mockResolvedValue({ success: true });
