@@ -93,7 +93,7 @@ const mailCount = async (to, subject) =>
 // The confirmation is owed by the claim and sent by the notifications job, not
 // by the webhook, so it arrives on the job's schedule rather than at once.
 // Waiting for it is what proves the marker really does get swept.
-const waitForMail = async (to, subject, atLeast, timeoutMs = 150000) => {
+const waitForMail = async (to, subject, atLeast, timeoutMs = 180000) => {
   const deadline = Date.now() + timeoutMs;
   let count = await mailCount(to, subject);
   while (count < atLeast && Date.now() < deadline) {

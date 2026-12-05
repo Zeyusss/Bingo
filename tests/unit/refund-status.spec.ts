@@ -23,9 +23,16 @@ describe("refundStatusOf", () => {
     expect(refundStatusOf({ paymentMethod: "cash-on-delivery", status: "Cancelled", refundStatus: "pending" })).toBe(null);
   });
 
-  it("says nothing on an order that was not cancelled", () => {
-    expect(refundStatusOf({ paymentMethod: "Credit Card", status: "Paid", refundStatus: "pending" })).toBe(null);
+  it("shows the refund on a paid order, because a dashboard refund leaves it Paid", () => {
+    // A refund made in Stripe sets refundStatus and never touches status, so
+    // gating this on Cancelled hid the buyer's own refund from them.
+    expect(refundStatusOf({ paymentMethod: "Credit Card", status: "Paid", refundStatus: "refunded" })).toBe("refunded");
+    expect(refundStatusOf({ paymentMethod: "Credit Card", status: "Paid", refundStatus: "pending" })).toBe("pending");
+  });
+
+  it("says nothing when there is no refund recorded", () => {
     expect(refundStatusOf({ paymentMethod: "Credit Card", status: "Pending", refundStatus: null })).toBe(null);
+    expect(refundStatusOf({ paymentMethod: "Credit Card", status: "Paid", refundStatus: null })).toBe(null);
   });
 
   it("says nothing when the row carries no state it understands", () => {

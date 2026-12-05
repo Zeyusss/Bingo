@@ -494,6 +494,7 @@ export const createOrder = async (
           total: true,
           status: true,
           refundStatus: true,
+          userId: true,
           shop: { select: { sellerId: true } },
         },
       });
@@ -615,6 +616,7 @@ export const createOrder = async (
           total: true,
           status: true,
           refundStatus: true,
+          userId: true,
           shop: { select: { sellerId: true } },
         },
       });
@@ -668,7 +670,12 @@ export const createOrder = async (
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
 
-      try {
+      // A second event id on a charge that is already recorded changes nothing,
+      // and a notice reading "0 order(s) are marked refunded" is worse than
+      // silence: it looks like a refund nobody acted on. A partial refund still
+      // needs a person, so that one is always told.
+      const alreadyRecorded = fullyRefunded && changed.count === 0;
+      if (!alreadyRecorded) try {
         const sellerIds = [
           ...new Set(refundedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
         ] as string[];
@@ -688,6 +695,27 @@ export const createOrder = async (
             },
           });
         }
+
+        // The buyer's money went back and they were the last to know: the order
+        // still reads Paid, so the only trace was a seller's dashboard. A
+        // refunded order is not a cancelled one, and the buyer's page now shows
+        // the refund line on it too.
+        if (changed.count > 0) {
+          const buyerIds = [
+            ...new Set(refundedOrders.map((order: any) => order.userId).filter(Boolean)),
+          ] as string[];
+          for (const buyerId of buyerIds) {
+            await prisma.notifications.create({
+              data: {
+                title: "Your payment was refunded",
+                message: `We refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} for order ${refundedOrders[0]?.id ?? ""}. It can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+                creatorId: buyerId,
+                receiverId: buyerId,
+                redirect_link: `/order/${refundedOrders[0]?.id ?? ""}`,
+              },
+            });
+          }
+        }
       } catch (notifyError) {
         logger.error(
           `Could not notify about a refund on payment ${intentId}: ${(notifyError as Error)?.message}`
@@ -698,33 +726,88 @@ export const createOrder = async (
       return res.status(200).json({ received: true });
     }
 
-    // A declined payment and a cancelled intent were acknowledged and dropped:
-    // no log anyone could find, no record of why a checkout died. Neither one
-    // changes an order here on purpose. A declined payment can still be paid on
-    // a retry, and abandoning a dead checkout belongs to the lifecycle sweep,
-    // which checks whether the intent is still live at Stripe before it closes
-    // an order - a check this handler cannot make safely from one event.
-    if (
-      String(event.type) === "payment_intent.payment_failed" ||
-      String(event.type) === "payment_intent.canceled"
-    ) {
+    // A canceled intent is final: Stripe will never take that payment, so the
+    // orders waiting on it are dead and the stock they hold belongs back in the
+    // shop now rather than whenever the lifecycle sweep next runs. Only orders
+    // still waiting for payment are closed: one the sweep already abandoned, or
+    // one paid by another intent, is not this event's to touch. The status
+    // write is conditional, so a repeated delivery closes nothing twice and
+    // releases nothing twice.
+    if (String(event.type) === "payment_intent.canceled") {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      const sessionId = intent.metadata?.sessionId ?? null;
+      const reason = String((intent as any).cancellation_reason ?? "no reason given");
+
+      const pendingOrders = sessionId
+        ? await prisma.orders.findMany({
+            where: { sessionId, status: "pending_payment", isDeleted: false },
+            select: { id: true, items: true },
+          })
+        : [];
+
+      const closedIds: string[] = [];
+      for (const order of pendingOrders) {
+        const closed = await prisma.orders.updateMany({
+          where: { id: order.id, status: "pending_payment" },
+          data: { status: "Cancelled" },
+        });
+        if (closed.count === 1) closedIds.push(order.id);
+      }
+
+      if (closedIds.length > 0) {
+        const items = pendingOrders
+          .filter((order) => closedIds.includes(order.id))
+          .flatMap((order) => order.items ?? []);
+        try {
+          await releaseReservation({
+            sessionId,
+            items,
+            reason: `payment intent canceled, session ${sessionId}`,
+          });
+        } catch (releaseError) {
+          logger.error(
+            `[stripe] Canceled intent ${intent.id}: closed order(s) ${closedIds.join(",")} of session ${sessionId ?? "none"} but could not release their stock reservation: ${releaseError}`
+          );
+        }
+      }
+
+      logger.warning(
+        `[stripe] payment_intent.canceled on payment ${intent.id} (${reason}); session ${sessionId ?? "none"}: closed ${closedIds.length} order(s) and released their stock.`
+      );
+
+      await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);
+      return res.status(200).json({ received: true });
+    }
+
+    // A declined attempt is not the end of the checkout: the same intent can be
+    // paid on a retry, so nothing is cancelled and no stock is released here.
+    // What was missing was a record - the event used to be acknowledged and
+    // dropped - so the reason and a count of failed attempts are written onto
+    // the orders the checkout owns. If the buyer never retries, the lifecycle
+    // sweep closes the order when its hold runs out, and that path releases the
+    // stock. Deliberate: the sweep asks Stripe whether the intent is still live
+    // before it closes anything, a check this handler cannot make safely from
+    // one event.
+    if (String(event.type) === "payment_intent.payment_failed") {
       const intent = event.data.object as Stripe.PaymentIntent;
       const sessionId = intent.metadata?.sessionId ?? null;
       const decline = (intent as any).last_payment_error;
       const reason = decline
         ? `${decline.code ?? decline.type ?? "declined"}${decline.message ? `: ${decline.message}` : ""}`
-        : String((intent as any).cancellation_reason ?? "no reason given");
+        : "no reason given";
 
-      const sessionOrders = sessionId
-        ? await prisma.orders.findMany({
-            where: { sessionId, isDeleted: false },
-            select: { id: true, status: true },
+      const recorded = sessionId
+        ? await prisma.orders.updateMany({
+            where: { sessionId, status: "pending_payment", isDeleted: false },
+            data: {
+              lastPaymentError: reason.slice(0, 500),
+              paymentFailureCount: { increment: 1 },
+            },
           })
-        : [];
-      const pending = sessionOrders.filter((order) => order.status === "pending_payment").length;
+        : { count: 0 };
 
       logger.warning(
-        `[stripe] ${event.type} on payment ${intent.id} (${reason}); session ${sessionId ?? "none"} has ${pending} order(s) still waiting for payment out of ${sessionOrders.length}.`
+        `[stripe] payment_intent.payment_failed on payment ${intent.id} (${reason}); recorded on ${recorded.count} order(s) of session ${sessionId ?? "none"} still waiting for payment.`
       );
 
       await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);

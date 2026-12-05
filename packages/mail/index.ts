@@ -32,9 +32,13 @@ const transporter = nodemailer.createTransport({
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASS,
   },
-  connectionTimeout: 10_000,
-  greetingTimeout: 10_000,
-  socketTimeout: 20_000,
+  // Chosen to fit a webhook's 20 second budget: a stalled server fails the
+  // connection in 5, and a send that connects and then goes quiet gives up at
+  // 10. The confirmation itself is sent by a job, so a slow day there costs a
+  // later email, not a Stripe retry.
+  connectionTimeout: 5_000,
+  greetingTimeout: 5_000,
+  socketTimeout: 10_000,
 });
 
 let cachedTemplateDir: string | null = null;

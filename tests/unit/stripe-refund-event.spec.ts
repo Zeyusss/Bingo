@@ -14,6 +14,10 @@ jest.mock("@packages/libs/prisma", () => ({
     notifications: { create: jest.fn() },
   },
 }));
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  commitReservation: jest.fn(),
+}));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
   logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -24,6 +28,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import redis from "@packages/libs/redis";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
@@ -61,6 +66,7 @@ const order = {
   total: 250,
   status: "Paid",
   refundStatus: null,
+  userId: "u1",
   shop: { sellerId: "seller-1" },
 };
 
@@ -108,6 +114,28 @@ describe("charge.refunded", () => {
     expect(receivers).toContain("admin-1");
   });
 
+  it("tells the buyer their money went back", async () => {
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const notices = db.notifications.create.mock.calls.map((c: any) => c[0].data);
+    const buyer = notices.find((n: any) => n.receiverId === "u1");
+    expect(buyer).toBeTruthy();
+    expect(buyer.title).toBe("Your payment was refunded");
+    expect(buyer.message).toContain("250.00");
+    expect(buyer.redirect_link).toBe("/order/o1");
+  });
+
+  it("does not repeat the notice for a second event on a charge already recorded", async () => {
+    // The order is already refundStatus "refunded", so this event changes
+    // nothing; a notice reading "0 order(s) are marked refunded" would look
+    // like a refund nobody acted on.
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
   it("never overwrites a disputed order's state", async () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
@@ -151,9 +179,10 @@ describe("charge.refunded", () => {
   });
 });
 
-// A decline and a cancelled intent were acked and dropped: nothing recorded why
-// a checkout died. They still must not change an order, because the sweep owns
-// abandonment and checks intent liveness this handler cannot see.
+// A declined attempt and a canceled intent are not the same thing. Canceled is
+// final, so the orders behind it are closed and their stock goes back now.
+// Declined is not: the same intent can be paid on a retry, so the failure is
+// recorded and the lifecycle sweep keeps ownership of closing the order.
 describe("payment_intent.payment_failed and payment_intent.canceled", () => {
   const intent = {
     id: "pi_1",
@@ -162,34 +191,53 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
     cancellation_reason: "abandoned",
   };
 
-  it("records a declined payment without touching the order", async () => {
+  it("records a declined payment on the orders still waiting", async () => {
+    db.orders.updateMany.mockResolvedValue({ count: 2 });
     const { res } = await run(intent, "payment_intent.payment_failed");
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: "sess-1", status: "pending_payment", isDeleted: false },
+      data: {
+        lastPaymentError: "card_declined: Your card was declined.",
+        paymentFailureCount: { increment: 1 },
+      },
+    });
+    // Nothing is cancelled and no stock is released: the intent can be paid.
+    const data = JSON.stringify(db.orders.updateMany.mock.calls.map((c: any) => c[0].data));
+    expect(data).not.toContain("Cancelled");
+    expect(releaseReservation).not.toHaveBeenCalled();
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_r1", "processed", "EX", 86400);
   });
 
-  it("says how many of the session's orders are still waiting", async () => {
+  it("cancels the orders of a canceled intent and gives their stock back", async () => {
     db.orders.findMany.mockResolvedValue([
-      { id: "o1", status: "pending_payment" },
-      { id: "o2", status: "abandoned" },
+      { id: "o1", items: [{ productId: "p1", quantity: 2 }] },
+      { id: "o2", items: [{ productId: "p2", quantity: 1 }] },
     ]);
-    await run(intent, "payment_intent.payment_failed");
-
-    const logged = (require("../../apps/order-service/src/controllers/order/shared").logger.warning as jest.Mock)
-      .mock.calls.map((c: any) => String(c[0]))
-      .join(" ");
-    expect(logged).toContain("1 order(s) still waiting");
-    expect(logged).toContain("card_declined");
-  });
-
-  it("leaves a cancelled intent's orders to the sweep", async () => {
-    db.orders.findMany.mockResolvedValue([{ id: "o1", status: "pending_payment" }]);
     const { res } = await run(intent, "payment_intent.canceled");
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(db.orders.updateMany).not.toHaveBeenCalled();
-    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_r1", "processed", "EX", 86400);
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "o1", status: "pending_payment" },
+      data: { status: "Cancelled" },
+    });
+    expect(releaseReservation).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      items: [
+        { productId: "p1", quantity: 2 },
+        { productId: "p2", quantity: 1 },
+      ],
+      reason: expect.stringContaining("canceled"),
+    });
+  });
+
+  it("releases nothing when a repeated delivery finds the orders already closed", async () => {
+    db.orders.findMany.mockResolvedValue([{ id: "o1", items: [{ productId: "p1", quantity: 2 }] }]);
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await run(intent, "payment_intent.canceled");
+
+    expect(releaseReservation).not.toHaveBeenCalled();
   });
 });

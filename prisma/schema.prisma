@@ -427,11 +427,28 @@ model orders {
   notifiedAt              DateTime?
   notifyAttempts          Int           @default(0)
   lastNotifyError         String?
+  // A sweep claims a group by pushing this forward before it sends, so two
+  // replicas can never mail the same order. It is a lease, not a flag: a run
+  // that dies mid-send gives the rows back when it expires.
+  notifyLeaseUntil        DateTime?
+  // Set when the sweep has given up after MAX_ATTEMPTS: the buyer is owed a
+  // confirmation that will never be sent automatically, and this is the field
+  // that keeps the row out of every later sweep and lets a screen list it.
+  notifyAbandonedAt       DateTime?
+  // Why the last card attempt failed, and how many have failed, so a checkout
+  // that died has a record instead of a log line. A failed attempt is not
+  // final: the same intent can be paid on a retry, so nothing is released.
+  lastPaymentError        String?
+  paymentFailureCount     Int           @default(0)
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
   @@index([status])
   @@index([sessionId])
+  // The notification sweep's own query: marker set, not yet notified.
+  @@index([notifiedAt, notifyPendingAt])
+  // charge.refunded looks an order up by the intent Stripe names.
+  @@index([paymentIntentId])
   // One order per shop per checkout session. A retry after an unknown commit
   // re-runs the reservation (which is idempotent) and would otherwise create a
   // second set of orders for the same session; this makes that fail loudly.

@@ -26,10 +26,15 @@ const CASH_ON_DELIVERY = /cash[\s_-]*on[\s_-]*delivery|\bcod\b/i;
  * redundant: it is the only thing standing between that row and the buyer.
  */
 export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
-  if (order.status !== "Cancelled") return null;
   if (CASH_ON_DELIVERY.test(order.paymentMethod ?? "")) return null;
   const value = order.refundStatus;
-  return value === "refunded" || value === "pending" || value === "manual" ? value : null;
+  const known = value === "refunded" || value === "pending" || value === "manual";
+  if (!known) return null;
+  // A refund can be recorded on an order that still reads Paid: a refund made
+  // in the Stripe dashboard moves the money and only sets refundStatus, and the
+  // buyer used to see "Paid" and a total they had already been given back. The
+  // line belongs on the page whenever there is a refund to describe.
+  return value as RefundStatus;
 };
 
 type CancelRefund = { refunded?: boolean; pending?: boolean } | null | undefined;

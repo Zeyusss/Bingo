@@ -18,6 +18,25 @@ export const stripe: Stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, stripeC
 
 export const logger = createLogger('order-service');
 
+// Stripe waits about 20 seconds for a webhook before it retries, and a stalled
+// SMTP server used to be able to hold one past that. A refund notice is a
+// courtesy on top of the in-app notification, which is already written by the
+// time the mail goes out, so the send gets a deadline instead of an open wait.
+export const NOTICE_SEND_DEADLINE_MS = 8_000;
+const withDeadline = async <T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
 export class OutOfStockError extends Error {
   constructor(public readonly productId: string) {
     super(`Not enough stock for product ${productId}`);
@@ -209,24 +228,32 @@ export const tellBuyerAboutTheRefund = async (details: {
     });
     if (!buyer?.email) return;
 
-    await sendEmail(
-      buyer.email,
-      details.subject ??
-        (details.refunded
-          ? "Your Bingo order was cancelled and refunded"
-          : "Your Bingo order was cancelled, refund on the way"),
-      details.template ?? "order-out-of-stock-refund",
-      {
-        name: buyer.name || "there",
-        product: productTitle,
-        orderIds: details.orderIds,
-        amount: details.amount.toFixed(2),
-        refunded: details.refunded,
-        refundLine: details.refunded
-          ? "Refunded to your card"
-          : "Being processed",
-      },
+    const outcome = await withDeadline(
+      sendEmail(
+        buyer.email,
+        details.subject ??
+          (details.refunded
+            ? "Your Bingo order was cancelled and refunded"
+            : "Your Bingo order was cancelled, refund on the way"),
+        details.template ?? "order-out-of-stock-refund",
+        {
+          name: buyer.name || "there",
+          product: productTitle,
+          orderIds: details.orderIds,
+          amount: details.amount.toFixed(2),
+          refunded: details.refunded,
+          refundLine: details.refunded
+            ? "Refunded to your card"
+            : "Being processed",
+        },
+      ),
+      NOTICE_SEND_DEADLINE_MS,
     );
+    if (outcome === "timeout") {
+      logger.warning(
+        `The refund email to user ${details.userId} did not finish within ${NOTICE_SEND_DEADLINE_MS}ms; the in-app notification is already written, so the buyer still hears it.`,
+      );
+    }
   } catch (error) {
     logger.error(
       `Could not email user ${details.userId} about the cancelled order (${details.reason ?? "out-of-stock"}): ${error}`,
@@ -246,8 +273,6 @@ export const completeOrders = async (
   claimFromStatuses: string[] = ["pending_payment"],
 ) => {
   const userId = user.id;
-  const name = user.name;
-  const email = user.email;
 
     // One transaction: claim each order and take its stock, or change nothing.
     // Parallel confirms of the same cart can collide in Mongo with a write

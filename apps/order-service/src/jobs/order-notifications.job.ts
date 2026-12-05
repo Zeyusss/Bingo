@@ -17,8 +17,19 @@ const logger = createLogger('order-service');
 // The marker is what makes it safe to sweep: an order only appears here once
 // something set `notifyPendingAt`, so orders from before this existed are never
 // emailed late.
-const MAX_ATTEMPTS = 5;
-const BATCH = 25;
+export const MAX_ATTEMPTS = 5;
+// Sessions per run, not rows: one checkout is one email, so the batch has to be
+// chosen by session or a two-shop cart lands in two batches and mails twice.
+const BATCH_SESSIONS = 25;
+// One send can take as long as the SMTP socket timeout. The lease is longer
+// than that, so a claimed group is only up for grabs again after the run that
+// took it has finished or died.
+const LEASE_MS = 3 * 60 * 1000;
+// The tick is every two minutes. The lock only stops a second replica starting
+// the same tick, so it must expire before the next one: a longer TTL turns the
+// two-minute cadence into four. Exactly-once comes from the per-group claim
+// below; this lock fails open when Redis is down and is not the guard.
+const LOCK_MS = 110 * 1000;
 
 type OrderRow = {
   id: string;
@@ -30,7 +41,8 @@ type OrderRow = {
   couponCode: string | null;
   shippingAddressSnapshot: any;
   paymentMethod: string | null;
-  notifyAttempts: number;
+  notifyAttempts: number | null;
+  lastNotifyError?: string | null;
   items: { productId: string; quantity: number; price: number; selectedOptions?: any }[];
 };
 
@@ -41,6 +53,23 @@ export type NotifyDeps = {
 };
 
 const orderIdOf = (group: OrderRow[]) => group[0].id;
+const emptyResult = () => ({ groups: 0, sent: 0, failed: 0, exhausted: 0, skipped: 0 });
+
+// An order is due when the claim marked it and nothing has been sent yet. The
+// status clause is what stops a buyer who cancelled (or was refunded) within the
+// two minutes before the sweep from being told their order was placed.
+const dueWhere = (now: Date) => ({
+  notifyPendingAt: { not: null },
+  notifiedAt: null,
+  notifyAbandonedAt: null,
+  status: { notIn: ['Cancelled', 'abandoned', 'pending_payment'] },
+  // A lease that has run out belongs to a run that died. Prisma on Mongo does
+  // not match `lt` against a missing field, so the never-claimed rows need
+  // saying separately or they would never be swept at all.
+  AND: [
+    { OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: { lt: now } }] },
+  ],
+});
 
 // One checkout session is one email: a cart from several shops becomes one
 // order per shop, and the buyer should get one message naming all of them.
@@ -181,80 +210,182 @@ const notifyGroup = async (deps: NotifyDeps, group: OrderRow[]): Promise<boolean
   return true;
 };
 
+// The retries are gone. A buyer who paid is owed a confirmation that will never
+// be sent on its own, so it becomes something a person can see and finish
+// rather than one more log line nobody reads.
+const giveUp = async (
+  deps: NotifyDeps,
+  group: OrderRow[],
+  attempts: number,
+  now: Date,
+): Promise<void> => {
+  const ids = group.map((order) => order.id);
+  const orderId = orderIdOf(group);
+  await deps.prisma.orders.updateMany({
+    where: { id: { in: ids } },
+    data: { notifyAbandonedAt: now, notifyLeaseUntil: null },
+  });
+  deps.logger.error(
+    `[order-notify] Order ${orderId} (orders ${ids.join(', ')}) has failed ${attempts} times; it is no longer retried. Send its confirmation by hand.`,
+  );
+  try {
+    const adminUser = await deps.prisma.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    await deps.prisma.notifications.create({
+      data: {
+        title: 'Order confirmation could not be sent',
+        message: `The buyer of order ${orderId} has paid and has not been sent a confirmation after ${attempts} attempts. Last error: ${group[0].lastNotifyError ?? 'unknown'}. Send it from the order page, then mark it done.`,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/orders`,
+      },
+    });
+  } catch (error) {
+    deps.logger.error(
+      `[order-notify] Could not raise an admin notification for order ${orderId} after ${attempts} failed attempts: ${error}`,
+    );
+  }
+};
+
 export const runOrderNotifications = async (deps: NotifyDeps) => {
-  const due = await deps.prisma.orders.findMany({
-    where: {
-      notifyPendingAt: { not: null },
-      notifiedAt: null,
-      notifyAttempts: { lt: MAX_ATTEMPTS },
-    },
+  const now = new Date();
+  const due = dueWhere(now);
+
+  // Chosen by session first, then widened: every order of one checkout has to
+  // travel in the same message, or a session split across the batch boundary
+  // gets two emails naming different orders.
+  const candidates = await deps.prisma.orders.findMany({
+    where: due,
     orderBy: { notifyPendingAt: 'asc' },
-    take: BATCH,
+    take: BATCH_SESSIONS * 10,
+    select: { id: true, sessionId: true },
+  });
+  if (candidates.length === 0) return emptyResult();
+
+  const sessionIds: string[] = [];
+  const soloIds: string[] = [];
+  const seen = new Set<string>();
+  for (const row of candidates as { id: string; sessionId: string | null }[]) {
+    const key = row.sessionId ?? row.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (row.sessionId) sessionIds.push(row.sessionId);
+    else soloIds.push(row.id);
+    if (seen.size >= BATCH_SESSIONS) break;
+  }
+
+  const rows = await deps.prisma.orders.findMany({
+    where: {
+      ...due,
+      OR: [
+        ...(sessionIds.length ? [{ sessionId: { in: sessionIds } }] : []),
+        ...(soloIds.length ? [{ id: { in: soloIds } }] : []),
+      ],
+    },
     include: { items: true },
   });
 
-  if (due.length === 0) return { groups: 0, sent: 0, failed: 0, exhausted: 0 };
-
   const groups = new Map<string, OrderRow[]>();
-  for (const order of due as OrderRow[]) {
+  for (const order of rows as OrderRow[]) {
     const key = order.sessionId ?? order.id;
     const list = groups.get(key) ?? [];
     list.push(order);
     groups.set(key, list);
   }
+  if (groups.size === 0) return emptyResult();
 
   let sent = 0;
   let failed = 0;
-  // Groups at the attempt cap are not read at all (see the query above), so
-  // there is nothing to count here: the run that hits the cap logs the ids.
-  const exhausted = 0;
+  let exhausted = 0;
+  let skipped = 0;
 
   for (const group of groups.values()) {
     const ids = group.map((order) => order.id);
+    const attemptsSoFar = Math.max(...group.map((order) => order.notifyAttempts ?? 0));
+
+    // The cap is enforced here rather than as a query filter, so a row that
+    // reached it without being marked (a crash between the two writes in an
+    // older build) is still read and given up on instead of disappearing.
+    if (attemptsSoFar >= MAX_ATTEMPTS) {
+      await giveUp(deps, group, attemptsSoFar, now);
+      exhausted += 1;
+      continue;
+    }
+
+    // Claim before sending. Two replicas (or two overlapping runs) both reading
+    // the same due row is normal; only the one that moves the lease wins, so
+    // the buyer gets one email even when a batch is slower than the lock.
+    const claimed = await deps.prisma.orders.updateMany({
+      where: {
+        id: { in: ids },
+        notifiedAt: null,
+        notifyAbandonedAt: null,
+        AND: [
+          { OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: { lt: now } }] },
+        ],
+      },
+      data: { notifyLeaseUntil: new Date(now.getTime() + LEASE_MS) },
+    });
+    if (claimed.count !== ids.length) {
+      skipped += 1;
+      continue;
+    }
 
     try {
       const ok = await notifyGroup(deps, group);
       if (ok) {
         await deps.prisma.orders.updateMany({
           where: { id: { in: ids } },
-          data: { notifiedAt: new Date(), lastNotifyError: null },
+          data: { notifiedAt: new Date(), lastNotifyError: null, notifyLeaseUntil: null },
         });
         sent += 1;
       } else {
         failed += 1;
+        const attempts = attemptsSoFar + 1;
+        const givingUp = attempts >= MAX_ATTEMPTS;
         await deps.prisma.orders.updateMany({
           where: { id: { in: ids } },
           data: {
             notifyAttempts: { increment: 1 },
             lastNotifyError: 'confirmation email did not send',
+            notifyLeaseUntil: null,
           },
         });
-        // Say it once, on the attempt that exhausts the retries: after this the
-        // order drops out of the query and nobody would hear about it again.
-        const attempts = Math.max(...group.map((order) => order.notifyAttempts ?? 0)) + 1;
-        if (attempts >= MAX_ATTEMPTS) {
-          deps.logger.error(
-            `[order-notify] Order ${orderIdOf(group)} has failed ${attempts} times; it is no longer retried. Send its confirmation by hand.`,
-          );
+        if (givingUp) {
+          exhausted += 1;
+          await giveUp(deps, group, attempts, new Date());
         }
       }
     } catch (error) {
       failed += 1;
+      const attempts = attemptsSoFar + 1;
+      const givingUp = attempts >= MAX_ATTEMPTS;
       await deps.prisma.orders.updateMany({
         where: { id: { in: ids } },
-        data: { notifyAttempts: { increment: 1 }, lastNotifyError: String(error).slice(0, 500) },
+        data: {
+          notifyAttempts: { increment: 1 },
+          lastNotifyError: String(error).slice(0, 500),
+          notifyLeaseUntil: null,
+        },
       });
       deps.logger.error(`[order-notify] Order ${orderIdOf(group)} failed to notify: ${error}`);
+      if (givingUp) {
+        exhausted += 1;
+        await giveUp(deps, group, attempts, new Date());
+      }
     }
   }
 
-  return { groups: groups.size, sent, failed, exhausted };
+  return { groups: groups.size, sent, failed, exhausted, skipped };
 };
 
 // Every two minutes: a buyer waiting on a confirmation should not wait longer
 // than that, and the work is a handful of reads when nothing is due.
 export const orderNotificationsJob = cron.schedule('*/2 * * * *', async () => {
-  if (!(await acquireCronLock('order-notifications', 4 * 60 * 1000))) return;
+  if (!(await acquireCronLock('order-notifications', LOCK_MS))) return;
   const startedAt = new Date().toISOString();
   const started = Date.now();
   try {
