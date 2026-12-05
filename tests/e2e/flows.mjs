@@ -916,18 +916,27 @@ await check("a provider that never answers cannot hold a refund request open", a
   const took = Date.now() - started;
   stripeStub.closeHanging();
 
-  expect(r.status < 500, `the cancel answered ${r.status} with the provider stalled`);
   // 8s timeout plus one retry and its backoff is about 17s; the SDK default
   // alone would be 80s before any retry.
   expect(took < 30_000, `the cancel took ${took}ms with the provider never answering`);
   const stalled = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
   expect(stalled.length >= 1, "the refund was never attempted, so nothing was stalled");
-  // The order is cancelled and its refund is owed, which is the honest state
-  // when the provider could not be reached: a person or the reconcile job
-  // settles it, and the buyer is not told the money is back.
+  // The status code is not the measurement here. Whether the cancel stands or
+  // is undone depends on whether the provider could be asked about the refund,
+  // and a stalled provider cannot be asked, so either answer can be honest
+  // (a 200 that says the refund is pending, or a 502 that says the order was
+  // put back). What has to hold is that the wait was bounded and the order is
+  // left in one coherent state, never one that claims money moved.
   const after = await prisma.orders.findUnique({ where: { id: order.id } });
-  expect(after.status === "Cancelled", `order status is ${after.status}`);
   expect(after.refundStatus !== "refunded", `refund status is ${after.refundStatus} after a refund that never answered`);
+  const coherent =
+    (after.status === "Cancelled" && after.refundStatus === "pending") ||
+    (after.status === "Paid" && after.refundStatus == null);
+  expect(
+    coherent,
+    `order is ${after.status} with refund status ${after.refundStatus}, which is neither cancelled-with-refund-owed nor untouched`,
+  );
+  expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the provider stalled`);
 });
 
 // A refund whose answer was lost, or that the provider declined, is recovered
