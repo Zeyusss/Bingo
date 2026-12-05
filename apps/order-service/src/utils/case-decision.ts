@@ -49,13 +49,20 @@ const tellBuyerAboutTheDecision = async (
     message = "A replacement was agreed for this order. No money was refunded.";
   } else if (outcome === "no_refund") {
     title = "Your case was decided";
-    message = "Your case was reviewed and closed with no refund. The case is on your order page.";
+    // Decided, not closed: an admin can reopen a case on new facts, and telling
+    // the buyer it is closed would make a later reopen look like a mistake.
+    message = "Your case was reviewed and decided with no refund. It is on your order page.";
   } else {
     title = "Your case was decided: refund";
+    // "pending" is the provider accepting the refund, not the money landing: the
+    // schema keeps the two apart so the buyer is not told a refund happened when
+    // it is still settling. Only a settled refund says "we refunded".
     message =
       refundStatus === "manual_pending"
         ? `A ${amount} EGP refund was agreed for this order. Our team settles it by hand and we will confirm when it is done.`
-        : `We refunded ${amount} EGP for this order. Card refunds usually arrive within 5 to 10 business days.`;
+        : refundStatus === "pending"
+          ? `A ${amount} EGP refund for this order has been accepted by the payment provider and is on its way. It can take a few days to appear on your statement.`
+          : `We refunded ${amount} EGP for this order. Card refunds usually arrive within 5 to 10 business days.`;
   }
   try {
     await prisma.notifications.create({
@@ -464,14 +471,26 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     });
   } catch (error: any) {
     // Nothing was written, so the case is still open and the claim is given back.
+    // What to say depends on whether money moved: a refunding outcome reaches the
+    // provider before this transaction, so its failure can mean a refund exists
+    // and only the record is missing. A decision that moves no money was never
+    // issued anywhere, and telling an admin a refund was issued there would send
+    // them looking for one that does not exist.
     await release();
+    const detail = String(error?.message || error);
     return {
       ok: false,
       code: 409,
       reason: "decision_not_recorded",
-      message: `The refund was issued, but the decision could not be recorded: ${String(
-        error?.message || error,
-      )}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
+      // Three answers, not two. A cash decision reaches no provider, so a failure
+      // to record it has paid nothing out and there is nothing to check at one:
+      // retrying records the decision, and the payout happens when an admin
+      // settles it.
+      message: !check.refunds
+        ? `The decision could not be recorded: ${detail}. Nothing changed and no money moved. The case is still open; retrying is safe.`
+        : refundStatus === "manual_pending"
+          ? `The decision could not be recorded: ${detail}. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
+          : `The refund was issued, but the decision could not be recorded: ${detail}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
     };
   }
 
