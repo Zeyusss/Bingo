@@ -49,7 +49,9 @@ const tellBuyerAboutTheDecision = async (
     message = "A replacement was agreed for this order. No money was refunded.";
   } else if (outcome === "no_refund") {
     title = "Your case was decided";
-    message = "Your case was reviewed and closed with no refund. The case is on your order page.";
+    // Decided, not closed: an admin can reopen a case on new facts, and telling
+    // the buyer it is closed would make a later reopen look like a mistake.
+    message = "Your case was reviewed and decided with no refund. It is on your order page.";
   } else {
     title = "Your case was decided: refund";
     // "pending" is the provider accepting the refund, not the money landing: the
@@ -480,9 +482,15 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       ok: false,
       code: 409,
       reason: "decision_not_recorded",
-      message: check.refunds
-        ? `The refund was issued, but the decision could not be recorded: ${detail}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`
-        : `The decision could not be recorded: ${detail}. Nothing changed and no money moved. The case is still open; retrying is safe.`,
+      // Three answers, not two. A cash decision reaches no provider, so a failure
+      // to record it has paid nothing out and there is nothing to check at one:
+      // retrying records the decision, and the payout happens when an admin
+      // settles it.
+      message: !check.refunds
+        ? `The decision could not be recorded: ${detail}. Nothing changed and no money moved. The case is still open; retrying is safe.`
+        : refundStatus === "manual_pending"
+          ? `The decision could not be recorded: ${detail}. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
+          : `The refund was issued, but the decision could not be recorded: ${detail}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
     };
   }
 

@@ -188,6 +188,16 @@ describe("what a failed transaction tells the admin", () => {
     expect(result.message).toContain("Retrying is safe");
   });
 
+  it("says a cash decision that failed to record paid nothing out", async () => {
+    // A cash refund moves when an admin settles it, so there is no provider to
+    // check and nothing has left the platform.
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result.message).toContain("No money has been paid out");
+    expect(result.message).not.toContain("Check the provider");
+  });
+
   it("says nothing changed when the outcome moved no money", async () => {
     prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
