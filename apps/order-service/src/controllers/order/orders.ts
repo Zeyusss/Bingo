@@ -689,7 +689,7 @@ export const createOrder = async (
       const refundedMinor = Number(charge.amount_refunded ?? 0);
       const fullyRefunded = intentTotalMinor > 0 && refundedMinor >= intentTotalMinor;
 
-      let changed = { count: 0 };
+      const changed = { count: 0 };
       // Which orders a partial refund was recorded on, for the sentence below:
       // "no order was marked" is only true when nothing could place the money.
       let placedOn: string[] = [];
