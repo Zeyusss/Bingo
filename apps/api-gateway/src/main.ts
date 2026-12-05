@@ -43,6 +43,11 @@ const PROXY_TIMEOUT_MS = Number(process.env.PROXY_TIMEOUT_MS || 30_000);
 const CANCEL_TIMEOUT_MS = Number(process.env.PROXY_CANCEL_TIMEOUT_MS || 60_000);
 // A health check that waits 30s is not a health check.
 const HEALTH_TIMEOUT_MS = Number(process.env.PROXY_HEALTH_TIMEOUT_MS || 5_000);
+// Stripe gives a webhook roughly 20 seconds before it gives up and retries, so a
+// 30s leash would answer after Stripe had already stopped listening. 15s answers
+// inside the window it is trying to respect; the handler is idempotent, so a
+// retry that does arrive costs nothing.
+const WEBHOOK_TIMEOUT_MS = Number(process.env.PROXY_WEBHOOK_TIMEOUT_MS || 15_000);
 
 // One shape for both failures, so a page can tell them apart without parsing
 // prose. A timeout is 504 and its message says the work may still be completing:
@@ -128,8 +133,8 @@ app.use(
   "/order/api/create-order",
   proxy(process.env.ORDER_SERVICE_URL || "http://localhost:6004", {
     parseReqBody: false,
-    timeout: PROXY_TIMEOUT_MS,
-    proxyErrorHandler: makeProxyErrorHandler('POST /order/api/create-order (stripe webhook)', PROXY_TIMEOUT_MS),
+    timeout: WEBHOOK_TIMEOUT_MS,
+    proxyErrorHandler: makeProxyErrorHandler('POST /order/api/create-order (stripe webhook)', WEBHOOK_TIMEOUT_MS),
     proxyReqPathResolver: () => "/api/create-order",
     proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
       proxyReqOpts.headers = proxyReqOpts.headers || {};

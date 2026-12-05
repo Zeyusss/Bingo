@@ -195,6 +195,9 @@ const isProtectedRoute = () => {
 const STILL_WORKING_MS = 9_000;
 const stillWorkingToast = (config: any) => {
   if (typeof window === "undefined") return;
+  // Clear before arming: a replaced timer would otherwise fire a toast for a
+  // request that has already settled.
+  if (config.__stillWorkingTimer) clearTimeout(config.__stillWorkingTimer);
   config.__stillWorkingTimer = setTimeout(() => {
     toast.loading("Still working on that…", {
       id: "still-working-toast",
