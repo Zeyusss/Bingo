@@ -89,11 +89,50 @@ it("a login after the revocation is not revoked, a token from before it is", asy
   await expect(sessionsWereRevoked("user", "u1", 1)).resolves.toBe(false);
 });
 
-it("reads the marker, and treats a Redis failure as not revoked", async () => {
+it("reads the marker, and treats a Redis failure as revoked", async () => {
   redis.get.mockResolvedValue("1");
   await expect(sessionsWereRevoked("user", "u1")).resolves.toBe(true);
   expect(redis.get).toHaveBeenCalledWith("sessions-revoked:user:u1");
 
+  // The read is the only thing standing between an ended session and an open
+  // socket, so an unreadable marker is a closed socket, not an open one. Chat is
+  // the only caller: the cost of being wrong here is a reconnect, the cost of the
+  // other answer is a logged-out session that keeps acting.
   redis.get.mockRejectedValue(new Error("redis down"));
-  await expect(sessionsWereRevoked("user", "u1")).resolves.toBe(false);
+  await expect(sessionsWereRevoked("user", "u1")).resolves.toBe(true);
+  await expect(sessionsWereRevoked("user", "u1", 1700000500)).resolves.toBe(true);
+});
+
+it("closes a socket when the marker cannot be read", async () => {
+  redis.get.mockRejectedValue(new Error("redis down"));
+  await expect(
+    isSessionAlive({
+      now,
+      tokenExpiresAt: now + 60_000,
+      expected,
+      verify: verifyOk,
+      wasRevoked: sessionsWereRevoked,
+    }),
+  ).resolves.toBe(false);
+});
+
+it("retries the marker once before giving up on it", async () => {
+  redis.set.mockRejectedValueOnce(new Error("redis down")).mockResolvedValueOnce("OK");
+  await markSessionsRevoked("user", "u1");
+  expect(redis.set).toHaveBeenCalledTimes(2);
+  expect(redis.set).toHaveBeenLastCalledWith(
+    "sessions-revoked:user:u1",
+    expect.stringMatching(/^\d{10}$/),
+    "EX",
+    900,
+  );
+});
+
+it("does not throw when the marker cannot be written at all", async () => {
+  const error = jest.spyOn(console, "error").mockImplementation(() => {});
+  redis.set.mockRejectedValue(new Error("redis down"));
+  await expect(markSessionsRevoked("user", "u1")).resolves.toBeUndefined();
+  expect(redis.set).toHaveBeenCalledTimes(2);
+  expect(error).toHaveBeenCalled();
+  error.mockRestore();
 });
