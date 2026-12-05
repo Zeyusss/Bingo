@@ -1330,10 +1330,15 @@ export const resolveDeliveryDispute = async (
     // what is recorded, so a refund that did not happen is never reported as one.
     let refundOutcome: "refunded" | "pending" | "manual" | null = null;
     let refundMessage: string | undefined;
-    // "pending" comes from two different places: the provider accepted the
-    // refund and it is settling, or the call was lost and nobody can say yet.
-    // Only the first one may be described as a refund on its way.
+    // "pending" comes from three different places: the provider accepted the
+    // refund and it is settling, the provider definitely has no refund for this
+    // order, or nobody can say. Only the first may be described as a refund on
+    // its way, and only the second may be described as one that did not go
+    // through. "Nobody can say" covers an unattributed live refund that may
+    // already hold this money, and telling the seller it failed invites them to
+    // pay the buyer out of pocket on top of it.
     let refundAccepted = false;
+    let refundUnknown = false;
     if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
       const { processRefund, refundAlreadyIssued } = require("../../utils/processRefund");
       const refundOrder = {
@@ -1357,8 +1362,13 @@ export const resolveDeliveryDispute = async (
           state = await refundAlreadyIssued(refundOrder);
         } catch { /* unknown: stays pending */ }
         // Pending is picked up by the refund reconciliation job, which confirms
-        // it at the provider or hands it to an admin after a day.
+        // it at the provider or hands it to an admin after a day. state === false
+        // means the provider definitely has no refund, which keeps the wording a
+        // failed refund gets; null, or a check that threw, is the unknown case.
         refundOutcome = state === true ? "refunded" : "pending";
+        // == null, not === null: an undefined answer from the check is just as
+        // unknown as a null one, and it must not fall through to "it failed".
+        refundUnknown = state == null;
       }
       if (refundOutcome !== "pending") {
         await prisma.orders
@@ -1390,7 +1400,11 @@ export const resolveDeliveryDispute = async (
     const message =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
-        : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
+        : // Same words the cancel path uses when it could not confirm the refund,
+          // so one order reads the same way whichever path cancelled it.
+          refundUnknown
+          ? `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
+          : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
     try {
       const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
       for (const receiverId of receivers) {
@@ -1408,7 +1422,14 @@ export const resolveDeliveryDispute = async (
       logger.error(`Dispute on order ${order.id} resolved but a notification failed: ${(notifyError as Error)?.message}`);
     }
 
-    return res.status(200).json({ success: true, message: title, resolution, ...(refundOutcome ? { refundStatus: refundOutcome } : {}) });
+    // The admin's toast carries the same sentence as the cancel path's pending
+    // toast: this order's refund could not be confirmed, and we keep checking.
+    return res.status(200).json({
+      success: true,
+      message: refundUnknown ? cancelledMessage("pending") : title,
+      resolution,
+      ...(refundOutcome ? { refundStatus: refundOutcome } : {}),
+    });
   } catch (error) {
     return next(error);
   }
