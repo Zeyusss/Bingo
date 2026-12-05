@@ -590,6 +590,114 @@ export const createOrder = async (
       return res.status(200).json({ received: true });
     }
 
+    // A refund made in the Stripe dashboard moved real money and left the
+    // order untouched: it still said Paid, the shipping guard still let it out
+    // and nobody was told. Stripe's event is the only record we get of it.
+    if (String(event.type) === "charge.refunded") {
+      const charge = event.data.object as Stripe.Charge;
+      const intentId =
+        typeof charge.payment_intent === "string"
+          ? charge.payment_intent
+          : charge.payment_intent?.id;
+
+      if (!intentId) {
+        logger.error(
+          `Stripe charge.refunded ${charge.id} carries no payment_intent; no order could be matched. Needs reconciliation.`
+        );
+        await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
+        return res.status(200).json({ received: true });
+      }
+
+      const refundedOrders = await prisma.orders.findMany({
+        where: { paymentIntentId: intentId, isDeleted: false },
+        select: {
+          id: true,
+          total: true,
+          status: true,
+          refundStatus: true,
+          shop: { select: { sellerId: true } },
+        },
+      });
+
+      if (refundedOrders.length === 0) {
+        logger.error(
+          `Stripe charge.refunded ${charge.id} is for payment ${intentId}, which matches no order. Money went back with nothing to act on - needs reconciliation.`
+        );
+        await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
+        return res.status(200).json({ received: true });
+      }
+
+      // One payment can cover several shops' orders, so the comparison is
+      // against what the whole intent was worth rather than one order. A refund
+      // for less than that says nothing about which order it belonged to, and
+      // guessing would mark the wrong one refunded, so a partial refund changes
+      // no order and asks a person to look.
+      const intentTotalMinor = refundedOrders.reduce(
+        (sum, order) => sum + Math.round(Number(order.total ?? 0) * 100),
+        0,
+      );
+      const refundedMinor = Number(charge.amount_refunded ?? 0);
+      const fullyRefunded = intentTotalMinor > 0 && refundedMinor >= intentTotalMinor;
+
+      let changed = { count: 0 };
+      if (fullyRefunded) {
+        // Only what this can honestly mark: a disputed order keeps its dispute
+        // (its own events resolve it) and one already recorded as refunded needs
+        // no second write. The absent-field clause is there because Prisma on
+        // Mongo does not match `notIn` against a missing refundStatus.
+        changed = await prisma.orders.updateMany({
+          where: {
+            paymentIntentId: intentId,
+            AND: [{
+              OR: [
+                { refundStatus: { notIn: ["refunded", "disputed"] } },
+                { refundStatus: { isSet: false } },
+              ],
+            }],
+          },
+          data: { refundStatus: "refunded", updatedAt: new Date() },
+        });
+      }
+
+      const amount = (refundedMinor / 100).toFixed(2);
+      const expected = (intentTotalMinor / 100).toFixed(2);
+      const headline = fullyRefunded ? "Refund recorded" : "Partial refund on a payment";
+      const detail = fullyRefunded
+        ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
+        : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). That is less than the orders cover, so no order was marked; check in Stripe which order it belonged to.`;
+
+      logger.warning(`[stripe] ${headline}: ${detail}`);
+
+      try {
+        const sellerIds = [
+          ...new Set(refundedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
+        ] as string[];
+        const adminUser = await prisma.users.findFirst({
+          where: { role: "admin" },
+          select: { id: true },
+        });
+        const receivers = [...sellerIds, ...(adminUser ? [adminUser.id] : [])];
+        for (const receiverId of receivers) {
+          await prisma.notifications.create({
+            data: {
+              title: headline,
+              message: detail,
+              creatorId: adminUser?.id ?? receiverId,
+              receiverId,
+              redirect_link: `/dashboard/orders`,
+            },
+          });
+        }
+      } catch (notifyError) {
+        logger.error(
+          `Could not notify about a refund on payment ${intentId}: ${(notifyError as Error)?.message}`
+        );
+      }
+
+      await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);
+      return res.status(200).json({ received: true });
+    }
+
     // Money that never reached the seller, and a seller whose payouts stopped
     // working, were both invisible: transfer and payout events were acked and
     // dropped, and nothing re-read the seller's account after onboarding. We
