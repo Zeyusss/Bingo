@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { Toaster } from "react-hot-toast";
 
 interface ToastProviderProps {
@@ -7,15 +8,26 @@ interface ToastProviderProps {
 }
 
 export default function ToastProvider({ children }: ToastProviderProps) {
+  // Below lg (1023px) the mobile header and the bottom tab bar are on screen (both
+  // lg:hidden). A top-right toast covers the header's cart and account icons, so it
+  // sits centred below the header there; the bottom is taken by the tab bar.
+  const [phone, setPhone] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 1023px)");
+    const update = () => setPhone(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   return (
     <>
       {children}
       <Toaster
-      position="top-right"
+      position={phone ? "top-center" : "top-right"}
       reverseOrder={false}
       gutter={8}
       containerClassName=""
-      containerStyle={{}}
+      containerStyle={phone ? { top: 76 } : {}}
       toastOptions={{
         className: '',
         duration: 4000,
