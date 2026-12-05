@@ -51,7 +51,14 @@ const NOISE = [
   // admin in CI; masked here until it is checked against a real deployment
   /console: \[LogViewer\] WebSocket error/,
 ];
-const isNoise = (issue) => NOISE.some((re) => re.test(issue));
+// Classify against the prefix only. These patterns are unanchored, and the
+// captured text is now up to 4000 characters, so matching the whole string let a
+// real error whose message happened to contain a noise phrase further down be
+// classified as noise - a false green in the tool built to catch errors. The
+// first 320 characters is the region the filter saw before the capture was
+// widened, so nothing that used to fail starts passing.
+const NOISE_HAYSTACK = 320;
+const isNoise = (issue) => NOISE.some((re) => re.test(issue.slice(0, NOISE_HAYSTACK)));
 
 const api = async (path, body) => {
   const res = await fetch(GATEWAY + path, {
