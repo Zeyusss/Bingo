@@ -135,9 +135,13 @@ export const openCase = async (req: Request, res: Response) => {
             userId,
             shopId: order.shopId,
             type: helpRequest!.type,
-            // A new case waits for an admin. The seller's 48 hours start when an
-            // admin asks them something, not before.
-            status: "open",
+            // The seller's 48 hours start when the case opens, not when an admin
+            // gets to it: a case nobody touches is still decided for the buyer,
+            // so it cannot sit open waiting for staff. An admin asking again
+            // resets the clock.
+            status: "awaiting_seller",
+            adminRequestAt: now,
+            adminRequestDueAt: adminRequestDueAt(now),
             openedAt: now,
             unlockReason:
               order.estimatedDeliveryAt && helpRequest!.type === "not_received"
@@ -154,7 +158,7 @@ export const openCase = async (req: Request, res: Response) => {
             actorId: userId,
             kind: "opened",
             fromStatus: null,
-            toStatus: "open",
+            toStatus: "awaiting_seller",
             reasonCode: orderCase.unlockReason,
           },
         });
