@@ -75,6 +75,11 @@ describe("createStripeConnectLink", () => {
 
     expect(stripeMock.accounts.create).toHaveBeenCalledWith(
       expect.objectContaining({ country: "DE" }),
+      // Keyed on the seller and the body: a retry after a timeout replays the
+      // account Stripe already created, and a corrected attempt (a different
+      // body) gets a different key so it is not refused as an idempotency
+      // conflict.
+      { idempotencyKey: expect.stringMatching(/^connect-account-s1-[0-9a-f]{16}$/) },
     );
     expect(res.status).toHaveBeenCalledWith(200);
   });
