@@ -1,0 +1,135 @@
+// What a refund is, independent of who pays it. The case code calls this and
+// never names a provider: COD today, Paymob when the account and terms exist,
+// Stripe for the card orders the gateway already takes.
+//
+// The interface is deliberately small. A provider is asked one question ("give
+// this order's money back") and answers with what actually happened, because the
+// caller has to record the difference: a refund that came back pending has not
+// moved the money, and one that failed moved nothing at all.
+import { isCashOnDelivery } from "./payment-method";
+
+export type RefundRequest = {
+  order: {
+    id: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+    total: number;
+  };
+  /** Minor units. Omitted means the whole order. */
+  amountMinor?: number;
+  /** Stable per movement: a retry must ask for the same refund, not a new one. */
+  idempotencyKey: string;
+};
+
+export type RefundResult = {
+  provider: string;
+  /** The money is back with the buyer. */
+  refunded: boolean;
+  /** Accepted and outstanding: not settled yet, and not a failure. */
+  pending: boolean;
+  /**
+   * Nothing was charged through this provider, so the refund is settled by hand
+   * (a bank or wallet transfer for a cash order). The caller records it as
+   * manual_pending and an admin marks it settled, which writes the ledger row.
+   */
+  manual?: boolean;
+  /** The provider's own handle for the refund, when it gives one. */
+  reference?: string;
+  message: string;
+};
+
+export interface PaymentProvider {
+  readonly name: string;
+  refund(request: RefundRequest): Promise<RefundResult>;
+}
+
+/**
+ * Cash on delivery. No provider ever held the money, so there is nothing to
+ * reverse: the refund is a transfer the platform makes and an admin confirms.
+ * Saying so is the honest answer; pretending a provider refunded would put a
+ * "refunded" on an order no money came back for.
+ */
+export const codProvider: PaymentProvider = {
+  name: "cod",
+  async refund(request) {
+    return {
+      provider: "cod",
+      refunded: false,
+      pending: false,
+      manual: true,
+      message:
+        "Cash on delivery: nothing was charged through a provider, so this refund is paid out by hand.",
+    };
+  },
+};
+
+/**
+ * Paymob, when it exists. Registered as a refusal rather than omitted, so a
+ * Paymob order reaching the refund path fails loudly with a reason instead of
+ * falling through to another provider's API.
+ */
+export const paymobProvider: PaymentProvider = {
+  name: "paymob",
+  async refund() {
+    throw new Error(
+      "Paymob refunds are not configured: the account and its terms are not in place yet. Refund this order by hand.",
+    );
+  },
+};
+
+/**
+ * Card orders. Wraps the refund path the service already uses, so the case code
+ * gets the same Stripe behaviour the cancel path has (a destination charge's
+ * transfer and application fee reversed, a pending refund reported as pending)
+ * without knowing any of it.
+ */
+export const stripeProvider: PaymentProvider = {
+  name: "stripe",
+  async refund({ order, amountMinor, idempotencyKey }) {
+    // Required here rather than imported at the top: processRefund builds a
+    // Stripe client at module load, and a COD-only deployment has no key for it.
+    // Same pattern the order controllers use for the same reason.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { processRefund } = require("./processRefund");
+    const result = await processRefund(order, { amountMinor, idempotencyKey });
+    return {
+      provider: "stripe",
+      refunded: result.refunded,
+      pending: result.pending,
+      message: result.message,
+    };
+  },
+};
+
+export type ProviderLookup =
+  | { ok: true; provider: PaymentProvider }
+  | { ok: false; reason: "unknown_method" | "not_configured"; message: string };
+
+/**
+ * Which provider owns an order's money. Cash is decided by the shared test the
+ * rest of the service uses, so an order labelled "COD" by an older build is still
+ * cash here.
+ */
+export const resolveProvider = (paymentMethod: string | null | undefined): ProviderLookup => {
+  if (isCashOnDelivery(paymentMethod)) return { ok: true, provider: codProvider };
+  const method = String(paymentMethod ?? "").toLowerCase();
+  if (method === "paymob") return { ok: true, provider: paymobProvider };
+  if (method === "stripe" || method === "card") {
+    return { ok: true, provider: stripeProvider };
+  }
+  // No method recorded is not a card order: it is an order nobody can refund
+  // through a provider, and sending it to Stripe would refund the wrong thing or
+  // nothing at all while the case claimed it had.
+  if (method === "") {
+    return {
+      ok: false,
+      reason: "unknown_method",
+      message: "This order has no payment method recorded, so no provider can refund it. Refund it by hand.",
+    };
+  }
+  return {
+    ok: false,
+    reason: "unknown_method",
+    message: `No refund provider handles the payment method "${paymentMethod}".`,
+  };
+};

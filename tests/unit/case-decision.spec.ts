@@ -1,0 +1,325 @@
+// The decision path, tested for the things that would cost money if they broke:
+// a decision is made once, a failed provider call does not mark a case decided,
+// a bad amount never reaches a provider, and the ledger gets exactly one row per
+// movement.
+
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { update: jest.fn() },
+    orders: { update: jest.fn() },
+    case_events: { create: jest.fn() },
+    ledger_entries: { create: jest.fn() },
+  };
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(), update: jest.fn() },
+    orders: { findUnique: jest.fn() },
+    case_events: { create: jest.fn() },
+    notifications: { create: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { set: jest.fn(), del: jest.fn() },
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+const prisma = require("@packages/libs/prisma").default;
+const redis = require("@packages/libs/redis").default;
+const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
+const {
+  decideCase,
+  setFundsFrozen,
+  settleManualRefund,
+} = require("../../apps/order-service/src/utils/case-decision");
+
+const openCase = {
+  id: "case-1",
+  orderId: "order-1",
+  userId: "buyer-1",
+  status: "awaiting_seller",
+  decidedAt: null,
+  decisionAmountMinor: null,
+  refundStatus: null,
+  autoDecidedAt: null,
+};
+const order = { id: "order-1", total: 80, paymentMethod: "Cash on Delivery", paymentIntentId: null };
+
+const provider = (impl: any) => resolveProvider.mockReturnValue({ ok: true, provider: { name: "cod", refund: impl } });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
+  prisma.orders.findUnique.mockResolvedValue({ ...order });
+  redis.set.mockResolvedValue("OK");
+  redis.del.mockResolvedValue(1);
+  provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
+});
+
+describe("a case is decided once", () => {
+  it("answers an already-decided case with its own decision and calls no provider", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+    });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toEqual({ ok: true, alreadyDecided: true, amountMinor: 80_00, refundStatus: "manual_pending" });
+    expect(resolveProvider).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it("refuses when another caller holds the claim", async () => {
+    redis.set.mockResolvedValue(null);
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_in_progress" });
+    expect(resolveProvider).not.toHaveBeenCalled();
+  });
+
+  it("claims the case before it does any work", async () => {
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(redis.set).toHaveBeenCalledWith("case-decision:case-1", "processing", "EX", 60, "NX");
+  });
+});
+
+describe("a bad amount never reaches a provider", () => {
+  it.each([
+    ["a partial refund above the total", { outcome: "partial_refund", amountMinor: 8_001 }, "amount_above_total"],
+    ["a partial refund of zero", { outcome: "partial_refund", amountMinor: 0 }, "amount_not_positive"],
+    ["an outcome nobody defined", { outcome: "keep_it", amountMinor: 100 }, "unknown_outcome"],
+  ])("refuses %s", async (_name, decision, reason) => {
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", ...(decision as any) });
+    expect(result).toMatchObject({ ok: false, code: 400, reason });
+    expect(resolveProvider).not.toHaveBeenCalled();
+    // The claim is given back, so the case is not left locked out.
+    expect(redis.del).toHaveBeenCalledWith("case-decision:case-1");
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("a provider that answers that nothing moved is a failure, not a decision", () => {
+  it("treats a returned failure as a failure, the way it treats a thrown one", async () => {
+    provider(async () => ({
+      provider: "stripe",
+      refunded: false,
+      pending: false,
+      message: "No paymentIntentId on record - process refund manually in Stripe dashboard.",
+    }));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(redis.del).toHaveBeenCalledWith("case-decision:case-1");
+  });
+
+  it("refuses a case whose order has no payment method at all", async () => {
+    resolveProvider.mockReturnValue({
+      ok: false,
+      reason: "unknown_method",
+      message: "This order has no payment method recorded, so no provider can refund it.",
+    });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "unknown_method" });
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("cash writes no ledger row until an admin settles it", () => {
+  it("decides the case as manual_pending and leaves the ledger alone", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ refundStatus: "manual_pending" }),
+    });
+  });
+
+  it("tells the buyer the cash refund is being settled, not that it is done", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(prisma.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        message: expect.stringContaining("settles it by hand"),
+      }),
+    });
+  });
+
+  it("writes the row when the admin confirms the payout", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+    expect(result).toEqual({ ok: true });
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        entryType: "cod_settlement",
+        amountMinor: 80_00,
+        reference: "vodafone-1",
+        idempotencyKey: "case-refund-case-1-settled",
+      }),
+    });
+  });
+
+  it("refuses to settle a case with no cash refund waiting", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decidedAt: new Date(), refundStatus: "refunded" });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "not_manual_pending" });
+  });
+});
+
+describe("a provider failure leaves the case recoverable", () => {
+  it("records the failure and does not decide the case", async () => {
+    provider(async () => {
+      throw new Error("stripe is down");
+    });
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "full_refund",
+      reasonCode: "not_received",
+    });
+    expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
+    expect(result.message).toMatch(/still open and can be decided again/);
+    expect(prisma.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ refundStatus: "failed" }),
+    });
+    expect(prisma.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ kind: "refund_failed", toStatus: "awaiting_seller" }),
+    });
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(redis.del).toHaveBeenCalledWith("case-decision:case-1");
+  });
+});
+
+describe("a decision that refunds writes one ledger row and unfreezes the order", () => {
+  it("records the refund, the event and the release in one transaction", async () => {
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "full_refund",
+      reasonCode: "not_received",
+    });
+    expect(result).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 80_00, refundStatus: "refunded" });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ kind: "decision", fromStatus: "awaiting_seller", toStatus: "decided" }),
+    });
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "order-1",
+        caseId: "case-1",
+        amountMinor: 80_00,
+        idempotencyKey: "case-refund-case-1",
+      }),
+    });
+    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: expect.objectContaining({
+        fundsFrozenAt: null,
+        openCaseId: null,
+        refundStatus: "refunded",
+        refundedMinor: 80_00,
+      }),
+    });
+    expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
+  });
+
+  it("tells the buyer what was refunded, so the case does not close silently", async () => {
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(prisma.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "Your case was decided: refund",
+        message: expect.stringContaining("80.00 EGP"),
+        receiverId: "buyer-1",
+        redirect_link: "/order/order-1",
+      }),
+    });
+  });
+
+  it("writes no ledger row when the outcome moves no money", async () => {
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+    expect(result).toMatchObject({ ok: true, amountMinor: 0, refundStatus: "none" });
+    expect(resolveProvider).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ status: "decided", refundStatus: "none" }),
+    });
+  });
+
+  it("refunds a reopened case under a new key, so the second decision can pay again", async () => {
+    const reopenedAt = new Date("2026-03-09T10:00:00Z");
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, status: "open", reopenedAt });
+    const refunds: any[] = [];
+    provider(async (request: any) => {
+      refunds.push(request);
+      return { provider: "stripe", refunded: true, pending: false, message: "refunded" };
+    });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result.ok).toBe(true);
+    expect(refunds[0].idempotencyKey).toBe(`case-refund-case-1-${reopenedAt.getTime()}`);
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ idempotencyKey: `case-refund-case-1-${reopenedAt.getTime()}` }),
+    });
+  });
+
+  it("marks a sweep's decision as automatic and leaves the admin's name off it", async () => {
+    await decideCase({
+      caseId: "case-1",
+      actorId: "system",
+      actorType: "system",
+      outcome: "full_refund",
+      reasonCode: "seller_silent",
+      auto: true,
+    });
+    expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ kind: "auto_decision", actorType: "system" }),
+    });
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ decidedBy: null, autoDecidedAt: expect.any(Date) }),
+    });
+  });
+});
+
+describe("the freeze has one writer", () => {
+  it("writes the order and the case together", async () => {
+    await setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true });
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: expect.objectContaining({ fundsFrozenAt: expect.any(Date), fundsReleasedAt: null }),
+    });
+    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: expect.objectContaining({ fundsFrozenAt: expect.any(Date), openCaseId: "case-1" }),
+    });
+  });
+
+  it("clears both when the freeze is released", async () => {
+    await setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: false });
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
+      where: { id: "case-1" },
+      data: { fundsReleasedAt: expect.any(Date) },
+    });
+    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { fundsFrozenAt: null, openCaseId: null },
+    });
+  });
+});

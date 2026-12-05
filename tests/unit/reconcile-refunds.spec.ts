@@ -118,7 +118,7 @@ describe("settlePendingRefund", () => {
       total: 100,
     });
     expect(statusWrites(deps)).toEqual([
-      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "refunded" } },
+      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "refunded", refundedMinor: 100_00 } },
     ]);
     expect(titles(deps)).toEqual(["Your refund is on its way"]);
   });
@@ -211,7 +211,7 @@ describe("settlePendingRefund", () => {
     expect(result.state).toBe("manual");
     expect(deps.processRefund).not.toHaveBeenCalled();
     expect(statusWrites(deps)).toEqual([
-      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "manual" } },
+      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "manual", refundedMinor: 100_00 } },
     ]);
     expect(titles(deps)).toEqual([
       "Cancelled order refund needs manual settling",
@@ -259,7 +259,7 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("manual");
     expect(statusWrites(deps)).toEqual([
-      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "manual" } },
+      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "manual", refundedMinor: 100_00 } },
     ]);
     expect(titles(deps)).toEqual(["A person is handling your refund"]);
   });

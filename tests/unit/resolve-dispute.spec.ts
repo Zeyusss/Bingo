@@ -109,6 +109,37 @@ describe("resolveDeliveryDispute", () => {
     expect(receivers).toEqual(["buyer-1", "seller-1"]);
   });
 
+  it("refuses to cancel-refund an order whose money a case is holding", async () => {
+    // A delivery dispute and a case can be open on one order at once. Refunding
+    // the dispute here would pay the buyer outside the case's key, and the case
+    // could then never be decided: its cap would see the full total refunded and
+    // the order would stay frozen behind it.
+    const { res } = await run("cancel-refund", {
+      ...disputed,
+      fundsFrozenAt: new Date(),
+      openCaseId: "case-1",
+    });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("case is open") }),
+    );
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+  });
+
+  it("claims the cancellation only on an order whose money was not dealt with yet", async () => {
+    await run("cancel-refund");
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "o1",
+        deliveryDisputedAt: { not: null },
+        AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }],
+      },
+      data: expect.anything(),
+    });
+  });
+
   it("refuses an unknown resolution", async () => {
     const { res } = await run("whatever");
     expect(res.status).toHaveBeenCalledWith(400);
@@ -170,7 +201,7 @@ describe("a card order cancelled for the buyer", () => {
       paymentIntentId: "pi_1",
       total: 250,
     });
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded" } });
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00 } });
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
@@ -232,14 +263,14 @@ describe("a card order cancelled for the buyer", () => {
     mockRefundAlreadyIssued.mockResolvedValue(true);
     await run("cancel-refund", card);
 
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded" } });
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00 } });
   });
 
   it("marks the refund manual, and says so, when nothing could be refunded automatically", async () => {
     mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
     await run("cancel-refund", { ...card, paymentIntentId: null });
 
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "manual" } });
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "manual", refundedMinor: 250_00 } });
     expect(messageOf()).not.toContain("was refunded");
   });
 

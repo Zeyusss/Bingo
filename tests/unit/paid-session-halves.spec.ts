@@ -119,7 +119,7 @@ describe("a success on a session the buyer already replaced", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "o2", status: "abandoned" },
-      data: { status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" },
+      data: expect.objectContaining({ status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" }),
     });
     expect(tellBuyerAboutTheRefund).toHaveBeenCalled();
   });

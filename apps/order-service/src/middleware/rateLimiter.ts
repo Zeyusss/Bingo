@@ -9,6 +9,15 @@ interface RateLimitOptions {
   maxRequests: number;
   message?: string;
   name?: string;
+  /**
+   * Key the bucket on the signed-in account instead of the client IP.
+   *
+   * The IP is the right key for an anonymous route, where it is all there is.
+   * On an authenticated route it is the wrong one twice over: every buyer behind
+   * one carrier NAT shares a bucket, and one signed-in account gets a fresh
+   * bucket by changing network. Requires the route to sit behind isAuthenticated.
+   */
+  byUser?: boolean;
 }
 
 /**
@@ -27,12 +36,16 @@ export const createRateLimiter = (options: RateLimitOptions) => {
     maxRequests,
     message = 'Too many requests, please try again later.',
     name = 'default',
+    byUser = false,
   } = options;
 
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
       const clientId = req.ip || req.socket.remoteAddress || 'unknown';
-      const key = `ratelimit:order-${name}:${clientId}`;
+      const userId = byUser ? (req as any).user?.id : undefined;
+      const key = userId
+        ? `ratelimit:order-${name}:user-${userId}`
+        : `ratelimit:order-${name}:${clientId}`;
 
       const count = await redis.incr(key);
       if (count === 1) {
@@ -80,4 +93,26 @@ export const couponRateLimiter = createRateLimiter({
   maxRequests: 10,
   message: 'Too many coupon attempts. Please wait 15 minutes before trying again.',
   name: 'coupon',
+});
+
+// The buyer's case routes: asking for help, opening a case, reading one. Per
+// account, so a shared address is not one bucket, and generous enough that a
+// person describing three broken orders is nowhere near it.
+export const caseBuyerRateLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 30,
+  message: 'Too many case requests. Please wait an hour before trying again.',
+  name: 'case-buyer',
+  byUser: true,
+});
+
+// The admin's case routes, including the two that move money: a decision and a
+// cash settlement each reach a payment provider, and an authenticated loop must
+// not be able to hammer them. Per admin account, because that is who is looping.
+export const caseAdminRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 20,
+  message: 'Too many case actions. Please wait a minute before trying again.',
+  name: 'case-admin',
+  byUser: true,
 });

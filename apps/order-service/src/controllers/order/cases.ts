@@ -1,0 +1,347 @@
+// The case routes. Every refusal names its reason, because the buyer and the
+// seller are shown why: a dead button with no sentence is what this replaces.
+import { Request, Response } from "express";
+import prisma from "@packages/libs/prisma";
+import { sendApiError } from "@packages/error-handler/send-api-error";
+import {
+  CASE_TYPES,
+  adminRequestDueAt,
+  caseEligibility,
+  caseUnlockAt,
+  canTransition,
+} from "../../utils/case-rules";
+import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+
+const isCashOrder = (order: any) => !order?.paymentIntentId;
+
+/** The buyer's own order, or nothing. A wrong id and someone else's look the same. */
+const ownedOrder = async (orderId: string, userId: string) => {
+  const order = await prisma.orders.findUnique({ where: { id: orderId } });
+  if (!order || order.isDeleted || order.userId !== userId) return null;
+  return order;
+};
+
+const refusedOrder = (order: any): string | null => {
+  if (order?.status === "Cancelled") return "This order was cancelled, so there is nothing to claim for.";
+  if (order?.refundStatus) return "This order was already refunded.";
+  return null;
+};
+
+export const createHelpRequest = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    const { orderId, type, message } = req.body ?? {};
+    if (!orderId) return sendApiError(res, 400, "An order is required.");
+    if (!(CASE_TYPES as readonly string[]).includes(String(type))) {
+      return sendApiError(res, 400, "Choose what went wrong: not received, damaged, not as described, or other.");
+    }
+    const text = String(message ?? "").trim();
+    if (text.length < 5) return sendApiError(res, 400, "Say what happened, so the seller can answer.");
+
+    const order = await ownedOrder(String(orderId), String(userId));
+    if (!order) return sendApiError(res, 404, "Order not found.");
+    const refusal = refusedOrder(order);
+    if (refusal) return sendApiError(res, 409, refusal);
+
+    const openCase = await prisma.order_cases.findFirst({
+      where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
+    });
+    if (openCase) return sendApiError(res, 409, "This order already has a case open.");
+
+    const now = new Date();
+    const helpRequest = await prisma.help_requests.create({
+      data: {
+        orderId: order.id,
+        userId: String(userId),
+        shopId: order.shopId,
+        type: String(type),
+        message: text,
+        createdAt: now,
+        caseUnlockedAt: caseUnlockAt({
+          helpCreatedAt: now,
+          type: String(type),
+          estimatedDeliveryAt: order.estimatedDeliveryAt ?? null,
+        }),
+      },
+    });
+    return res.status(201).json({ helpRequest });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not open the help request.");
+  }
+};
+
+export const getHelpRequest = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    const order = await ownedOrder(String(req.params.orderId), String(userId));
+    if (!order) return sendApiError(res, 404, "Order not found.");
+
+    const helpRequest = await prisma.help_requests.findFirst({
+      where: { orderId: order.id },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!helpRequest) return res.status(200).json({ helpRequest: null, unlockAt: null, canOpenCase: false });
+
+    const eligibility = caseEligibility({ order, helpRequest, now: new Date() });
+    const openCase = await prisma.order_cases.findFirst({
+      where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
+    });
+    return res.status(200).json({
+      helpRequest,
+      openCase,
+      canOpenCase: eligibility.allowed,
+      reason: eligibility.reason ?? null,
+      unlockAt: eligibility.unlockAt ?? helpRequest.caseUnlockedAt ?? null,
+    });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not read the help request.");
+  }
+};
+
+export const openCase = async (req: Request, res: Response) => {
+  try {
+    const userId = String((req as any).user?.id);
+    const { orderId } = req.body ?? {};
+    if (!orderId) return sendApiError(res, 400, "An order is required.");
+    const order = await ownedOrder(String(orderId), userId);
+    if (!order) return sendApiError(res, 404, "Order not found.");
+
+    const helpRequest = await prisma.help_requests.findFirst({
+      where: { orderId: order.id },
+      orderBy: { createdAt: "desc" },
+    });
+    const eligibility = caseEligibility({ order, helpRequest, now: new Date() });
+    if (!eligibility.allowed) {
+      const messages: Record<string, string> = {
+        no_help_request: "Message the seller first: a case opens 48 hours after you do.",
+        locked: "This case unlocks 48 hours after your first message, or once the parcel was due.",
+        past_window: "A case can be opened up to 30 days after the estimated delivery date.",
+        order_cancelled: "This order was cancelled, so there is nothing to claim for.",
+        order_refunded: "This order was already refunded.",
+        case_already_open: "This order already has a case open.",
+        funds_frozen: "This order already has money held for a case.",
+      };
+      return sendApiError(res, 409, messages[eligibility.reason as string] || "A case cannot be opened for this order.");
+    }
+
+    const now = new Date();
+    let created: any;
+    try {
+      created = await prisma.$transaction(async (tx: any) => {
+        const orderCase = await tx.order_cases.create({
+          data: {
+            orderId: order.id,
+            helpRequestId: helpRequest!.id,
+            userId,
+            shopId: order.shopId,
+            type: helpRequest!.type,
+            // The seller's 48 hours start when the case opens, not when an admin
+            // gets to it: a case nobody touches is still decided for the buyer,
+            // so it cannot sit open waiting for staff. An admin asking again
+            // resets the clock.
+            status: "awaiting_seller",
+            adminRequestAt: now,
+            adminRequestDueAt: adminRequestDueAt(now),
+            openedAt: now,
+            unlockReason:
+              order.estimatedDeliveryAt && helpRequest!.type === "not_received"
+                ? "estimated_delivery_passed"
+                : "seller_window_elapsed",
+          },
+        });
+        await tx.help_requests.update({ where: { id: helpRequest!.id }, data: { caseOpenedAt: now } });
+        await tx.case_events.create({
+          data: {
+            caseId: orderCase.id,
+            at: now,
+            actorType: "buyer",
+            actorId: userId,
+            kind: "opened",
+            fromStatus: null,
+            toStatus: "awaiting_seller",
+            reasonCode: orderCase.unlockReason,
+          },
+        });
+        // The freeze is written by its one writer, inside this transaction, so an
+        // open case can never exist without its order marked.
+        await setFundsFrozen({ orderId: order.id, caseId: orderCase.id, frozen: true, now, tx });
+        return orderCase;
+      });
+    } catch (error: any) {
+      // helpRequestId is unique: a second open for the same ask is this, not a
+      // second case.
+      if (String(error?.code) === "P2002") {
+        return sendApiError(res, 409, "This order already has a case open.");
+      }
+      throw error;
+    }
+    return res.status(201).json({ case: created });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not open the case.");
+  }
+};
+
+/** The admin queue: oldest deadline first, because that is the one about to be missed. */
+export const listCases = async (req: Request, res: Response) => {
+  try {
+    const status = String(req.query.status ?? "open,awaiting_seller");
+    const page = Math.max(1, Number(req.query.page ?? 1));
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit ?? 20)));
+    const where = { status: { in: status.split(",").map((s) => s.trim()).filter(Boolean) } };
+    const [cases, total] = await Promise.all([
+      prisma.order_cases.findMany({
+        where,
+        orderBy: [{ adminRequestDueAt: "asc" }, { openedAt: "asc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.order_cases.count({ where }),
+    ]);
+    return res.status(200).json({ cases, page, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not read the case queue.");
+  }
+};
+
+/** One case with its log. The buyer sees their own, the seller their shop's, an admin any. */
+export const getCase = async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user ?? {};
+    const orderCase = await prisma.order_cases.findFirst({
+      where: { orderId: String(req.params.orderId) },
+      orderBy: { openedAt: "desc" },
+    });
+    if (!orderCase) return sendApiError(res, 404, "No case is open for this order.");
+
+    const isAdmin = user.role === "admin";
+    const isBuyer = orderCase.userId === String(user.id);
+    let isSeller = false;
+    if (!isAdmin && !isBuyer) {
+      const shop = await prisma.shops.findUnique({ where: { id: orderCase.shopId } });
+      isSeller = Boolean(shop && shop.sellerId === String(user.id));
+    }
+    if (!isAdmin && !isBuyer && !isSeller) return sendApiError(res, 403, "This case is not on your account.");
+
+    const events = await prisma.case_events.findMany({ where: { caseId: orderCase.id }, orderBy: { at: "asc" } });
+    // The provider's reference is a handle on the money, not something the seller
+    // can act on, so it is left out of their copy of the case rather than trusted
+    // not to be quoted back.
+    const shown = isSeller
+      ? (({ refundReference, ...rest }: any) => rest)(orderCase)
+      : orderCase;
+    return res.status(200).json({ case: shown, events, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not read the case.");
+  }
+};
+
+/** The admin asks the seller for something, which starts their 48 hours. */
+export const requestSellerAnswer = async (req: Request, res: Response) => {
+  try {
+    const adminId = String((req as any).user?.id);
+    const { note } = req.body ?? {};
+    const orderCase = await prisma.order_cases.findUnique({ where: { id: String(req.params.id) } });
+    if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
+    if (orderCase.decidedAt) return sendApiError(res, 409, "This case is already decided.");
+    if (!canTransition(orderCase.status, "awaiting_seller")) {
+      return sendApiError(res, 409, `A case that is ${orderCase.status} cannot go back to the seller.`);
+    }
+    // Asking again from awaiting_seller is allowed and resets the clock: that is
+    // what chasing a silent seller looks like.
+    const now = new Date();
+    const dueAt = adminRequestDueAt(now);
+    await prisma.$transaction(async (tx: any) => {
+      await tx.order_cases.update({
+        where: { id: orderCase.id },
+        data: { status: "awaiting_seller", adminRequestAt: now, adminRequestDueAt: dueAt },
+      });
+      await tx.case_events.create({
+        data: {
+          caseId: orderCase.id,
+          at: now,
+          actorType: "admin",
+          actorId: adminId,
+          kind: "admin_requested",
+          fromStatus: orderCase.status,
+          toStatus: "awaiting_seller",
+          note: note ? String(note).slice(0, 1000) : null,
+        },
+      });
+    });
+    return res.status(200).json({ dueAt });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not ask the seller.");
+  }
+};
+
+export const decide = async (req: Request, res: Response) => {
+  try {
+    const adminId = String((req as any).user?.id);
+    const { outcome, amountMinor, reasonCode, note } = req.body ?? {};
+    const result = await decideCase({
+      caseId: String(req.params.id),
+      actorId: adminId,
+      outcome: String(outcome ?? ""),
+      amountMinor: amountMinor === undefined || amountMinor === null ? null : Number(amountMinor),
+      reasonCode: reasonCode ? String(reasonCode) : null,
+      note: note ? String(note).slice(0, 1000) : null,
+    });
+    if (!result.ok) return sendApiError(res, result.code, result.message);
+    return res.status(200).json(result);
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not decide the case.");
+  }
+};
+
+/** An admin reopens a decided or closed case on new facts. */
+export const reopenCase = async (req: Request, res: Response) => {
+  try {
+    const adminId = String((req as any).user?.id);
+    const orderCase = await prisma.order_cases.findUnique({ where: { id: String(req.params.id) } });
+    if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
+    if (!canTransition(orderCase.status, "open")) {
+      return sendApiError(res, 409, `A case that is ${orderCase.status} cannot be reopened.`);
+    }
+    const now = new Date();
+    await prisma.$transaction(async (tx: any) => {
+      await tx.order_cases.update({
+        where: { id: orderCase.id },
+        data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null },
+      });
+      await tx.case_events.create({
+        data: {
+          caseId: orderCase.id,
+          at: now,
+          actorType: "admin",
+          actorId: adminId,
+          kind: "reopened",
+          fromStatus: orderCase.status,
+          toStatus: "open",
+          note: req.body?.note ? String(req.body.note).slice(0, 1000) : null,
+        },
+      });
+    });
+    await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now });
+    return res.status(200).json({ reopened: true });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not reopen the case.");
+  }
+};
+
+/** An admin confirms the cash payout for a decided case actually happened. */
+export const settleRefund = async (req: Request, res: Response) => {
+  try {
+    const adminId = String((req as any).user?.id);
+    const result = await settleManualRefund({
+      caseId: String(req.params.id),
+      adminId,
+      reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
+    });
+    if (!result.ok) return sendApiError(res, result.code, result.message);
+    return res.status(200).json({ settled: true });
+  } catch (error: any) {
+    return sendApiError(res, 500, error?.message || "Could not settle the refund.");
+  }
+};
+
+export const __testing = { isCashOrder };
