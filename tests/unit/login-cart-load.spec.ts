@@ -177,3 +177,26 @@ it("replaces rather than merges when the cart belongs to another buyer", async (
   expect(store().cart.map((line: any) => line.id)).toEqual(["p2"]);
   expect(store().cartOwnerId).toBe("u1");
 });
+
+it("keeps the buyer's lowered number while the write is in flight", async () => {
+  let resolveCart: (value: any) => void = () => {};
+  getCartItems.mockReturnValue(new Promise((resolve) => { resolveCart = resolve; }));
+  const line = { id: "p1", variantKey: "color=Red|size=M", quantity: 1, title: "Variant Tee" };
+  useStore.setState({
+    cart: [line],
+    updatingQuantityIds: ["p1::color=Red|size=M"],
+  });
+
+  const loading = store().loadCartFromBackend(buyer);
+  resolveCart({ success: true, cart: [{ ...line, quantity: 3 }] });
+  await loading;
+
+  expect(store().cart[0]).toMatchObject({ quantity: 1 });
+});
+
+it("does not persist a quantity write id across sessions", () => {
+  const saved = JSON.parse(memory.get("store-storage") || "{}");
+  const persisted = saved?.state ?? {};
+  expect(persisted).not.toHaveProperty("updatingQuantityIds");
+  expect(persisted).not.toHaveProperty("addingToCartIds");
+});

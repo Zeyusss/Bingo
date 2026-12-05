@@ -66,8 +66,8 @@ const Login = () => {
             (t) => (
               <span className="flex items-center gap-3">
                 <span>
-                  You&apos;re signed in, but we couldn&apos;t load your {what}. Nothing has been
-                  removed.
+                  You&apos;re signed in, but we couldn&apos;t load your {what}. Your cart hasn&apos;t
+                  been changed; try Retry.
                 </span>
                 <button
                   type="button"
@@ -77,7 +77,14 @@ const Login = () => {
                     // A second failure raises this toast again through the same
                     // callback; a success says so, so Retry never looks inert.
                     void retry().then((loaded) => {
-                      if (loaded) toast.success("Your cart is loaded.");
+                      if (!loaded) return;
+                      toast.success(
+                        what === "cart"
+                          ? "Your cart is loaded."
+                          : what === "wishlist"
+                            ? "Your wishlist is loaded."
+                            : "Loaded."
+                      );
                     });
                   }}
                 >

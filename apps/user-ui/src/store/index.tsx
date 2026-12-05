@@ -655,7 +655,7 @@ export const useStore = create<Store>()(
           if (!response.success) {
             throw new Error("The wishlist request did not succeed");
           }
-          set({ wishlist: mergeWishlist(response.wishlist) });
+          set((state) => ({ wishlist: mergeWishlist(state.wishlist, response.wishlist) }));
         } catch (error) {
           console.error('Error loading wishlist from backend:', error);
           throw error;
@@ -670,7 +670,7 @@ export const useStore = create<Store>()(
       partialize: (state) => {
         // Transient UI state: the drawer reopening on the next page, and a
         // request that was in flight when the tab closed leaving an id stuck.
-        const { showSideCart, addingToCartIds, ...saved } = state;
+        const { showSideCart, addingToCartIds, updatingQuantityIds, ...saved } = state;
         return saved;
       },
     }

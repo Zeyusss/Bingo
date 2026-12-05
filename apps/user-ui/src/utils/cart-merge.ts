@@ -33,9 +33,13 @@ export const mergeCartLines = <T extends CartLine>(
       continue;
     }
     const localLine = (local || []).find((candidate) => pendingKeyOf(candidate) === pendingKeyOf(line));
+    // The store already wrote the buyer's newest number locally, in both
+    // directions, so for a line with a write in flight that number is the intent
+    // and the server's is the older one. Taking the larger of the two put back a
+    // quantity the buyer had just lowered.
     merged.push({
       ...line,
-      quantity: Math.max(line.quantity ?? 1, localLine?.quantity ?? 1),
+      quantity: localLine?.quantity ?? line.quantity ?? 1,
     });
   }
 
@@ -50,8 +54,16 @@ export const mergeCartLines = <T extends CartLine>(
   return merged;
 };
 
-// The wishlist has no quantities and no pending writes, so the server's list is
-// the answer.
+// The wishlist has no quantities, so the server's list is the answer plus any
+// item the buyer hearted while the load was in flight, which the server's answer
+// cannot contain yet.
 export const mergeWishlist = <T extends { id: string }>(
+  local: T[] | null | undefined,
   remote: T[] | null | undefined,
-): T[] => [...(remote || [])];
+): T[] => {
+  const merged = [...(remote || [])];
+  for (const item of local || []) {
+    if (!merged.some((known) => known.id === item.id)) merged.push(item);
+  }
+  return merged;
+};

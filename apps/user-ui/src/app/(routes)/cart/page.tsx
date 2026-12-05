@@ -21,7 +21,14 @@ const CartPage = () => {
   const { user, isLoading } = useUser();
   const location = useLocationTracking();
   const deviceInfo = useDeviceTracking();
-  const { getAuthenticatedCart, removeFromCart, updateCartItemQuantity, isLoadingCart } = useStore();
+  const {
+    getAuthenticatedCart,
+    removeFromCart,
+    updateCartItemQuantity,
+    isLoadingCart,
+    loadCartFromBackend,
+    cartOwnerId,
+  } = useStore();
   
 
   const cart = getAuthenticatedCart(user);
@@ -38,6 +45,28 @@ const CartPage = () => {
   // An empty cart and a cart that has not arrived yet look the same otherwise.
   const cartStillLoading = isLoadingCart && (cart?.length || 0) === 0;
   const [slowCartLoad, setSlowCartLoad] = useState(false);
+  const [cartLoadFailed, setCartLoadFailed] = useState(false);
+
+  // A failed load leaves an empty cart behind, and the login toast is gone by the
+  // time the buyer opens this page. Load here too, and keep the failure on the
+  // page instead of only in a toast.
+  useEffect(() => {
+    if (!user?.id || cartOwnerId === user.id) return;
+    let cancelled = false;
+    setCartLoadFailed(false);
+    loadCartFromBackend(user).catch(() => {
+      if (!cancelled) setCartLoadFailed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, cartOwnerId, loadCartFromBackend]);
+
+  const retryCartLoad = () => {
+    if (!user?.id) return;
+    setCartLoadFailed(false);
+    loadCartFromBackend(user).catch(() => setCartLoadFailed(true));
+  };
 
   useEffect(() => {
     if (!cartStillLoading) {
@@ -242,6 +271,22 @@ const CartPage = () => {
                 </>
               )}
             </div>
+            {cartLoadFailed && (
+              <div
+                role="status"
+                className="mb-6 flex flex-wrap items-center gap-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+              >
+                <span>We couldn&apos;t load your cart. Your cart hasn&apos;t been changed.</span>
+                <button
+                  type="button"
+                  onClick={retryCartLoad}
+                  className="font-semibold underline whitespace-nowrap"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {/* Cart Items Table */}
             <div className="bg-white shadow-lg rounded-xl border border-gray-100 overflow-hidden">
               <div className="px-6 py-4 bg-gray-50 border-b border-gray-200">
@@ -268,8 +313,9 @@ const CartPage = () => {
                     <tr>
                       <td colSpan={5} className="px-6 py-10 text-center text-gray-500">
                         <span
-                          className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-gray-300 border-t-orange-500 align-middle"
+                          role="status"
                           aria-label="Loading your cart"
+                          className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-gray-300 border-t-orange-500 align-middle"
                         />
                         {slowCartLoad && (
                           <p className="mt-3 text-sm">This is taking longer than usual.</p>
@@ -465,12 +511,16 @@ const CartPage = () => {
               <h2 className="font-bold text-lg mb-4">Cart Totals</h2>
               <div className="flex justify-between mb-2">
                 <span>Subtotal</span>
-                <span>{formatEgp(subtotal)}</span>
+                <span>{cartStillLoading ? "—" : formatEgp(subtotal)}</span>
               </div>
               <div className="flex justify-between mb-2">
                 <span>Shipping</span>
                 <span className={subtotal >= FREE_SHIPPING_THRESHOLD_EGP ? "text-green-600 font-medium" : ""}>
-                  {subtotal >= FREE_SHIPPING_THRESHOLD_EGP ? "Free shipping" : "Calculated at checkout"}
+                  {cartStillLoading
+                    ? "—"
+                    : subtotal >= FREE_SHIPPING_THRESHOLD_EGP
+                      ? "Free shipping"
+                      : "Calculated at checkout"}
                 </span>
               </div>
               <div className="text-sm text-gray-500 mb-2">
@@ -498,7 +548,7 @@ const CartPage = () => {
               <div className="flex justify-between text-lg font-semibold">
                 <span>Total</span>
                 <span className="text-orange-500">
-                  {formatEgp(Math.max(0, subtotal - discountAmount))}
+                  {cartStillLoading ? "—" : formatEgp(Math.max(0, subtotal - discountAmount))}
                 </span>
               </div>
               <button
