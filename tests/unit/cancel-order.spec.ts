@@ -56,6 +56,9 @@ beforeEach(() => {
   // Every test starts from a coupon write that lands, so a previous test's
   // compare-and-set failure cannot leak into the next one.
   tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  // Every test starts from a coupon write that lands, so a previous test's
+  // compare-and-set failure cannot leak into the next one.
+  tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   processRefund.mockResolvedValue({ refunded: false, message: "ok" });
   refundAlreadyIssued.mockResolvedValue(false);
 });
