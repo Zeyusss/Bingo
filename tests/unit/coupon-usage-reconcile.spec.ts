@@ -143,6 +143,25 @@ describe("reconcileCouponUsage", () => {
     expect(writes).toHaveLength(1);
   });
 
+  it("says the unwritable count is a lower bound on a run that stopped", async () => {
+    // The absent-counter check stops at the ceiling, so a run that stopped only
+    // examined the coupons it looked at: printing the count unqualified would
+    // claim it had counted the whole backlog.
+    const coupons: Coupon[] = Array.from({ length: MAX_FIXES_PER_RUN + 10 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: index === 0 ? null : 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma } = makePrisma(coupons, rows, { counterAbsent: ["code-0"] });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: false });
+
+    expect(result.stopped).toBeDefined();
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("at least 1 cannot be written"));
+  });
+
   it("reports a row whose coupon is gone and counts it into nothing", async () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 2 }];
     // Two coupons are gone, carrying 4 and 2 rows: the summary counts the rows
