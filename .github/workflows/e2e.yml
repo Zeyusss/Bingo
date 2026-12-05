@@ -106,7 +106,27 @@ jobs:
             (cd "$root" && /tmp/e2e/start.sh "${pair%%:*}" "${pair##*:}")
           done
           for i in $(seq 1 60); do curl -sf localhost:8080/gateway-health && break; sleep 2; done
-          for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do (echo > /dev/tcp/localhost/$p) 2>/dev/null && echo "port $p up" || echo "port $p DOWN"; done
+          # Wait for all ten ports and fail when one never answers. This used to
+          # check each port once and only echo DOWN, so the flows below could
+          # run green against a half-up stack and nobody learned. The budget is
+          # the same 60 x 2s the gateway wait already had.
+          waited=0
+          down=""
+          for i in $(seq 1 60); do
+            down=""
+            for p in 6001 6002 6003 6004 6005 6006 6007 6008 6009 8080; do
+              (echo > /dev/tcp/localhost/$p) 2>/dev/null || down="$down $p"
+            done
+            if [ -z "$down" ]; then break; fi
+            waited=$((waited + 2))
+            sleep 2
+          done
+          if [ -n "$down" ]; then
+            echo "ports still down after ${waited}s:${down}"
+            tail -n 50 /tmp/e2e/*.log
+            exit 1
+          fi
+          echo "all ten service ports up after ${waited}s"
 
       - name: Run flows
         run: |
