@@ -124,6 +124,25 @@ export const caseEligibility = (input: {
   return { allowed: true };
 };
 
+/**
+ * Why an order's money may not be touched by the ordinary refund and cancel paths.
+ *
+ * An open case holds the money: the case decision is the only path that may refund
+ * it. Without this, the cancel route refunds under `order-refund-<orderId>` while
+ * the case refunds under `case-refund-<caseId>`, and neither key dedupes the other,
+ * so a card order gets two real refunds.
+ */
+export const caseHoldsTheMoney = (order?: {
+  fundsFrozenAt?: Date | string | null;
+  openCaseId?: string | null;
+} | null): string | null => {
+  if (!order) return null;
+  if (order.fundsFrozenAt || order.openCaseId) {
+    return "A case is open on this order, so its money is held. It can only be refunded by that case's decision.";
+  }
+  return null;
+};
+
 export type DecisionCheck =
   | { ok: true; amountMinor: number; refunds: boolean }
   | { ok: false; reason: "unknown_outcome" | "amount_not_positive" | "amount_above_total" };
@@ -140,19 +159,26 @@ export const validateDecision = (input: {
   outcome: string;
   amountMinor?: number | null;
   orderTotalMinor: number;
+  /** What earlier decisions on this order already refunded, in minor units. */
+  alreadyRefundedMinor?: number;
 }): DecisionCheck => {
+  // Every cap is against what is left, not against the order total: two cases on
+  // one order must not refund more than the buyer paid between them.
+  const already = Math.max(0, Math.round(input.alreadyRefundedMinor ?? 0));
+  const remaining = Math.max(0, input.orderTotalMinor - already);
   if (!(DECISION_OUTCOMES as readonly string[]).includes(input.outcome)) {
     return { ok: false, reason: "unknown_outcome" };
   }
   if (input.outcome === "full_refund") {
-    return { ok: true, amountMinor: input.orderTotalMinor, refunds: true };
+    if (remaining <= 0) return { ok: false, reason: "amount_not_positive" };
+    return { ok: true, amountMinor: remaining, refunds: true };
   }
   if (input.outcome === "partial_refund") {
     const amount = input.amountMinor;
     if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0) {
       return { ok: false, reason: "amount_not_positive" };
     }
-    if (amount > input.orderTotalMinor) return { ok: false, reason: "amount_above_total" };
+    if (amount > remaining) return { ok: false, reason: "amount_above_total" };
     return { ok: true, amountMinor: amount, refunds: true };
   }
   // no_refund and replacement move no money, so any amount sent is ignored.

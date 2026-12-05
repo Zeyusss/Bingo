@@ -218,7 +218,12 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     });
     expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
       where: { id: "order-1" },
-      data: { fundsFrozenAt: null, openCaseId: null },
+      data: expect.objectContaining({
+        fundsFrozenAt: null,
+        openCaseId: null,
+        refundStatus: "refunded",
+        refundedMinor: 80_00,
+      }),
     });
     expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
   });

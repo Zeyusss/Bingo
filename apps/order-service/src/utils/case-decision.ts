@@ -106,7 +106,11 @@ export const settleManualRefund = async (input: {
   if (amountMinor <= 0) {
     return { ok: false, code: 409, reason: "no_amount", message: "This decision refunded nothing." };
   }
-  const key = caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
+  // The key of the decision that created this obligation, not the case's current
+  // generation: a case decided, reopened and then settled must write under the
+  // decision's key, or a later legitimate settlement collides with it.
+  const key =
+    (orderCase as any).refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
   await prisma.$transaction(async (tx: any) => {
     await tx.ledger_entries.create({
       data: {
@@ -187,10 +191,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
   }
 
+  const alreadyRefunded = Math.max(0, Math.round((order as any).refundedMinor ?? 0));
   const check = validateDecision({
     outcome: input.outcome,
     amountMinor: input.amountMinor ?? null,
     orderTotalMinor: toMinor(order.total ?? 0),
+    alreadyRefundedMinor: alreadyRefunded,
   });
   if (!check.ok) {
     await release();
@@ -287,6 +293,9 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           refundStatus,
           refundProvider: providerName,
           refundReference: providerReference ?? null,
+          // Kept on the case so the settlement of a cash refund writes its ledger
+          // row under the same key the decision used.
+          refundKey: check.refunds ? refundKey : null,
           refundError: providerError,
           fundsReleasedAt: now,
         },
@@ -325,9 +334,18 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       }
       // The order's copy of the freeze is cleared in the same transaction that
       // decides the case, so an order cannot stay frozen behind a closed case.
+      // The refund is recorded on the order too: the cancel guard reads
+      // refundStatus, and refundedMinor is what caps a later decision at what is
+      // left rather than at the order total.
       await tx.orders.update({
         where: { id: existing.orderId },
-        data: { fundsFrozenAt: null, openCaseId: null },
+        data: {
+          fundsFrozenAt: null,
+          openCaseId: null,
+          ...(check.refunds
+            ? { refundStatus, refundedMinor: alreadyRefunded + check.amountMinor }
+            : {}),
+        },
       });
     });
   } catch (error: any) {
@@ -337,7 +355,9 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       ok: false,
       code: 409,
       reason: "decision_not_recorded",
-      message: `The decision could not be recorded: ${String(error?.message || error)}. Nothing changed.`,
+      message: `The refund was issued, but the decision could not be recorded: ${String(
+        error?.message || error,
+      )}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
     };
   }
 

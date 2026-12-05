@@ -410,8 +410,13 @@ model orders {
   shop                    shops         @relation(fields: [shopId], references: [id])
   isDeleted               Boolean       @default(false)
   deletedAt               DateTime?
-  // Set when an order is cancelled: pending, refunded or manual (nothing to refund automatically).
+  // Set when an order is cancelled or a case decision refunds it: pending,
+  // refunded, manual, manual_pending. Read by the cancel guard and the reconcile
+  // job.
   refundStatus            String?
+  // What case decisions have refunded on this order so far, in minor units, so a
+  // second decision is capped at what is left rather than at the order total.
+  refundedMinor           Int?
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of
   // hammering the provider every run. Nullable, so orders cancelled before this
@@ -813,6 +818,9 @@ model order_cases {
   // and the refund still outstanding, and saying "refunded" before the provider
   // answered would be a claim the money has not earned.
   refundStatus      String?
+  // The idempotency key of the decision's refund, so a cash settlement writes its
+  // ledger row under the decision's key rather than the case's current one.
+  refundKey         String?
   refundProvider    String?
   refundReference   String?
   refundError       String?
@@ -859,9 +867,16 @@ model case_events {
   @@index([caseId, at])
 }
 
-// One row per movement of money, written by the code that moves it. A case
-// decision that refunds writes the refund row and the seller debit row here in
-// the same transaction, so the ledger cannot disagree with what was refunded.
+// One row per movement of money, written by the code that moves it.
+//
+// What it covers today: every case decision that moves money, and every cash
+// settlement an admin confirms. What it does not cover yet: the cancel route, the
+// out-of-stock and seller-unavailable refunds in the webhook, and the refund
+// reconciliation job, which still call processRefund directly with no ledger row.
+// Those are the follow-up; until they are routed through one function this table
+// is not a complete record of the platform's refunds, and the seller_debit entry
+// type has no writer. Naming that here rather than promising more than the code
+// does.
 model ledger_entries {
   id             String   @id @default(auto()) @map("_id") @db.ObjectId
   orderId        String   @db.ObjectId

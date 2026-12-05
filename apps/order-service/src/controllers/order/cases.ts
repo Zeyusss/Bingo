@@ -44,7 +44,7 @@ export const createHelpRequest = async (req: Request, res: Response) => {
     if (refusal) return sendApiError(res, 409, refusal);
 
     const openCase = await prisma.order_cases.findFirst({
-      where: { orderId: order.id, status: { in: ["open", "awaiting_seller", "awaiting_admin"] } },
+      where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
     if (openCase) return sendApiError(res, 409, "This order already has a case open.");
 
@@ -84,7 +84,7 @@ export const getHelpRequest = async (req: Request, res: Response) => {
 
     const eligibility = caseEligibility({ order, helpRequest, now: new Date() });
     const openCase = await prisma.order_cases.findFirst({
-      where: { orderId: order.id, status: { in: ["open", "awaiting_seller", "awaiting_admin"] } },
+      where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
     return res.status(200).json({
       helpRequest,
@@ -184,7 +184,7 @@ export const openCase = async (req: Request, res: Response) => {
 /** The admin queue: oldest deadline first, because that is the one about to be missed. */
 export const listCases = async (req: Request, res: Response) => {
   try {
-    const status = String(req.query.status ?? "open,awaiting_seller,awaiting_admin");
+    const status = String(req.query.status ?? "open,awaiting_seller");
     const page = Math.max(1, Number(req.query.page ?? 1));
     const limit = Math.min(50, Math.max(1, Number(req.query.limit ?? 20)));
     const where = { status: { in: status.split(",").map((s) => s.trim()).filter(Boolean) } };

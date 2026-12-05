@@ -187,7 +187,17 @@ export const refundAlreadyIssued = async (order: {
   const refundsForOrder = refunds.data.filter(
     (refund) => order.id && refund.metadata?.orderId === order.id,
   );
-  if (refundsForOrder.some(refundIsLive)) return true;
+  const liveForOrder = refundsForOrder.filter(refundIsLive);
+  if (liveForOrder.length > 0) {
+    if (expected === undefined) return true;
+    const covered = liveForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
+    if (covered >= expected) return true;
+    // Some of this order's money came back, but not the order's share. Neither
+    // "refunded" nor "nothing happened": saying true here told an admin that a
+    // 200-of-500 refund was the full refund, and saying false would refund the
+    // whole share on top of it.
+    return null;
+  }
 
   // Refunds written before the metadata stamp carry no order id, so an amount
   // match is the only way to attribute them. It must be an exact match: any

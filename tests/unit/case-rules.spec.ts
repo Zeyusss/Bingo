@@ -5,6 +5,7 @@ import {
   canTransition,
   caseGeneration,
   caseEligibility,
+  caseHoldsTheMoney,
   caseRefundKey,
   caseUnlockAt,
   returnWindowDaysOf,
@@ -110,6 +111,21 @@ describe("whether a case may open", () => {
   });
 });
 
+describe("a case holds the order's money against every other refund path", () => {
+  it.each([
+    ["a frozen order", { fundsFrozenAt: new Date(), openCaseId: null }],
+    ["an order that still points at a case", { fundsFrozenAt: null, openCaseId: "case-1" }],
+  ])("refuses to let %s be cancelled or refunded elsewhere", (_name, order) => {
+    const reason = caseHoldsTheMoney(order as any);
+    expect(reason).toMatch(/only be refunded by that case's decision/);
+  });
+
+  it("says nothing about an order with no case", () => {
+    expect(caseHoldsTheMoney({ fundsFrozenAt: null, openCaseId: null })).toBeNull();
+    expect(caseHoldsTheMoney(null)).toBeNull();
+  });
+});
+
 describe("what a decision may say", () => {
   const total = 80_00;
 
@@ -140,6 +156,24 @@ describe("what a decision may say", () => {
       ok: false,
       reason,
     });
+  });
+
+  it("caps every decision at what is left, not at the order total", () => {
+    expect(
+      validateDecision({ outcome: "partial_refund", amountMinor: 200_00, orderTotalMinor: 500_00, alreadyRefundedMinor: 200_00 }),
+    ).toEqual({ ok: true, amountMinor: 200_00, refunds: true });
+    expect(
+      validateDecision({ outcome: "partial_refund", amountMinor: 400_00, orderTotalMinor: 500_00, alreadyRefundedMinor: 200_00 }),
+    ).toEqual({ ok: false, reason: "amount_above_total" });
+    expect(
+      validateDecision({ outcome: "full_refund", orderTotalMinor: 500_00, alreadyRefundedMinor: 200_00 }),
+    ).toEqual({ ok: true, amountMinor: 300_00, refunds: true });
+  });
+
+  it("refuses to refund an order that is already fully refunded", () => {
+    expect(
+      validateDecision({ outcome: "full_refund", orderTotalMinor: 500_00, alreadyRefundedMinor: 500_00 }),
+    ).toEqual({ ok: false, reason: "amount_not_positive" });
   });
 
   it("refuses an outcome it does not know", () => {
