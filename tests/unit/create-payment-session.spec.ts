@@ -77,6 +77,7 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { createPaymentSession } from "../../apps/order-service/src/controllers/order";
 import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
 
 const db = prisma as any;
 const mockedRedis = redis as any;
@@ -87,9 +88,13 @@ const cart = [
   { id: "product-b", quantity: 1, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
 ];
 
-const call = async (cartOverride?: any[]) => {
+const call = async (cartOverride?: any[], extraBody: Record<string, any> = {}) => {
   const req: any = {
-    body: { cart: cartOverride ?? cart, selectedAddressId: "0123456789abcdef01234567" },
+    body: {
+      cart: cartOverride ?? cart,
+      selectedAddressId: "0123456789abcdef01234567",
+      ...extraBody,
+    },
     user: { id: "user-1" },
   };
   const res: any = {
@@ -134,6 +139,75 @@ describe("createPaymentSession", () => {
     expect(mockedRedis.setex).toHaveBeenCalledTimes(2);
     expect(res.status).toHaveBeenCalledWith(201);
     expect(res.json).toHaveBeenCalledWith({ sessionId: expect.any(String) });
+  });
+
+  it("holds the coupon use when the session is created", async () => {
+    // The use is taken here, not when the money arrives: the per-user limit
+    // checked at payment alone let several sessions pass together.
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE10",
+      discount: 10,
+      discountAmount: 10,
+      discountType: "fixed",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+
+    const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect((db as any).coupon_claims.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { sessionId: expect.any(String) },
+        create: expect.objectContaining({ couponId: "code-1", userId: "user-1" }),
+      }),
+    );
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+  });
+
+  it("refuses the checkout when another session already holds the last use", async () => {
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE10",
+      discount: 10,
+      discountAmount: 10,
+      discountType: "fixed",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(1),
+      upsert: jest.fn(),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+
+    const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: "You have already used this coupon.",
+    });
+    expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
+    // Nothing was stored, so there is no session for the claim to belong to.
+    expect(mockedRedis.setex).not.toHaveBeenCalled();
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
   });
 
   it("leaves nothing behind when the second shop's order cannot be created", async () => {

@@ -10,6 +10,7 @@ import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
 import { unset } from "@packages/libs/mongo/unset";
 import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
+import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-claim';
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { orderTotalMinor } from '../utils/order-refund-record';
 
@@ -80,6 +81,9 @@ export type AbandonOrderDeps = {
   prisma: Pick<typeof prisma, 'orders'>;
   stripe: Pick<typeof stripe, 'paymentIntents'>;
   releaseReservation: typeof releaseReservation;
+  // Optional so the existing batch tests keep their shape: without it the real
+  // release runs, and a failure there only logs.
+  releaseCouponClaim?: typeof releaseCouponClaim;
   logger: Pick<ReturnType<typeof createLogger>, 'error' | 'warning' | 'info'>;
 };
 
@@ -141,6 +145,22 @@ export const abandonOrder = async (
         // ids needed to hand it back by hand, and carry on with the batch.
         deps.logger.error(
           `[order-lifecycle] Order ${orderId} was abandoned but its stock reservation (session ${order.sessionId ?? "none"}) could not be released; release it by hand: ${releaseError}`,
+        );
+      }
+    }
+
+    // The coupon use this checkout held goes back with its stock. A claim whose
+    // session is gone would otherwise keep the buyer's allowance spent for its
+    // whole window, and the buyer would be refused the code they never used.
+    if (order?.sessionId) {
+      try {
+        await (deps.releaseCouponClaim ?? releaseCouponClaim)({
+          prisma: deps.prisma as any,
+          sessionId: order.sessionId,
+        });
+      } catch (claimError) {
+        deps.logger.error(
+          `[order-lifecycle] Order ${orderId} was abandoned but the coupon use its session ${order.sessionId} held could not be released; its expiry will: ${claimError}`,
         );
       }
     }
@@ -231,6 +251,20 @@ export const sweepAbandonedOrders = async () => {
   try {
     if (!(await acquireCronLock('order-mark-abandoned', 10 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - ABANDONMENT_THRESHOLD_MS);
+
+    // A claim whose session vanished from Redis before any path released it -
+    // a crashed checkout, a dropped tab, a Redis eviction - would keep a use
+    // held for its whole window. Its own expiry is what clears it, swept here so
+    // the allowance comes back without waiting for the next run that happens to
+    // touch that session.
+    try {
+      const sweptClaims = await sweepExpiredCouponClaims({ prisma });
+      if (sweptClaims > 0) {
+        logger.info(`[order-lifecycle] Released ${sweptClaims} expired coupon claim(s).`);
+      }
+    } catch (claimError) {
+      logger.warning(`[order-lifecycle] Could not sweep expired coupon claims this run: ${claimError}`);
+    }
 
     const candidates = await sweepPage(
       {

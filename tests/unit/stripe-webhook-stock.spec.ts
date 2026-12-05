@@ -370,6 +370,8 @@ describe("payment_intent.succeeded webhook", () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       coupon_redemptions: { count: jest.fn().mockResolvedValue(0), create: jest.fn() },
+      // The checkout held a use for this session; the payment converts it.
+      coupon_claims: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     db.$transaction.mockImplementation((work: any) => work(tx));
     db.discount_codes.findUnique.mockResolvedValue({ id: "code-1" });
@@ -382,5 +384,8 @@ describe("payment_intent.succeeded webhook", () => {
       data: { usedCount: { increment: 1 } },
     });
     expect(tx.coupon_redemptions.create).toHaveBeenCalled();
+    expect(tx.coupon_claims.deleteMany).toHaveBeenCalledWith({
+      where: { sessionId: order.sessionId },
+    });
   });
 });
