@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useMyBlogs, useDeleteBlog, Blog } from "../../../../hooks/useBlogs";
 import { useRouter } from "next/navigation";
+import SafeHtml from "packages/ui/components/safe-html";
 
 const BlogPage = () => {
   const { data: blogs, isLoading, isError, error } = useMyBlogs();
@@ -230,9 +231,7 @@ const BlogPage = () => {
 
               {/* Fixed Content Display */}
               <div className="prose max-w-none break-words whitespace-pre-wrap">
-                <div
-                  dangerouslySetInnerHTML={{ __html: viewingBlog.content }}
-                />
+                <SafeHtml html={viewingBlog.content} />
               </div>
 
               <div className="mt-6 pt-4 border-t text-sm text-gray-500">

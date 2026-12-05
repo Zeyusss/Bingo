@@ -19,6 +19,7 @@ import { toast } from "react-hot-toast";
 import { format } from "date-fns";
 import Link from "next/link";
 import { MessageCircle, Facebook, Twitter, Instagram, Linkedin, Copy, Check } from "lucide-react";
+import SafeHtml from "packages/ui/components/safe-html";
 
 
 const BlogDetailPage = () => {
@@ -316,9 +317,9 @@ const BlogDetailPage = () => {
               </div>
 
               {/* Article Content */}
-              <div
+              <SafeHtml
                 className="prose prose-lg prose-orange max-w-none text-gray-700 mb-12 leading-relaxed"
-                dangerouslySetInnerHTML={{ __html: blog.content }}
+                html={blog.content}
               />
 
               {/* Related Posts By Author */}
