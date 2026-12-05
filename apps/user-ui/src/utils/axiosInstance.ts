@@ -137,7 +137,12 @@ const axiosInstance = axios.create({
 });
 
 let isRefreshing = false;
-let refreshSubscribers: (() => void)[] = [];
+// Each parked request keeps its own resolve AND reject. Keeping only a resolve
+// meant that when the refresh failed these promises were never settled: the
+// buyer sat on a spinner forever, and the lead request's correct rejection did
+// not help because the parked ones never reached their own error path.
+type RefreshWaiter = { resolve: () => void; reject: (reason: unknown) => void };
+let refreshSubscribers: RefreshWaiter[] = [];
 
 const handleLogout = () => {
   const { clearSessionData } = useStore.getState();
@@ -150,13 +155,24 @@ const handleLogout = () => {
   }
 };
 
-const subscribeTokenRefresh = (callback: () => void) => {
-  refreshSubscribers.push(callback);
+const subscribeTokenRefresh = (waiter: RefreshWaiter) => {
+  refreshSubscribers.push(waiter);
 };
 
 const onRefreshSuccess = () => {
-  refreshSubscribers.forEach((callback) => callback());
+  const parked = refreshSubscribers;
   refreshSubscribers = [];
+  parked.forEach((waiter) => waiter.resolve());
+};
+
+// Every request that joined the wait gets its own rejection, so it lands in its
+// own catch with its own 401 instead of hanging. The refresh's error is passed
+// along for the log, not as the caller's status: the request's own error is what
+// the page maps.
+const onRefreshFailure = (refreshError: unknown) => {
+  const parked = refreshSubscribers;
+  refreshSubscribers = [];
+  parked.forEach((waiter) => waiter.reject(refreshError));
 };
 
 const protectedRoutes = [
@@ -252,8 +268,13 @@ axiosInstance.interceptors.response.use(
 
     if (is401 && !isRetry) {
       if (isRefreshing) {
-        return new Promise((resolve) => {
-          subscribeTokenRefresh(() => resolve(axiosInstance(originalRequest)));
+        return new Promise<void>((resolve, reject) => {
+          subscribeTokenRefresh({
+            resolve: () => resolve(axiosInstance(originalRequest)),
+            // Its own 401, so this request fails the way it would have on its
+            // own rather than waiting for a refresh that already failed.
+            reject: () => reject(error),
+          });
         });
       }
       originalRequest._retry = true;
@@ -270,18 +291,31 @@ axiosInstance.interceptors.response.use(
         isRefreshing = false;
         onRefreshSuccess();
         return axiosInstance(originalRequest);
-      } catch (error) {
+      } catch (refreshError) {
         isRefreshing = false;
-        refreshSubscribers = [];
+        // Release everyone parked behind this refresh before anything else, or
+        // they wait for a refresh that will never come.
+        onRefreshFailure(refreshError);
         if (isProtectedRoute()) {
           handleLogout();
         }
+        // Reject with the ORIGINAL 401, not the refresh call's failure. The
+        // refresh answers 400 when there is no refresh cookie, so a caller that
+        // switches on the status saw a 400 and could not tell a signed-out buyer
+        // from a broken request: the order page showed "we could not load this
+        // order" with a retry that loops, instead of "sign in to see this order".
+        // The original error is truthful for every caller, and the refresh
+        // failure is still visible in the log below.
+        console.warn("Token refresh failed:", (refreshError as any)?.message);
         return Promise.reject(error);
       }
     }
 
     if (status >= 500) {
-      toast.error("Server maintenance in progress. Retrying...", {
+      // Nothing retries this request: the caller decides, and on the order page
+      // that is the Try again button. The words used to promise a retry that
+      // never happened.
+      toast.error("The server had a problem with that request. Try again in a moment.", {
         id: "server-maintenance-toast",
         duration: 4000,
       });
