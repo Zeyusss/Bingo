@@ -67,32 +67,36 @@ describe("planRefundAllocation", () => {
       [order("a", 1000, 900, 1), order("b", 500, 500, 2)],
       [refund("re_1", 2000)]
     );
-    // 1500 is what the two orders were worth together; the other 500 fits nowhere.
+    // a has 100 left below its total and b has none, so 100 of the 2000 can be
+    // placed; the record already holds the other 1400 and the last 500 fits
+    // nowhere at all.
     expect(byOrder(plan)).toEqual({ a: 1000, b: 500 });
-    expect(plan.allocatedMinor).toBe(1500);
+    expect(plan.allocatedMinor).toBe(100);
     expect(plan.unallocatedMinor).toBe(500);
   });
 
   it("never lowers what a decision already recorded, and adds only the difference", () => {
     // a already recorded 400 from a decision whose refund Stripe still reports as
-    // pending. The plan's own figure for a is 600, so it moves up to 600, not to
-    // 400 and not to 1000.
+    // pending, so 600 of the charge's 1000 is what the plan may add, split by the
+    // room each order has left. Nothing is lowered and nothing is added twice.
     const plan = planRefundAllocation(
       [order("a", 3000, 400, 1), order("b", 2000, 0, 2)],
       [refund("re_1", 1000)]
     );
-    expect(byOrder(plan)).toEqual({ a: 600, b: 400 });
-    expect(plan.allocations.find((x) => x.orderId === "a")?.addedMinor).toBe(200);
+    expect(byOrder(plan)).toEqual({ a: 760, b: 240 });
+    expect(plan.allocations.find((x) => x.orderId === "a")?.addedMinor).toBe(360);
     expect(plan.allocations.every((a) => a.targetMinor >= a.alreadyMinor)).toBe(true);
   });
 
-  it("keeps a recorded figure that is ahead of the plan", () => {
+  it("adds only what the charge says the record is still missing", () => {
+    // The record holds 900 of the charge's 1000, so 100 is added, not 1000.
     const plan = planRefundAllocation(
       [order("a", 3000, 900, 1), order("b", 2000, 0, 2)],
       [refund("re_1", 1000)]
     );
-    expect(byOrder(plan)).toEqual({ a: 900, b: 400 });
-    expect(plan.allocations.find((x) => x.orderId === "a")?.addedMinor).toBe(0);
+    expect(byOrder(plan)).toEqual({ a: 960, b: 40 });
+    expect(plan.allocations.find((x) => x.orderId === "a")?.addedMinor).toBe(60);
+    expect(plan.allocatedMinor).toBe(100);
   });
 
   it("plans identically when the refund list arrives reordered or with a repeat", () => {
@@ -158,14 +162,101 @@ describe("planRefundAllocation", () => {
     expect(plan.unallocatedMinor).toBe(5000);
   });
 
-  it("places unnamed money only in the room an order has left below its record", () => {
+  it("adds nothing when the record already exceeds the charge", () => {
+    // The two orders record 290.00 against a charge that returned 50.00, so no
+    // new money may be added; the pool is reported instead of placed.
     const plan = planRefundAllocation(
       [order("a", 10000, 9000, 1), order("b", 20000, 20000, 2)],
       [refund("re_1", 5000)]
     );
-    expect(byOrder(plan)).toEqual({ a: 10000, b: 20000 });
-    expect(plan.allocatedMinor).toBe(1000);
-    expect(plan.unallocatedMinor).toBe(4000);
+    expect(byOrder(plan)).toEqual({ a: 9000, b: 20000 });
+    expect(plan.allocations.map((a) => a.addedMinor)).toEqual([0, 0]);
+    expect(plan.allocatedMinor).toBe(0);
+    expect(plan.unallocatedMinor).toBe(5000);
+  });
+
+  it("adds only the new money when a second refund arrives", () => {
+    // The ratchet: the first event places 50.00 across the two orders, and the
+    // second event's list is the first 50.00 plus another 50.00. Only the 50.00
+    // the record does not already hold may be added, so the record ends at the
+    // charge's 100.00 and not at 150.00.
+    const orders = [order("o1", 10000, 0, 1), order("o2", 20000, 5000, 2)];
+    const first = planRefundAllocation(orders, [refund("re_1", 10000)]);
+    const afterFirst = orders.map((o) => ({
+      ...o,
+      refundedMinor: first.allocations.find((a) => a.orderId === o.id)!.targetMinor,
+    }));
+    const second = planRefundAllocation(afterFirst, [refund("re_1", 10000), refund("re_2", 5000)]);
+
+    const recorded = second.allocations.reduce(
+      (sum, a) => sum + Math.max(a.alreadyMinor, a.plannedMinor),
+      0
+    );
+    expect(recorded).toBe(15000);
+    expect(second.allocatedMinor).toBe(5000);
+  });
+
+  it("never lets a plan record more than the charge says moved", () => {
+    // o2 is already at its total, o1 has room, and the charge returned 800.00 in
+    // two unnamed refunds. Splitting 800 across both would write 400 on o1 and
+    // silently drop 400 on o2, leaving the orders recording more than the charge.
+    const plan = planRefundAllocation(
+      [order("o1", 50000, 0, 1), order("o2", 50000, 50000, 2)],
+      [refund("re_1", 50000), refund("re_2", 30000)]
+    );
+
+    const recorded = plan.allocations.reduce(
+      (sum, a) => sum + Math.max(a.alreadyMinor, a.plannedMinor),
+      0
+    );
+    expect(recorded).toBe(80000);
+    expect(plan.allocations[0].targetMinor).toBe(30000);
+    expect(plan.allocations[1].targetMinor).toBe(50000);
+    expect(plan.unallocatedMinor).toBe(0);
+  });
+
+  it("only reports money unallocated when the record already covers the charge", () => {
+    // Once the pool is capped at what the charge says moved and the record does not
+    // already hold, the pool always fits the room the record left. So unplaced money
+    // and a record that is SHORT of the charge cannot happen together: the only
+    // situation that reports unallocated money is a record that is ahead of it. That
+    // is why the two situations get different sentences.
+    const fixtures: [ReturnType<typeof order>[], ReturnType<typeof refund>[]][] = [
+      [[order("a", 10000, 10000, 1), order("b", 20000, 20000, 2)], [refund("re_1", 5000)]],
+      [[order("a", 10000, 9000, 1), order("b", 20000, 20000, 2)], [refund("re_1", 5000)]],
+      [[order("a", 10000, 0, 1), order("b", 20000, 20000, 2)], [refund("re_1", 25000)]],
+      [[order("a", 10000, 8000, 1), order("b", 20000, 0, 2)], [refund("re_1", 15000)]],
+    ];
+    for (const [orders, refunds] of fixtures) {
+      const plan = planRefundAllocation(orders, refunds);
+      const recorded = orders.reduce((sum, o) => sum + o.refundedMinor, 0);
+      const moved = refunds.reduce((sum, r) => sum + r.amountMinor, 0);
+      if (plan.unallocatedMinor > 0) expect(recorded).toBeGreaterThanOrEqual(moved);
+      // And the record never comes out above the charge by placing pool money.
+      const planned = plan.allocations.reduce(
+        (sum, a) => sum + Math.max(a.alreadyMinor, a.plannedMinor),
+        0
+      );
+      expect(planned).toBeLessThanOrEqual(Math.max(moved, recorded));
+    }
+  });
+
+  it("plans the same numbers whatever order the orders arrive in", () => {
+    // The pool is split in creation order and the remainder lands on the newest
+    // order, so the plan cannot depend on the order the database returned the rows
+    // in. Two orders created at the same instant tie-break on id, which is stable
+    // even when creation times are lost.
+    const a = order("o1", 5000, 0, 1);
+    const b = order("o2", 7000, 0, 2);
+    const c = order("o3", 3000, 0, 3);
+    const refunds = [refund("re_1", 4000), refund("re_2", 2000)];
+    const forward = planRefundAllocation([a, b, c], refunds);
+    const shuffled = planRefundAllocation([c, a, b], refunds);
+    const reversed = planRefundAllocation([c, b, a], refunds);
+
+    expect(byOrder(shuffled)).toEqual(byOrder(forward));
+    expect(byOrder(reversed)).toEqual(byOrder(forward));
+    expect(shuffled.unallocatedMinor).toBe(forward.unallocatedMinor);
   });
 
   it("handles an order with no total without dividing by zero", () => {

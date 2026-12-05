@@ -45,10 +45,16 @@ const keepRefunds = (list: any[]): AllocatableRefund[] =>
 // Reads every refund on the charge, not just the first page.
 const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[] | null> => {
   const inline = (charge as any)?.refunds?.data;
+  // An inline list is only the whole list when it says something. A payload that
+  // arrives with an empty array while the charge reports money refunded is not a
+  // list that accounts for nothing, it is a list that was not expanded, so it is
+  // read from the provider instead of trusted.
+  const inlineIsTheList =
+    Array.isArray(inline) && (inline.length > 0 || Number((charge as any)?.amount_refunded ?? 0) === 0);
   try {
     let list: any[];
     let hasMore: boolean;
-    if (Array.isArray(inline)) {
+    if (inlineIsTheList) {
       list = inline;
       hasMore = Boolean((charge as any)?.refunds?.has_more);
     } else {
@@ -706,6 +712,10 @@ export const createOrder = async (
           refundStatus: true,
           refundedMinor: true,
           userId: true,
+          // The plan places a split pool in creation order, so the order that
+          // absorbs a truncated remainder is the newest one by its real creation
+          // time rather than by whatever the database returned first.
+          createdAt: true,
           shop: { select: { sellerId: true } },
         },
       });
@@ -739,6 +749,9 @@ export const createOrder = async (
       let planAddedNothing = false;
       // Money the refund list could not place on any order. Never dropped silently.
       let unplacedMinor = 0;
+      // True when the orders record more than the charge says moved, which is a
+      // different situation from money that no order had room for.
+      let recordAhead = false;
       // True when the payment was marked for a person to look at.
       let markedUnattributed = false;
 
@@ -844,6 +857,9 @@ export const createOrder = async (
               refundStatus: true,
               refundedMinor: true,
               userId: true,
+              // Same creation order the first read used, so the rebuilt plan splits
+              // a truncated pool the same way.
+              createdAt: true,
               shop: { select: { sellerId: true } },
             },
           });
@@ -935,9 +951,19 @@ export const createOrder = async (
           );
         }
 
-        if (unplacedMinor > 0 && recordedTotal !== refundedMinor) {
+        // Two different situations, and only one of them means money is missing.
+        // When the orders already record more than the charge says moved, the pool
+        // was not placed because there was nothing honest to add it to, and the
+        // record is ahead, not short. Otherwise the money moved and no order could
+        // take it, which is money nobody has accounted for. Log which one fired.
+        recordAhead = recordedTotal > refundedMinor;
+        if (unplacedMinor > 0 && recordAhead) {
           logger.warning(
-            `[stripe] Refund allocation left ${unplacedMinor} minor units unplaced on charge ${charge.id} (payment ${intentId}): no order had room for it. Needs reconciliation.`
+            `[stripe] Refund allocation on charge ${charge.id} (payment ${intentId}): the orders already record ${recordedTotal} against a charge that says ${refundedMinor} moved, so ${unplacedMinor} minor units were not added. The record is ahead of the charge, not short; check the difference in Stripe.`
+          );
+        } else if (unplacedMinor > 0) {
+          logger.warning(
+            `[stripe] Charge ${charge.id} (payment ${intentId}) reports ${refundedMinor} minor units refunded but its refund list could not be read, so ${unplacedMinor} could not be placed on any order. Needs reconciliation.`
           );
         }
       }
@@ -945,11 +971,28 @@ export const createOrder = async (
       const amount = (refundedMinor / 100).toFixed(2);
       const expected = (intentTotalMinor / 100).toFixed(2);
       const headline = fullyRefunded ? "Refund recorded" : "Partial refund on a payment";
+      // "Could not be placed on any order" is only the truth when the money is
+      // missing. When the orders already record more than the charge shows, the
+      // money was not added because there was nothing honest to add it to, and
+      // saying it went nowhere would send a seller looking for money that is not
+      // lost. Two sentences, because they mean two different things.
+      // One sentence, for the one situation that reaches here with money left over:
+      // the orders record more refunded than the charge says moved. A person has to
+      // look at that, and it is not "money could not be placed" - nothing is
+      // missing from the record. A list that could not be read has its own sentence
+      // below, and there is no third case: with the pool capped at what the charge
+      // says moved and the record does not hold, the pool always fits the room the
+      // record left.
+      const unplacedSentence = recordAhead
+        ? ` The orders on this payment record more refunded than Stripe says moved, so the ${(unplacedMinor / 100).toFixed(2)} was not added and someone needs to check the difference in Stripe.`
+        : "";
       const detail = fullyRefunded
         ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
         : placedOn.length > 0
-          ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedMinor > 0 ? ` ${(unplacedMinor / 100).toFixed(2)} could not be placed on any order; check it in Stripe.` : ""}${markedUnattributed ? " The payment is marked unattributed, so a case on it is on hold until someone clears the mark." : ""}`
-          : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, so the orders are marked and every case on them is on hold; settle it in Stripe and clear the mark from the case.`;
+          ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedSentence}${markedUnattributed ? " The payment is marked unattributed, so a case on it is on hold until someone clears the mark." : ""}`
+          : recordAhead
+            ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). The orders on it already record more than that, so nothing new was recorded and every case on them is on hold until someone checks the difference in Stripe.`
+            : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, so the orders are marked and every case on them is on hold; settle it in Stripe and clear the mark from the case.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
 

@@ -270,6 +270,34 @@ describe("charge.refunded", () => {
     expect(writes.map((d: any) => d.refundedMinor)).toEqual([1500]);
   });
 
+  it("reads the list from Stripe when the payload carries an empty one but money moved", async () => {
+    // A payload can carry refunds.data as an empty array while amount_refunded says
+    // money moved: that is a list that was not expanded, not a list that accounts
+    // for nothing. Trusting it would leave the money unplaced and hold the payment
+    // for no reason.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 5000, status: "succeeded", metadata: { orderId: "o1" } }], has_more: false },
+    });
+    await run({
+      id: "ch_1",
+      payment_intent: "pi_1",
+      amount_refunded: 5000,
+      currency: "egp",
+      refunds: { data: [], has_more: false },
+    });
+
+    expect(charges.retrieve).toHaveBeenCalledWith(
+      "ch_1",
+      expect.objectContaining({ expand: ["refunds"] }),
+      expect.any(Object),
+    );
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.map((w: any) => w.data.refundedMinor).filter((v: any) => typeof v === "number")).toEqual([5000]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
+  });
+
   it("logs the drift with everything needed to act on it", async () => {
     // The charge says 10.00 moved, the order records 20.00: a warning that names
     // the charge, both figures, the difference, the order carrying it and the
@@ -393,7 +421,8 @@ describe("charge.refunded", () => {
     ]);
     db.orders.updateMany.mockImplementation(async (args: any) => {
       if (args.data?.refundedMinor === undefined) return { count: 1 };
-      store.o1 = 5000;
+      // Another writer keeps recording money on the order between attempts.
+      store.o1 = 500;
       return { count: 0 };
     });
     charges.retrieve.mockResolvedValue({
@@ -403,9 +432,11 @@ describe("charge.refunded", () => {
 
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 2000, currency: "egp" });
 
-    expect(store.o1).toBe(5000);
+    expect(store.o1).toBe(500);
     const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
-    expect(logged).toContain("2000 minor units the plan wanted to add were not written");
+    // The plan placed 15.00 the second time (the charge's 20.00 less the 5.00 now
+    // on record), and none of it landed.
+    expect(logged).toContain("1500 minor units the plan wanted to add were not written");
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
   });
@@ -427,8 +458,16 @@ describe("charge.refunded", () => {
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
     expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
+    // Both orders record their own total, so the record is 300.00 against a charge
+    // of 50.00: the money was not added because the record is ahead, which is a
+    // different thing from money no order had room for, and says so.
     const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
-    expect(logged).toContain("left 5000 minor units unplaced");
+    expect(logged).toContain("the orders already record 30000 against a charge that says 5000 moved");
+    expect(logged).toContain("The record is ahead of the charge, not short");
+    expect(logged).not.toContain("no order had room for it");
+    const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
+    expect(message).toContain("already record more than that");
+    expect(message).not.toContain("could not be placed on any order");
   });
 
   it("does not mark a replayed unnamed refund whose money is already recorded", async () => {
