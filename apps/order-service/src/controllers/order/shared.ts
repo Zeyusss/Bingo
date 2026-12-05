@@ -448,6 +448,15 @@ export const completeOrders = async (
           }
         }
 
+        // The buyer's confirmation and the sellers' alerts are owed from the
+        // moment this commits, but they are sent by a job, not inline here. The
+        // marker goes in the same transaction as the claim: if the process dies
+        // after this, the obligation still exists and the job sends it.
+        await tx.orders.updateMany({
+          where: { id: { in: done.map((order: any) => order.id) } },
+          data: { notifyPendingAt: new Date() },
+        });
+
         return done;
         });
         break;
@@ -518,116 +527,15 @@ export const completeOrders = async (
     }
 
     const orderId = orders[0].id;
-    const orderDate = new Date().toLocaleDateString();
-    const paymentMethod = paymentMethodLabel;
-
-    let shippingAddress = "N/A";
-    const firstSnapshot = orders[0].shippingAddressSnapshot as any;
-    if (firstSnapshot) {
-      shippingAddress = `${firstSnapshot.name}, ${firstSnapshot.street}, ${firstSnapshot.city}, ${firstSnapshot.country}, ${firstSnapshot.zip}`;
-    }
-
-    const couponCode = orders[0].couponCode || null;
-    const discountAmount = orders.reduce((sum: number, o: any) => sum + (o.discountAmount || 0), 0);
-    const shippingFee = 0;
-    const subtotal = orders.reduce((sum: number, o: any) => sum + o.total, 0) + discountAmount;
-    const total = subtotal - discountAmount + shippingFee;
-
-    const productIds = orders.flatMap((o: any) => o.items.map((i: any) => i.productId));
-    const products = await prisma.products.findMany({
-      where: { id: { in: productIds } },
-      select: { id: true, title: true },
-    });
-    const productTitleById = new Map(products.map((p) => [p.id, p.title]));
-
-    const orderItemsForEmail = orders.flatMap((o: any) =>
-      o.items.map((item: any) => ({
-        title: productTitleById.get(item.productId) || "Product",
-        quantity: item.quantity,
-        price: item.price,
-        selectedOptions: item.selectedOptions || {},
-      }))
-    );
-
-    const userUiUrl = process.env.USER_UI_URL || 'http://localhost:3000';
-    const orderTrackingUrl = `${userUiUrl}/order/${orderId}`;
-    // A cart from several shops becomes one order per shop. The email used to
-    // name only the first one, so the buyer never saw the rest.
-    const orderIds = orders.map((order) => order.id);
-    const trackingLinks = orderIds.map((id) => ({ id, url: `${userUiUrl}/order/${id}` }));
-
-    // sendEmail swallows delivery failures and answers false; a paid buyer
-    // whose confirmation never left must not vanish silently.
-    const confirmationSent = await sendEmail(
-      email,
-      "Your Bingo Order Confirmation",
-      "order-confirmation",
-      {
-        name,
-        orderId,
-        orderDate,
-        paymentMethod,
-        shippingAddress,
-        couponCode,
-        subtotal,
-        discountAmount,
-        shippingFee,
-        total,
-        orderItems: orderItemsForEmail,
-        orderTrackingUrl,
-        orderIds,
-        trackingLinks,
-      }
-    );
-    if (!confirmationSent) {
-      logger.error(`Order confirmation email was not delivered for order ${orderId} (${email}). The order is paid and complete; resend manually.`);
-    }
-
-    const shopIds = [...new Set(orders.map((o) => o.shopId))];
-
-    const sellerShops = await prisma.shops.findMany({
-      where: { id: { in: shopIds } },
-      select: {
-        id: true,
-        sellerId: true,
-        name: true,
-      },
-    });
-
+    // The confirmation email and the sellers' and admin's alerts are owed from
+    // the claim, and the job that sweeps `notifyPendingAt` sends them. Only the
+    // buyer's in-app notification stays here: it is a local write with nothing
+    // external to wait on, and the buyer lands on the order page expecting it.
     try {
-      for (const shop of sellerShops) {
-        const shopOrder = orders.find((o) => o.shopId === shop.id);
-        const firstItem = shopOrder?.items[0];
-        const productTitle = (firstItem && productTitleById.get(firstItem.productId)) || "new item";
-        const shopOrderId = shopOrder?.id || orderId;
-
-        await prisma.notifications.create({
-          data: {
-            title: "New Order Received",
-            message: `A customer just ordered ${productTitle} from your shop.`,
-            creatorId: userId,
-            receiverId: shop.sellerId,
-            redirect_link: `/order/${shopOrderId}`,
-          },
-        });
-      }
-
       const adminUser = await prisma.users.findFirst({
         where: { role: "admin" },
-        select: { id: true }
+        select: { id: true },
       });
-
-      if (adminUser) {
-        await prisma.notifications.create({
-          data: {
-            title: "Platform Order Alert",
-            message: `A new order was placed by ${name}`,
-            creatorId: userId,
-            receiverId: adminUser.id,
-            redirect_link: `/dashboard/orders`,
-          },
-        });
-      }
 
       await prisma.notifications.create({
         data: {

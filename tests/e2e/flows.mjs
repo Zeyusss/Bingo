@@ -90,6 +90,19 @@ const mailSample = async (to) =>
 const mailCount = async (to, subject) =>
   (await mailFor(to)).filter((m) => String(m.Subject ?? "").includes(subject)).length;
 
+// The confirmation is owed by the claim and sent by the notifications job, not
+// by the webhook, so it arrives on the job's schedule rather than at once.
+// Waiting for it is what proves the marker really does get swept.
+const waitForMail = async (to, subject, atLeast, timeoutMs = 150000) => {
+  const deadline = Date.now() + timeoutMs;
+  let count = await mailCount(to, subject);
+  while (count < atLeast && Date.now() < deadline) {
+    await sleep(5000);
+    count = await mailCount(to, subject);
+  }
+  return count;
+};
+
 // Stripe signs `${timestamp}.${rawBody}` with the webhook secret; the service
 // verifies exactly that, so the flow has to sign the bytes it sends.
 const signStripe = (rawBody) => {
@@ -586,7 +599,8 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   expect(after.stock === before.stock - quantity, `stock is ${after.stock}, expected ${before.stock - quantity}`);
   expect(after.totalSales === before.totalSales + quantity, `totalSales is ${after.totalSales}, expected ${before.totalSales + quantity}`);
 
-  const emailAfter = await mailCount(user.email, "Order Confirmation");
+  // Sent by the order-notifications job off the marker the claim wrote.
+  const emailAfter = await waitForMail(user.email, "Order Confirmation", emailBefore + 1);
   expect(
     emailAfter === emailBefore + 1,
     `${emailAfter - emailBefore} confirmation emails for one payment; the mail catcher holds for ${user.email}: ${JSON.stringify(await mailSample(user.email))}`,

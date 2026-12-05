@@ -417,6 +417,16 @@ model orders {
   // never rotates: a skipped order is skipped without a write, so its sort
   // key never changes and it holds the head of the page every run.
   sweepAttemptedAt        DateTime?
+  // Set when a completed order owes the buyer a confirmation email and the
+  // sellers an alert. A job sweeps these rows instead of the webhook sending
+  // inline: a stalled SMTP server used to hold Stripe's delivery open. The
+  // marker is written in the same transaction that marks the order paid, so a
+  // crash afterwards cannot lose the obligation, and only rows carrying it are
+  // ever swept, so orders from before this existed are never emailed late.
+  notifyPendingAt         DateTime?
+  notifiedAt              DateTime?
+  notifyAttempts          Int           @default(0)
+  lastNotifyError         String?
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
