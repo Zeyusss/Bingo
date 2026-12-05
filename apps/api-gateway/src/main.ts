@@ -50,12 +50,16 @@ const HEALTH_TIMEOUT_MS = Number(process.env.PROXY_HEALTH_TIMEOUT_MS || 5_000);
 // going to succeed, then Stripe would retry an event the gateway had already
 // given up on. 25s clears the handler's ceiling and Stripe's ~20s window.
 //
-// Answering late is safe because a retried event cannot refund twice: the event
-// is claimed in Redis with SET NX before any work, the claim is replaced with
-// processed/needs-reconciliation, and both refund branches send the same Stripe
-// idempotency key (order-refund-<orderId>, or order-refund-seller-unavailable-
-// <sessionId>). The only duplicate a retry can produce is the buyer's
-// notification email.
+// Answering late is safe because a retried event cannot refund twice. The event
+// is claimed in Redis with SET NX before any work and the claim is replaced with
+// processed/needs-reconciliation. The two refund branches use different Stripe
+// idempotency keys (order-refund-<orderId> and order-refund-seller-unavailable-
+// <sessionId>), but each key is stable across retries of the same event, so a
+// retry that re-runs the same branch replays that refund instead of issuing a
+// second one. A retry that landed in the other branch still cannot over-refund,
+// because both branches call processRefund with total 0, a full refund of the
+// intent, which Stripe refuses above what remains on the charge. The only
+// duplicate a retry can produce is the buyer's notification email.
 //
 // This number is a ceiling, not a design. The durable fix is for the webhook to
 // answer 200 immediately, mark the order refund-pending, and let the reconcile
