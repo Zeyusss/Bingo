@@ -22,12 +22,26 @@ const sign = (tv: number, role = "user", id = "u1", expired = false) =>
     expiresIn: expired ? "-1h" : "15m",
   });
 
-let version = 5;
+// undefined means the column is absent, which is how every account that has
+// never logged out is stored: nothing writes tokenVersion except this bump.
+// null is an explicit null, which Mongo stores differently.
+let version: number | null | undefined = 5;
 
 // The write is guarded on the version it read, so the mock only moves when the
-// guard still matches: that is what makes a concurrent bump win.
+// guard still matches: that is what makes a concurrent bump win. It matches the
+// way Mongo does, which is the point of these checks: a plain null matches a
+// stored null and no absent column; only the null-or-missing form matches an
+// absent one.
 const guardedWrite = async ({ where, data }: any) => {
-  if (where.tokenVersion !== version) return { count: 0 };
+  const matchesArm = (arm: any) => {
+    const field = arm.tokenVersion;
+    if (field === null) return version === null;
+    if (field?.isSet === false) return version === undefined;
+    if (typeof field === "number") return version === field;
+    return false;
+  };
+  const matches = where.OR ? where.OR.some(matchesArm) : matchesArm(where);
+  if (!matches) return { count: 0 };
   version = data.tokenVersion;
   return { count: 1 };
 };
@@ -46,6 +60,27 @@ describe("ending a session from cookies", () => {
     const result = await bumpTokenVersionFromCookies({ access_token: sign(5, "user", "u1", true) });
     expect(result).toEqual({ bumped: 1, failed: 0 });
     expect(version).toBe(6);
+  });
+
+  it("bumps an account that has never logged out, where the column is absent", async () => {
+    // Nothing writes tokenVersion except this bump, so this is the normal case:
+    // the first logout of any account. The guard used to be a plain null, which
+    // matches no such row, so the bump landed on nothing and the access token
+    // kept working.
+    version = undefined;
+    const result = await bumpTokenVersionFromCookies({ access_token: sign(0, "user", "u1") });
+
+    expect(result).toEqual({ bumped: 1, failed: 0 });
+    expect(version).toBe(1);
+  });
+
+  it("bumps again from a token minted after the first bump", async () => {
+    version = undefined;
+    await bumpTokenVersionFromCookies({ access_token: sign(0, "user", "u1") });
+    const second = await bumpTokenVersionFromCookies({ access_token: sign(1, "user", "u1") });
+
+    expect(second).toEqual({ bumped: 1, failed: 0 });
+    expect(version).toBe(2);
   });
 
   it("is inert when the same token is replayed", async () => {
