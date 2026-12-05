@@ -109,21 +109,64 @@ describe("charge.refunded", () => {
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
     expect(writes.every((data: any) => data.refundStatus === undefined)).toBe(true);
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
-    expect(message).toContain("less than the orders cover");
+    // The notice says where the money was recorded. "No order was marked, check
+    // in Stripe" would send a person looking for something the code already knew.
+    expect(message).toContain("recorded on order o1");
+    expect(message).toContain("a case can still refund the rest");
+  });
+
+  it("records a partial refund on the only order of the payment, without marking it unknown", async () => {
+    // One order on a payment is attributable without guessing. Marking it would
+    // block the case's next decision on the order it just refunded.
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes).toEqual([
+      { where: { id: "o1" }, data: { refundedMinor: 1000, updatedAt: expect.any(Date) } },
+    ]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
+  });
+
+  it("attributes a partial refund that names its order, on a payment covering several", async () => {
+    // processRefund stamps metadata.orderId on every refund it creates, so our own
+    // partial refunds come back attributable even on a multi-order payment.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 400 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    await run({
+      id: "ch_1",
+      payment_intent: "pi_1",
+      amount_refunded: 30000,
+      currency: "egp",
+      refunds: { data: [{ id: "re_1", metadata: { orderId: "o2" } }] },
+    });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes).toEqual([
+      { where: { id: "o2" }, data: { refundedMinor: 30000, updatedAt: expect.any(Date) } },
+    ]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
 
   it("marks the orders when a partial refund cannot be attributed to one of them", async () => {
-    // The money moved and nobody can say which order it belonged to, so the
-    // orders are marked instead of guessed at: a case decision then refuses a
-    // refund of its own rather than paying the buyer twice for one award.
-    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+    // Several orders on the payment and no refund names one: guessing would mark
+    // the wrong order, so they are marked as unattributable instead.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 400 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { paymentIntentId: "pi_1", isDeleted: false },
       data: { refundUnattributedAt: expect.any(Date), updatedAt: expect.any(Date) },
     });
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
-    expect(message).toContain("less than the orders cover");
+    // This is the one a person has to act on: the money is placed nowhere, every
+    // case on the payment is on hold, and the way out is the admin clear.
+    expect(message).toContain("Nothing says which order it belonged to");
+    expect(message).toContain("clear the mark from the case");
   });
 
   it("tells the seller and an admin", async () => {

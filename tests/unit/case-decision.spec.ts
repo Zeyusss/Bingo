@@ -356,6 +356,42 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(resolveProvider).not.toHaveBeenCalled();
   });
 
+  it("names what is left when a partial refund asks for more than that", async () => {
+    // An admin who types 400 against an order with 300 left is told the number to
+    // type instead. Refusing without it leaves them guessing at the cap.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "paid", refundedMinor: 50_00 });
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 40_00,
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: "amount_above_total" });
+    expect((result as any).message).toContain("30.00 EGP left");
+    expect(resolveProvider).not.toHaveBeenCalled();
+  });
+
+  it("pays the rest of an order a webhook partly refunded, and refuses past the total", async () => {
+    // The whole point of recording the amount: a case refunds 30 of an 80 order,
+    // the charge.refunded webhook comes back for that refund and writes 30 on the
+    // order, and a later decision still has 50 to pay - but no more than 50.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "paid", refundedMinor: 30_00 });
+
+    const rest = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(rest).toMatchObject({ ok: true, amountMinor: 50_00 });
+
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
+    const beyond = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 60_00,
+    });
+    expect(beyond).toMatchObject({ ok: false, reason: "amount_above_total" });
+    expect(resolveProvider).toHaveBeenCalledTimes(1);
+  });
+
   it("lets a reopened case refund what is left of a partly refunded order", async () => {
     // The case refunded 30 of 80 and left refundStatus "refunded". Reopening it
     // must be able to pay the remaining 50: the guard must not steal the cap's job.

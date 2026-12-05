@@ -245,10 +245,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   const alreadyRefunded = Math.max(0, Math.round((order as any).refundedMinor ?? 0));
+  const orderTotalMinor = toMinor(order.total ?? 0);
   const check = validateDecision({
     outcome: input.outcome,
     amountMinor: input.amountMinor ?? null,
-    orderTotalMinor: toMinor(order.total ?? 0),
+    orderTotalMinor,
     alreadyRefundedMinor: alreadyRefunded,
   });
   if (!check.ok) {
@@ -257,7 +258,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       check.reason === "nothing_left"
         ? "This order has already been refunded in full, so there is nothing left to refund."
         : check.reason === "amount_above_total"
-          ? "A partial refund cannot be more than what is left of the order."
+          ? `This order has ${(Math.max(0, orderTotalMinor - alreadyRefunded) / 100).toFixed(2)} EGP left to refund, so a partial refund cannot be more than that.`
           : check.reason === "amount_not_positive"
             ? "A partial refund needs an amount above zero, in piastres."
             : "That is not an outcome a case can have.";
