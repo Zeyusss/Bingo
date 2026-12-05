@@ -4,7 +4,7 @@ import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
-import { unset } from '@packages/libs/mongo/unset';
+import { stillOwed } from '../utils/order-notify-filters';
 
 const logger = createLogger('order-service');
 
@@ -56,25 +56,11 @@ export type NotifyDeps = {
 const orderIdOf = (group: OrderRow[]) => group[0].id;
 const emptyResult = () => ({ groups: 0, sent: 0, failed: 0, exhausted: 0, skipped: 0 });
 
-// An order is due when the claim marked it and nothing has been sent yet. The
-// status clause is what stops a buyer who cancelled (or was refunded) within the
-// two minutes before the sweep from being told their order was placed.
-// Every optional column is tested with unset(): on Mongo the claim writes only
-// notifyPendingAt, so notifiedAt, notifyAbandonedAt, notifyLeaseUntil and
-// refundStatus are absent, not null, and Prisma matches a plain null filter
-// against none of them. The first version of this query read nothing at all.
-//
-// refundStatus is in the clause because a refund made in the Stripe dashboard
-// writes refundStatus and leaves status Paid: without it the buyer is told
-// their order was placed after their money came back.
-const leaseFree = (now: Date) => ({
-  OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: null }, { notifyLeaseUntil: { lt: now } }],
-});
-const stillOwed = (now: Date) => ({
-  notifyPendingAt: { not: null },
-  status: { notIn: ['Cancelled', 'abandoned', 'pending_payment'] },
-  AND: [unset('notifiedAt'), unset('notifyAbandonedAt'), unset('refundStatus'), leaseFree(now)],
-});
+// The due read and the claim share their filter with the admin resend, in
+// utils/order-notify-filters.ts: every optional column in it goes through
+// unset(), and the clause shape is asserted in tests/unit/optional-column-filters
+// .spec.ts. The first version of this query used a plain null and read nothing
+// at all.
 const dueWhere = stillOwed;
 
 // One checkout session is one email: a cart from several shops becomes one
@@ -243,7 +229,11 @@ const giveUp = async (
     await deps.prisma.notifications.create({
       data: {
         title: 'Order confirmation could not be sent',
-        message: `The buyer of order ${orderId} has paid and has not been sent a confirmation after ${attempts} attempts. Last error: ${group[0].lastNotifyError ?? 'unknown'}. Send it from the order page, then mark it done.`,
+        // Says what a person can actually do. There is no "send it" control on
+        // the order page: the admin action behind this notice is
+        // POST /order/api/admin-resend-confirmation/:orderId, which puts the
+        // order back in front of the sweep.
+        message: `The buyer of order ${orderId} has paid and has not been sent a confirmation after ${attempts} attempts. Last error: ${group[0].lastNotifyError ?? 'unknown'}. Nothing retries it on its own. Either resend it from Orders (Resend confirmation), or send it from your own mail client using the order's items and total.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,

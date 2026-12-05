@@ -7,6 +7,7 @@ import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, Tab
 
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
+import toast from "react-hot-toast";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 
 type OrdersApiResponse = {
@@ -146,6 +147,34 @@ const OrdersPage = () => {
     },
     staleTime: 1000 * 60 * 5,
   });
+  // The confirmation is sent by a sweep in the order service, so this queues it
+  // and the sweep sends it within two minutes. The server refuses an order whose
+  // buyer already has the mail, which is why the button is not hidden: the
+  // refusal is the honest answer, and a hidden button would leave the admin
+  // guessing.
+  const [resendingId, setResendingId] = useState<string | null>(null);
+  // Only offered where it can do something. The server refuses these orders too,
+  // which stays as the backstop for a row that changed between the read and the
+  // click; a button that can only be refused is a dead click.
+  const canResendConfirmation = (order: any) =>
+    Boolean(order?.id) &&
+    !order?.notifiedAt &&
+    !["Cancelled", "abandoned", "pending_payment"].includes(String(order?.status));
+  const resendConfirmation = async (orderId: string) => {
+    try {
+      setResendingId(orderId);
+      const res = await axiosInstance.post(`/order/api/admin-resend-confirmation/${orderId}`);
+      toast.success(
+        res?.data?.message ||
+          "Queued. The next sweep, which runs every 2 minutes, will try to send it. This does not confirm it was delivered.",
+      );
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || "Could not queue the confirmation.");
+    } finally {
+      setResendingId(null);
+    }
+  };
+
   const safeData: OrdersApiResponse =
     data && "orders" in data && "currentPage" in data && "totalPages" in data
       ? data
@@ -293,16 +322,29 @@ const OrdersPage = () => {
                     </span>
                   </TableCell>
                   <TableCell className="text-center">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="text-blue-600 hover:text-blue-800 border-blue-200 hover:bg-blue-50"
-                      onClick={() =>
-                        (window.location.href = `/order/${order.id}`)
-                      }
-                    >
-                      Update Status
-                    </Button>
+                    <div className="flex flex-col items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="text-blue-600 hover:text-blue-800 border-blue-200 hover:bg-blue-50"
+                        onClick={() =>
+                          (window.location.href = `/order/${order.id}`)
+                        }
+                      >
+                        Update Status
+                      </Button>
+                      {canResendConfirmation(order) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="text-gray-700 border-gray-200 hover:bg-gray-50"
+                          disabled={resendingId === order.id}
+                          onClick={() => resendConfirmation(order.id)}
+                        >
+                          {resendingId === order.id ? "Queueing..." : "Resend confirmation"}
+                        </Button>
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))

@@ -667,6 +667,94 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   expect(restored.stock === before.stock, `stock after the refund is ${restored.stock}, expected ${before.stock}`);
 });
 
+// ---------- the admin resend, on a real order in the give-up state ----------
+// The give-up notice tells an admin to resend the confirmation, and this route is
+// the only way back for an order the sweep stopped retrying. It filters on
+// optional columns, which is the class of bug that shipped three times today: a
+// plain `notifiedAt: null` matches no order that was never notified, so the route
+// answered "already sent" to exactly the orders it exists for. A stubbed prisma
+// returns what the test tells it regardless of the filter, so this seeds the
+// give-up state in Mongo and waits for the sweep's mail.
+const seedConfirmationOrder = async (suffix, over = {}) =>
+  prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [state.productA.id],
+      total: state.productA.regular_price,
+      status: "Paid",
+      paymentMethod: "Cash on Delivery",
+      sessionId: `sess-${run}-${suffix}`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: state.productA.id, quantity: 1, price: state.productA.regular_price, selectedOptions: {} }] },
+      ...over,
+    },
+  });
+
+await check("an admin resend sends the confirmation of a given-up order", async () => {
+  const givenUpAt = new Date(Date.now() - 60_000);
+  const order = await seedConfirmationOrder("resend", {
+    notifyPendingAt: givenUpAt,
+    notifyAttempts: 5,
+    lastNotifyError: "confirmation email did not send",
+    notifyAbandonedAt: givenUpAt,
+  });
+  // Nothing sends it on its own: the sweep's due read leaves out an abandoned
+  // order, which is the whole reason the admin control has to exist.
+  await sleep(3000);
+  const before = await mailNaming(user.email, "Order Confirmation", order.id);
+  expect(before === 0, `${before} confirmation emails went out for a given-up order without a resend`);
+
+  const r = await call("POST", `/order/api/admin-resend-confirmation/${order.id}`, { jar: adminJar });
+  expectStatus(r, [200], "admin resend");
+  const queued = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(queued.notifyAbandonedAt == null, `notifyAbandonedAt is ${queued.notifyAbandonedAt} after the resend`);
+  expect(queued.notifyAttempts === 0, `notifyAttempts is ${queued.notifyAttempts} after the resend`);
+  expect(queued.lastNotifyError == null, `lastNotifyError is ${queued.lastNotifyError} after the resend`);
+  expect(queued.notifiedAt == null, "the resend marked the order notified without sending anything");
+
+  // The sweep is the sender, so the mail is the proof that the filter the route
+  // writes with matches a real order on Mongo.
+  const mailed = await waitForMailNaming(user.email, "Order Confirmation", order.id, 1);
+  expect(mailed === 1, `${mailed} confirmation emails name order ${order.id} after the resend; the catcher holds ${JSON.stringify(await mailSample(user.email))}`);
+  const sent = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(sent.notifiedAt != null, "the sweep mailed the resent order but did not mark it notified");
+});
+
+await check("the resend refuses what the sweep would never mail", async () => {
+  const notified = await seedConfirmationOrder("resend-notified", {
+    notifyPendingAt: new Date(),
+    notifiedAt: new Date(),
+  });
+  const a = await call("POST", `/order/api/admin-resend-confirmation/${notified.id}`, { jar: adminJar });
+  expect(a.status === 409, `resend of an already-notified order answered ${a.status}`);
+
+  const refunded = await seedConfirmationOrder("resend-refunded", {
+    notifyPendingAt: new Date(),
+    refundStatus: "refunded",
+    notifyAttempts: 3,
+  });
+  const b = await call("POST", `/order/api/admin-resend-confirmation/${refunded.id}`, { jar: adminJar });
+  expect(
+    b.status === 409 && /refund/i.test(JSON.stringify(b.json)),
+    `resend of a refunded order answered ${b.status}: ${JSON.stringify(b.json)}`,
+  );
+  const refundedAfter = await prisma.orders.findUnique({ where: { id: refunded.id } });
+  expect(refundedAfter.notifyAttempts === 3, `the refused resend reset a refunded order's attempts to ${refundedAfter.notifyAttempts}`);
+
+  const cancelled = await seedConfirmationOrder("resend-cancelled", {
+    notifyPendingAt: new Date(),
+    status: "Cancelled",
+  });
+  const c = await call("POST", `/order/api/admin-resend-confirmation/${cancelled.id}`, { jar: adminJar });
+  expect(c.status === 409, `resend of a cancelled order answered ${c.status}`);
+
+  // The control is the admin's: a buyer's own token cannot queue a send.
+  const d = await call("POST", `/order/api/admin-resend-confirmation/${cancelled.id}`, { jar: userJar });
+  expect(d.status === 401 || d.status === 403, `a buyer token got ${d.status} on the admin resend`);
+});
+
 // ---------- a card order cancelled, refunded through the provider ----------
 // The refund is the money path nothing ran end to end: the arithmetic is unit
 // tested, the provider call was not. The services point at a local stub for this
