@@ -74,6 +74,15 @@ const otpFromMail = async (to) => {
 
 // How many mails with this subject the buyer has. Counted rather than "some
 // arrived", because a paid order that emails twice is the bug this checks.
+// What MailHog actually holds for this address, so a wrong count says why.
+const mailSample = async (to) => {
+  const list = await (await fetch(`${MAIL}/api/v1/messages?limit=500`)).json();
+  return (list.messages || [])
+    .filter((m) => (m.To || []).some((t) => t.Address === to))
+    .slice(-5)
+    .map((m) => (m.Content?.Headers?.Subject || []).join(" "));
+};
+
 const mailCount = async (to, subject) => {
   const list = await (await fetch(`${MAIL}/api/v1/messages`)).json();
   return (list.messages || []).filter((m) => {
@@ -580,7 +589,10 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   expect(after.totalSales === before.totalSales + quantity, `totalSales is ${after.totalSales}, expected ${before.totalSales + quantity}`);
 
   const emailAfter = await mailCount(user.email, "Order Confirmation");
-  expect(emailAfter === emailBefore + 1, `${emailAfter - emailBefore} confirmation emails for one payment`);
+  expect(
+    emailAfter === emailBefore + 1,
+    `${emailAfter - emailBefore} confirmation emails for one payment; MailHog holds for ${user.email}: ${JSON.stringify(await mailSample(user.email))}`,
+  );
 
   // Stripe redelivers. The same event twice must not pay twice, take stock
   // twice or email twice.
