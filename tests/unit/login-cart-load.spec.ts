@@ -203,28 +203,52 @@ it("does not persist a quantity write id across sessions", () => {
   expect(persisted).not.toHaveProperty("addingToCartIds");
 });
 
-it("keeps a line added through the real add action while a load is in flight", async () => {
-  let resolveCart: (value: any) => void = () => {};
-  getCartItems.mockReturnValue(new Promise((resolve) => { resolveCart = resolve; }));
-  addToCartApi.mockResolvedValue({
-    success: true,
-    cartItem: { id: "p1", variantKey: "color=Red|size=M" },
-  });
+it("records an add's pending id in the format the merge looks up", async () => {
+  // A format mismatch here is silent: the merge simply does not recognise the
+  // line as pending. This pins the id to the helper the merge uses.
+  let resolveAdd: (value: any) => void = () => {};
+  addToCartApi.mockReturnValue(new Promise((resolve) => { resolveAdd = resolve; }));
 
-  const loading = store().loadCartFromBackend(buyer);
-  await store().addToCart(
-    {
-      id: "p1",
-      title: "Variant Tee",
-      price: 100,
-      quantity: 1,
-      selectedOptions: { color: "Red", size: "M" },
-    } as any,
+  const adding = store().addToCart(
+    { id: "p1", title: "Variant Tee", price: 100, quantity: 1, selectedOptions: { color: "Red", size: "M" } } as any,
     buyer,
   );
+  await Promise.resolve();
 
+  expect(store().addingToCartIds).toEqual([
+    pendingKeyOf({ id: "p1", variantKey: "color=Red|size=M" }),
+  ]);
+
+  resolveAdd({ success: true, cartItem: { id: "p1", variantKey: "color=Red|size=M" } });
+  await adding;
+  expect(store().addingToCartIds).toEqual([]);
+});
+
+it("keeps a line whose add is still in flight when a load answers without it", async () => {
+  // The buyer has the line, adds it again (that write is in flight), and a load
+  // answers with a snapshot taken before it. With a different key format on the
+  // add path the merge does not see it as pending and drops the line.
+  const line = { id: "p1", variantKey: "color=Red|size=M", quantity: 1, title: "Variant Tee" };
+  useStore.setState({ cart: [line], cartOwnerId: "u1", addingToCartIds: [] });
+
+  let resolveCart: (value: any) => void = () => {};
+  let resolveAdd: (value: any) => void = () => {};
+  getCartItems.mockReturnValue(new Promise((resolve) => { resolveCart = resolve; }));
+  addToCartApi.mockReturnValue(new Promise((resolve) => { resolveAdd = resolve; }));
+
+  const adding = store().addToCart(
+    { id: "p1", title: "Variant Tee", price: 100, quantity: 1, selectedOptions: { color: "Red", size: "M" } } as any,
+    buyer,
+  );
+  await Promise.resolve();
+
+  const loading = store().loadCartFromBackend(buyer);
   resolveCart({ success: true, cart: [] });
   await loading;
 
-  expect(store().cart.map((line: any) => line.id)).toEqual(["p1"]);
+  expect(store().cart.map((cartLine: any) => cartLine.id)).toEqual(["p1"]);
+
+  resolveAdd({ success: true, cartItem: { id: "p1", variantKey: "color=Red|size=M" } });
+  await adding;
+  expect(store().cart.map((cartLine: any) => cartLine.id)).toEqual(["p1"]);
 });
