@@ -20,7 +20,7 @@ const logger = createLogger("order-service");
 
 export const AUTO_DECIDE_BATCH = 25;
 const LOCK_MS = 5 * 60 * 1000;
-const OPEN_STATUSES = ["open", "awaiting_seller", "awaiting_admin"];
+const OPEN_STATUSES = ["open", "awaiting_seller"];
 
 /**
  * Which cases a sweep may decide. Exported as a query shape so a test can pin the
@@ -76,6 +76,8 @@ export const runCaseSweep = async (input: {
 
   const due = await db.order_cases.findMany({ where: autoDecideWhere(now), take: AUTO_DECIDE_BATCH });
   for (const orderCase of due) {
+    // One case that throws must not take the rest of the run with it: the freeze
+    // repairs below matter even when a decision cannot be made.
     const decision = await decide({
       caseId: orderCase.id,
       actorId: "system",
@@ -87,7 +89,12 @@ export const runCaseSweep = async (input: {
       note: `sweep run ${runId}`,
       auto: true,
       now,
-    });
+    }).catch((error: any) => ({
+      ok: false as const,
+      code: 409 as const,
+      reason: "decision_threw",
+      message: String(error?.message || error),
+    }));
     if (decision.ok) {
       result.decided.push(orderCase.id);
       logger.info(`[case-sweep] run ${runId} decided ${orderCase.id} for the buyer after seller silence`);

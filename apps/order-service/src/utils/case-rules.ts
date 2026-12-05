@@ -27,13 +27,11 @@ export const DECISION_OUTCOMES = [
 ] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
-export const CASE_STATUSES = [
-  "open",
-  "awaiting_seller",
-  "awaiting_admin",
-  "decided",
-  "closed",
-] as const;
+// open            the case exists and no admin has asked the seller for anything
+// awaiting_seller the admin asked, and the seller's 48 hours are running
+// decided         a decision is recorded; the money has been dealt with or is owed
+// closed          filed away, and the only way back is an admin reopen
+export const CASE_STATUSES = ["open", "awaiting_seller", "decided", "closed"] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
 
 const HOUR = 60 * 60 * 1000;
@@ -162,11 +160,11 @@ export const validateDecision = (input: {
 };
 
 const TRANSITIONS: Record<CaseStatus, CaseStatus[]> = {
-  // A case opens on the seller's silence and starts in their court; the admin can
-  // take it over, and can decide it directly.
-  open: ["awaiting_seller", "awaiting_admin", "decided"],
-  awaiting_seller: ["awaiting_admin", "decided"],
-  awaiting_admin: ["decided"],
+  // A fresh case waits for an admin. Asking the seller starts their clock, and
+  // asking again from awaiting_seller is allowed: it resets the due date, which
+  // is what an admin chasing a silent seller does.
+  open: ["awaiting_seller", "decided"],
+  awaiting_seller: ["awaiting_seller", "decided"],
   // Reopening is an admin action on new facts, and it goes back to open.
   decided: ["closed", "open"],
   closed: ["open"],
@@ -177,11 +175,23 @@ export const canTransition = (from: string, to: string): boolean =>
   (TRANSITIONS[from as CaseStatus] ?? []).includes(to as CaseStatus);
 
 /**
- * The idempotency key a decision's refund is issued under. Stable for a case, so
- * a double submit, a retry after a timeout and the sweep racing an admin all ask
- * the provider for the same refund rather than a second one.
+ * The idempotency key a decision's refund is issued under.
+ *
+ * Per decision, not per case: a reopened case is a second decision about the same
+ * order, and it has to be able to refund again. `generation` is the reopen time in
+ * milliseconds, 0 for the first decision, so a retry of one decision keeps its key
+ * (the provider replays instead of refunding twice) while the decision after a
+ * reopen gets a key of its own.
  */
-export const caseRefundKey = (caseId: string): string => `case-refund-${caseId}`;
+export const caseRefundKey = (caseId: string, generation = 0): string =>
+  generation > 0 ? `case-refund-${caseId}-${generation}` : `case-refund-${caseId}`;
+
+/** The generation a case is on: the reopen time, or 0 for the first decision. */
+export const caseGeneration = (reopenedAt?: Date | string | null): number => {
+  if (!reopenedAt) return 0;
+  const at = reopenedAt instanceof Date ? reopenedAt.getTime() : new Date(reopenedAt).getTime();
+  return Number.isFinite(at) && at > 0 ? at : 0;
+};
 
 /** When a silent seller's case is decided for the buyer. */
 export const adminRequestDueAt = (requestedAt: Date): Date =>

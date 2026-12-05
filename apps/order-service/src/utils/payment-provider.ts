@@ -114,8 +114,18 @@ export const resolveProvider = (paymentMethod: string | null | undefined): Provi
   if (isCashOnDelivery(paymentMethod)) return { ok: true, provider: codProvider };
   const method = String(paymentMethod ?? "").toLowerCase();
   if (method === "paymob") return { ok: true, provider: paymobProvider };
-  if (method === "stripe" || method === "card" || method === "") {
+  if (method === "stripe" || method === "card") {
     return { ok: true, provider: stripeProvider };
+  }
+  // No method recorded is not a card order: it is an order nobody can refund
+  // through a provider, and sending it to Stripe would refund the wrong thing or
+  // nothing at all while the case claimed it had.
+  if (method === "") {
+    return {
+      ok: false,
+      reason: "unknown_method",
+      message: "This order has no payment method recorded, so no provider can refund it. Refund it by hand.",
+    };
   }
   return {
     ok: false,

@@ -782,7 +782,9 @@ model help_requests {
 model order_cases {
   id                String    @id @default(auto()) @map("_id") @db.ObjectId
   orderId           String    @db.ObjectId
-  helpRequestId     String    @db.ObjectId
+  // Unique: two concurrent opens of the same help request would otherwise both
+  // succeed and leave one order with two open cases.
+  helpRequestId     String    @unique @db.ObjectId
   userId            String    @db.ObjectId
   shopId            String    @db.ObjectId
   // open | awaiting_seller | awaiting_admin | decided | closed
@@ -848,7 +850,8 @@ model case_events {
   kind       String
   fromStatus String?
   toStatus   String?
-  amount     Float?
+  // Minor units, the same unit as the case and the ledger.
+  amountMinor Int?
   reasonCode String?
   note       String?
   metadata   Json?

@@ -3,6 +3,7 @@ import {
   RETURN_WINDOW_DEFAULT_DAYS,
   adminRequestDueAt,
   canTransition,
+  caseGeneration,
   caseEligibility,
   caseRefundKey,
   caseUnlockAt,
@@ -164,24 +165,39 @@ describe("the status machine does not lie", () => {
   it.each([
     ["open", "awaiting_seller", true],
     ["open", "decided", true],
-    ["awaiting_seller", "awaiting_admin", true],
-    ["awaiting_admin", "decided", true],
+    ["awaiting_seller", "decided", true],
+    // Asking again resets the seller's clock rather than being refused.
+    ["awaiting_seller", "awaiting_seller", true],
     ["decided", "open", true],
     ["closed", "open", true],
     ["decided", "awaiting_seller", false],
     ["closed", "decided", false],
     ["open", "closed", false],
-    ["awaiting_admin", "awaiting_seller", false],
+    ["awaiting_seller", "open", false],
   ])("%s to %s is %s", (from, to, allowed) => {
     expect(canTransition(from, to)).toBe(allowed);
   });
 });
 
 describe("the keys and clocks the routes depend on", () => {
-  it("gives one case one refund key, so a retry cannot refund twice", () => {
+  it("keeps a decision's key across a retry, so a retry cannot refund twice", () => {
     expect(caseRefundKey("abc")).toBe("case-refund-abc");
-    expect(caseRefundKey("abc")).toBe(caseRefundKey("abc"));
+    expect(caseRefundKey("abc", 0)).toBe(caseRefundKey("abc", 0));
     expect(caseRefundKey("abc")).not.toBe(caseRefundKey("abd"));
+  });
+
+  it("gives the decision after a reopen a key of its own", () => {
+    const reopenedAt = new Date("2026-03-09T10:00:00Z");
+    const generation = caseGeneration(reopenedAt);
+    expect(generation).toBe(reopenedAt.getTime());
+    expect(caseRefundKey("abc", generation)).not.toBe(caseRefundKey("abc", 0));
+    expect(caseRefundKey("abc", generation)).toBe(caseRefundKey("abc", caseGeneration(reopenedAt)));
+  });
+
+  it("reads a case that was never reopened as generation zero", () => {
+    expect(caseGeneration(null)).toBe(0);
+    expect(caseGeneration(undefined)).toBe(0);
+    expect(caseGeneration("2026-03-09T10:00:00Z")).toBe(new Date("2026-03-09T10:00:00Z").getTime());
   });
 
   it("gives the seller 48 hours from the admin's request", () => {

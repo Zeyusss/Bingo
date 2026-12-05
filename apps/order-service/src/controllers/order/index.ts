@@ -25,4 +25,5 @@ export {
   requestSellerAnswer,
   decide,
   reopenCase,
+  settleRefund,
 } from "./cases";

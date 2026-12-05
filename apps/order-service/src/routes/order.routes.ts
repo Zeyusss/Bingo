@@ -29,6 +29,7 @@ import {
   requestSellerAnswer,
   decide,
   reopenCase,
+  settleRefund,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { couponRateLimiter } from '../middleware/rateLimiter';
@@ -45,6 +46,8 @@ router.get("/cases/:orderId", isAuthenticated, getCase);
 router.post("/cases/:id/admin-request", isAuthenticated, isAdmin, requestSellerAnswer);
 router.post("/cases/:id/decision", isAuthenticated, isAdmin, decide);
 router.post("/cases/:id/reopen", isAuthenticated, isAdmin, reopenCase);
+// A cash payout is confirmed by a person, and that is what writes its ledger row.
+router.post("/cases/:id/settle-refund", isAuthenticated, isAdmin, settleRefund);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);

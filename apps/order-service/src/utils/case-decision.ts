@@ -9,13 +9,14 @@
 //   3. the decision is validated before the provider is called, so a bad amount
 //      never becomes a refund;
 //   4. the provider answers first, and only then is the case marked decided, with
-//      the decision event and the ledger rows written in the same transaction.
-// A provider that fails leaves the case exactly where it was, with the failure
-// recorded, so the same decision can be retried under the same key.
+//      the decision event written in the same transaction.
+// A provider that fails, or answers that no money moved, leaves the case exactly
+// where it was, with the failure recorded, so the same decision can be retried
+// under the same key.
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { resolveProvider } from "./payment-provider";
-import { canTransition, caseRefundKey, validateDecision } from "./case-rules";
+import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
 
 const CLAIM_TTL_SECONDS = 60;
 const DECIDED_MARKER_SECONDS = 86_400;
@@ -51,20 +52,22 @@ const toMinor = (total: number): number => Math.round(total * 100);
  * The one writer of the frozen state. orders.fundsFrozenAt is what the refund,
  * cancel and reconciliation paths read, and the case row keeps its own record, so
  * both are written here together. Nothing else may set either field.
+ *
+ * Pass `tx` to join a transaction the caller already opened, which is how opening
+ * a case freezes it in the same breath as creating it.
  */
 export const setFundsFrozen = async (input: {
   orderId: string;
   caseId: string;
   frozen: boolean;
   now?: Date;
+  tx?: any;
 }): Promise<void> => {
   const now = input.now ?? new Date();
-  await prisma.$transaction(async (tx: any) => {
+  const write = async (tx: any) => {
     await tx.order_cases.update({
       where: { id: input.caseId },
-      data: input.frozen
-        ? { fundsFrozenAt: now, fundsReleasedAt: null }
-        : { fundsReleasedAt: now },
+      data: input.frozen ? { fundsFrozenAt: now, fundsReleasedAt: null } : { fundsReleasedAt: now },
     });
     await tx.orders.update({
       where: { id: input.orderId },
@@ -72,7 +75,69 @@ export const setFundsFrozen = async (input: {
         ? { fundsFrozenAt: now, openCaseId: input.caseId }
         : { fundsFrozenAt: null, openCaseId: null },
     });
+  };
+  if (input.tx) return write(input.tx);
+  await prisma.$transaction(async (tx: any) => write(tx));
+};
+
+/**
+ * An admin confirms a cash payout actually happened. This is where the ledger row
+ * for a manual refund is written, not at decision time: the decision recorded an
+ * obligation, and this records the money leaving.
+ */
+export const settleManualRefund = async (input: {
+  caseId: string;
+  adminId: string;
+  reference?: string | null;
+  now?: Date;
+}): Promise<{ ok: true } | { ok: false; code: 400 | 404 | 409; reason: string; message: string }> => {
+  const now = input.now ?? new Date();
+  const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
+  if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
+  if (orderCase.refundStatus !== "manual_pending") {
+    return {
+      ok: false,
+      code: 409,
+      reason: "not_manual_pending",
+      message: "This case has no cash refund waiting to be settled.",
+    };
+  }
+  const amountMinor = orderCase.decisionAmountMinor ?? 0;
+  if (amountMinor <= 0) {
+    return { ok: false, code: 409, reason: "no_amount", message: "This decision refunded nothing." };
+  }
+  const key = caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
+  await prisma.$transaction(async (tx: any) => {
+    await tx.ledger_entries.create({
+      data: {
+        orderId: orderCase.orderId,
+        caseId: input.caseId,
+        account: "platform",
+        entryType: "cod_settlement",
+        amountMinor,
+        currency: "EGP",
+        direction: "debit",
+        reference: input.reference ?? null,
+        idempotencyKey: `${key}-settled`,
+      },
+    });
+    await tx.order_cases.update({
+      where: { id: input.caseId },
+      data: { refundStatus: "manual_settled", refundReference: input.reference ?? null },
+    });
+    await tx.case_events.create({
+      data: {
+        caseId: input.caseId,
+        at: now,
+        actorType: "admin",
+        actorId: input.adminId,
+        kind: "refund_settled",
+        amountMinor,
+        note: input.reference ? `reference ${input.reference}` : null,
+      },
+    });
   });
+  return { ok: true };
 };
 
 export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
@@ -138,6 +203,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     return { ok: false, code: 400, reason: check.reason, message };
   }
 
+  // The key belongs to this decision, not to the case: a reopened case is a new
+  // decision and must be able to refund again, while a retry of one decision
+  // replays instead of refunding twice.
+  const generation = caseGeneration(existing.reopenedAt);
+  const refundKey = caseRefundKey(input.caseId, generation);
+
   let refundStatus = "none";
   let providerName: string | null = null;
   let providerReference: string | undefined;
@@ -159,19 +230,24 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           total: order.total ?? 0,
         },
         amountMinor: check.amountMinor,
-        idempotencyKey: caseRefundKey(input.caseId),
+        idempotencyKey: refundKey,
       });
       providerReference = result.reference;
       refundStatus = result.manual ? "manual_pending" : result.refunded ? "refunded" : result.pending ? "pending" : "failed";
       if (refundStatus === "failed") providerError = result.message;
     } catch (error: any) {
-      // The provider said no. The case is not decided: it stays where it was,
-      // with the failure on it, and the same decision can be retried under the
-      // same key once the provider is reachable again.
       providerError = String(error?.message || error);
+      refundStatus = "failed";
+    }
+
+    // A provider that says no, or answers that no money moved, is a failure of the
+    // decision, not a decision. It leaves the case where it was, with the failure
+    // recorded and the claim released, so it can be retried under the same key.
+    if (refundStatus === "failed") {
+      const message = providerError || "The provider did not refund the money.";
       await prisma.order_cases.update({
         where: { id: input.caseId },
-        data: { refundStatus: "failed", refundError: providerError, refundProvider: providerName },
+        data: { refundStatus: "failed", refundError: message, refundProvider: providerName },
       });
       await prisma.case_events.create({
         data: {
@@ -183,7 +259,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           fromStatus: existing.status,
           toStatus: existing.status,
           reasonCode: input.reasonCode ?? null,
-          note: providerError.slice(0, 500),
+          note: message.slice(0, 500),
         },
       });
       await release();
@@ -191,67 +267,79 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         ok: false,
         code: 502,
         reason: "refund_failed",
-        message: `The refund did not go through: ${providerError}. The case is still open and can be decided again.`,
+        message: `The refund did not go through: ${message} The case is still open and can be decided again.`,
       };
     }
   }
 
-  await prisma.$transaction(async (tx: any) => {
-    await tx.order_cases.update({
-      where: { id: input.caseId },
-      data: {
-        status: "decided",
-        decidedAt: now,
-        decidedBy: actorType === "admin" ? input.actorId : null,
-        autoDecidedAt: input.auto ? now : existing.autoDecidedAt ?? null,
-        decisionOutcome: input.outcome,
-        decisionAmountMinor: check.amountMinor,
-        reasonCode: input.reasonCode ?? null,
-        refundStatus,
-        refundProvider: providerName,
-        refundReference: providerReference ?? null,
-        refundError: providerError,
-        fundsReleasedAt: now,
-      },
-    });
-    await tx.case_events.create({
-      data: {
-        caseId: input.caseId,
-        at: now,
-        actorType,
-        actorId: input.actorId,
-        kind: input.auto ? "auto_decision" : "decision",
-        fromStatus: existing.status,
-        toStatus: "decided",
-        amount: check.refunds ? check.amountMinor / 100 : null,
-        reasonCode: input.reasonCode ?? null,
-        note: input.note ?? null,
-      },
-    });
-    // One row per movement, and the key is what stops a second row for the same
-    // movement: the database refuses it, not only this function.
-    if (check.refunds) {
-      await tx.ledger_entries.create({
+  try {
+    await prisma.$transaction(async (tx: any) => {
+      await tx.order_cases.update({
+        where: { id: input.caseId },
         data: {
-          orderId: existing.orderId,
-          caseId: input.caseId,
-          account: "platform",
-          entryType: "refund",
-          amountMinor: check.amountMinor,
-          currency: "EGP",
-          direction: "debit",
-          reference: providerReference ?? null,
-          idempotencyKey: caseRefundKey(input.caseId),
+          status: "decided",
+          decidedAt: now,
+          decidedBy: actorType === "admin" ? input.actorId : null,
+          autoDecidedAt: input.auto ? now : existing.autoDecidedAt ?? null,
+          decisionOutcome: input.outcome,
+          decisionAmountMinor: check.amountMinor,
+          reasonCode: input.reasonCode ?? null,
+          refundStatus,
+          refundProvider: providerName,
+          refundReference: providerReference ?? null,
+          refundError: providerError,
+          fundsReleasedAt: now,
         },
       });
-    }
-    // The order's copy of the freeze is cleared in the same transaction that
-    // decides the case, so an order cannot stay frozen behind a closed case.
-    await tx.orders.update({
-      where: { id: existing.orderId },
-      data: { fundsFrozenAt: null, openCaseId: null },
+      await tx.case_events.create({
+        data: {
+          caseId: input.caseId,
+          at: now,
+          actorType,
+          actorId: input.actorId,
+          kind: input.auto ? "auto_decision" : "decision",
+          fromStatus: existing.status,
+          toStatus: "decided",
+          amountMinor: check.refunds ? check.amountMinor : null,
+          reasonCode: input.reasonCode ?? null,
+          note: input.note ?? null,
+        },
+      });
+      // The ledger records money that moved. A provider refund moved it now; a
+      // cash payout has not happened yet, so its row is written when an admin
+      // settles it, not here.
+      if (check.refunds && refundStatus !== "manual_pending") {
+        await tx.ledger_entries.create({
+          data: {
+            orderId: existing.orderId,
+            caseId: input.caseId,
+            account: "platform",
+            entryType: "refund",
+            amountMinor: check.amountMinor,
+            currency: "EGP",
+            direction: "debit",
+            reference: providerReference ?? null,
+            idempotencyKey: refundKey,
+          },
+        });
+      }
+      // The order's copy of the freeze is cleared in the same transaction that
+      // decides the case, so an order cannot stay frozen behind a closed case.
+      await tx.orders.update({
+        where: { id: existing.orderId },
+        data: { fundsFrozenAt: null, openCaseId: null },
+      });
     });
-  });
+  } catch (error: any) {
+    // Nothing was written, so the case is still open and the claim is given back.
+    await release();
+    return {
+      ok: false,
+      code: 409,
+      reason: "decision_not_recorded",
+      message: `The decision could not be recorded: ${String(error?.message || error)}. Nothing changed.`,
+    };
+  }
 
   await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
   return { ok: true, alreadyDecided: false, amountMinor: check.amountMinor, refundStatus };
