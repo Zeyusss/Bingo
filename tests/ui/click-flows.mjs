@@ -56,7 +56,10 @@ const flow = async (name, browser, fn) => {
     results.push({ name, ok: true });
     console.log(`PASS ${name}`);
   } catch (e) {
-    const why = String(e.message || e).split("\n")[0].slice(0, 300);
+    // The first line of a Playwright error is only "Timeout 30000ms exceeded";
+    // the reason it kept retrying is in the lines after it, and dropping them is
+    // what made this flake take a second CI cycle to look at.
+    const why = String(e.message || e).split("\n").slice(0, 6).join(" | ").slice(0, 700);
     results.push({ name, ok: false, why });
     console.log(`FAIL ${name}: ${why} (url ${page.url()})`);
     await page.screenshot({ path: `${OUT}/click-fail-${name.replace(/\W+/g, "-")}.png`, fullPage: true }).catch(() => {});
@@ -373,7 +376,25 @@ async function main() {
     await retry.waitFor({ timeout: 30000 });
     expect(!(await p.getByText(/order not found/i).first().isVisible().catch(() => false)), "a server error said the order does not exist");
     await p.unroute("**/order/api/get-order-details/*");
+    // Wait on the retry's own request rather than on the click returning: the
+    // click can be confirmed after the button has done its job, and a click that
+    // reports a timeout while the order is on screen is a lie the job pays for.
+    // Only a request made after this point counts: the first load was answered by
+    // the stub, so a page that refetches on its own cannot stand in for the click.
+    let retryRequests = 0;
+    const countRetry = (request) => {
+      if (/order\/api\/get-order-details\//.test(request.url())) retryRequests += 1;
+    };
+    p.on("request", countRetry);
+    const retried = p.waitForResponse(
+      (r) => /order\/api\/get-order-details\//.test(r.url()) && r.status() === 200,
+      { timeout: 30000 },
+    );
     await retry.click();
+    const response = await retried;
+    p.off("request", countRetry);
+    expect(response.status() === 200, `the retry answered ${response.status()}`);
+    expect(retryRequests === 1, `the retry sent ${retryRequests} order requests, so the click did not drive it`);
     await p.getByText(/order #/i).first().waitFor({ timeout: 30000 });
   });
 

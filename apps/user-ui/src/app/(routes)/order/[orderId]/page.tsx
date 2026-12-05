@@ -140,7 +140,10 @@ const page = () => {
     };
   }, [orderId, reloadKey]);
 
-  if (loading) {
+  // A retry keeps the panel and its button on screen: swapping them for a spinner
+  // unmounts the button the moment it is clicked, so the click looks lost while
+  // the retry it started is already running.
+  if (loading && !loadError) {
     return (
       <div className="flex justify-center items-center h-[40vh]">
         <Loader2 className="animate-spin w-6 h-6 text-gray-600" />
@@ -208,10 +211,13 @@ const page = () => {
         <button
           type="button"
           onClick={() => setReloadKey((key) => key + 1)}
-          className="mt-6 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          disabled={loading}
+          aria-busy={loading}
+          className="mt-6 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
         >
           Try again
         </button>
+        {loading ? <p className="mt-3 text-xs text-gray-500">Trying again</p> : null}
       </div>
     );
   }
