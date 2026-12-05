@@ -228,6 +228,26 @@ describe("settlePendingRefund", () => {
     expect(deps.processRefund).not.toHaveBeenCalled();
   });
 
+  it("keeps a pending answer pending, and calls it neither refunded nor manual", async () => {
+    // Stripe accepted the refund and has not settled it. Recording "refunded"
+    // says the money is back while it is still at Stripe; "manual" stops the job
+    // watching a refund that is already on its way and tells the buyer a person
+    // took over. Neither: the order stays pending for the next sweep.
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        pending: true,
+        message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+      }),
+    });
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("pending");
+    expect(deps.processRefund).toHaveBeenCalledTimes(1);
+    expect(statusWrites(deps)).toEqual([]);
+    expect(titles(deps)).toEqual([]);
+  });
+
   it("marks an order with nothing to refund as manual, without promising the buyer money", async () => {
     const deps = makeDeps({
       processRefund: jest.fn().mockResolvedValue({

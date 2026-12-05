@@ -1,5 +1,5 @@
 // Refunds: the provider call carries an idempotency key per order, so repeating it cannot refund twice.
-const create = jest.fn().mockResolvedValue({ id: "re_1" });
+const create = jest.fn().mockResolvedValue({ id: "re_1", status: "succeeded" });
 const list = jest.fn();
 const retrieve = jest.fn();
 jest.mock("stripe", () => class StripeMock { refunds = { create, list }; paymentIntents = { retrieve }; }, { virtual: true });
@@ -56,6 +56,43 @@ it("does not guess the flags, and does not refund, when the intent cannot be rea
   expect(create).not.toHaveBeenCalled();
 });
 
+it("says pending when the provider accepted the refund but has not settled it", async () => {
+  create.mockResolvedValueOnce({ id: "re_2", status: "pending" });
+  const result = await processRefund({ id: "order-5", paymentMethod: "Credit Card", paymentIntentId: "pi_5", total: 10 });
+  expect(result.refunded).toBe(false);
+  expect(result.pending).toBe(true);
+});
+
+it("says pending, not failed, when the refund waits on the buyer's bank", async () => {
+  // requires_action is outstanding at Stripe. Throwing here sent the caller into
+  // the recovery path, which issued a repair refund on top of it.
+  create.mockResolvedValueOnce({ id: "re_5", status: "requires_action" });
+  const result = await processRefund({ id: "order-5b", paymentMethod: "Credit Card", paymentIntentId: "pi_5b", total: 10 });
+  expect(result.refunded).toBe(false);
+  expect(result.pending).toBe(true);
+});
+
+it("treats a failed or canceled refund as no money moved", async () => {
+  for (const status of ["failed", "canceled"]) {
+    create.mockResolvedValueOnce({ id: "re_3", status });
+    await expect(
+      processRefund({ id: "order-6", paymentMethod: "Credit Card", paymentIntentId: "pi_6", total: 10 }),
+    ).rejects.toThrow(new RegExp(`refund ${status}`));
+  }
+});
+
+it("does not call a refund refunded when the provider answers without a status", async () => {
+  create.mockResolvedValueOnce({ id: "re_4" });
+  await expect(
+    processRefund({ id: "order-7", paymentMethod: "Credit Card", paymentIntentId: "pi_7", total: 10 }),
+  ).rejects.toThrow(/no status/);
+});
+
+it("marks the settled and the never-attempted cases as not pending", async () => {
+  expect((await processRefund({ id: "order-8", paymentMethod: "Credit Card", paymentIntentId: "pi_8", total: 10 })).pending).toBe(false);
+  expect((await processRefund({ id: "o", paymentMethod: "Cash on Delivery", paymentIntentId: null, total: 1 })).pending).toBe(false);
+});
+
 it("does not call the provider for cash on delivery or a missing payment intent", async () => {
   expect((await processRefund({ id: "o", paymentMethod: "Cash on Delivery", paymentIntentId: null, total: 1 })).refunded).toBe(false);
   expect((await processRefund({ id: "o", paymentMethod: "Credit Card", paymentIntentId: null, total: 1 })).refunded).toBe(false);
@@ -70,6 +107,19 @@ describe("refundAlreadyIssued", () => {
     expect(await refundAlreadyIssued(order)).toBe(true);
     list.mockResolvedValue({ data: [{ id: "re_1", status: "pending", metadata: { orderId: "order-9" } }] });
     expect(await refundAlreadyIssued(order)).toBe(true);
+  });
+
+  it("counts a requires_action refund as live, so no repair is issued on top of it", async () => {
+    list.mockResolvedValue({
+      data: [{ id: "re_wait", status: "requires_action", amount: 2500, metadata: { orderId: "order-9" } }],
+    });
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+
+    // Unattributed, it is still someone's live refund: nothing is issued.
+    list.mockResolvedValue({ data: [{ id: "re_wait", status: "requires_action", amount: 5000 }] });
+    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe(null);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("does not treat another order's refund on the same intent as this order's", async () => {
