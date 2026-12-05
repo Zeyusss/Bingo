@@ -63,9 +63,15 @@ describe("clearing an unattributed refund", () => {
     const res = await run({ amountMinor: 30_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
+    // the amount is added by the one writer, guarded on what it read
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
-      data: { refundUnattributedAt: null, refundedMinor: 30_00, updatedAt: expect.any(Date) },
+      data: { refundedMinor: 30_00, updatedAt: expect.any(Date) },
+    });
+    // and the mark is cleared in the same transaction, never without the amount
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { refundUnattributedAt: null, updatedAt: expect.any(Date) },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -89,7 +95,7 @@ describe("clearing an unattributed refund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 20_00 },
-      data: { refundUnattributedAt: null, refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -167,6 +173,20 @@ describe("clearing an unattributed refund", () => {
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(3);
   });
 
+  it("adds on top of what a decision recorded earlier, in sequence", async () => {
+    // A decision refunded 30.00 and wrote it; the clear then adds its 10.00 to that
+    // 30.00 and the order stands at 40.00, not 10.00.
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundUnattributedAt: new Date() });
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 30_00 },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
+    });
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 10_00, refundedMinor: 40_00 });
+  });
+
   it("accepts an amount that brings the order exactly to its total", async () => {
     tx.orders.findUnique.mockResolvedValue({ refundedMinor: 70_00, refundUnattributedAt: new Date() });
     const res = await run({ amountMinor: 10_00 });
@@ -174,7 +194,7 @@ describe("clearing an unattributed refund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 70_00 },
-      data: { refundUnattributedAt: null, refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
     });
   });
 
@@ -184,7 +204,7 @@ describe("clearing an unattributed refund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
-      data: { refundUnattributedAt: null, refundedMinor: 0, updatedAt: expect.any(Date) },
+      data: { refundedMinor: 0, updatedAt: expect.any(Date) },
     });
   });
 
@@ -201,13 +221,13 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("At most 10.00 EGP more") })
+      expect.objectContaining({ message: expect.stringContaining("10.00 EGP left to refund") })
     );
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses when the order is not marked, rather than writing an amount nothing asked for", async () => {
-    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: null });
+    db.orders.findUnique.mockResolvedValue({ id: "order-1", total: 80 });
     const res = await run({ amountMinor: 30_00 });
 
     expect(res.status).toHaveBeenCalledWith(409);

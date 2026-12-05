@@ -6,7 +6,7 @@
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn() },
-    orders: { update: jest.fn() },
+    orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn() },
   };
@@ -57,6 +57,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...order });
+  // the guarded increment reads the order inside the transaction
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+  prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
   redis.set.mockResolvedValue("OK");
   redis.del.mockResolvedValue(1);
   provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
@@ -182,7 +185,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
 
 describe("what a failed transaction tells the admin", () => {
   it("says a refund was issued when the outcome refunded, because it may have been", async () => {
-    prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
+    prisma.$transaction.mockRejectedValueOnce(new Error("connection reset by peer"));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result.message).toContain("The refund was issued, but the decision could not be recorded");
     expect(result.message).toContain("Retrying is safe");
@@ -192,14 +195,14 @@ describe("what a failed transaction tells the admin", () => {
     // A cash refund moves when an admin settles it, so there is no provider to
     // check and nothing has left the platform.
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
-    prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
+    prisma.$transaction.mockRejectedValueOnce(new Error("connection reset by peer"));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result.message).toContain("No money has been paid out");
     expect(result.message).not.toContain("Check the provider");
   });
 
   it("says nothing changed when the outcome moved no money", async () => {
-    prisma.$transaction.mockRejectedValueOnce(new Error("write conflict"));
+    prisma.$transaction.mockRejectedValueOnce(new Error("connection reset by peer"));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
     expect(result.message).toContain("Nothing changed and no money moved");
     expect(result.message).not.toContain("refund was issued");
@@ -276,8 +279,12 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
         fundsFrozenAt: null,
         openCaseId: null,
         refundStatus: "refunded",
-        refundedMinor: 80_00,
       }),
+    });
+    // the amount is added by the one writer, never assigned here
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      data: { refundedMinor: 80_00, updatedAt: expect.any(Date) },
     });
     expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
   });
@@ -434,16 +441,125 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(resolveProvider).toHaveBeenCalledTimes(1);
   });
 
+  it("retries the transaction without refunding twice or writing two ledger rows", async () => {
+    // The provider call sits outside the transaction, so a write conflict must
+    // re-run the writes only. The refundKey is what makes a replay safe; this pins
+    // that the retry neither calls the provider again nor leaves a second row.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundStatus: "paid", refundedMinor: null });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+    prisma.__tx.orders.updateMany
+      .mockRejectedValueOnce(Object.assign(new Error("write conflict or a deadlock"), { code: "P2034" }))
+      .mockResolvedValueOnce({ count: 1 });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 300_00,
+    });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
+    expect(resolveProvider).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ idempotencyKey: "case-refund-case-1", amountMinor: 300_00 }),
+    });
+  });
+
+  it("adds to what a clear recorded while the refund was in flight, instead of erasing it", async () => {
+    // The reviewer's reproduction: the decision reads 200.00 before the provider
+    // call, a manual clear commits 100.00 during the card refund, and the decision
+    // must record 200 + 100 + 300. Assigning what it computed from the stale read
+    // recorded 500.00 when 600.00 had gone back, and the missing 100.00 became
+    // payable again.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundStatus: "paid", refundedMinor: 200_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 300_00 });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 300_00,
+    });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 300_00 },
+      data: { refundedMinor: { increment: 300_00 }, updatedAt: expect.any(Date) },
+    });
+    // and the number it computed before the provider call was never assigned
+    const assigned = prisma.__tx.orders.update.mock.calls.map((c: any) => c[0].data);
+    expect(assigned.some((d: any) => "refundedMinor" in d)).toBe(false);
+  });
+
+  it("records both of two decisions racing on one order, each guarded on what it read", async () => {
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundStatus: "paid", refundedMinor: null });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+    const first = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 300_00,
+    });
+    expect(first).toMatchObject({ ok: true });
+
+    // the second case read the order before the first one's write landed
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, id: "case-2" });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 300_00 });
+    const second = await decideCase({
+      caseId: "case-2",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 300_00,
+    });
+
+    expect(second).toMatchObject({ ok: true });
+    expect(prisma.__tx.orders.updateMany).toHaveBeenLastCalledWith({
+      where: { id: "order-1", refundedMinor: 300_00 },
+      data: { refundedMinor: { increment: 300_00 }, updatedAt: expect.any(Date) },
+    });
+  });
+
+  it("records a refund that lands past the total, because the money already left", async () => {
+    // A race can let a decision past the pre-provider check. Refusing to record it
+    // would leave real money off the books and payable again, so it is recorded and
+    // the total says what happened; the warning names it for a person.
+    // the pre-provider read still showed room; the clear that landed during the
+    // refund is what takes the order past its total
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundStatus: "paid", refundedMinor: 200_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 600_00 });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 300_00,
+    });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 600_00 },
+      data: { refundedMinor: { increment: 300_00 }, updatedAt: expect.any(Date) },
+    });
+  });
+
   it("lets a reopened case refund what is left of a partly refunded order", async () => {
     // The case refunded 30 of 80 and left refundStatus "refunded". Reopening it
     // must be able to pay the remaining 50: the guard must not steal the cap's job.
     prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "refunded", refundedMinor: 30_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00 });
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
     expect(result).toMatchObject({ ok: true, amountMinor: 50_00, refundStatus: "refunded" });
+    // the amount is an increment guarded on what the transaction read
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundedMinor: 30_00 },
+      data: { refundedMinor: { increment: 50_00 }, updatedAt: expect.any(Date) },
+    });
     expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
       where: { id: "order-1" },
-      data: expect.objectContaining({ refundStatus: "refunded", refundedMinor: 80_00 }),
+      data: expect.objectContaining({ refundStatus: "refunded" }),
     });
   });
 });

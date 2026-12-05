@@ -1,6 +1,10 @@
 // What an order records about its refund. The case decision caps itself at the
 // order total minus refundedMinor, so a path that writes the status without the
 // amount lets a later decision pay the buyer the whole order again.
+// the module now also holds the one writer of refundedMinor, which needs the
+// client; this spec only reads the pure helpers
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { $transaction: jest.fn() } }));
+
 import { orderTotalMinor, refundRecord } from "../../apps/order-service/src/utils/order-refund-record";
 
 describe("orderTotalMinor", () => {

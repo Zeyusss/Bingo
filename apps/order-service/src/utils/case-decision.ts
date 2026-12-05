@@ -18,6 +18,11 @@ import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
+import {
+  isWriteConflict,
+  orderTotalMinor as orderTotalMinorOf,
+  recordRefundedMinor,
+} from "./order-refund-record";
 
 const logger = createLogger("order-service");
 
@@ -400,8 +405,38 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   try {
-    await prisma.$transaction(async (tx: any) => {
-      await tx.order_cases.update({
+    // The transaction is retried on a write conflict, and only the transaction.
+    // The provider call above already moved any money and its refundKey keeps a
+    // replay from refunding twice, so re-running these writes cannot refund twice
+    // and cannot leave a ledger row behind from an attempt that lost.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await prisma.$transaction(async (tx: any) => {
+          // refundedMinor is a running total that another caller - a case's manual
+          // clear, the webhook - may have moved since the read before the provider
+          // call, and on a card refund that read is a network round trip old. The
+          // add is therefore guarded inside the transaction and the total is read
+          // there, so the sum is the sum and not the later value.
+          if (check.refunds) {
+            const recorded = await recordRefundedMinor({
+              tx,
+              orderId: existing.orderId,
+              amountMinor: check.amountMinor,
+              orderTotalMinor: orderTotalMinorOf(order.total),
+              // The money left before this transaction: it is recorded whatever
+              // the total says, because an unrecorded refund is payable again.
+              moneyMoved: true,
+            });
+            if (!recorded.ok) {
+              throw Object.assign(new Error("refundedMinor was written by another caller"), { code: "P2034" });
+            }
+            if (recorded.overTotal) {
+              logger.warning(
+                `Order ${existing.orderId} is recorded past its total after case ${input.caseId} refunded ${check.amountMinor}: refundedMinor is now ${recorded.refundedTotal}. Money moved, so it is recorded; a person should look.`,
+              );
+            }
+          }
+          await tx.order_cases.update({
         where: { id: input.caseId },
         data: {
           status: "decided",
@@ -458,17 +493,23 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // The refund is recorded on the order too: the cancel guard reads
       // refundStatus, and refundedMinor is what caps a later decision at what is
       // left rather than at the order total.
-      await tx.orders.update({
-        where: { id: existing.orderId },
-        data: {
-          fundsFrozenAt: null,
-          openCaseId: null,
-          ...(check.refunds
-            ? { refundStatus, refundedMinor: alreadyRefunded + check.amountMinor }
-            : {}),
-        },
-      });
-    });
+          await tx.orders.update({
+            where: { id: existing.orderId },
+            data: {
+              fundsFrozenAt: null,
+              openCaseId: null,
+              // refundedMinor was written by recordRefundedMinor above, as an
+              // increment, so nothing here assigns over it.
+              ...(check.refunds ? { refundStatus } : {}),
+            },
+          });
+        });
+        break;
+      } catch (error: any) {
+        if (isWriteConflict(error) && attempt < 3) continue;
+        throw error;
+      }
+    }
   } catch (error: any) {
     // Nothing was written, so the case is still open and the claim is given back.
     // What to say depends on whether money moved: a refunding outcome reaches the

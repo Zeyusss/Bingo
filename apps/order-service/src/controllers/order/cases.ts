@@ -11,23 +11,10 @@ import {
   canTransition,
 } from "../../utils/case-rules";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { orderTotalMinor, refundedMinorRefusal, withRefundedMinor } from "../../utils/order-refund-record";
 
 const isCashOrder = (order: any) => !order?.paymentIntentId;
 
-/**
- * Did the database refuse this write because another one got there first?
- *
- * Prisma on Mongo does not surface a lost race as a zero-count update: the
- * snapshot inside the transaction still shows the old value, so a guarded write
- * matches and Mongo aborts it at commit as a write conflict, which Prisma throws
- * as P2034. Both shapes mean the same thing - someone else wrote first - so both
- * take the same retry.
- */
-const isWriteConflict = (error: any): boolean => {
-  const code = error?.code ?? error?.meta?.code;
-  const message = String(error?.message ?? "");
-  return code === "P2034" || /write conflict|deadlock/i.test(message);
-};
 
 /** The buyer's own order, or nothing. A wrong id and someone else's look the same. */
 const ownedOrder = async (orderId: string, userId: string) => {
@@ -396,68 +383,19 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
 
     const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
     if (!order) return sendApiError(res, 404, "The order this case is about no longer exists.");
-    const orderTotalMinor = Math.round(Number(order.total ?? 0) * 100);
+    if (!(order as any).refundUnattributedAt) {
+      return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
+    }
     const now = new Date();
 
-    // refundedMinor is a running total that case decisions write too, so this is a
-    // read-modify-write with a second writer in the room: two admins clearing at
-    // once, or an admin and a decision. Reading it outside the transaction and
-    // assigning the result would erase whatever landed in between, and the cap
-    // would drop by that amount so the next decision could pay it again. So the
-    // read is inside the transaction, the write is an increment guarded by the
-    // value that was read, and a write that loses the race starts again on the
-    // fresh value instead of overwriting it.
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      let outcome: any;
-      try {
-        outcome = await prisma.$transaction(async (tx: any) => {
-        const fresh = await tx.orders.findUnique({
-          where: { id: order.id },
-          select: { refundedMinor: true, refundUnattributedAt: true },
-        });
-        if (!fresh) {
-          return { ok: false, code: 404, message: "The order this case is about no longer exists." };
-        }
-        if (!fresh.refundUnattributedAt) {
-          return {
-            ok: false,
-            code: 409,
-            message: "This order's payment is not marked as having an unattributed refund.",
-          };
-        }
-        const already = Math.max(0, Math.round(Number(fresh.refundedMinor ?? 0)));
-        if (already + amountMinor > orderTotalMinor) {
-          const left = Math.max(0, orderTotalMinor - already);
-          return {
-            ok: false,
-            code: 400,
-            message: `This order already has ${(already / 100).toFixed(2)} EGP recorded as refunded, and this amount is added to it. At most ${(left / 100).toFixed(2)} EGP more can be added to this order.`,
-          };
-        }
-
-        // The guard is the value just read, so a writer that got there first makes
-        // this match nothing. An order with no amount on record needs the absent
-        // arm too: Prisma on Mongo does not match a plain null against a field
-        // that was never set.
-        const unset = fresh.refundedMinor === null || fresh.refundedMinor === undefined;
-        const written = await tx.orders.updateMany({
-          where: {
-            id: order.id,
-            ...(unset
-              ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
-              : { refundedMinor: already }),
-          },
-          data: {
-            // An increment, never an assignment: this can only add to what the
-            // order has refunded, and the guard keeps the sum inside the total.
-            refundedMinor: unset ? amountMinor : { increment: amountMinor },
-            refundUnattributedAt: null,
-            updatedAt: now,
-          },
-        });
-        if (written.count === 0) return { ok: false, retry: true };
-
-        const refundedTotal = already + amountMinor;
+    // refundedMinor is a running total that case decisions write too, so the add,
+    // the cap check against the fresh value, the guarded increment and the retry
+    // all live in one helper. This endpoint only says what the clear means.
+    const outcome = await withRefundedMinor({
+      orderId: order.id,
+      amountMinor,
+      orderTotalMinor: orderTotalMinor(order.total),
+      write: async (tx: any, refundedTotal: number) => {
         await tx.case_events.create({
           data: {
             caseId: orderCase.id,
@@ -469,26 +407,19 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
           },
         });
-          return { ok: true, refundedTotal };
+        // The mark is cleared in the same transaction that records the amount, so
+        // an order can never be unmarked without its refund being on the books.
+        await tx.orders.updateMany({
+          where: { id: order.id },
+          data: { refundUnattributedAt: null, updatedAt: now },
         });
-      } catch (error: any) {
-        // The write conflict Mongo raises when two writers touch the same order.
-        // Retrying on a fresh read is exactly what the loop is for; anything else
-        // is a real failure and belongs to the caller.
-        if (isWriteConflict(error)) continue;
-        throw error;
-      }
+      },
+    });
 
-      if (outcome?.ok) {
-        return res.status(200).json({ cleared: true, amountMinor, refundedMinor: outcome.refundedTotal });
-      }
-      if (!outcome?.retry) return sendApiError(res, outcome?.code ?? 500, outcome?.message ?? "Could not clear the refund mark.");
+    if (!outcome.ok) {
+      return sendApiError(res, outcome.reason === "conflict" ? 409 : 400, refundedMinorRefusal(outcome));
     }
-    return sendApiError(
-      res,
-      409,
-      "This order's refund total kept changing while this was saving, so nothing was written. Reload the case and try again."
-    );
+    return res.status(200).json({ cleared: true, amountMinor, refundedMinor: outcome.refundedTotal });
   } catch (error: any) {
     // The message here reaches an admin's screen, and a Prisma error carries a
     // file path and a code excerpt: nothing of it is shown. The transaction did

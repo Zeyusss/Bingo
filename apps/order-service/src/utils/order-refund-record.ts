@@ -13,6 +13,8 @@
 // exception that has to be right first time, because no job revisits an order it
 // marks: it writes refundedMinor from charge.amount_refunded directly.
 
+import prisma from "@packages/libs/prisma";
+
 /** An order's total in minor units, the unit the ledger, the provider and a case decision use. */
 export const orderTotalMinor = (total?: number | null): number =>
   Math.round(Number(total ?? 0) * 100);
@@ -27,3 +29,159 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
   refundStatus: refunded ? "refunded" : "pending",
   refundedMinor: orderTotalMinor(total),
 });
+
+/**
+ * `refundedMinor` has exactly one writer shape, and this is it.
+ *
+ * The column is a running total, and three callers add to it: a case decision, a
+ * case's manual clear, and the webhook. Reading it, computing a sum and assigning
+ * that sum back loses whatever another caller wrote in between, and the cap then
+ * rises by that amount so the money can be paid a second time. On a card refund
+ * the gap is a network round trip to Stripe, which is a long time to hold a stale
+ * number.
+ *
+ * So: read inside the caller's transaction, check the cap against what was read,
+ * and add with an increment guarded on the value that was read. A guard that
+ * matches nothing means someone else wrote first; the caller's retry re-reads and
+ * adds to the fresh value instead of overwriting it.
+ */
+export type RefundedMinorOutcome =
+  | { ok: true; refundedTotal: number; overTotal: boolean }
+  | {
+      ok: false;
+      reason: "nothing_left" | "amount_above_total" | "conflict";
+      alreadyRefunded: number;
+      remaining: number;
+    };
+
+export const recordRefundedMinor = async (input: {
+  tx: any;
+  orderId: string;
+  amountMinor: number;
+  orderTotalMinor: number;
+  /**
+   * True when the money has already left, as it has for a decision whose provider
+   * call happened before the transaction. The refund is then recorded whatever the
+   * total says, because refusing to write it would leave real money unrecorded and
+   * payable again; `overTotal` says it went past the order, for the caller to log.
+   */
+  moneyMoved?: boolean;
+}): Promise<RefundedMinorOutcome> => {
+  const fresh = await input.tx.orders.findUnique({
+    where: { id: input.orderId },
+    select: { refundedMinor: true },
+  });
+  const alreadyRefunded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
+  const remaining = Math.max(0, input.orderTotalMinor - alreadyRefunded);
+  const overTotal = alreadyRefunded + input.amountMinor > input.orderTotalMinor;
+
+  if (!input.moneyMoved) {
+    if (remaining <= 0) {
+      return { ok: false, reason: "nothing_left", alreadyRefunded, remaining };
+    }
+    if (input.amountMinor > remaining) {
+      return { ok: false, reason: "amount_above_total", alreadyRefunded, remaining };
+    }
+  }
+
+  // Prisma on Mongo does not match a plain null against a field that was never
+  // set, so an order with no amount on record needs its own arm.
+  const unset = fresh?.refundedMinor === null || fresh?.refundedMinor === undefined;
+  const written = await input.tx.orders.updateMany({
+    where: {
+      id: input.orderId,
+      ...(unset
+        ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
+        : { refundedMinor: alreadyRefunded }),
+    },
+    data: {
+      // An increment, never an assignment: it can only add to what the order has
+      // already refunded, whoever else is writing.
+      refundedMinor: unset ? input.amountMinor : { increment: input.amountMinor },
+      updatedAt: new Date(),
+    },
+  });
+  if (written?.count === 0) {
+    return { ok: false, reason: "conflict", alreadyRefunded, remaining };
+  }
+  return { ok: true, refundedTotal: alreadyRefunded + input.amountMinor, overTotal };
+};
+
+/**
+ * Did the database refuse a write because another one got there first?
+ *
+ * Prisma on Mongo does not report a lost race as a zero-count update: the
+ * snapshot inside the transaction still shows the old value, so a guarded write
+ * matches and Mongo aborts it at commit as a write conflict, which Prisma throws
+ * as P2034. Both shapes mean the same thing, so both take the same retry.
+ */
+export const isWriteConflict = (error: any): boolean => {
+  const code = error?.code ?? error?.meta?.code;
+  const message = String(error?.message ?? "");
+  return code === "P2034" || /write conflict|deadlock/i.test(message);
+};
+
+/**
+ * The one sentence each refusal says, so a third caller cannot drift back into
+ * its own wording. `remaining` is in minor units.
+ */
+export const refundedMinorRefusal = (
+  outcome: { reason: string; alreadyRefunded?: number; remaining?: number },
+  currency = "EGP",
+): string => {
+  const already = ((outcome.alreadyRefunded ?? 0) / 100).toFixed(2);
+  const remaining = ((outcome.remaining ?? 0) / 100).toFixed(2);
+  switch (outcome.reason) {
+    case "nothing_left":
+      return "This order has already been refunded in full, so there is nothing left to refund.";
+    case "amount_above_total":
+      return `This order has ${remaining} ${currency} left to refund, so a partial refund cannot be more than that.`;
+    case "conflict":
+      return "This order's refund total kept changing while this was saving, so nothing was written. Reload and try again.";
+    default:
+      return `This order already has ${already} ${currency} recorded as refunded.`;
+  }
+};
+
+/**
+ * The whole write, with the retry, for callers that are not already inside a
+ * transaction: the refundedMinor add and the caller's own writes happen in one
+ * transaction, and a lost race re-runs that transaction on the fresh value.
+ */
+export const withRefundedMinor = async <T>(input: {
+  orderId: string;
+  amountMinor: number;
+  orderTotalMinor: number;
+  moneyMoved?: boolean;
+  attempts?: number;
+  write: (tx: any, refundedTotal: number) => Promise<T>;
+}): Promise<
+  | { ok: true; result: T; refundedTotal: number; overTotal: boolean }
+  | { ok: false; reason: string; alreadyRefunded: number; remaining: number }
+> => {
+  const attempts = input.attempts ?? 3;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let outcome: any;
+    try {
+      outcome = await prisma.$transaction(async (tx: any) => {
+        const recorded = await recordRefundedMinor({
+          tx,
+          orderId: input.orderId,
+          amountMinor: input.amountMinor,
+          orderTotalMinor: input.orderTotalMinor,
+          moneyMoved: input.moneyMoved,
+        });
+        if (!recorded.ok) return recorded;
+        const result = await input.write(tx, recorded.refundedTotal);
+        return { ok: true, result, refundedTotal: recorded.refundedTotal, overTotal: recorded.overTotal };
+      });
+    } catch (error: any) {
+      if (isWriteConflict(error)) continue;
+      throw error;
+    }
+    if (outcome?.ok) return outcome;
+    if (outcome?.reason === "conflict") continue;
+    return outcome;
+  }
+  return { ok: false, reason: "conflict", alreadyRefunded: 0, remaining: 0 };
+};
