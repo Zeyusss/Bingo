@@ -58,6 +58,12 @@ jobs:
       ENABLE_COD: "true"
       STRIPE_SECRET_KEY: sk_test_dummy
       STRIPE_WEBHOOK_SECRET: whsec_dummy
+      # The services talk to the local Stripe stub in tests/e2e/stripe-stub.mjs
+      # instead of the real API, so the refund path runs for real without moving
+      # money. Unset, the services use the real Stripe API.
+      STRIPE_API_HOST: 127.0.0.1
+      STRIPE_API_PORT: "12111"
+      STRIPE_API_PROTOCOL: http
       # No broker in CI: with Kafka on, the chat consumer cannot start and the
       # chatting service exits.
       KAFKA_ENABLED: "false"
