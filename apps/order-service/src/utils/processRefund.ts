@@ -47,8 +47,16 @@ const refundBody = async (
   };
 };
 
+// A refund that is outstanding at the provider. requires_action is in here on
+// purpose: the SDK's statuses are pending, requires_action, succeeded, failed
+// and canceled, and a requires_action refund is one waiting on the buyer's bank,
+// which can still be cancelled and still takes the money. Leaving it out said
+// "no refund exists", so the recovery path issued a repair refund on top of it
+// and the buyer could be paid twice.
 const refundIsLive = (refund: { status?: string | null }) =>
-  refund.status === "succeeded" || refund.status === "pending";
+  refund.status === "succeeded" ||
+  refund.status === "pending" ||
+  refund.status === "requires_action";
 
 /**
  * Processes a refund for a cancelled order.
@@ -60,12 +68,12 @@ export const processRefund = async (order: {
   paymentMethod: string | null;
   paymentIntentId: string | null;
   total: number;
-}): Promise<{ refunded: boolean; message: string }> => {
+}): Promise<{ refunded: boolean; pending: boolean; message: string }> => {
   // One test for "is this a cash order", shared with the controllers: a label
   // written by an older build ("COD", "Cash-on-Delivery") is still cash, and a
   // cash order must never reach the card refund call.
   if (isCashOnDelivery(order.paymentMethod)) {
-    return { refunded: false, message: "COD order — no payment to refund." };
+    return { refunded: false, pending: false, message: "COD order — no payment to refund." };
   }
 
   const method = order.paymentMethod?.toLowerCase() ?? "";
@@ -73,6 +81,7 @@ export const processRefund = async (order: {
     // TODO: implement Paymob refund when Paymob is integrated
     return {
       refunded: false,
+      pending: false,
       message: "Paymob refund not yet implemented — process manually.",
     };
   }
@@ -82,6 +91,7 @@ export const processRefund = async (order: {
   if (!paymentIntentId) {
     return {
       refunded: false,
+      pending: false,
       message:
         "No paymentIntentId on record — process refund manually in Stripe dashboard.",
     };
@@ -95,11 +105,38 @@ export const processRefund = async (order: {
 
   // The idempotency key makes a repeated call for the same order return the
   // same refund instead of issuing a second one.
-  await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
+  const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
     idempotencyKey: `order-refund-${order.id}`,
   });
 
-  return { refunded: true, message: "Stripe refund issued successfully." };
+  // The answer decides what is true, not the fact that the call returned. A
+  // refund that comes back pending has not moved the money yet, and one that
+  // comes back failed or canceled has not moved it at all. Recording either as
+  // refunded tells the buyer their money is back when it is not, and leaves no
+  // job looking for it: the reconcile job only scans orders that are "pending".
+  const status = refund?.status;
+  if (status === "succeeded") {
+    return { refunded: true, pending: false, message: "Stripe refund issued successfully." };
+  }
+  // requires_action is outstanding too, not a failure: throwing on it sent the
+  // caller into the recovery path, which then issued a second refund on top of
+  // the one the buyer's bank was already processing.
+  if (status === "pending" || status === "requires_action") {
+    return {
+      refunded: false,
+      pending: true,
+      message:
+        status === "pending"
+          ? "Stripe accepted the refund and it is still pending; it has not settled yet."
+          : "Stripe's refund is waiting on the buyer's bank (requires_action); it is outstanding, not failed.",
+    };
+  }
+  // Thrown, not returned: the caller treats a throw as "no money moved" and runs
+  // the recovery path, which can confirm the refund at the provider or undo the
+  // cancellation. A failed answer is exactly that situation.
+  throw new Error(
+    `Stripe answered refund ${String(status ?? "(no status)")} for order ${order.id}; the money was not returned.`,
+  );
 };
 
 /**
