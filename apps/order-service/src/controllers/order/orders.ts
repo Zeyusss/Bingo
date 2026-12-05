@@ -1330,6 +1330,10 @@ export const resolveDeliveryDispute = async (
     // what is recorded, so a refund that did not happen is never reported as one.
     let refundOutcome: "refunded" | "pending" | "manual" | null = null;
     let refundMessage: string | undefined;
+    // "pending" comes from two different places: the provider accepted the
+    // refund and it is settling, or the call was lost and nobody can say yet.
+    // Only the first one may be described as a refund on its way.
+    let refundAccepted = false;
     if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
       const { processRefund, refundAlreadyIssued } = require("../../utils/processRefund");
       const refundOrder = {
@@ -1340,7 +1344,10 @@ export const resolveDeliveryDispute = async (
       };
       try {
         const result = await processRefund(refundOrder);
-        refundOutcome = result?.refunded ? "refunded" : "manual";
+        // A refund that is still pending is not a manual one: the reconcile job
+        // scans "pending" and settles it, while "manual" is never looked at again.
+        refundOutcome = result?.refunded ? "refunded" : result?.pending ? "pending" : "manual";
+        refundAccepted = Boolean(result?.pending);
         refundMessage = result?.message;
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
@@ -1369,12 +1376,17 @@ export const resolveDeliveryDispute = async (
     }
 
     const title = resolution === "delivered" ? "Delivery dispute closed" : "Delivery dispute: order cancelled";
+    // A refund the provider accepted is on its way, not one that failed: saying
+    // it "did not go through" to the buyer and the seller describes a different
+    // problem and invites a second refund.
     const refundSentence =
       isCashOnDeliveryOrder(order.paymentMethod)
         ? " and the cash refund is settled by hand"
         : refundOutcome === "refunded"
           ? " and the payment was refunded"
-          : " and the automatic refund did not go through, so it is being settled by hand";
+          : refundOutcome === "pending" && refundAccepted
+            ? " and the refund was accepted and is still settling with the payment provider, so it has not appeared yet"
+            : " and the automatic refund did not go through, so it is being settled by hand";
     const message =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
@@ -1648,10 +1660,12 @@ export const getAdminOrders = async (
 // thing as their notification: "Order cancelled successfully" on an order whose
 // refund did not go through is the sentence that stops a person watching their
 // money.
-const cancelledMessage = (refund: "refunded" | "manual" | "none"): string =>
+const cancelledMessage = (refund: "refunded" | "pending" | "manual" | "none"): string =>
   refund === "refunded"
     ? "Order cancelled and the payment refunded."
-    : refund === "manual"
+    : refund === "pending"
+      ? "Order cancelled and the stock is back. The refund is with the payment provider and has not settled yet; we keep checking and will tell you when it clears."
+      : refund === "manual"
       ? "Order cancelled. The refund did not go through automatically, so a person is settling it by hand."
       : "Order cancelled. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.";
 
@@ -1959,7 +1973,7 @@ export const cancelOrder = async (
         });
       } catch { /* treated as unknown below */ }
       if (refundState === true) {
-        refundResult = { refunded: true, message: "Refund confirmed at the provider after a lost response." };
+        refundResult = { refunded: true, pending: false, message: "Refund confirmed at the provider after a lost response." };
       } else if (refundState === null) {
         // Nobody can say whether the money moved. Keep the cancellation with
         // refundStatus "pending" so the order is found and settled by hand,
@@ -2127,11 +2141,17 @@ export const cancelOrder = async (
     // A cash on delivery order has nothing to refund, so it records no refund
     // status at all: "manual" on one of those reads as a refund a person still
     // has to settle, and nothing was ever taken.
+    // Three outcomes, not two: a refund the provider accepted but has not settled
+    // is "pending", which the reconcile job keeps checking, and only a refund
+    // that was never attempted (no intent on record, or a method with no refund
+    // implemented) is "manual".
     const refundStatus = isCashOnDelivery
       ? null
       : refundResult?.refunded
         ? "refunded"
-        : "manual";
+        : refundResult?.pending
+          ? "pending"
+          : "manual";
     await prisma.orders
       .update({ where: { id: orderId }, data: { refundStatus } })
       .catch((e: any) =>
@@ -2152,12 +2172,14 @@ export const cancelOrder = async (
     // a card order with no intent on record still had a payment attempted from
     // the buyer's side, and a person is settling it, so it is not "nothing was
     // paid".
-    const outcome: "refunded" | "manual" | "none" =
+    const outcome: "refunded" | "pending" | "manual" | "none" =
       refundStatus === "refunded"
         ? "refunded"
-        : refundStatus === "manual"
-          ? "manual"
-          : "none";
+        : refundStatus === "pending"
+          ? "pending"
+          : refundStatus === "manual"
+            ? "manual"
+            : "none";
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.

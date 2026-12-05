@@ -678,7 +678,7 @@ export type SettleRefundDeps = {
     paymentMethod: string | null;
     paymentIntentId: string | null;
     total: number;
-  }) => Promise<{ refunded: boolean; message: string }>;
+  }) => Promise<{ refunded: boolean; pending?: boolean; message: string }>;
   logger: { info: (message: string) => void; error: (message: string) => void };
   now?: number;
 };
@@ -844,6 +844,18 @@ export const settlePendingRefund = async (
       paymentIntentId: order.paymentIntentId,
       total: order.total,
     });
+    // The provider took the refund but has not settled it. That is not a
+    // failure and not a person's job: the status stays "pending" so the next
+    // sweep looks again, and refundAlreadyIssued sees the live refund at the
+    // provider. Writing "manual" here stopped the job watching a refund that
+    // was already on its way and told the buyer a person had taken it over.
+    if (result.pending) {
+      deps.logger.info(
+        `[order-lifecycle] Retried the refund for order ${order.id}: accepted by the provider, still pending.`,
+      );
+      return { state: 'pending' };
+    }
+
     if (result.refunded) {
       await db.orders.updateMany({
         where: { id: order.id, refundStatus: 'pending' },

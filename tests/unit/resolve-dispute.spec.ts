@@ -185,6 +185,24 @@ describe("a card order cancelled for the buyer", () => {
     expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
   });
 
+  it("tells both parties a pending refund is settling, not that it failed", async () => {
+    // Stripe accepted the refund and has not settled it. The old wording ("the
+    // automatic refund did not go through, so it is being settled by hand")
+    // described a failure the buyer and the seller would act on: the seller
+    // expects to settle money that is already on its way.
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: true,
+      message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+    });
+    const { res } = await run("cancel-refund", card);
+
+    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(messageOf()).toContain("still settling");
+    expect(messageOf()).not.toContain("did not go through");
+    expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
+  });
+
   it("records the refund when the call threw but the provider already has it", async () => {
     mockProcessRefund.mockRejectedValue(new Error("timeout"));
     mockRefundAlreadyIssued.mockResolvedValue(true);
