@@ -1434,7 +1434,15 @@ await check("a coupon use is held at checkout, and a replaced checkout does not 
   expect(leftOnOld === 0, `the replaced session still holds ${leftOnOld} claim(s)`);
 
   // Give the units back: this phase is done and the checks after it need stock.
-  await prisma.orders.deleteMany({ where: { sessionId: { in: [sessionOne, second.json.sessionId] } } });
+  // The order lines go first: orders cannot be deleted while a line still points
+  // at them.
+  const claimOrders = await prisma.orders.findMany({
+    where: { sessionId: { in: [sessionOne, second.json.sessionId] } },
+    select: { id: true },
+  });
+  const claimOrderIds = claimOrders.map((o) => o.id);
+  await prisma.order_items.deleteMany({ where: { orderId: { in: claimOrderIds } } });
+  await prisma.orders.deleteMany({ where: { id: { in: claimOrderIds } } });
   await prisma.stock_reservations.deleteMany({ where: { sessionId: { in: [sessionOne, second.json.sessionId] } } });
   await prisma.products.update({ where: { id: claimProduct.id }, data: { reservedStock: 0 } });
   await redis.del(`payment-session:${sessionOne}`, `payment-session:${second.json.sessionId}`, `payment-session-user:${state.userId}`);
