@@ -239,13 +239,18 @@ async function main() {
   const formCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const formPage = await formCtx.newPage();
   const loginCalls = [];
-  formPage.on("response", async (res) => {
+  formPage.on("response", (res) => {
     if (!/\/api\/login-user/.test(res.url())) return;
-    let body = "";
-    try {
-      body = (await res.text()).slice(0, 600);
-    } catch {}
-    loginCalls.push({ url: res.url(), status: res.status(), body });
+    // Record synchronously: the entry has to exist before the app can navigate
+    // away, or a healthy login races its own body read and reads as a failure.
+    const entry = { url: res.url(), method: res.request().method(), status: res.status(), body: "" };
+    loginCalls.push(entry);
+    res
+      .text()
+      .then((text) => {
+        entry.body = text.slice(0, 600);
+      })
+      .catch(() => {});
   });
 
   await formPage.goto(`${USER_UI}/signup`, { waitUntil: "domcontentloaded" });
@@ -297,8 +302,12 @@ async function main() {
       `the password form did not sign the buyer in: ${last ? `POST ${last.status} ${last.body}` : "no POST to /api/login-user was made"}`
     );
   }
-  const okLogin = loginCalls.find((c) => c.status === 200);
-  if (!okLogin) throw new Error(`the password form signed in without a 200 from /api/login-user: ${JSON.stringify(loginCalls)}`);
+  const okLogin = loginCalls.find((c) => c.method === "POST" && c.status === 200);
+  if (!okLogin) {
+    throw new Error(
+      `the password form signed in without a 200 from a POST to /api/login-user: ${JSON.stringify(loginCalls)}`
+    );
+  }
   await formCtx.close();
 
   await browser.close();
