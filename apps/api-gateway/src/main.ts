@@ -52,28 +52,35 @@ const makeProxyErrorHandler = (mount: string, timeoutMs: number) => (err: any, r
   // The library enforces `timeout` by aborting the request, so a timeout arrives
   // here as ECONNRESET with "socket hang up", not as ETIMEDOUT. Elapsed time is
   // what tells the two apart: an upstream that reset us early did it before the
-  // leash ran out.
+  // leash ran out. The margin is deliberate rather than an equality, because the
+  // abort and the timer that caused it do not land in the same tick.
   const elapsed = Date.now() - Number((res?.req as any)?.__proxyStartedAt || 0);
   const aborted = err?.code === 'ECONNRESET' || err?.code === 'ABORT_ERR' || err?.code === 'ECONNABORTED';
   const timedOut =
     err?.code === 'ETIMEDOUT' ||
     err?.code === 'ESOCKETTIMEDOUT' ||
-    (aborted && elapsed >= timeoutMs - 250) ||
+    (aborted && elapsed >= timeoutMs - 500) ||
     /timeout|timed ?out/i.test(String(err?.message ?? err ?? ''));
   const status = timedOut ? 504 : 502;
   const requestId = (res?.req?.headers?.['x-request-id'] as string) || 'none';
+  const method = String(res?.req?.method || '').toUpperCase();
+  // A timed-out POST may have done its work and lost only the answer, so it is
+  // told to confirm rather than to try again. A GET submitted nothing, so there
+  // is nothing to confirm and the wording stays plain.
+  const message = timedOut
+    ? method === 'POST'
+      ? 'The server took too long to answer. This request may still be completing, so check before trying again.'
+      : 'The server took too long to answer. Try again in a moment.'
+    : 'The server could not be reached. This request changed nothing.';
   console.error(
-    `[api-gateway] ${timedOut ? 'timeout' : 'upstream unreachable'} on ${mount} after ${timeoutMs}ms (request ${requestId}): ${err?.code || err?.message || err}`,
+    `[api-gateway] ${timedOut ? 'timeout' : 'upstream unreachable'} on ${mount} (request ${requestId}, ${method || 'unknown'}): ${err?.code || err?.message || err} after ${elapsed}ms of a ${timeoutMs}ms leash`,
   );
   res.status(status).json({
     status: 'error',
     code: timedOut ? 'upstream_timeout' : 'upstream_unreachable',
-    message: timedOut
-      ? 'The server took too long to answer. The request may still be completing, so check before trying again.'
-      : 'The server could not be reached. This request changed nothing.',
+    message,
   });
 };
-
 
 // Basic security headers on every response. The API only returns JSON, so nothing here affects the UIs.
 app.disable("x-powered-by");
