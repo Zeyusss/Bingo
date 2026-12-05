@@ -15,11 +15,64 @@
 // under the same key.
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
 
+const logger = createLogger("order-service");
+
 const CLAIM_TTL_SECONDS = 60;
 const DECIDED_MARKER_SECONDS = 86_400;
+
+/**
+ * The buyer hears what their own case decided.
+ *
+ * Nothing else in this path reaches them: the decision is recorded, the money
+ * moves, and without this the case closes silently. It says only what the code
+ * did - a refund that was issued, an amount that is being settled, a replacement
+ * that was agreed - and never promises a date. Best effort on purpose: a notice
+ * that cannot be written must not turn a recorded decision into an error an
+ * admin would retry.
+ */
+const tellBuyerAboutTheDecision = async (
+  orderCase: { orderId: string; userId?: string | null },
+  outcome: string,
+  amountMinor: number,
+  refundStatus: string,
+) => {
+  if (!orderCase.userId) return;
+  const amount = (amountMinor / 100).toFixed(2);
+  let title: string;
+  let message: string;
+  if (outcome === "replacement") {
+    title = "Your case was decided: a replacement";
+    message = "A replacement was agreed for this order. No money was refunded.";
+  } else if (outcome === "no_refund") {
+    title = "Your case was decided";
+    message = "Your case was reviewed and closed with no refund. The case is on your order page.";
+  } else {
+    title = "Your case was decided: refund";
+    message =
+      refundStatus === "manual_pending"
+        ? `A ${amount} EGP refund was agreed for this order. Our team settles it by hand and we will confirm when it is done.`
+        : `We refunded ${amount} EGP for this order. Card refunds usually arrive within 5 to 10 business days.`;
+  }
+  try {
+    await prisma.notifications.create({
+      data: {
+        title,
+        message,
+        creatorId: String(orderCase.userId),
+        receiverId: String(orderCase.userId),
+        redirect_link: `/order/${orderCase.orderId}`,
+      },
+    });
+  } catch (error: any) {
+    logger.warning(
+      `Could not tell user ${orderCase.userId} that order ${orderCase.orderId} was decided: ${error?.message || error}`,
+    );
+  }
+};
 
 export type DecideInput = {
   caseId: string;
@@ -362,5 +415,6 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
+  await tellBuyerAboutTheDecision(existing, input.outcome, check.refunds ? check.amountMinor : 0, refundStatus);
   return { ok: true, alreadyDecided: false, amountMinor: check.amountMinor, refundStatus };
 };

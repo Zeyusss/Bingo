@@ -10,6 +10,7 @@ import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { caseHoldsTheMoney } from "../../utils/case-rules";
 
 // create order
 export const createOrder = async (
@@ -2097,11 +2098,8 @@ export const cancelOrder = async (
     // An open case holds this order's money, and its decision is the only path
     // that may refund it. Cancelling here would refund under this route's key
     // while the case refunds under its own, and neither dedupes the other.
-    {
-      const { caseHoldsTheMoney } = require("../../utils/case-rules");
-      const held = caseHoldsTheMoney(order);
-      if (held) return sendApiError(res, 409, held);
-    }
+    const held = caseHoldsTheMoney(order);
+    if (held) return sendApiError(res, 409, held);
 
     // Can only cancel if not yet packed
     const nonCancellableStatuses = ["Packed", "Shipped", "Out for Delivery", "Delivered"];

@@ -14,6 +14,7 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findUnique: jest.fn(), update: jest.fn() },
     orders: { findUnique: jest.fn() },
     case_events: { create: jest.fn() },
+    notifications: { create: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
@@ -41,6 +42,7 @@ const {
 const openCase = {
   id: "case-1",
   orderId: "order-1",
+  userId: "buyer-1",
   status: "awaiting_seller",
   decidedAt: null,
   decisionAmountMinor: null,
@@ -141,6 +143,16 @@ describe("cash writes no ledger row until an admin settles it", () => {
     });
   });
 
+  it("tells the buyer the cash refund is being settled, not that it is done", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(prisma.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        message: expect.stringContaining("settles it by hand"),
+      }),
+    });
+  });
+
   it("writes the row when the admin confirms the payout", async () => {
     prisma.order_cases.findUnique.mockResolvedValue({
       ...openCase,
@@ -226,6 +238,18 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
       }),
     });
     expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
+  });
+
+  it("tells the buyer what was refunded, so the case does not close silently", async () => {
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(prisma.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "Your case was decided: refund",
+        message: expect.stringContaining("80.00 EGP"),
+        receiverId: "buyer-1",
+        redirect_link: "/order/order-1",
+      }),
+    });
   });
 
   it("writes no ledger row when the outcome moves no money", async () => {

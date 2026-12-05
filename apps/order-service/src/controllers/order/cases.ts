@@ -223,7 +223,13 @@ export const getCase = async (req: Request, res: Response) => {
     if (!isAdmin && !isBuyer && !isSeller) return sendApiError(res, 403, "This case is not on your account.");
 
     const events = await prisma.case_events.findMany({ where: { caseId: orderCase.id }, orderBy: { at: "asc" } });
-    return res.status(200).json({ case: orderCase, events, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
+    // The provider's reference is a handle on the money, not something the seller
+    // can act on, so it is left out of their copy of the case rather than trusted
+    // not to be quoted back.
+    const shown = isSeller
+      ? (({ refundReference, ...rest }: any) => rest)(orderCase)
+      : orderCase;
+    return res.status(200).json({ case: shown, events, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
   } catch (error: any) {
     return sendApiError(res, 500, error?.message || "Could not read the case.");
   }

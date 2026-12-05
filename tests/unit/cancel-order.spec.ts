@@ -114,6 +114,36 @@ describe("cancelOrder", () => {
     expect(processRefund).not.toHaveBeenCalled();
   });
 
+  it("refuses to cancel an order whose money an open case holds", async () => {
+    // The case's decision is the only path allowed to refund this order. A cancel
+    // here would refund under this route's key while the case refunds under its
+    // own, and neither dedupes the other, so the buyer is paid twice.
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      fundsFrozenAt: new Date(),
+      openCaseId: "case-1",
+    });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("case is open") }),
+    );
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+
+  it("refuses to cancel on the freeze alone, even before the case id is written", async () => {
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      fundsFrozenAt: new Date(),
+    });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+
   it("claims the cancellation on the delivery step it read, not just the status", async () => {
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered" });
     const where = tx.orders.updateMany.mock.calls[0][0].where;
