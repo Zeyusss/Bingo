@@ -153,11 +153,21 @@ const OrdersPage = () => {
   // refusal is the honest answer, and a hidden button would leave the admin
   // guessing.
   const [resendingId, setResendingId] = useState<string | null>(null);
+  // Only offered where it can do something. The server refuses these orders too,
+  // which stays as the backstop for a row that changed between the read and the
+  // click; a button that can only be refused is a dead click.
+  const canResendConfirmation = (order: any) =>
+    Boolean(order?.id) &&
+    !order?.notifiedAt &&
+    !["Cancelled", "abandoned", "pending_payment"].includes(String(order?.status));
   const resendConfirmation = async (orderId: string) => {
     try {
       setResendingId(orderId);
       const res = await axiosInstance.post(`/order/api/admin-resend-confirmation/${orderId}`);
-      toast.success(res?.data?.message || "Queued. It goes out within two minutes.");
+      toast.success(
+        res?.data?.message ||
+          "Queued. The next sweep, which runs every 2 minutes, will try to send it. This does not confirm it was delivered.",
+      );
     } catch (error: any) {
       toast.error(error?.response?.data?.message || "Could not queue the confirmation.");
     } finally {
@@ -323,15 +333,17 @@ const OrdersPage = () => {
                       >
                         Update Status
                       </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="text-gray-700 border-gray-200 hover:bg-gray-50"
-                        disabled={resendingId === order.id}
-                        onClick={() => resendConfirmation(order.id)}
-                      >
-                        {resendingId === order.id ? "Queueing..." : "Resend confirmation"}
-                      </Button>
+                      {canResendConfirmation(order) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="text-gray-700 border-gray-200 hover:bg-gray-50"
+                          disabled={resendingId === order.id}
+                          onClick={() => resendConfirmation(order.id)}
+                        >
+                          {resendingId === order.id ? "Queueing..." : "Resend confirmation"}
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

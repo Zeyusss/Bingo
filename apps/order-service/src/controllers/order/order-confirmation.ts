@@ -65,7 +65,11 @@ export const resendOrderConfirmation = async (
       `[order-notify] Order ${orderId}: an admin asked for the confirmation again; queued for the next sweep.`,
     );
     return res.status(200).json({
-      message: "Queued. The confirmation goes out on the next sweep, within two minutes.",
+      // Says what it does and no more: the sweep will try, five attempts, and
+      // nothing on this page shows whether it landed. "Goes out within two
+      // minutes" was a delivery promise nothing here can keep.
+      message:
+        "Queued. The next sweep, which runs every 2 minutes, will try to send it. This does not confirm it was delivered.",
       orderId,
     });
   } catch (error) {
