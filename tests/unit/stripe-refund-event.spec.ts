@@ -19,7 +19,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   commitReservation: jest.fn(),
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
-  stripe: { webhooks: { constructEvent: jest.fn() } },
+  stripe: { webhooks: { constructEvent: jest.fn() }, charges: { retrieve: jest.fn() } },
   logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: jest.fn(),
   handlePaidOrderOutOfStock: jest.fn(),
@@ -36,6 +36,7 @@ import { createOrder } from "../../apps/order-service/src/controllers/order/orde
 const db = prisma as any;
 const cache = redis as any;
 const webhooks = (stripe as any).webhooks;
+const charges = (stripe as any).charges;
 
 const makeRes = () => {
   const res: any = {};
@@ -78,15 +79,18 @@ beforeEach(() => {
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   db.notifications.create.mockResolvedValue({});
+  // The payload never carries `refunds`; the handler reads the charge once with
+  // `expand: ['refunds']`. Tests that care about the list set it here.
+  charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [] } });
 });
 
 describe("charge.refunded", () => {
-  it("marks the order refunded when the whole payment came back", async () => {
+  it("marks the order refunded with its own total, not the charge's figure", async () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: {
-        paymentIntentId: "pi_1",
+        id: "o1",
         AND: [{
           OR: [
             { refundStatus: { notIn: ["refunded", "disputed"] } },
@@ -94,30 +98,34 @@ describe("charge.refunded", () => {
           ],
         }],
       },
-      // refundedMinor is what a case decision caps itself at. This is the only
-      // refund path no job revisits, so a missing amount here would let a case
-      // pay the buyer the whole order again.
+      // refundedMinor is what a case decision caps itself at. The order's own
+      // total is what it refunded: the charge's figure is the sum across every
+      // order on the payment and would tell each of them it had refunded the lot.
       data: { refundStatus: "refunded", refundedMinor: 250_00, updatedAt: expect.any(Date) },
     });
   });
 
-  it("leaves the order alone and asks a person when the refund is partial", async () => {
-    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+  it("gives each order on a fully refunded payment its own total", async () => {
+    // 100 + 150 on one intent, 250 refunded: both orders are fully refunded, and
+    // neither is told it refunded the other's money too.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 100 },
+      { ...order, id: "o2", total: 150, shop: { sellerId: "seller-2" } },
+    ]);
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    // No order is marked refunded: the write that happens is the unattributed
-    // mark, which says the money moved without saying whose it was.
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
-    expect(writes.every((data: any) => data.refundStatus === undefined)).toBe(true);
-    const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
-    // The notice says where the money was recorded. "No order was marked, check
-    // in Stripe" would send a person looking for something the code already knew.
-    expect(message).toContain("recorded on order o1");
-    expect(message).toContain("a case can still refund the rest");
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes).toEqual([
+      { where: expect.objectContaining({ id: "o1" }), data: expect.objectContaining({ refundedMinor: 100_00 }) },
+      { where: expect.objectContaining({ id: "o2" }), data: expect.objectContaining({ refundedMinor: 150_00 }) },
+    ]);
   });
 
   it("records a partial refund on the only order of the payment, without marking it unknown", async () => {
-    // One order on a payment is attributable without guessing. Marking it would
-    // block the case's next decision on the order it just refunded.
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, metadata: {} }] },
+    });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
@@ -134,13 +142,11 @@ describe("charge.refunded", () => {
       { ...order, id: "o1", total: 400 },
       { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
     ]);
-    await run({
+    charges.retrieve.mockResolvedValue({
       id: "ch_1",
-      payment_intent: "pi_1",
-      amount_refunded: 30000,
-      currency: "egp",
-      refunds: { data: [{ id: "re_1", metadata: { orderId: "o2" } }] },
+      refunds: { data: [{ id: "re_1", amount: 30000, metadata: { orderId: "o2" } }] },
     });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
@@ -149,9 +155,34 @@ describe("charge.refunded", () => {
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
 
-  it("marks the orders when a partial refund cannot be attributed to one of them", async () => {
-    // Several orders on the payment and no refund names one: guessing would mark
-    // the wrong order, so they are marked as unattributable instead.
+  it("splits a partial refund that names no order in proportion to the orders", async () => {
+    // Two orders worth the same, one 300.00 refund and nothing saying whose: each
+    // gets half, and the sum is exact.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 400 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 30000, metadata: {} }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes).toEqual([
+      { where: { id: "o1" }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
+      { where: { id: "o2" }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
+    ]);
+    const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
+    expect(message).toContain("recorded across order o1, o2");
+    expect(message).toContain("a case can still refund what is left");
+  });
+
+  it("marks the orders when the refund list cannot be read", async () => {
+    // No list in the payload and the expand fetch fails: no attribution is
+    // possible, and guessing which order the money belonged to is worse than
+    // asking a person.
+    charges.retrieve.mockRejectedValue(new Error("stripe is down"));
     db.orders.findMany.mockResolvedValue([
       { ...order, id: "o1", total: 400 },
       { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
@@ -167,6 +198,20 @@ describe("charge.refunded", () => {
     // case on the payment is on hold, and the way out is the admin clear.
     expect(message).toContain("Nothing says which order it belonged to");
     expect(message).toContain("clear the mark from the case");
+  });
+
+  it("writes nothing when the same refund is delivered again", async () => {
+    // The plan is a function of the full refund list plus what is recorded, so a
+    // replayed event finds nothing to add: no write, no second notice.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250, refundedMinor: 1000 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, metadata: {} }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
+    expect(writes.some((data: any) => data.refundedMinor !== undefined)).toBe(false);
   });
 
   it("tells the seller and an admin", async () => {
@@ -220,27 +265,22 @@ describe("charge.refunded", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it("counts several shops' orders against the whole payment", async () => {
-    // 100 + 150 on one intent, 250 refunded: both orders are covered.
-    db.orders.findMany.mockResolvedValue([
-      { ...order, id: "o1", total: 100 },
-      { ...order, id: "o2", total: 150, shop: { sellerId: "seller-2" } },
-    ]);
-    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
-
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
-  });
-
   it("does not call a multi-shop payment refunded when only one order's worth came back", async () => {
     db.orders.findMany.mockResolvedValue([
       { ...order, id: "o1", total: 100 },
       { ...order, id: "o2", total: 150, shop: { sellerId: "seller-2" } },
     ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 10000, metadata: {} }] },
+    });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
     expect(writes.every((data: any) => data.refundStatus === undefined)).toBe(true);
-    expect(writes[0].refundUnattributedAt).toEqual(expect.any(Date));
+    // 100.00 across a 100 + 150 payment: 40.00 on the first order, 60.00 on the
+    // second, and neither is marked refunded.
+    expect(writes.map((data: any) => data.refundedMinor)).toEqual([4000, 6000]);
   });
 });
 
