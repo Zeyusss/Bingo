@@ -40,10 +40,10 @@ const makeRes = () => {
   return res;
 };
 
-const run = async (charge: Record<string, any>) => {
+const run = async (charge: Record<string, any>, type = "charge.refunded") => {
   webhooks.constructEvent.mockReturnValue({
     id: "evt_r1",
-    type: "charge.refunded",
+    type,
     data: { object: charge },
   });
   const res = makeRes();
@@ -148,5 +148,48 @@ describe("charge.refunded", () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
 
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// A decline and a cancelled intent were acked and dropped: nothing recorded why
+// a checkout died. They still must not change an order, because the sweep owns
+// abandonment and checks intent liveness this handler cannot see.
+describe("payment_intent.payment_failed and payment_intent.canceled", () => {
+  const intent = {
+    id: "pi_1",
+    metadata: { sessionId: "sess-1", userId: "u1" },
+    last_payment_error: { code: "card_declined", message: "Your card was declined." },
+    cancellation_reason: "abandoned",
+  };
+
+  it("records a declined payment without touching the order", async () => {
+    const { res } = await run(intent, "payment_intent.payment_failed");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_r1", "processed", "EX", 86400);
+  });
+
+  it("says how many of the session's orders are still waiting", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", status: "pending_payment" },
+      { id: "o2", status: "abandoned" },
+    ]);
+    await run(intent, "payment_intent.payment_failed");
+
+    const logged = (require("../../apps/order-service/src/controllers/order/shared").logger.warning as jest.Mock)
+      .mock.calls.map((c: any) => String(c[0]))
+      .join(" ");
+    expect(logged).toContain("1 order(s) still waiting");
+    expect(logged).toContain("card_declined");
+  });
+
+  it("leaves a cancelled intent's orders to the sweep", async () => {
+    db.orders.findMany.mockResolvedValue([{ id: "o1", status: "pending_payment" }]);
+    const { res } = await run(intent, "payment_intent.canceled");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_r1", "processed", "EX", 86400);
   });
 });

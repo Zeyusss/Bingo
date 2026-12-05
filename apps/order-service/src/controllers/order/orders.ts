@@ -698,6 +698,39 @@ export const createOrder = async (
       return res.status(200).json({ received: true });
     }
 
+    // A declined payment and a cancelled intent were acknowledged and dropped:
+    // no log anyone could find, no record of why a checkout died. Neither one
+    // changes an order here on purpose. A declined payment can still be paid on
+    // a retry, and abandoning a dead checkout belongs to the lifecycle sweep,
+    // which checks whether the intent is still live at Stripe before it closes
+    // an order - a check this handler cannot make safely from one event.
+    if (
+      String(event.type) === "payment_intent.payment_failed" ||
+      String(event.type) === "payment_intent.canceled"
+    ) {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      const sessionId = intent.metadata?.sessionId ?? null;
+      const decline = (intent as any).last_payment_error;
+      const reason = decline
+        ? `${decline.code ?? decline.type ?? "declined"}${decline.message ? `: ${decline.message}` : ""}`
+        : String((intent as any).cancellation_reason ?? "no reason given");
+
+      const sessionOrders = sessionId
+        ? await prisma.orders.findMany({
+            where: { sessionId, isDeleted: false },
+            select: { id: true, status: true },
+          })
+        : [];
+      const pending = sessionOrders.filter((order) => order.status === "pending_payment").length;
+
+      logger.warning(
+        `[stripe] ${event.type} on payment ${intent.id} (${reason}); session ${sessionId ?? "none"} has ${pending} order(s) still waiting for payment out of ${sessionOrders.length}.`
+      );
+
+      await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);
+      return res.status(200).json({ received: true });
+    }
+
     // Money that never reached the seller, and a seller whose payouts stopped
     // working, were both invisible: transfer and payout events were acked and
     // dropped, and nothing re-read the seller's account after onboarding. We
