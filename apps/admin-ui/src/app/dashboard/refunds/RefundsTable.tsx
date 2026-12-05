@@ -15,10 +15,14 @@ const RefundsTable = ({
   rows,
   loading,
   error,
+  onSettle,
+  settling,
 }: {
   rows: RefundQueueRow[];
   loading?: boolean;
   error?: string;
+  onSettle?: (id: string) => void;
+  settling?: string;
 }) => (
   <table className="w-full text-left text-sm">
     <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
@@ -29,18 +33,19 @@ const RefundsTable = ({
         <th className="px-4 py-3">Still owed</th>
         <th className="px-4 py-3">Why it needs a person</th>
         <th className="px-4 py-3">Last attempt</th>
+        <th className="px-4 py-3">Settle</th>
       </tr>
     </thead>
     <tbody>
       {loading ? (
         <tr>
-          <td colSpan={6} className="px-4 py-8 text-center text-gray-500">
+          <td colSpan={7} className="px-4 py-8 text-center text-gray-500">
             Reading the queue...
           </td>
         </tr>
       ) : rows.length === 0 ? (
         <tr>
-          <td colSpan={6} className="px-4 py-8 text-center text-gray-500">
+          <td colSpan={7} className="px-4 py-8 text-center text-gray-500">
             {error
               ? "Nothing is shown because the queue could not be read."
               : "No refund needs a person right now."}
@@ -60,20 +65,29 @@ const RefundsTable = ({
             </td>
             <td className="px-4 py-3">
               <div>{row.user?.name || "Buyer"}</div>
-              <div className="text-xs text-gray-500">{row.user?.email || ""}</div>
+              {/* A long address must wrap, not push the whole page sideways. */}
+              <div className="text-xs text-gray-500 break-all">{row.user?.email || ""}</div>
             </td>
             <td className="px-4 py-3">{row.shop?.name || ""}</td>
             <td className="px-4 py-3">
-              <div className="font-semibold">{formatEgp(refundOutstanding(row))}</div>
-              <div className="text-xs text-gray-500">
-                of {formatEgp(Number(row.totalAmount ?? 0))}
-              </div>
+              {/* Nothing owed reads as words, not as a zero that looks like a
+                  number someone still has to act on. */}
+              {refundOutstanding(row) > 0 ? (
+                <>
+                  <div className="font-semibold">{formatEgp(refundOutstanding(row))}</div>
+                  <div className="text-xs text-gray-500">
+                    of {formatEgp(Number(row.total ?? 0))}
+                  </div>
+                </>
+              ) : (
+                <div className="text-gray-600">Nothing left to refund</div>
+              )}
             </td>
             <td className="px-4 py-3 max-w-md">
               <div>{refundReason(row)}</div>
-              {row.refundError && (
-                <div className="text-xs text-gray-500 mt-1 break-words">
-                  Provider said: {row.refundError}
+              {row.refundNote && (
+                <div className="text-xs text-gray-500 mt-1 break-all">
+                  {row.refundNote}
                 </div>
               )}
             </td>
@@ -83,6 +97,17 @@ const RefundsTable = ({
                 <div className="text-xs text-gray-500">
                   {row.refundAttempts} {row.refundAttempts === 1 ? "attempt" : "attempts"}
                 </div>
+              )}
+            </td>
+            <td className="px-4 py-3 whitespace-nowrap">
+              {onSettle && (
+                <button
+                  onClick={() => onSettle(row.id)}
+                  disabled={settling === row.id}
+                  className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  {settling === row.id ? "Recording..." : "Mark settled"}
+                </button>
               )}
             </td>
           </tr>

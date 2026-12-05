@@ -167,6 +167,15 @@ describe("cash writes no ledger row until an admin settles it", () => {
       where: { id: "case-1" },
       data: expect.objectContaining({ refundStatus: "manual_pending" }),
     });
+    // The order carries the reason the queue row exists for, written with the
+    // status in the same transaction.
+    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: expect.objectContaining({
+        refundStatus: "manual_pending",
+        refundNote: expect.stringContaining("has not been finished"),
+      }),
+    });
   });
 
   it("tells the buyer the cash refund is being settled, not that it is done", async () => {
@@ -191,7 +200,14 @@ describe("cash writes no ledger row until an admin settles it", () => {
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(result).toEqual({ ok: true });
-    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    // Settling does not add to refundedMinor: the decision already held it. It
+    // does clear the order out of the refund queue, in the same transaction.
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundStatus: "manual_pending" },
+      data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+    });
+    expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data).not.toHaveProperty("refundedMinor");
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         entryType: "cod_settlement",
@@ -347,8 +363,19 @@ describe("a cash refund holds its amount from the decision", () => {
     });
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(settled).toEqual({ ok: true });
-    // still one write to refundedMinor: settle confirms the hold, it does not add
-    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // Settle confirms the hold, it does not add to it: the only write that
+    // touches refundedMinor is the decision's own reservation, and the settle's
+    // write to the order is the queue clear.
+    const reservationWrites = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => "refundedMinor" in (arg?.data ?? {})
+    );
+    expect(reservationWrites).toHaveLength(1);
+    expect(reservationWrites[0][0].data.refundedMinor).toBe(80_00);
+    const queueClears = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => "refundOwedMinor" in (arg?.data ?? {})
+    );
+    expect(queueClears).toHaveLength(1);
+    expect(queueClears[0][0].data).not.toHaveProperty("refundedMinor");
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
   });
 

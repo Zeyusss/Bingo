@@ -74,7 +74,12 @@ describe("reopening a cash case", () => {
     const r = res();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
 
-    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    // No write here releases the reservation; the one updateMany is the queue
+    // clear for the hand refund the reopened case no longer owes.
+    const reservationWrites = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => "refundedMinor" in (arg?.data ?? {})
+    );
+    expect(reservationWrites).toHaveLength(0);
     expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: false });
     expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "reservation_release_skipped", amountMinor: 30_00 }),

@@ -14,6 +14,7 @@ export { getRecentOrders } from "./orders";
 export {
   getAdminOrders,
   getRefundsNeedingAttention,
+  settleManualOrderRefund,
   REFUND_QUEUE_STATUSES,
   REFUND_QUEUE_STUCK_ATTEMPTS,
 } from "./orders";

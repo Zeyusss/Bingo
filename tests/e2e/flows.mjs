@@ -1008,6 +1008,102 @@ await check("a live refund nobody can attribute stops another one being issued",
   expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
 });
 
+// ---------- the refund queue reads real orders ----------
+// The queue's select is the one thing a mocked client cannot check. A field that
+// does not exist on the model makes Prisma reject the whole query, so the screen
+// reads "could not be read" for every admin while every unit test stays green.
+// Four shapes are seeded as real rows and read back through the gateway.
+await check("the refund queue lists the refunds a person must settle, with their reasons", async () => {
+  const stuck = await seedConfirmationOrder("queue-stuck", {
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundAttempts: 4,
+    refundLastAttemptAt: new Date(Date.now() - 3600_000),
+  });
+  // What the job writes when it commits a refund to a hand: the whole total as a
+  // reservation, and the amount a person still has to send.
+  const manual = await seedConfirmationOrder("queue-manual", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundNote: "The payment provider did not send this refund.",
+    refundedMinor: Math.round(state.productA.regular_price * 100),
+    refundOwedMinor: Math.round(state.productA.regular_price * 100),
+  });
+  const handPending = await seedConfirmationOrder("queue-manual-pending", {
+    status: "Cancelled",
+    refundStatus: "manual_pending",
+    refundNote: "A hand refund was started and has not been finished.",
+  });
+  const inFlight = await seedConfirmationOrder("queue-in-flight", {
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundAttempts: 1,
+  });
+
+  const r = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
+  expectStatus(r, [200], "refund queue read");
+  const rows = r.json?.orders ?? [];
+  const byId = new Map(rows.map((o) => [o.id, o]));
+
+  for (const o of [stuck, manual, handPending]) {
+    expect(byId.has(o.id), `order ${o.id} (${o.refundStatus}) is not in the queue`);
+  }
+  // A pending refund the job has only tried once is still in flight, not work.
+  expect(!byId.has(inFlight.id), "a pending refund still being retried is in the queue");
+
+  // The reason has to be on the row: a blank line where the reason goes is worse
+  // than no queue at all.
+  expect(
+    byId.get(manual.id).refundNote === "The payment provider did not send this refund.",
+    `the manual row's note is ${byId.get(manual.id).refundNote}`,
+  );
+  expect(
+    byId.get(handPending.id).refundNote === "A hand refund was started and has not been finished.",
+    `the manual_pending row's note is ${byId.get(handPending.id).refundNote}`,
+  );
+  // total is the order's own field. The select asked for totalAmount, which does
+  // not exist, and that rejected the query.
+  expect(
+    byId.get(manual.id).total === state.productA.regular_price,
+    `the row's total is ${byId.get(manual.id).total}, expected ${state.productA.regular_price}`,
+  );
+  expect(
+    typeof r.json?.total === "number" && r.json.total >= 3,
+    `the queue reports total ${JSON.stringify(r.json?.total)}`,
+  );
+
+  // A buyer must not be able to read the queue.
+  const asUser = await call("GET", "/order/api/admin-refunds-needing-attention", { jar: userJar });
+  expect(
+    asUser.status === 403 || asUser.status === 401,
+    `a buyer read the admin refund queue: ${asUser.status}`,
+  );
+
+  // A row has to be able to leave, or the list only ever grows. The job marks an
+  // order "manual" and no case owns it, so this route is the only clear it has.
+  const owedBefore = byId.get(manual.id).refundOwedMinor;
+  expect(owedBefore > 0, `the manual row owes ${owedBefore}, so the queue cannot show what to send`);
+  const settled = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
+  expectStatus(settled, [200], "settle a hand refund");
+  const after = await prisma.orders.findUnique({ where: { id: manual.id } });
+  expect(after.refundStatus === "refunded", `after settling the order is ${after.refundStatus}`);
+  expect(after.refundOwedMinor == null, `after settling the owed amount is ${after.refundOwedMinor}`);
+  // The committed amount stays recorded: settling confirms it, it does not add
+  // a second payout.
+  expect(
+    after.refundedMinor === Math.round(state.productA.regular_price * 100),
+    `after settling refundedMinor is ${after.refundedMinor}`,
+  );
+  const reread = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
+  expect(
+    !(reread.json?.orders ?? []).some((o) => o.id === manual.id),
+    "the settled order is still in the queue",
+  );
+  // Settling twice is refused rather than writing a second time.
+  const twice = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
+  expect(twice.status === 409, `settling the same order twice answered ${twice.status}`);
+});
+
 // A real checkout creates the intent with the seller's destination and the
 // platform's application fee (payment.ts:195-207). Refunding one of those
 // without reverse_transfer and refund_application_fee takes the buyer's money

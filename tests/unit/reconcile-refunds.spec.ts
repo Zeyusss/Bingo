@@ -210,8 +210,18 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("manual");
     expect(deps.processRefund).not.toHaveBeenCalled();
+    // The queue row carries its reason: the write that says a person is needed
+    // is the same write that says why.
     expect(statusWrites(deps)).toEqual([
-      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "manual", refundedMinor: 100_00 } },
+      {
+        where: { id: "order-1", refundStatus: "pending" },
+        data: {
+          refundStatus: "manual",
+          refundedMinor: 100_00,
+          refundOwedMinor: 100_00,
+          refundNote: "The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.",
+        },
+      },
     ]);
     expect(titles(deps)).toEqual([
       "Cancelled order refund needs manual settling",
@@ -259,7 +269,16 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("manual");
     expect(statusWrites(deps)).toEqual([
-      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "manual", refundedMinor: 100_00 } },
+      {
+        where: { id: "order-1", refundStatus: "pending" },
+        data: {
+          refundStatus: "manual",
+          refundedMinor: 100_00,
+          refundOwedMinor: 100_00,
+          refundNote:
+            "The payment provider has nothing to refund for this order (No paymentIntentId on record — process refund manually in Stripe dashboard.), so a person has to settle it.",
+        },
+      },
     ]);
     expect(titles(deps)).toEqual(["A person is handling your refund"]);
   });

@@ -2,16 +2,18 @@
 //
 // The list of orders is the server's; this is only the sentence an operator
 // reads next to each one, kept out of the page so it can be tested without a
-// browser. The provider's error string is shown underneath as the detail - it is
-// what a person needs to act, but it is not the explanation.
+// browser. The order's own refundNote is shown underneath as the detail - it is
+// what a person needs to act, but it is not the explanation. There is no
+// refundError on an order; that field belongs to a case.
 
 export interface RefundQueueRow {
   id: string;
   status?: string | null;
   paymentMethod?: string | null;
-  totalAmount?: number | null;
+  total?: number | null;
   refundStatus?: string | null;
-  refundError?: string | null;
+  refundNote?: string | null;
+  refundOwedMinor?: number | null;
   refundAttempts?: number | null;
   refundLastAttemptAt?: string | null;
   refundedMinor?: number | null;
@@ -37,9 +39,19 @@ export function refundReason(order: RefundQueueRow): string {
   }
 }
 
-/** What is still owed back: the order total less what has already gone back. */
+/**
+ * What a person still has to send.
+ *
+ * refundOwedMinor is the answer: every path that commits a refund writes the
+ * whole order total into refundedMinor as a reservation, so total minus
+ * refundedMinor read zero on exactly the rows this queue holds. The subtraction
+ * stays as the fallback for a row written before refundOwedMinor existed, and
+ * it is only trusted when it is positive.
+ */
 export function refundOutstanding(order: RefundQueueRow): number {
-  const total = Number(order.totalAmount ?? 0);
+  const owed = Number(order.refundOwedMinor);
+  if (Number.isFinite(owed) && owed > 0) return owed / 100;
+  const total = Number(order.total ?? 0);
   const refunded = Number(order.refundedMinor ?? 0) / 100;
   const outstanding = total - refunded;
   return outstanding > 0 ? outstanding : 0;

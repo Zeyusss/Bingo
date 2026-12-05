@@ -12,7 +12,7 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), count: jest.fn() },
+    orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -28,6 +28,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import prisma from "@packages/libs/prisma";
 import {
   getRefundsNeedingAttention,
+  settleManualOrderRefund,
   REFUND_QUEUE_STATUSES,
   REFUND_QUEUE_STUCK_ATTEMPTS,
 } from "../../apps/order-service/src/controllers/order";
@@ -71,6 +72,10 @@ describe("getRefundsNeedingAttention", () => {
       refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
     });
     expect(REFUND_QUEUE_STATUSES).toEqual(["manual", "manual_pending"]);
+    // REFUND_RETRY_BACKOFF_MS in the job has four steps, so attempt 4 is the
+    // first one it will never retry. A queue that waits for 5 lists a refund
+    // nobody is working on.
+    expect(REFUND_QUEUE_STUCK_ATTEMPTS).toBe(4);
   });
 
   it("returns what a person working the queue needs, and not the whole order", async () => {
@@ -80,8 +85,8 @@ describe("getRefundsNeedingAttention", () => {
         id: "o1",
         status: "Cancelled",
         refundStatus: "manual",
-        refundError: "transfer_reversal_failed",
-        totalAmount: 400,
+        refundNote: "transfer_reversal_failed",
+        total: 400,
         user: { id: "u1", name: "Buyer", email: "b@example.com" },
         shop: { id: "s1", name: "Shop" },
       },
@@ -94,12 +99,17 @@ describe("getRefundsNeedingAttention", () => {
       "id",
       "status",
       "refundStatus",
-      "refundError",
+      "refundNote",
+      "refundOwedMinor",
       "refundAttempts",
       "refundLastAttemptAt",
       "refundedMinor",
-      "totalAmount",
+      "total",
     ]) {
+      // The column names are checked against the real schema by the e2e phase in
+      // tests/e2e/flows.mjs: asking for a field that does not exist makes Prisma
+      // reject the whole query, which a mocked client cannot show.
+
       expect(select[field]).toBe(true);
     }
     // The buyer and the shop come as the three fields the queue shows, not as
@@ -111,6 +121,9 @@ describe("getRefundsNeedingAttention", () => {
     expect(select.items).toBeUndefined();
     expect(select.shippingAddress).toBeUndefined();
     expect(select.paymentIntentId).toBeUndefined();
+    // There is no refundError on an order; it belongs to order_cases, and
+    // selecting it made the whole query fail against a real client.
+    expect(select.refundError).toBeUndefined();
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body(res).orders).toHaveLength(1);
@@ -188,10 +201,21 @@ describe("refundReason", () => {
 });
 
 describe("refundOutstanding", () => {
-  it("is the order total less what already went back, never negative", () => {
-    expect(refundOutstanding({ id: "o", totalAmount: 400, refundedMinor: 0 })).toBe(400);
-    expect(refundOutstanding({ id: "o", totalAmount: 400, refundedMinor: 25000 })).toBe(150);
-    expect(refundOutstanding({ id: "o", totalAmount: 400, refundedMinor: 50000 })).toBe(0);
+  it("reads the amount a person still has to send, not a subtraction that is always zero", () => {
+    // Every path that commits a refund writes the whole order total into
+    // refundedMinor as a reservation, so this row - a real queue row - used to
+    // read 0.00 EGP owed while 150 was still to be sent.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 40000, refundOwedMinor: 15000 })
+    ).toBe(150);
+    // A hand refund the job recorded as the whole order.
+    expect(refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000 })).toBe(400);
+  });
+
+  it("falls back to total less refunded for a row written before the field existed", () => {
+    expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 0 })).toBe(400);
+    expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 25000 })).toBe(150);
+    expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 50000 })).toBe(0);
     expect(refundOutstanding({ id: "o" })).toBe(0);
   });
 });
@@ -216,9 +240,10 @@ describe("the refund queue table", () => {
   const row = {
     id: "66f1a2b3c4d5e6f708091234",
     status: "Cancelled",
-    totalAmount: 400,
+    total: 400,
     refundStatus: "manual",
-    refundError: "transfer_reversal_failed",
+    refundNote: "transfer_reversal_failed",
+    refundOwedMinor: 40000,
     refundAttempts: 2,
     refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
     refundedMinor: 0,
@@ -240,6 +265,33 @@ describe("the refund queue table", () => {
     expect(html).toContain("3 hours ago");
   });
 
+  it("says nothing is left to refund in words, not as a zero", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        // Nothing owed: the job's committed row carries no owed amount, and the
+        // fallback is zero.
+        rows: [{ ...row, refundedMinor: 40000, refundOwedMinor: null }],
+      })
+    );
+    expect(html).toContain("Nothing left to refund");
+    expect(html).not.toContain("0.00 EGP");
+  });
+
+  it("wraps a long address and a long note instead of widening the page", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [
+          {
+            ...row,
+            user: { ...row.user, email: "a-very-long-address-that-would-otherwise-widen-the-page@example.com" },
+            refundNote: "x".repeat(120),
+          },
+        ],
+      })
+    );
+    expect(html).toContain("break-all");
+  });
+
   it("says the queue is empty, and says so differently when it could not be read", () => {
     expect(renderToStaticMarkup(React.createElement(RefundsTable, { rows: [] }))).toContain(
       "No refund needs a person right now."
@@ -247,5 +299,117 @@ describe("the refund queue table", () => {
     expect(
       renderToStaticMarkup(React.createElement(RefundsTable, { rows: [], error: "boom" }))
     ).toContain("could not be read");
+  });
+});
+
+// A row nobody can clear is a list nobody can finish. This is the clear for the
+// orders no case owns: the job marks them "manual" and nothing ever took them
+// off the queue.
+describe("settleManualOrderRefund", () => {
+  const settle = async (orderId = "o1") => {
+    const req: any = { params: { orderId }, user: { id: "admin-1" } };
+    const res = makeRes();
+    const next = jest.fn();
+    await settleManualOrderRefund(req, res, next);
+    return { res, next };
+  };
+
+  it("marks a hand refund settled and takes the order off the queue", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true });
+    const write = db.orders.updateMany.mock.calls[0][0];
+    // Guarded on the status it read: two admins clicking at once cannot both win.
+    expect(write.where).toEqual({ id: "o1", refundStatus: "manual" });
+    expect(write.data).toEqual({
+      refundStatus: "refunded",
+      refundOwedMinor: null,
+      refundNote: null,
+    });
+    // refundedMinor already holds the committed amount; adding it again would
+    // record one payout twice.
+    expect(write.data).not.toHaveProperty("refundedMinor");
+  });
+
+  it("refuses an order that has no refund waiting for a person", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "refunded",
+      refundOwedMinor: null,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for an order that is not there", async () => {
+    db.orders.findUnique.mockResolvedValue(null);
+    const { res } = await settle();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when another admin settled it first", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toContain("changed while you were looking");
+  });
+
+  it("passes a database failure to the error handler instead of answering 200", async () => {
+    db.orders.findUnique.mockRejectedValue(new Error("mongo down"));
+    const { res, next } = await settle();
+    expect(res.json).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+});
+
+// The page around the table: one name, a fetch that does not stack toasts, and a
+// wide row that does not drag the whole dashboard sideways.
+describe("the refund queue page", () => {
+  const page = require("fs").readFileSync(
+    require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
+    "utf8",
+  );
+
+  it("is called Refunds to settle, like the sidebar link to it", () => {
+    expect(page).toContain("Refunds to settle");
+    expect(page).not.toContain("Refunds needing a person");
+  });
+
+  it("reads quietly, so its own box is the only thing that speaks", () => {
+    expect(page).toMatch(/admin-refunds-needing-attention[\s\S]{0,200}quiet: true/);
+  });
+
+  it("scrolls the table sideways instead of the page", () => {
+    expect(page).toContain("overflow-x-auto");
+  });
+
+  it("offers the settle action, and asks first", () => {
+    expect(page).toContain("window.confirm");
+    expect(page).toContain("admin-settle-refund");
   });
 });

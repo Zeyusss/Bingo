@@ -23,13 +23,18 @@ const RefundsNeedingAttentionPage = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [settling, setSettling] = useState("");
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
     setError("");
     try {
+      // Quiet: this page draws its own box when the read fails, and the shared
+      // toast fired once per retry, stacking five of them beside it.
       const res = await axiosInstance.get(
-        `/order/api/admin-refunds-needing-attention?page=${wantedPage}&limit=${PAGE_SIZE}`
+        `/order/api/admin-refunds-needing-attention?page=${wantedPage}&limit=${PAGE_SIZE}`,
+        { quiet: true } as any
       );
       setRows(Array.isArray(res.data?.orders) ? res.data.orders : []);
       setTotal(Number(res.data?.total ?? 0));
@@ -51,11 +56,39 @@ const RefundsNeedingAttentionPage = () => {
     void load(page);
   }, [load, page]);
 
+  // A person paid the buyer. The order leaves the queue because the write that
+  // records the settlement flips its status; nothing here moves money.
+  const settle = async (id: string) => {
+    const sure = window.confirm(
+      "Have you already sent this refund? This marks the order refunded and takes it off the queue."
+    );
+    if (!sure) return;
+    setSettling(id);
+    setError("");
+    setNotice("");
+    try {
+      await axiosInstance.post(
+        `/order/api/admin-settle-refund/${id}`,
+        {},
+        { quiet: true } as any
+      );
+      await load(page);
+      setNotice("Marked refunded. The order has left the queue.");
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.message ||
+          "The settlement was not recorded. Nothing was written; reload and try again."
+      );
+    } finally {
+      setSettling("");
+    }
+  };
+
   return (
     <div className="w-full p-6">
       <div className="flex items-start justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Refunds needing a person</h1>
+          <h1 className="text-2xl font-bold text-gray-900">Refunds to settle</h1>
           <p className="text-sm text-gray-600 mt-1">
             Refunds the payment provider could not send, hand refunds that were started and not
             finished, and refunds whose automatic retries have stopped helping. Oldest first.
@@ -77,8 +110,20 @@ const RefundsNeedingAttentionPage = () => {
         </div>
       )}
 
-      <div className="rounded-lg border border-gray-200 bg-white shadow-sm">
-        <RefundsTable rows={rows} loading={loading} error={error} />
+      {notice && (
+        <div className="mb-4 rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800">
+          {notice}
+        </div>
+      )}
+
+      <div className="rounded-lg border border-gray-200 bg-white shadow-sm overflow-x-auto">
+        <RefundsTable
+          rows={rows}
+          loading={loading}
+          error={error}
+          onSettle={(id) => void settle(id)}
+          settling={settling}
+        />
       </div>
 
       <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
