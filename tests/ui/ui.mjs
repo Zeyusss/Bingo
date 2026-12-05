@@ -115,8 +115,14 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g
 async function step(browser, name, opts, fn) {
   const page = opts.page;
   const issues = [];
-  const onConsole = (m) => { if (m.type() === "error") issues.push(`console: ${m.text().slice(0, 300)}`); };
-  const onPageError = (e) => issues.push(`page error: ${String(e.message).slice(0, 200)} | ${String(e.stack || "").split("\n").slice(1, 5).join(" ; ").slice(0, 500)}`);
+  // Full text, not a prefix. A React error's component stack is a separate
+  // console.error line and the frames that name the component are past the first
+  // 300 characters, so a truncated capture says what broke and never where.
+  const onConsole = (m) => { if (m.type() === "error") issues.push(`console: ${m.text().slice(0, 4000)}`); };
+  const onPageError = (e) =>
+    issues.push(
+      `page error: ${String(e.message).slice(0, 500)} | ${String(e.stack || "").split("\n").slice(1, 25).join(" ; ").slice(0, 4000)}`,
+    );
   const onResponse = (r) => {
     if (r.status() >= 400 && !/favicon|_next\/static|hot-update/.test(r.url())) issues.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
   };
