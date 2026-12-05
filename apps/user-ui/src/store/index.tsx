@@ -97,6 +97,10 @@ type Store = {
   syncWishlistWithBackend: boolean;
   /** Lines ("<product id>|<variant key>") whose add request is still in flight. */
   addingToCartIds: string[];
+  /** Quantity writes still in flight, as "<product id>::<variant>". */
+  updatingQuantityIds: string[];
+  /** The buyer whose cart is in the store, so another buyer's lines are never merged in. */
+  cartOwnerId: string | null;
 };
 
 export const useStore = create<Store>()(
@@ -113,6 +117,8 @@ export const useStore = create<Store>()(
       syncCartWithBackend: true,
       syncWishlistWithBackend: true,
       addingToCartIds: [],
+      updatingQuantityIds: [],
+      cartOwnerId: null,
 
       addToCart: async (product, user, location, deviceInfo) => {
         if (!user?.id) {
@@ -497,6 +503,9 @@ export const useStore = create<Store>()(
           ),
         }));
 
+        set((state) => ({
+          updatingQuantityIds: [...state.updatingQuantityIds, lineKey],
+        }));
         try {
           await cartApi.updateCartItemQuantity(id, next, variantKey ?? "");
         } catch (error) {
@@ -516,6 +525,10 @@ export const useStore = create<Store>()(
             errorMessage(error, 'This quantity could not be saved. Try again.'),
           );
           return;
+        } finally {
+          set((state) => ({
+            updatingQuantityIds: state.updatingQuantityIds.filter((key) => key !== lineKey),
+          }));
         }
 
         //send analytics event via API
@@ -563,6 +576,7 @@ export const useStore = create<Store>()(
        
         set({ 
           cart: [], 
+          cartOwnerId: null,
           wishlist: [], 
           compare: [],
           showSideCart: false,
@@ -609,7 +623,20 @@ export const useStore = create<Store>()(
           if (!response.success) {
             throw new Error("The cart request did not succeed");
           }
-          set((state) => ({ cart: mergeCartLines(state.cart, response.cart) }));
+          set((state) => {
+            const pending = new Set([
+              ...state.addingToCartIds,
+              ...state.updatingQuantityIds,
+            ]);
+            // A different buyer's lines are never merged into this one: a shared
+            // browser whose previous session expired without a logout would
+            // otherwise show the last buyer's cart to the next person.
+            const otherBuyer = state.cartOwnerId !== null && state.cartOwnerId !== user.id;
+            return {
+              cart: otherBuyer ? response.cart : mergeCartLines(state.cart, response.cart, pending),
+              cartOwnerId: user.id,
+            };
+          });
         } catch (error) {
           console.error('Error loading cart from backend:', error);
           throw error;
@@ -628,7 +655,7 @@ export const useStore = create<Store>()(
           if (!response.success) {
             throw new Error("The wishlist request did not succeed");
           }
-          set((state) => ({ wishlist: mergeWishlist(state.wishlist, response.wishlist) as any }));
+          set({ wishlist: mergeWishlist(response.wishlist) });
         } catch (error) {
           console.error('Error loading wishlist from backend:', error);
           throw error;

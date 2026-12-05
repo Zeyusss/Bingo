@@ -35,6 +35,18 @@ const CartPage = () => {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [showAddressModal, setShowAddressModal] = useState(false);
+  // An empty cart and a cart that has not arrived yet look the same otherwise.
+  const cartStillLoading = isLoadingCart && (cart?.length || 0) === 0;
+  const [slowCartLoad, setSlowCartLoad] = useState(false);
+
+  useEffect(() => {
+    if (!cartStillLoading) {
+      setSlowCartLoad(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowCartLoad(true), 5000);
+    return () => clearTimeout(timer);
+  }, [cartStillLoading]);
 
   const subtotal = cart.reduce(
     (total: number, item: any) => total + item.quantity * item.sale_price,
@@ -195,7 +207,7 @@ const CartPage = () => {
               subtotal >= 5000 
                 ? "bg-green-50 border-green-200" 
                 : "bg-orange-50 border-orange-200"
-            }`}>
+            } ${cartStillLoading ? "opacity-50" : ""}`}>
               {subtotal >= 5000 ? (
                 <>
                   <div className="flex items-center gap-2 mb-2">
@@ -252,10 +264,16 @@ const CartPage = () => {
                 </thead>
 
                 <tbody>
-                  {isLoadingCart && (cart?.length || 0) === 0 && (
+                  {cartStillLoading && (
                     <tr>
                       <td colSpan={5} className="px-6 py-10 text-center text-gray-500">
-                        Loading your cart… your items are still there.
+                        <span
+                          className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-gray-300 border-t-orange-500 align-middle"
+                          aria-label="Loading your cart"
+                        />
+                        {slowCartLoad && (
+                          <p className="mt-3 text-sm">This is taking longer than usual.</p>
+                        )}
                       </td>
                     </tr>
                   )}
@@ -440,7 +458,10 @@ const CartPage = () => {
 
           {/* Right side */}
           <div className="w-full lg:w-[30%] mt-10 lg:mt-0 space-y-6">
-            <div className="bg-white p-6 shadow rounded-lg">
+            <div
+              className={`bg-white p-6 shadow rounded-lg ${cartStillLoading ? "opacity-50 pointer-events-none" : ""}`}
+              aria-busy={cartStillLoading}
+            >
               <h2 className="font-bold text-lg mb-4">Cart Totals</h2>
               <div className="flex justify-between mb-2">
                 <span>Subtotal</span>

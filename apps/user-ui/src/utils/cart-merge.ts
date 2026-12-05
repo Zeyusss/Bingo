@@ -1,10 +1,13 @@
 import { lineKeyOf } from "./variant-key";
 
 // The cart load runs after the buyer is already on the site, so it can answer
-// with a snapshot taken before something the buyer just added. Replacing the
-// local cart with that snapshot deleted the new line. Merge instead: a line the
-// server does not know about is kept, and a line it does know keeps the larger
-// quantity, so a late answer never removes or reduces what the buyer added.
+// with a snapshot taken before a write the buyer just made. Replacing the local
+// cart with that snapshot deleted the new line; taking the larger quantity for
+// every line meant a local number the server had already lowered never came back
+// down, so the buyer checked out against a cart the server prices differently.
+//
+// The rule is therefore: the server's number wins, except for a line with a write
+// still in flight, where the local number is the newest thing anyone knows.
 
 type CartLine = {
   id: string;
@@ -13,36 +16,42 @@ type CartLine = {
   quantity?: number;
 };
 
-const keyOf = (line: CartLine): string => `${line.id}|${lineKeyOf(line)}`;
+/** The key the store uses for a line's pending writes: "<product id>::<variant>". */
+export const pendingKeyOf = (line: CartLine): string => `${line.id}::${lineKeyOf(line)}`;
 
-export const mergeCartLines = (
-  local: CartLine[] | null | undefined,
-  remote: CartLine[] | null | undefined,
-): CartLine[] => {
-  const merged: CartLine[] = [...(remote || [])];
+export const mergeCartLines = <T extends CartLine>(
+  local: T[] | null | undefined,
+  remote: T[] | null | undefined,
+  pending: Set<string> = new Set(),
+): T[] => {
+  const merged: T[] = [];
 
-  for (const line of local || []) {
-    const at = merged.findIndex((known) => keyOf(known) === keyOf(line));
-    if (at === -1) {
+  for (const line of remote || []) {
+    const isPending = pending.has(pendingKeyOf(line));
+    if (!isPending) {
       merged.push(line);
       continue;
     }
-    const known = merged[at];
-    merged[at] = { ...known, quantity: Math.max(known.quantity ?? 1, line.quantity ?? 1) };
+    const localLine = (local || []).find((candidate) => pendingKeyOf(candidate) === pendingKeyOf(line));
+    merged.push({
+      ...line,
+      quantity: Math.max(line.quantity ?? 1, localLine?.quantity ?? 1),
+    });
+  }
+
+  // A line the server did not send is kept only while a write for it is still in
+  // flight. Otherwise the server has decided: it was removed, cleared with an
+  // abandoned cart, or never accepted.
+  for (const line of local || []) {
+    const known = merged.some((candidate) => pendingKeyOf(candidate) === pendingKeyOf(line));
+    if (!known && pending.has(pendingKeyOf(line))) merged.push(line);
   }
 
   return merged;
 };
 
-// Same idea for the wishlist, which has no quantities: keep every product the
-// server sent and add the ones it did not.
-export const mergeWishlist = (
-  local: Array<{ id: string }> | null | undefined,
-  remote: Array<{ id: string }> | null | undefined,
-): Array<{ id: string }> => {
-  const merged = [...(remote || [])];
-  for (const item of local || []) {
-    if (!merged.some((known) => known.id === item.id)) merged.push(item);
-  }
-  return merged;
-};
+// The wishlist has no quantities and no pending writes, so the server's list is
+// the answer.
+export const mergeWishlist = <T extends { id: string }>(
+  remote: T[] | null | undefined,
+): T[] => [...(remote || [])];

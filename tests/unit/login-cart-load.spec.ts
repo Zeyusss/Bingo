@@ -109,7 +109,7 @@ it("keeps a line the buyer added while the load was in flight", async () => {
 
   // The buyer reaches the shop and adds a tee while the load is pending.
   const added = { id: "p1", variantKey: "color=Red|size=M", quantity: 2, title: "Variant Tee" };
-  useStore.setState({ cart: [added] });
+  useStore.setState({ cart: [added], addingToCartIds: ["p1::color=Red|size=M"] });
 
   // The response is a snapshot taken before the add.
   resolveCart({ success: true, cart: [{ id: "p2", variantKey: "", quantity: 1, title: "Other" }] });
@@ -128,10 +128,52 @@ it("does not lower a quantity the buyer raised during the load", async () => {
   useStore.setState({ cart: [line] });
   const loading = store().loadCartFromBackend(buyer);
 
-  useStore.setState({ cart: [{ ...line, quantity: 3 }] });
+  useStore.setState({
+    cart: [{ ...line, quantity: 3 }],
+    updatingQuantityIds: ["p1::color=Red|size=M"],
+  });
   resolveCart({ success: true, cart: [{ ...line, quantity: 1 }] });
   await loading;
 
   expect(store().cart).toHaveLength(1);
   expect(store().cart[0]).toMatchObject({ quantity: 3 });
+});
+
+it("lets the server's number win once no write is in flight", async () => {
+  const line = { id: "p1", variantKey: "color=Red|size=M", quantity: 1, title: "Variant Tee" };
+  useStore.setState({ cart: [line], updatingQuantityIds: [] });
+  getCartItems.mockResolvedValue({ success: true, cart: [{ ...line, quantity: 1 }] });
+
+  await store().loadCartFromBackend(buyer);
+
+  expect(store().cart[0]).toMatchObject({ quantity: 1 });
+});
+
+it("drops a line the server no longer has when nothing is in flight for it", async () => {
+  useStore.setState({
+    cart: [{ id: "p9", variantKey: "", quantity: 2, title: "Gone" }],
+    addingToCartIds: [],
+    updatingQuantityIds: [],
+  });
+  getCartItems.mockResolvedValue({ success: true, cart: [] });
+
+  await store().loadCartFromBackend(buyer);
+
+  expect(store().cart).toEqual([]);
+});
+
+it("replaces rather than merges when the cart belongs to another buyer", async () => {
+  useStore.setState({
+    cart: [{ id: "p9", variantKey: "", quantity: 2, title: "Previous buyer's line" }],
+    cartOwnerId: "someone-else",
+  });
+  getCartItems.mockResolvedValue({
+    success: true,
+    cart: [{ id: "p2", variantKey: "", quantity: 1, title: "Mine" }],
+  });
+
+  await store().loadCartFromBackend(buyer);
+
+  expect(store().cart.map((line: any) => line.id)).toEqual(["p2"]);
+  expect(store().cartOwnerId).toBe("u1");
 });

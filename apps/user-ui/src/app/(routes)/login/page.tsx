@@ -61,27 +61,33 @@ const Login = () => {
         onLoadError: ({ cart, wishlist, retry }) => {
           console.error("Error loading cart/wishlist after login:", { cart, wishlist });
           const what =
-            cart && wishlist ? "cart and wishlist" : cart ? "cart" : "wishlist";
-          toast.error(
+            cart && wishlist ? "cart or wishlist" : cart ? "cart" : "wishlist";
+          toast(
             (t) => (
               <span className="flex items-center gap-3">
                 <span>
-                  You are signed in and your items are safe. We could not load your {what}.
+                  You&apos;re signed in, but we couldn&apos;t load your {what}. Nothing has been
+                  removed.
                 </span>
                 <button
                   type="button"
                   className="font-semibold underline whitespace-nowrap"
                   onClick={() => {
                     toast.dismiss(t.id);
-                    void retry();
+                    // A second failure raises this toast again through the same
+                    // callback; a success says so, so Retry never looks inert.
+                    void retry().then((loaded) => {
+                      if (loaded) toast.success("Your cart is loaded.");
+                    });
                   }}
                 >
                   Retry
                 </button>
               </span>
             ),
-            // Long enough to read and to reach the Retry button.
-            { duration: 10000 }
+            // Warning colours rather than error red: nothing failed for the buyer,
+            // and long enough to read and reach the button.
+            { duration: 10000, style: { background: "#B45309" } }
           );
         },
       });

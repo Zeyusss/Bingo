@@ -13,7 +13,8 @@
 export type AfterLoginLoadFailure = {
   cart: unknown | null;
   wishlist: unknown | null;
-  retry: () => Promise<void>;
+  /** Resolves true when both loads arrived, false when one failed again. */
+  retry: () => Promise<boolean>;
 };
 
 type AfterLoginOptions = {
@@ -35,16 +36,19 @@ const loadAfterLogin = async ({
   loadWishlist,
   onLoadError,
   navigate,
-}: AfterLoginOptions): Promise<void> => {
+}: AfterLoginOptions): Promise<boolean> => {
   const [cart, wishlist] = await Promise.allSettled([loadCart(user), loadWishlist(user)]);
   const cartError = cart.status === "rejected" ? cart.reason : null;
   const wishlistError = wishlist.status === "rejected" ? wishlist.reason : null;
 
-  if ((cartError || wishlistError) && onLoadError) {
+  if (!cartError && !wishlistError) return true;
+
+  if (onLoadError) {
     onLoadError({
       cart: cartError,
       wishlist: wishlistError,
       retry: () => loadAfterLogin({ user, loadCart, loadWishlist, onLoadError, navigate }),
     });
   }
+  return false;
 };

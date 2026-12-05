@@ -36,11 +36,13 @@ export default function FloatingCartButton({ onClick }: FloatingCartButtonProps)
           </span>
         )}
         {totalItems === 0 && isLoadingCart && (
+          // Same badge as the count, so it reads as the cart's own state rather
+          // than as a notification.
           <span
-            className="absolute -top-2 -right-2 bg-blue-500 text-white text-[10px] rounded-full h-6 w-6 flex items-center justify-center font-medium animate-pulse shadow-lg"
+            className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full h-6 w-6 flex items-center justify-center font-medium shadow-lg"
             aria-label="Loading your cart"
           >
-            …
+            <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" />
           </span>
         )}
       </div>
