@@ -212,6 +212,24 @@ async function main() {
   ], "user-ui desktop");
   await visitAll(browser, mobile, USER_UI, ["/", "/products", `/product/${data.productA.slug}`, "/login", "/signup", "/cart"], "user-ui mobile");
 
+  // /offers has thrown "Maximum update depth exceeded" once (run 47464140797, at
+  // 5c8be69) and not since, so it is intermittent. These two visits are the
+  // cheapest shapes that could close the loop the code suggests: one arrives with
+  // a priceRange already in the URL (the parse effect at offers/page.tsx:168-282
+  // runs once on mount), and one moves the slider so the effect at :284-297
+  // writes a new URL back.
+  const offersPage = await desktop.newPage();
+  await step(browser, "user-ui desktop /offers with a price range in the URL", { ctx: desktop, page: offersPage }, go(`${USER_UI}/offers?priceRange=0,10000&page=1`));
+  await step(browser, "user-ui desktop /offers after moving the price slider", { ctx: desktop, page: offersPage }, async (p) => {
+    await go(`${USER_UI}/offers`)(p);
+    const slider = p.locator('input[type="range"], [role="slider"]').first();
+    if ((await slider.count()) === 0) throw new Error("no price slider found on /offers");
+    await slider.focus();
+    for (let i = 0; i < 3; i++) await p.keyboard.press("ArrowLeft");
+    await p.waitForTimeout(1500);
+  });
+  await offersPage.close();
+
   // signup with OTP boxes, desktop and mobile width
   await signupInUi(browser, desktop, uiUser, "desktop");
   await signupInUi(browser, mobile, mobileUser, "mobile");
