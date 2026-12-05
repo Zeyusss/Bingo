@@ -134,14 +134,21 @@ reported and skipped, and it stops without writing when more coupons differ than
 one run may rewrite. Nothing to do at deploy time.
 
 To look at the state without waiting for the window, run the same code by hand.
-Dry run unless `--apply` is passed:
+Bundle it first: the repo's TypeScript 6 rejects the `ts-node --compiler-options`
+override this used to use, so a bundled CJS file is the route that runs. Dry run
+unless `--apply` is passed:
 
-    DATABASE_URL='mongodb://...' npx ts-node --transpile-only --compiler-options '{"module":"commonjs","target":"es2022","esModuleInterop":true}' apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts
+    npx esbuild apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts \
+      --bundle --platform=node --format=cjs --target=node20 \
+      --external:@prisma/client \
+      --outfile=node_modules/.cache/coupon-usage-reconcile.cjs
+    DATABASE_URL='mongodb://...' node node_modules/.cache/coupon-usage-reconcile.cjs
     ... --apply                  # writes the corrected counters
     ... --apply --max-fixes 200  # raise the per-run ceiling for a backlog
 
 `DATABASE_URL` has to be set in the environment: Prisma Client does not read
-`.env` on its own, so the command fails without it.
+`.env` on its own, so the command fails without it. The bundle sits under
+`node_modules/`, so it finds the generated client and never lands in the repo.
 
 This is for looking, and for a deliberate repair after an incident. Do not edit
 `usedCount` by hand: the next run puts it back to the counted rows anyway.

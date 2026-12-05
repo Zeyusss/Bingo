@@ -2,14 +2,19 @@
 // runs, on demand, so the state can be looked at without waiting for the window.
 // Dry run unless --apply is given, so looking never writes anything.
 //
-//   npx ts-node --transpile-only \
-//     --compiler-options '{"module":"commonjs","target":"es2022","esModuleInterop":true}' \
-//     apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts
+//   npx esbuild apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts \
+//     --bundle --platform=node --format=cjs --target=node20 \
+//     --external:@prisma/client \
+//     --outfile=node_modules/.cache/coupon-usage-reconcile.cjs
+//   DATABASE_URL='mongodb://...' node node_modules/.cache/coupon-usage-reconcile.cjs
 //   ... --apply   # writes the corrected counters
 //   ... --apply --max-fixes 200   # raise the per-run ceiling for a backlog
 //
+// Bundled rather than run through ts-node: TypeScript 6 in this repo rejects the
+// module/compiler-options override ts-node needs (TS5011/TS5110).
+//
 // It is for looking and for a deliberate repair, not a routine step: the job in
-// order-lifecycle.job.ts runs every 6 hours on its own.
+// order-lifecycle.job.ts runs hourly on its own.
 import { PrismaClient } from '@prisma/client';
 import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
 
