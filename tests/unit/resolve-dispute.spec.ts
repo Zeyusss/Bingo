@@ -203,6 +203,30 @@ describe("a card order cancelled for the buyer", () => {
     expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
   });
 
+  it("says the refund could not be confirmed when nobody can say, not that it failed", async () => {
+    // The seller reads this too, and a live refund that cannot be attributed to
+    // this order may already hold the money: "it did not go through" invites them
+    // to pay the buyer again out of pocket.
+    mockProcessRefund.mockRejectedValue(new Error("timeout"));
+    mockRefundAlreadyIssued.mockResolvedValue(null);
+    const { res } = await run("cancel-refund", card);
+
+    expect(messageOf()).toContain("could not confirm the refund");
+    expect(messageOf()).not.toContain("did not go through");
+    // The admin's toast says the same thing as the cancel path's pending toast.
+    expect(res.json.mock.calls[0][0].message).toContain("has not settled yet");
+    expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
+  });
+
+  it("still says the refund did not go through when the provider definitely has none", async () => {
+    mockProcessRefund.mockRejectedValue(new Error("timeout"));
+    mockRefundAlreadyIssued.mockResolvedValue(false);
+    await run("cancel-refund", card);
+
+    expect(messageOf()).toContain("did not go through");
+    expect(messageOf()).not.toContain("could not confirm");
+  });
+
   it("records the refund when the call threw but the provider already has it", async () => {
     mockProcessRefund.mockRejectedValue(new Error("timeout"));
     mockRefundAlreadyIssued.mockResolvedValue(true);
