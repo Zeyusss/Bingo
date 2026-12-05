@@ -21,9 +21,10 @@ export const stripeClientOptions = () => {
   // container would point the service at something else while it still signs
   // requests with the real key, and every charge and refund would go there.
   // Refusing here makes that a startup failure with a name, not a silent reroute.
-  if (process.env.NODE_ENV === "production") {
+  const env = process.env.NODE_ENV;
+  if (env !== "development" && env !== "test") {
     throw new Error(
-      "STRIPE_API_HOST is set while NODE_ENV is production: refusing to point a live Stripe client at a non-production host.",
+      `STRIPE_API_HOST is set while NODE_ENV is ${env ?? "(unset)"}: refusing to point a Stripe client at a non-production host outside development or test.`,
     );
   }
   return {
