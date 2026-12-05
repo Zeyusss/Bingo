@@ -14,6 +14,7 @@ import {
   getUserOrders,
   getRecentOrders,
   getAdminOrders,
+  getRefundsNeedingAttention,
   getSellerAbandonmentAnalytics,
   getAdminAbandonmentAnalytics,
   cancelOrder,
@@ -90,6 +91,14 @@ router.post("/admin-resend-confirmation/:orderId", isAuthenticatedFresh, isAdmin
 router.get("/get-user-orders", isAuthenticated, hasUserAccount, getUserOrders);
 router.get("/get-recent-orders", isAuthenticated, isAdmin, getRecentOrders);
 router.get ("/get-admin-orders",isAuthenticated,isAdmin,getAdminOrders)
+// The refunds a person has to settle. Read-only: the money is moved from the
+// order itself, so the queue cannot become a second place that refunds.
+router.get(
+  "/admin-refunds-needing-attention",
+  isAuthenticated,
+  isAdmin,
+  getRefundsNeedingAttention
+);
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);
 export default router;

@@ -2280,6 +2280,82 @@ export const getAdminOrders = async (
   }
 };
 
+// A refund that needs a person has to land somewhere a person looks.
+//
+// Nothing in admin-ui or seller-ui read refundStatus, so a refund the payment
+// provider could not settle existed only as a notification that scrolled away:
+// no list, no filter, no queue. This is that queue. It holds the two states
+// that mean a person has to act - "manual" (the provider refused, or the money
+// has to be sent by hand) and "manual_pending" (a hand refund someone started
+// and has not finished) - plus the "pending" refunds the reconciliation job has
+// retried past the point where retrying can help, which look exactly like a
+// refund still in flight unless they are listed separately.
+export const REFUND_QUEUE_STATUSES = ["manual", "manual_pending"] as const;
+// The reconciliation job retries a pending refund. Past this many attempts the
+// provider has refused it more than once, and a person has to look.
+export const REFUND_QUEUE_STUCK_ATTEMPTS = 3;
+
+export const getRefundsNeedingAttention = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
+    const skip = (page - 1) * limit;
+
+    const where = {
+      isDeleted: false,
+      OR: [
+        { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+        {
+          refundStatus: "pending",
+          refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
+        },
+      ],
+    };
+
+    const [orders, total] = await Promise.all([
+      prisma.orders.findMany({
+        where,
+        skip,
+        take: limit,
+        // Only what a person working the queue needs: the order row carries
+        // addresses, line items and payment ids the queue has no use for.
+        select: {
+          id: true,
+          status: true,
+          paymentMethod: true,
+          totalAmount: true,
+          refundStatus: true,
+          refundError: true,
+          refundAttempts: true,
+          refundLastAttemptAt: true,
+          refundedMinor: true,
+          createdAt: true,
+          updatedAt: true,
+          user: { select: { id: true, name: true, email: true } },
+          shop: { select: { id: true, name: true } },
+        },
+        // Oldest attempt first: the money has been sitting longest there.
+        orderBy: [{ refundLastAttemptAt: "asc" }, { createdAt: "asc" }],
+      }),
+      prisma.orders.count({ where }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      orders,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      total,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 // The toast the buyer sees when the cancel succeeds. It has to say the same
 // thing as their notification: "Order cancelled successfully" on an order whose
 // refund did not go through is the sentence that stops a person watching their
