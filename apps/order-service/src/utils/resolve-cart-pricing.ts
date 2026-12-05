@@ -2,6 +2,7 @@ import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { resolveCouponFromDb } from "./resolve-coupon";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { resolveVariant } from "./variant-key";
 
 export interface CartLineInput {
   id: string;
@@ -41,24 +42,7 @@ function unitPrice(product: {
 // Client-supplied per-line extras land in the order row and the Redis
 // session verbatim, so they get a shape and a size cap. Without one a buyer
 // could park up to the 5MB body limit on every line of every order.
-const MAX_SELECTED_OPTIONS_BYTES = 2048;
 const MAX_PERSONALIZATION_BYTES = 4096;
-
-// The key is written by the cart service and echoed back by the client, so it
-// is validated here rather than trusted: it ends up on the order line.
-const MAX_VARIANT_KEY_LENGTH = 512;
-
-function normalizeVariantKey(value: unknown): string {
-  if (value == null) return "";
-  if (typeof value !== "string") {
-    throw new ValidationError("variantKey must be a string.");
-  }
-  const key = value.trim();
-  if (key.length > MAX_VARIANT_KEY_LENGTH) {
-    throw new ValidationError("variantKey is too long.");
-  }
-  return key;
-}
 
 function boundedExtras(
   value: unknown,
@@ -109,13 +93,6 @@ export async function resolveCartFromDb(
         "Each cart item must include a valid product id.",
       );
     }
-    const lineKey = `${item.id}|${normalizeVariantKey(item.variantKey)}`;
-    if (seenLines.has(lineKey)) {
-      throw new ValidationError(
-        "The same item is in the cart twice. Refresh the cart and try again.",
-      );
-    }
-    seenLines.add(lineKey);
   }
 
   const products = await prisma.products.findMany({
@@ -131,6 +108,11 @@ export async function resolveCartFromDb(
       sale_price: true,
       regular_price: true,
       discount_codes: true,
+      // Checkout takes the cart from the request body, so the options on it
+      // are client text. They are checked against what the product actually
+      // offers before any of it reaches the order line.
+      sizes: true,
+      colors: true,
     },
   });
 
@@ -158,6 +140,21 @@ export async function resolveCartFromDb(
       (requestedByProduct.get(product.id) ?? 0) + quantity,
     );
 
+    // The key is rebuilt from the buyer's options and checked against the
+    // product's sizes and colors, never taken from the request. Options that
+    // do not validate drop the line to option-less (""), which is what an old
+    // cart line looks like: the order still goes through, and no client text
+    // reaches order_items.variantKey or the seller's order page.
+    const variant = resolveVariant(product, item.selectedOptions);
+    const variantKey = variant.ok ? variant.key : "";
+    const selectedOptions = variant.ok ? variant.options : {};
+    if (seenLines.has(`${product.id}|${variantKey}`)) {
+      throw new ValidationError(
+        "The same item is in the cart twice. Refresh the cart and try again.",
+      );
+    }
+    seenLines.add(`${product.id}|${variantKey}`);
+
     const price = unitPrice(product);
     resolved.push({
       id: product.id,
@@ -167,11 +164,7 @@ export async function resolveCartFromDb(
       sale_price: price,
       regular_price: product.regular_price,
       discount_codes: product.discount_codes,
-      selectedOptions: boundedExtras(
-        item.selectedOptions,
-        MAX_SELECTED_OPTIONS_BYTES,
-        "selectedOptions",
-      ),
+      selectedOptions,
       personalizationData: item.personalizationData == null
         ? null
         : boundedExtras(
@@ -179,7 +172,7 @@ export async function resolveCartFromDb(
             MAX_PERSONALIZATION_BYTES,
             "personalizationData",
           ),
-      variantKey: normalizeVariantKey(item.variantKey),
+      variantKey,
     });
   }
 
