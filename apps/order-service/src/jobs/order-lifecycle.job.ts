@@ -1039,15 +1039,78 @@ export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', trackedRun('
 // usedCount can sit below the rows, and the gap compounds across cancels. The
 // per-user limit counts rows and is never affected; this keeps the global cap
 // honest. The window it leaves is the window in which a capped code can sit one
-// use too loose, so it is hourly rather than daily: one aggregate, one findMany
-// and at most 50 writes cost nothing. The same code has an operator entry with a
-// dry run:
-//   npx ts-node --transpile-only apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts
+// use too loose, so it is hourly rather than daily: one grouped count, one
+// findMany and at most 50 writes cost nothing. The same code has an operator
+// entry with a dry run (bundle it: ts-node does not run on this repo's
+// TypeScript 6):
+//   npx esbuild apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts \
+//     --bundle --platform=node --format=cjs --target=node20 \
+//     --external:@prisma/client \
+//     --outfile=node_modules/.cache/coupon-usage-reconcile.cjs
+//   DATABASE_URL='mongodb://...' node node_modules/.cache/coupon-usage-reconcile.cjs
+export const COUPON_RECONCILE_ALERT_TITLE = 'Coupon usage reconcile stopped without writing';
+
+// A run that stops on the ceiling records success with nothing written, every
+// hour, in a log nobody reads. Since this job is the only thing that heals the
+// counter drift, a silent stop is the failure that matters: the admin is told
+// once an hour while it keeps stopping.
+export const alertCouponReconcileStopped = async (message: string) => {
+  try {
+    const adminUser = await prisma.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    const alreadyTold = await prisma.notifications.findFirst({
+      where: {
+        receiverId: adminUser.id,
+        title: COUPON_RECONCILE_ALERT_TITLE,
+        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (alreadyTold) return;
+    await prisma.notifications.create({
+      data: {
+        title: COUPON_RECONCILE_ALERT_TITLE,
+        message,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/cron-jobs`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(`[order-lifecycle] Could not alert the admin about the coupon usage reconcile: ${notifyError}`);
+  }
+};
+
+// The job body, with the pieces it depends on injectable so the stop path can
+// be tested without a database.
+export const runCouponUsageReconcile = async ({
+  prisma: client,
+  logger: log,
+  reconcile = reconcileCouponUsage,
+  alert = alertCouponReconcileStopped,
+}: {
+  prisma: any;
+  logger: any;
+  reconcile?: typeof reconcileCouponUsage;
+  alert?: (message: string) => Promise<void>;
+}) => {
+  const result = await reconcile({ prisma: client, logger: log, apply: true });
+  if (result.stopped) {
+    await alert(
+      `The coupon usage reconcile stopped without writing: ${result.stopped}. Coupon counters stay out of step until a run completes, so the drift keeps growing: look at why so many coupons differ, then clear the backlog with the CLI (--apply --max-fixes N).`,
+    );
+  }
+  return result;
+};
+
 export const reconcileCouponUsageJob = cron.schedule('23 * * * *', trackedRun('order_reconcile_coupon_usage', async () => {
   if (!(await acquireCronLock('order-reconcile-coupon-usage', 50 * 60 * 1000))) {
     return { skipped: true as const };
   }
-  const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+  const result = await runCouponUsageReconcile({ prisma, logger });
   return { details: { ...result } };
 }));
 
