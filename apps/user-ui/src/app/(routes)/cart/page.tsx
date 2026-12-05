@@ -46,6 +46,9 @@ const CartPage = () => {
   const cartStillLoading = isLoadingCart && (cart?.length || 0) === 0;
   const [slowCartLoad, setSlowCartLoad] = useState(false);
   const [cartLoadFailed, setCartLoadFailed] = useState(false);
+  // Loading and failed both mean the cart is not known, and neither may read as
+  // an empty cart: no zero totals, no "0 items", no enabled checkout.
+  const cartUnknown = cartStillLoading || cartLoadFailed;
 
   // A failed load leaves an empty cart behind, and the login toast is gone by the
   // time the buyer opens this page. Load here too, and keep the failure on the
@@ -236,7 +239,7 @@ const CartPage = () => {
               subtotal >= 5000 
                 ? "bg-green-50 border-green-200" 
                 : "bg-orange-50 border-orange-200"
-            } ${cartStillLoading ? "opacity-50" : ""}`}>
+            } ${cartUnknown ? "opacity-50" : ""}`}>
               {subtotal >= 5000 ? (
                 <>
                   <div className="flex items-center gap-2 mb-2">
@@ -292,9 +295,11 @@ const CartPage = () => {
               <div className="px-6 py-4 bg-gray-50 border-b border-gray-200">
                 <h3 className="text-lg font-semibold text-gray-800">Shopping Cart Items</h3>
                 <p className="text-sm text-gray-600 mt-1">
-                  {isLoadingCart && (cart?.length || 0) === 0
+                  {cartStillLoading
                     ? "Loading your cart…"
-                    : `${cart?.length || 0} ${cart?.length === 1 ? 'item' : 'items'} in your cart`}
+                    : cartLoadFailed
+                      ? "Your cart could not be loaded"
+                      : `${cart?.length || 0} ${cart?.length === 1 ? 'item' : 'items'} in your cart`}
                 </p>
               </div>
               <table className="w-full">
@@ -505,18 +510,18 @@ const CartPage = () => {
           {/* Right side */}
           <div className="w-full lg:w-[30%] mt-10 lg:mt-0 space-y-6">
             <div
-              className={`bg-white p-6 shadow rounded-lg ${cartStillLoading ? "opacity-50 pointer-events-none" : ""}`}
-              aria-busy={cartStillLoading}
+              className={`bg-white p-6 shadow rounded-lg ${cartUnknown ? "opacity-50 pointer-events-none" : ""}`}
+              aria-busy={cartUnknown}
             >
               <h2 className="font-bold text-lg mb-4">Cart Totals</h2>
               <div className="flex justify-between mb-2">
                 <span>Subtotal</span>
-                <span>{cartStillLoading ? "—" : formatEgp(subtotal)}</span>
+                <span>{cartUnknown ? "—" : formatEgp(subtotal)}</span>
               </div>
               <div className="flex justify-between mb-2">
                 <span>Shipping</span>
                 <span className={subtotal >= FREE_SHIPPING_THRESHOLD_EGP ? "text-green-600 font-medium" : ""}>
-                  {cartStillLoading
+                  {cartUnknown
                     ? "—"
                     : subtotal >= FREE_SHIPPING_THRESHOLD_EGP
                       ? "Free shipping"
@@ -548,12 +553,13 @@ const CartPage = () => {
               <div className="flex justify-between text-lg font-semibold">
                 <span>Total</span>
                 <span className="text-orange-500">
-                  {cartStillLoading ? "—" : formatEgp(Math.max(0, subtotal - discountAmount))}
+                  {cartUnknown ? "—" : formatEgp(Math.max(0, subtotal - discountAmount))}
                 </span>
               </div>
               <button
                 onClick={createPaymentSession}
-                disabled={loading}
+                disabled={loading || cartLoadFailed}
+                title={cartLoadFailed ? "Your cart could not be loaded" : undefined}
                 className="mt-4 w-full bg-orange-400 hover:bg-orange-500 text-white rounded-full py-3 font-semibold"
               >
                 {loading ? (

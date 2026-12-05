@@ -7,7 +7,7 @@ import useUser from "./useUser";
 // query is refetched, and this would otherwise replace the route to /profile
 // after the login page has already navigated home, so the last navigation wins
 // and the buyer lands on /profile instead of the shop.
-const useRedirectIfAuthenticated = (enabled: boolean = true) => {
+const useRedirectIfAuthenticated = (enabled = true) => {
     const router = useRouter();
     const { user, isLoading } = useUser();
 
