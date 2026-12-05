@@ -14,6 +14,21 @@ import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case
 
 const isCashOrder = (order: any) => !order?.paymentIntentId;
 
+/**
+ * Did the database refuse this write because another one got there first?
+ *
+ * Prisma on Mongo does not surface a lost race as a zero-count update: the
+ * snapshot inside the transaction still shows the old value, so a guarded write
+ * matches and Mongo aborts it at commit as a write conflict, which Prisma throws
+ * as P2034. Both shapes mean the same thing - someone else wrote first - so both
+ * take the same retry.
+ */
+const isWriteConflict = (error: any): boolean => {
+  const code = error?.code ?? error?.meta?.code;
+  const message = String(error?.message ?? "");
+  return code === "P2034" || /write conflict|deadlock/i.test(message);
+};
+
 /** The buyer's own order, or nothing. A wrong id and someone else's look the same. */
 const ownedOrder = async (orderId: string, userId: string) => {
   const order = await prisma.orders.findUnique({ where: { id: orderId } });
@@ -393,7 +408,9 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     // value that was read, and a write that loses the race starts again on the
     // fresh value instead of overwriting it.
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const outcome: any = await prisma.$transaction(async (tx: any) => {
+      let outcome: any;
+      try {
+        outcome = await prisma.$transaction(async (tx: any) => {
         const fresh = await tx.orders.findUnique({
           where: { id: order.id },
           select: { refundedMinor: true, refundUnattributedAt: true },
@@ -452,8 +469,15 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
           },
         });
-        return { ok: true, refundedTotal };
-      });
+          return { ok: true, refundedTotal };
+        });
+      } catch (error: any) {
+        // The write conflict Mongo raises when two writers touch the same order.
+        // Retrying on a fresh read is exactly what the loop is for; anything else
+        // is a real failure and belongs to the caller.
+        if (isWriteConflict(error)) continue;
+        throw error;
+      }
 
       if (outcome?.ok) {
         return res.status(200).json({ cleared: true, amountMinor, refundedMinor: outcome.refundedTotal });
@@ -466,7 +490,11 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       "This order's refund total kept changing while this was saving, so nothing was written. Reload the case and try again."
     );
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not clear the refund mark.");
+    // The message here reaches an admin's screen, and a Prisma error carries a
+    // file path and a code excerpt: nothing of it is shown. The transaction did
+    // not commit, so nothing was written and saying so is safe.
+    console.error("clear-unattributed failed", error);
+    return sendApiError(res, 500, "Could not clear the refund mark. Nothing was saved, so try again.");
   }
 };
 

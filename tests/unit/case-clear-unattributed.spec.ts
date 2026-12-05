@@ -127,6 +127,35 @@ describe("clearing an unattributed refund", () => {
     });
   });
 
+  it("retries when Mongo refuses the write as a conflict instead of failing the admin", async () => {
+    // On a real replica set the guarded write matches inside the snapshot and the
+    // conflict only shows up at commit, as P2034. That is the same race, so it has
+    // to take the retry path, not escape as a 500 with Prisma's message.
+    db.$transaction
+      .mockRejectedValueOnce(Object.assign(new Error("write conflict or a deadlock"), { code: "P2034" }))
+      .mockImplementationOnce(async (fn: any) => fn(tx));
+
+    const res = await run({ amountMinor: 30_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(tx.case_events.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a real failure with a plain sentence, not Prisma's message", async () => {
+    db.$transaction.mockRejectedValueOnce(
+      Object.assign(new Error("Invalid prisma.orders.updateMany() invocation at /app/src/orders.ts:12"), { code: "P2010" })
+    );
+
+    const res = await run({ amountMinor: 30_00 });
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "Could not clear the refund mark. Nothing was saved, so try again.",
+    });
+  });
+
   it("gives up rather than writing over a total that keeps moving", async () => {
     tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: new Date() });
     tx.orders.updateMany.mockResolvedValue({ count: 0 });
