@@ -572,7 +572,6 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   const paid = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(paid.status === "Paid", `order status is ${paid.status}`);
   expect(paid.paymentIntentId === intentId, `paid order carries intent ${paid.paymentIntentId}`);
-  expect(paid.paymentMethod === "Credit Card", `paid order payment method is ${paid.paymentMethod}`);
 
   const after = await prisma.products.findUnique({ where: { id: product.id } });
   expect(after.stock === before.stock - quantity, `stock is ${after.stock}, expected ${before.stock - quantity}`);
@@ -592,6 +591,28 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   expect(afterReplay.totalSales === after.totalSales, `totalSales after the replay is ${afterReplay.totalSales}, expected ${after.totalSales}`);
   const emailReplay = await mailCount(user.email, "Order Confirmation");
   expect(emailReplay === emailAfter, `${emailReplay - emailAfter} extra confirmation emails after the replay`);
+
+  // Last, so a wrong method cannot hide whether the money, the stock and the
+  // mail are right.
+  const recorded = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(recorded.paymentMethod === "Credit Card", `paid order payment method is ${recorded.paymentMethod}`);
+
+  // The same order, now that the field is populated, has to refund through the
+  // provider. The fallback that used to catch a null method is gone, so this
+  // proves the real card branch.
+  const refundsBefore = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds").length;
+  const cancel = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(cancel, [200], "cancel a card order that recorded its method");
+  const refunded = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(refunded.status === "Cancelled", `cancelled order status is ${refunded.status}`);
+  expect(refunded.refundStatus === "refunded", `refund status is ${refunded.refundStatus}`);
+  const refunds = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(refunds.length === refundsBefore + 1, `${refunds.length - refundsBefore} refunds were created for the cancel`);
+  const refund = refunds[refunds.length - 1];
+  expect(refund.params.payment_intent === intentId, `the refund was for intent ${refund.params.payment_intent}`);
+  expect(refund.params.amount === String(Math.round(total * 100)), `refund amount is ${refund.params.amount}, expected ${Math.round(total * 100)}`);
+  const restored = await prisma.products.findUnique({ where: { id: product.id } });
+  expect(restored.stock === before.stock, `stock after the refund is ${restored.stock}, expected ${before.stock}`);
 });
 
 // ---------- a card order cancelled, refunded through the provider ----------
@@ -616,7 +637,7 @@ await check("a paid order cancelled refunds through the provider and settles", a
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-refund`,
       shippingAddressId: "addr",
@@ -684,7 +705,7 @@ await check("a live refund nobody can attribute stops another one being issued",
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-orphan`,
       shippingAddressId: "addr",
@@ -738,7 +759,7 @@ await check("a marketplace refund takes the money back from the seller and the f
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-dest`,
       shippingAddressId: "addr",
@@ -778,7 +799,7 @@ await check("a card order cannot be cancelled twice, and the second cancel refun
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-twice`,
       shippingAddressId: "addr",
@@ -822,7 +843,7 @@ await check("a declined refund is retried once, with the repair key", async () =
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-repair`,
       shippingAddressId: "addr",
