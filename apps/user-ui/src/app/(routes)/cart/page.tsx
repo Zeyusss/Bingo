@@ -23,6 +23,75 @@ import {
   reverifyCouponForCart,
 } from "apps/user-ui/src/utils/cart-coupon";
 
+// The quantity control, the same on the table and on the mobile card: the two
+// used to be written twice, and a change to the stock rule in one of them would
+// have let a phone add a unit the desktop refused.
+const QuantityStepper = ({
+  quantity,
+  stock,
+  onDecrease,
+  onIncrease,
+}: {
+  quantity: number;
+  stock?: number;
+  onDecrease: () => void;
+  onIncrease: () => void;
+}) => {
+  const atStock = Boolean(stock && stock > 0 && quantity >= stock);
+  return (
+    <>
+      <div className="inline-flex items-center border border-gray-300 rounded-lg overflow-hidden shadow-sm">
+        <button
+          type="button"
+          aria-label="Decrease quantity"
+          onClick={onDecrease}
+          disabled={quantity <= 1}
+          className="px-3 py-2 text-gray-700 hover:bg-orange-100 hover:text-orange-500 transition-colors duration-200 font-medium disabled:opacity-50"
+        >
+          −
+        </button>
+        <span className="px-3 py-2 text-sm font-medium bg-gray-50 min-w-[2.5rem] text-center">
+          {quantity}
+        </span>
+        <button
+          type="button"
+          aria-label="Increase quantity"
+          onClick={onIncrease}
+          disabled={atStock}
+          className={`px-3 py-2 font-medium transition-colors duration-200 ${
+            atStock
+              ? "bg-gray-200 text-gray-400 cursor-not-allowed"
+              : "text-gray-700 hover:bg-orange-100 hover:text-orange-500"
+          }`}
+        >
+          +
+        </button>
+      </div>
+      {stock && stock > 0 ? (
+        <div className="text-xs text-gray-500 mt-2 whitespace-nowrap">{stock} in stock</div>
+      ) : null}
+    </>
+  );
+};
+
+// The chosen colour and size of a line, in one place for both layouts.
+const LineOptions = ({ item }: { item: any }) => (
+  <div className="space-y-1">
+    {item?.selectedOptions?.color && (
+      <div className="flex items-center gap-2 text-sm text-gray-600">
+        <span className="font-medium">Color:</span>
+        <span>{item.selectedOptions.color}</span>
+      </div>
+    )}
+    {item?.selectedOptions?.size && (
+      <div className="flex items-center gap-2 text-sm text-gray-600">
+        <span className="font-medium">Size:</span>
+        <span>{item.selectedOptions.size}</span>
+      </div>
+    )}
+  </div>
+);
+
 const CartPage = () => {
   const router = useRouter();
   const { user, isLoading } = useUser();
@@ -417,7 +486,24 @@ const CartPage = () => {
                       : `${cart?.length || 0} ${cart?.length === 1 ? 'item' : 'items'} in your cart`}
                 </p>
               </div>
-              <table className="w-full">
+              {/* A five-column table cannot hold a 390px screen: the title ran
+                  into the price and the quantity and line total were pushed off
+                  it, so the numbers a buyer is meant to add up were the ones
+                  they could not see. Below 640px each line is a card; the table
+                  stays for wider screens. */}
+              <table className="w-full hidden sm:table table-fixed">
+                {/* The product column takes the free width; the three number
+                    columns keep their place and their own size. Without fixed
+                    widths the table split the slack between all five columns
+                    and the title wrapped into a narrow strip with empty space
+                    on either side of it. */}
+                <colgroup>
+                  <col className="w-11" />
+                  <col />
+                  <col className="w-[8rem]" />
+                  <col className="w-[8.5rem]" />
+                  <col className="w-[8.25rem]" />
+                </colgroup>
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr className="text-left text-sm font-medium text-gray-700">
                     <th className="px-6 py-4 w-12"></th>
@@ -450,7 +536,7 @@ const CartPage = () => {
                       className="border-b border-gray-100 group hover:bg-orange-50 transition-colors duration-200"
                     >
                       {/* Remove Button */}
-                      <td className="px-6 py-6 align-top">
+                      <td className="px-2 py-5 align-top">
                         <button
                           onClick={() => removeItem(item.id, lineKeyOf(item))}
                           className="p-2 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 transition-all duration-200"
@@ -460,15 +546,19 @@ const CartPage = () => {
                         </button>
                       </td>
 
-                      {/* Product Info */}
-                      <td className="px-6 py-6">
-                        <div className="flex items-start gap-4">
-                          <div className="relative">
+                      {/* Product Info. The free width goes to this column: the
+                          other three are fixed by their own content, so without
+                          this the table split the slack between them and the
+                          title wrapped into a narrow strip with empty space on
+                          both sides of it. */}
+                      <td className="px-4 py-5">
+                        <div className="flex items-start gap-3">
+                          <div className="relative shrink-0">
                             <Image
                               src={item.images?.[0]?.url || item.image || '/assets/categories/default.jpg'}
                               alt={item.title}
-                              width={90}
-                              height={90}
+                              width={72}
+                              height={72}
                               className="rounded-lg object-cover border border-gray-200 shadow-sm"
                             />
                           </div>
@@ -476,67 +566,32 @@ const CartPage = () => {
                             <h4 className="font-semibold text-gray-900 text-base leading-tight mb-2">
                               {item.title}
                             </h4>
-                            <div className="space-y-1">
-                              {item?.selectedOptions?.color && (
-                                <div className="flex items-center gap-2 text-sm text-gray-600">
-                                  <span className="font-medium">Color:</span>
-                                  <span>{item.selectedOptions.color}</span>
-                                </div>
-                              )}
-                              {item?.selectedOptions?.size && (
-                                <div className="flex items-center gap-2 text-sm text-gray-600">
-                                  <span className="font-medium">Size:</span>
-                                  <span>{item.selectedOptions.size}</span>
-                                </div>
-                              )}
-                            </div>
+                            <LineOptions item={item} />
                           </div>
                         </div>
                       </td>
 
                       {/* Price */}
-                      <td className="px-6 py-6 text-center">
-                        <div className="font-semibold text-gray-900 text-lg">
+                      <td className="px-3 py-5 text-center">
+                        <div className="font-semibold text-gray-900 text-lg whitespace-nowrap">
                           {formatEgp(cartUnitPrice(item))}
                         </div>
                         <div className="text-xs text-gray-500 mt-1">per item</div>
                       </td>
 
                       {/* Quantity */}
-                      <td className="px-6 py-6 text-center">
-                        <div className="inline-flex items-center border border-gray-300 rounded-lg overflow-hidden shadow-sm">
-                          <button
-                            onClick={() => decreaseQuantity(item.id, lineKeyOf(item))}
-                            className="px-4 py-2 text-gray-700 hover:bg-orange-100 hover:text-orange-500 transition-colors duration-200 font-medium"
-                            disabled={item.quantity <= 1}
-                          >
-                            −
-                          </button>
-                          <span className="px-4 py-2 text-sm font-medium bg-gray-50 min-w-[3rem] text-center">
-                            {item.quantity}
-                          </span>
-                          <button
-                            onClick={() => increaseQuantity(item.id, lineKeyOf(item))}
-                            className={`px-4 py-2 font-medium transition-colors duration-200 ${
-                              item.stock && item.stock > 0 && item.quantity >= item.stock
-                                ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
-                                : 'text-gray-700 hover:bg-orange-100 hover:text-orange-500'
-                            }`}
-                            disabled={item.stock && item.stock > 0 && item.quantity >= item.stock}
-                          >
-                            +
-                          </button>
-                        </div>
-                        {item.stock && item.stock > 0 && (
-                          <div className="text-xs text-gray-500 mt-2">
-                            {item.stock} in stock
-                          </div>
-                        )}
+                      <td className="px-3 py-5 text-center">
+                        <QuantityStepper
+                          quantity={item.quantity ?? 1}
+                          stock={item.stock}
+                          onDecrease={() => decreaseQuantity(item.id, lineKeyOf(item))}
+                          onIncrease={() => increaseQuantity(item.id, lineKeyOf(item))}
+                        />
                       </td>
 
                       {/* Subtotal */}
-                      <td className="px-6 py-6 text-right">
-                        <div className="font-bold text-orange-500 text-lg">
+                      <td className="px-3 py-5 text-right">
+                        <div className="font-bold text-orange-500 text-lg whitespace-nowrap">
                           {formatEgp(cartLineTotal(item))}
                         </div>
                       </td>
@@ -545,6 +600,70 @@ const CartPage = () => {
                   })}
                 </tbody>
               </table>
+
+              {/* The same lines as cards, below 640px. */}
+              <ul className="sm:hidden divide-y divide-gray-100">
+                {cartStillLoading && (
+                  <li className="px-4 py-10 text-center text-gray-500">
+                    <span
+                      role="status"
+                      aria-label="Loading your cart"
+                      className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-gray-300 border-t-orange-500 align-middle"
+                    />
+                    {slowCartLoad && (
+                      <p className="mt-3 text-sm">This is taking longer than usual.</p>
+                    )}
+                  </li>
+                )}
+                {cart.map((item: any) => (
+                  <li key={`${item.id}|${lineKeyOf(item)}`} className="p-4">
+                    <div className="flex items-start gap-3">
+                      <Image
+                        src={item.images?.[0]?.url || item.image || '/assets/categories/default.jpg'}
+                        alt={item.title}
+                        width={72}
+                        height={72}
+                        className="rounded-lg object-cover border border-gray-200 shadow-sm shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="font-semibold text-gray-900 text-sm leading-tight">
+                            {item.title}
+                          </h4>
+                          <button
+                            onClick={() => removeItem(item.id, lineKeyOf(item))}
+                            className="p-1.5 -mr-1 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors duration-200 shrink-0"
+                            title="Remove item"
+                            aria-label="Remove item"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <div className="mt-1">
+                          <LineOptions item={item} />
+                        </div>
+                        <div className="mt-2 text-sm text-gray-600">
+                          {formatEgp(cartUnitPrice(item))} each
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex items-end justify-between gap-3">
+                      <QuantityStepper
+                        quantity={item.quantity ?? 1}
+                        stock={item.stock}
+                        onDecrease={() => decreaseQuantity(item.id, lineKeyOf(item))}
+                        onIncrease={() => increaseQuantity(item.id, lineKeyOf(item))}
+                      />
+                      <div className="text-right">
+                        <div className="text-xs text-gray-500">Line total</div>
+                        <div className="font-bold text-orange-500 text-lg whitespace-nowrap">
+                          {formatEgp(cartLineTotal(item))}
+                        </div>
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
 
               {/* Coupon Section */}
               <div className="px-6 py-6 bg-gray-50 border-t border-gray-200">
