@@ -82,7 +82,9 @@ const summaryLine = (result: ReconcileResult, applied: boolean): string =>
   `Coupon usage reconcile: checked ${plural(result.checked, 'coupon', 'coupons')}, ` +
   `${result.differing} differed, ` +
   `${applied ? `${result.fixed} fixed` : `${result.wouldFix} would be fixed`}, ` +
-  `${result.unwritable > 0 ? `${result.unwritable} cannot be written (no usedCount; run scripts/backfill-legacy-defaults.mjs), ` : ''}` +
+  // The absent-counter check stops at the ceiling, so on a run that stopped the
+  // count is a lower bound: it only examined the coupons it looked at.
+  `${result.unwritable > 0 ? `${result.stopped ? 'at least ' : ''}${result.unwritable} cannot be written (no usedCount; run scripts/backfill-legacy-defaults.mjs), ` : ''}` +
   `${plural(result.danglingRows, 'dangling row', 'dangling rows')} skipped` +
   `${result.stopped ? `, stopped: ${result.stopped}` : ''}.`;
 

@@ -951,19 +951,28 @@ export const createOrder = async (
           );
         }
 
-        // Two different situations, and only one of them means money is missing.
-        // When the orders already record more than the charge says moved, the pool
-        // was not placed because there was nothing honest to add it to, and the
-        // record is ahead, not short. Otherwise the money moved and no order could
-        // take it, which is money nobody has accounted for. Log which one fired.
+        // Three different situations, and the log has to name the one that fired,
+        // because each sends a person somewhere else. When the orders already
+        // record more than the charge says moved, the pool was not placed because
+        // there was nothing honest to add it to, and the record is ahead, not
+        // short. When the refund list could not be read, the money moved and
+        // nothing says where. When the list was read and the money still had
+        // nowhere to go, the orders that could have taken it are not in the
+        // record this run reads - a soft-deleted order's money is not counted, so
+        // the pool outgrows the room - and that is a different fault from a list
+        // that failed to load.
         recordAhead = recordedTotal > refundedMinor;
         if (unplacedMinor > 0 && recordAhead) {
           logger.warning(
             `[stripe] Refund allocation on charge ${charge.id} (payment ${intentId}): the orders already record ${recordedTotal} against a charge that says ${refundedMinor} moved, so ${unplacedMinor} minor units were not added. The record is ahead of the charge, not short; check the difference in Stripe.`
           );
-        } else if (unplacedMinor > 0) {
+        } else if (unplacedMinor > 0 && !plan) {
           logger.warning(
             `[stripe] Charge ${charge.id} (payment ${intentId}) reports ${refundedMinor} minor units refunded but its refund list could not be read, so ${unplacedMinor} could not be placed on any order. Needs reconciliation.`
+          );
+        } else if (unplacedMinor > 0) {
+          logger.warning(
+            `[stripe] Refund allocation on charge ${charge.id} (payment ${intentId}): the refund list was read and accounts for ${plan?.refundedMinor ?? 0} minor units, but ${unplacedMinor} of it could not be placed on any live order and the orders do not already record it. Needs reconciliation.`
           );
         }
       }
@@ -980,9 +989,7 @@ export const createOrder = async (
       // the orders record more refunded than the charge says moved. A person has to
       // look at that, and it is not "money could not be placed" - nothing is
       // missing from the record. A list that could not be read has its own sentence
-      // below, and there is no third case: with the pool capped at what the charge
-      // says moved and the record does not hold, the pool always fits the room the
-      // record left.
+      // below.
       const unplacedSentence = recordAhead
         ? ` The orders on this payment record more refunded than Stripe says moved, so the ${(unplacedMinor / 100).toFixed(2)} was not added and someone needs to check the difference in Stripe.`
         : "";

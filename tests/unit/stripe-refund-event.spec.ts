@@ -441,6 +441,32 @@ describe("charge.refunded", () => {
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
   });
 
+  it("says no live order had room rather than that the list could not be read", async () => {
+    // The list reads fine: it names an order that is no longer on the payment (a
+    // soft-deleted order, which this read filters out), so its 100.00 has no order
+    // to land on while the payment is worth 200.00 and is not fully refunded. That
+    // is not a list that failed to load, and the log has to say which it is.
+    // The list reads fine, and it accounts for 250.00 on a payment that is worth
+    // 200.00: the orders cannot take the extra 50.00, and the charge says only
+    // 100.00 moved, so this is not the fully-refunded path and the orders do not
+    // already record the difference. That is not a list that failed to load, and
+    // the log has to say which it is.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 200, refundedMinor: 0 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: {
+        data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }],
+        has_more: false,
+      },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
+
+    const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(logged).toContain("the refund list was read and accounts for 25000 minor units");
+    expect(logged).toContain("5000 of it could not be placed on any live order");
+    expect(logged).not.toContain("its refund list could not be read");
+  });
+
   it("marks both orders when a refund fits nowhere", async () => {
     // Two orders each already recording its own total, and an unnamed 50.00 on a
     // payment that was worth 300.00. No order has room for it, so it must not look
