@@ -427,7 +427,17 @@ export const createOrder = async (
         await completeOrders(
           orders,
           user,
-          { status: "Paid", paymentIntentId: paymentIntent.id },
+          {
+            status: "Paid",
+            paymentIntentId: paymentIntent.id,
+            // The order never recorded how it was paid: checkout leaves the
+            // field empty and this was the first place that knew. Without it a
+            // paid card order shows a blank method in every list, and the
+            // refund path only reached Stripe by falling through its default
+            // branch. Same label the cash path writes ("Cash on Delivery"),
+            // and the one the confirmation email uses.
+            paymentMethod: "Credit Card",
+          },
           "Credit Card",
           ["pending_payment", "abandoned"],
         );

@@ -7,6 +7,7 @@ const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 const Redis = require("ioredis");
 const WebSocket = require("ws");
+import crypto from "crypto";
 import { startStripeStub } from "./stripe-stub.mjs";
 
 const GATEWAY = "http://localhost:8080";
@@ -67,6 +68,37 @@ const otpFromMail = async (to) => {
     await sleep(500);
   }
   throw new Error(`no OTP mail for ${to}`);
+};
+
+// How many mails with this subject the buyer has. Counted rather than "some
+// arrived", because a paid order that emails twice is the bug this checks.
+// The catcher in this workflow is Mailpit, and its message summaries carry a
+// top-level `Subject` string and a `To` array, not the Content tree MailHog
+// nests them in. Reading Content here is why a count came back 0 while the
+// mail was sitting in the catcher.
+const mailFor = async (to) => {
+  // Mailpit pages its list, and by this point the suite has sent a lot of OTP
+  // mail: ask for enough of it that an older confirmation is still counted.
+  const list = await (await fetch(`${MAIL}/api/v1/messages?limit=500`)).json();
+  return (list.messages || []).filter((m) => (m.To || []).some((t) => t.Address === to));
+};
+
+// What the catcher actually holds for this address, so a wrong count says why.
+const mailSample = async (to) =>
+  (await mailFor(to)).slice(0, 5).map((m) => String(m.Subject ?? ""));
+
+const mailCount = async (to, subject) =>
+  (await mailFor(to)).filter((m) => String(m.Subject ?? "").includes(subject)).length;
+
+// Stripe signs `${timestamp}.${rawBody}` with the webhook secret; the service
+// verifies exactly that, so the flow has to sign the bytes it sends.
+const signStripe = (rawBody) => {
+  const t = Math.floor(Date.now() / 1000);
+  const sig = crypto
+    .createHmac("sha256", process.env.STRIPE_WEBHOOK_SECRET || "whsec_dummy")
+    .update(`${t}.${rawBody}`)
+    .digest("hex");
+  return `t=${t},v1=${sig}`;
 };
 
 const results = [];
@@ -464,6 +496,137 @@ await check("two cancels at once end in one cancel, stock back once, no 5xx", as
   expect(p.stock === 2, `stock after cancel race is ${p.stock}, expected 2`);
 });
 
+// ---------- the card path, once, end to end ----------
+// Nothing created a real intent, paid it and delivered the signed event through
+// the real webhook, so "a buyer can pay by card" was an assumption. This runs
+// the same code against the Stripe stub: the intent the checkout endpoint
+// builds, the signed webhook delivery Stripe would send, and what the order,
+// the stock and the buyer's inbox look like afterwards.
+await check("card payment: intent, signed webhook, one paid order, one email, stock committed", async () => {
+  const product = state.productA;
+  const quantity = 1;
+  const total = product.regular_price * quantity;
+  const account = `acct_e2e_${run}`;
+  const before = await prisma.products.findUnique({ where: { id: product.id } });
+  const sessionId = `sess-${run}-card`;
+
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "pending_payment",
+      sessionId,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  // The session the checkout page leaves behind, including the seller's
+  // connected account: the intent endpoint refuses a session without one.
+  await redis.set(`payment-session:${sessionId}`, JSON.stringify({
+    userId: state.userId,
+    shippingAddressId: "addr",
+    sellers: [{ stripeAccountId: account, shopId: state.shopId }],
+    totalAmount: total,
+    cart: [{ id: product.id, quantity, selectedOptions: {} }],
+  }), "EX", 600);
+
+  const pi = await call("POST", "/order/api/create-payment-intent", {
+    jar: userJar,
+    body: { amount: total, sellerStripeAccountId: account, sessionId },
+  });
+  expectStatus(pi, [200], "create payment intent");
+  const clientSecret = pi.json?.clientSecret;
+  expect(typeof clientSecret === "string" && clientSecret.includes("_secret"), `clientSecret is ${JSON.stringify(clientSecret)}`);
+  const intentId = clientSecret.split("_secret")[0];
+
+  const created = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/payment_intents");
+  expect(created.length === 1, `${created.length} intents were created for one checkout`);
+  expect(created[0].params["metadata[sessionId]"] === sessionId, "the intent carries sessionId=" + created[0].params["metadata[sessionId]"]);
+  expect(created[0].params["metadata[userId]"] === state.userId, "the intent carries userId=" + created[0].params["metadata[userId]"]);
+  // Stripe charges in minor units.
+  expect(created[0].params.amount === String(Math.round(total * 100)), `intent amount is ${created[0].params.amount}, expected ${Math.round(total * 100)}`);
+
+  const stamped = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(stamped.paymentIntentId === intentId, `the order carries intent ${stamped.paymentIntentId}`);
+
+  const emailBefore = await mailCount(user.email, "Order Confirmation");
+  const event = {
+    id: `evt_${run}_card`,
+    object: "event",
+    type: "payment_intent.succeeded",
+    data: {
+      object: {
+        id: intentId,
+        object: "payment_intent",
+        status: "succeeded",
+        amount: Math.round(total * 100),
+        amount_received: Math.round(total * 100),
+        metadata: { sessionId, userId: state.userId },
+      },
+    },
+  };
+  const raw = JSON.stringify(event);
+  const post = async () => fetch(`${GATEWAY}/order/api/create-order`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "stripe-signature": signStripe(raw) },
+    body: raw,
+  });
+
+  const wh = await post();
+  expect(wh.status === 200, `the webhook answered ${wh.status}: ${(await wh.text()).slice(0, 200)}`);
+
+  const paid = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(paid.status === "Paid", `order status is ${paid.status}`);
+  expect(paid.paymentIntentId === intentId, `paid order carries intent ${paid.paymentIntentId}`);
+
+  const after = await prisma.products.findUnique({ where: { id: product.id } });
+  expect(after.stock === before.stock - quantity, `stock is ${after.stock}, expected ${before.stock - quantity}`);
+  expect(after.totalSales === before.totalSales + quantity, `totalSales is ${after.totalSales}, expected ${before.totalSales + quantity}`);
+
+  const emailAfter = await mailCount(user.email, "Order Confirmation");
+  expect(
+    emailAfter === emailBefore + 1,
+    `${emailAfter - emailBefore} confirmation emails for one payment; the mail catcher holds for ${user.email}: ${JSON.stringify(await mailSample(user.email))}`,
+  );
+
+  // Stripe redelivers. The same event twice must not pay twice, take stock
+  // twice or email twice.
+  const replay = await post();
+  expect(replay.status === 200, `the replayed webhook answered ${replay.status}`);
+  const stillPaid = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(stillPaid.status === "Paid", `after the replay the order is ${stillPaid.status}`);
+  const afterReplay = await prisma.products.findUnique({ where: { id: product.id } });
+  expect(afterReplay.stock === after.stock, `stock after the replay is ${afterReplay.stock}, expected ${after.stock}`);
+  expect(afterReplay.totalSales === after.totalSales, `totalSales after the replay is ${afterReplay.totalSales}, expected ${after.totalSales}`);
+  const emailReplay = await mailCount(user.email, "Order Confirmation");
+  expect(emailReplay === emailAfter, `${emailReplay - emailAfter} extra confirmation emails after the replay`);
+
+  // Last, so a wrong method cannot hide whether the money, the stock and the
+  // mail are right.
+  const recorded = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(recorded.paymentMethod === "Credit Card", `paid order payment method is ${recorded.paymentMethod}`);
+
+  // The same order, now that the field is populated, has to refund through the
+  // provider. The fallback that used to catch a null method is gone, so this
+  // proves the real card branch.
+  const refundsBefore = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds").length;
+  const cancel = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(cancel, [200], "cancel a card order that recorded its method");
+  const refunded = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(refunded.status === "Cancelled", `cancelled order status is ${refunded.status}`);
+  expect(refunded.refundStatus === "refunded", `refund status is ${refunded.refundStatus}`);
+  const refunds = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(refunds.length === refundsBefore + 1, `${refunds.length - refundsBefore} refunds were created for the cancel`);
+  const refund = refunds[refunds.length - 1];
+  expect(refund.params.payment_intent === intentId, `the refund was for intent ${refund.params.payment_intent}`);
+  expect(refund.params.amount === String(Math.round(total * 100)), `refund amount is ${refund.params.amount}, expected ${Math.round(total * 100)}`);
+  const restored = await prisma.products.findUnique({ where: { id: product.id } });
+  expect(restored.stock === before.stock, `stock after the refund is ${restored.stock}, expected ${before.stock}`);
+});
+
 // ---------- a card order cancelled, refunded through the provider ----------
 // The refund is the money path nothing ran end to end: the arithmetic is unit
 // tested, the provider call was not. The services point at a local stub for this
@@ -486,7 +649,7 @@ await check("a paid order cancelled refunds through the provider and settles", a
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-refund`,
       shippingAddressId: "addr",
@@ -554,7 +717,7 @@ await check("a live refund nobody can attribute stops another one being issued",
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-orphan`,
       shippingAddressId: "addr",
@@ -608,7 +771,7 @@ await check("a marketplace refund takes the money back from the seller and the f
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-dest`,
       shippingAddressId: "addr",
@@ -648,7 +811,7 @@ await check("a card order cannot be cancelled twice, and the second cancel refun
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-twice`,
       shippingAddressId: "addr",
@@ -692,7 +855,7 @@ await check("a declined refund is retried once, with the repair key", async () =
       products: [product.id],
       total,
       status: "Paid",
-      paymentMethod: "stripe",
+      paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-repair`,
       shippingAddressId: "addr",
