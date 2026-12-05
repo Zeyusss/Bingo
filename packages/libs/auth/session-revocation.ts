@@ -22,12 +22,25 @@ export const markSessionsRevoked = async (
   role: string,
   id: string,
 ): Promise<void> => {
-  try {
-    await redis.set(key(role, id), String(Math.floor(Date.now() / 1000)), "EX", REVOKED_TTL_SECONDS);
-  } catch (error) {
-    // Revocation itself already happened; the marker only shortens how long a
-    // socket can linger. A Redis outage must not fail a logout.
-    console.error("Failed to mark sessions revoked:", error);
+  const value = String(Math.floor(Date.now() / 1000));
+  // One retry, because the marker is the only thing that ends an access token
+  // whose refresh keys are already gone: a write lost to a single failed
+  // connection leaves a logged-out session alive for the rest of the token's
+  // fifteen minutes.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await redis.set(key(role, id), value, "EX", REVOKED_TTL_SECONDS);
+      return;
+    } catch (error) {
+      if (attempt === 0) continue;
+      // Still swallowed: revocation itself already happened, and a logout must
+      // not fail after the refresh keys are deleted. But it is an error, not a
+      // detail: the session it was meant to end outlives its refresh token.
+      console.error(
+        `Failed to mark sessions revoked for ${role} ${id} after two attempts: the access token for this session stays valid for up to ${REVOKED_TTL_SECONDS / 60} more minutes.`,
+        error,
+      );
+    }
   }
 };
 
@@ -46,7 +59,13 @@ export const sessionsWereRevoked = async (
     if (!Number.isFinite(revokedAt) || revokedAt < 1e9 || typeof issuedAt !== "number") return true;
     return issuedAt < revokedAt;
   } catch {
-    // Unknown reads as "not revoked": a Redis outage must not log everyone out.
-    return false;
+    // Unknown reads as revoked, because this is the only check standing between
+    // a logged-out or password-changed session and an open chat socket. A Redis
+    // outage therefore closes chat sockets, which reconnect when it is back;
+    // answering "not revoked" instead would let a session that was ended keep
+    // acting for the rest of its token's life. Chat is the only caller, so the
+    // cost is a socket, not a sign-out.
+    console.error(`Could not read the revocation marker for ${role} ${id}; treating the session as revoked.`);
+    return true;
   }
 };
