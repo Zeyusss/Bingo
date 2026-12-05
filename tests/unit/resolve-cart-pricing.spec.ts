@@ -7,7 +7,10 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import {
+  resolveCartFromDb,
+  serializeCartForSessionCompare,
+} from "../../apps/order-service/src/utils/resolve-cart-pricing";
 
 const db = prisma as any;
 
@@ -19,7 +22,12 @@ const product = {
   sale_price: 50,
   regular_price: 80,
   discount_codes: [],
+  sizes: [] as string[],
+  colors: [] as string[],
 };
+
+// A shirt: one product, two sizes and two colours.
+const shirt = { ...product, title: "Shirt", sizes: ["M", "L"], colors: ["blue", "red"] };
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -43,24 +51,82 @@ describe("resolveCartFromDb", () => {
     expect(subtotal).toBe(80);
   });
 
-  it("accepts ordinary selectedOptions and personalizationData", async () => {
+  it("keeps the options the product offers, and builds the key from them", async () => {
+    db.products.findMany.mockResolvedValue([shirt]);
     const { cart } = await resolveCartFromDb([
       {
         id: "product-1",
         quantity: 1,
-        selectedOptions: { color: "blue" },
+        selectedOptions: { color: "blue", size: "M" },
         personalizationData: { text: "Happy birthday", instructions: "gift wrap" },
       },
     ]);
-    expect(cart[0].selectedOptions).toEqual({ color: "blue" });
+    expect(cart[0].selectedOptions).toEqual({ color: "blue", size: "M" });
+    expect(cart[0].variantKey).toBe("color=blue|size=M");
   });
 
-  it("rejects oversized selectedOptions", async () => {
+  it("refuses a forged size instead of ordering it", async () => {
+    // The cart add path validates, but checkout takes the cart from the request
+    // body, so a crafted request can name anything. It is refused with the
+    // cart's own message, not turned into an option-less order.
+    db.products.findMany.mockResolvedValue([shirt]);
+    await expect(
+      resolveCartFromDb([
+        {
+          id: "product-1",
+          quantity: 1,
+          selectedOptions: { color: "blue", size: "Banana" },
+        },
+      ]),
+    ).rejects.toThrow(/"Banana" is not an available size/);
+  });
+
+  it("refuses a size the product used to offer", async () => {
+    // The buyer picked M from a page that is now stale: the seller removed it.
+    db.products.findMany.mockResolvedValue([
+      { ...shirt, sizes: ["L"], colors: ["blue"] },
+    ]);
+    await expect(
+      resolveCartFromDb([
+        {
+          id: "product-1",
+          quantity: 1,
+          selectedOptions: { color: "blue", size: "M" },
+        },
+      ]),
+    ).rejects.toThrow(/"M" is not an available size/);
+  });
+
+  it("refuses a sized product with no size chosen", async () => {
+    // An order for a sized product with no size is the silent-wrong-ship case.
+    db.products.findMany.mockResolvedValue([shirt]);
+    await expect(
+      resolveCartFromDb([{ id: "product-1", quantity: 1 }]),
+    ).rejects.toThrow(/Choose a color for this product/);
+  });
+
+  it("ignores a client-sent variantKey that the options do not produce", async () => {
+    db.products.findMany.mockResolvedValue([shirt]);
+    const { cart } = await resolveCartFromDb([
+      {
+        id: "product-1",
+        quantity: 1,
+        variantKey: "size=Banana",
+        selectedOptions: { color: "blue", size: "M" },
+      },
+    ]);
+    expect(cart[0].variantKey).toBe("color=blue|size=M");
+  });
+
+  it("refuses options the product does not have", async () => {
+    // No sizes or colours on this product, and a 3000-char blob is not an
+    // option: the checkout stops instead of ordering a line the buyer did not
+    // configure.
     await expect(
       resolveCartFromDb([
         { id: "product-1", quantity: 1, selectedOptions: { blob: "x".repeat(3000) } },
       ]),
-    ).rejects.toThrow(/too large/);
+    ).rejects.toThrow(/Unknown option "blob"/);
   });
 
   it("rejects oversized personalizationData", async () => {
@@ -71,11 +137,129 @@ describe("resolveCartFromDb", () => {
     ).rejects.toThrow(/too large/);
   });
 
-  it("rejects extras that are not objects", async () => {
+  it("refuses selectedOptions that are not an object", async () => {
     await expect(
       resolveCartFromDb([
         { id: "product-1", quantity: 1, selectedOptions: "just a string" },
       ]),
-    ).rejects.toThrow(/must be an object/);
+    ).rejects.toThrow(/Selected options must be an object/);
+  });
+  it("resolves two sizes of one product as two lines", async () => {
+    // The guard used to compare the number of distinct product ids with the
+    // number of lines, so a shirt in M and L was refused as an invalid id.
+    db.products.findMany.mockResolvedValue([shirt]);
+    const { cart, subtotal } = await resolveCartFromDb([
+      { id: "product-1", quantity: 1, selectedOptions: { color: "blue", size: "M" } },
+      { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "L" } },
+    ]);
+
+    expect(cart).toHaveLength(2);
+    expect(cart.map((line) => line.variantKey)).toEqual([
+      "color=blue|size=M",
+      "color=blue|size=L",
+    ]);
+    expect(subtotal).toBe(150);
+  });
+
+  it("still refuses the same line sent twice", async () => {
+    db.products.findMany.mockResolvedValue([shirt]);
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 1, selectedOptions: { color: "blue", size: "M" } },
+        { id: "product-1", quantity: 1, selectedOptions: { color: "blue", size: "M" } },
+      ]),
+    ).rejects.toThrow(/same item is in the cart twice/i);
+  });
+
+  it("checks stock against the total the cart asks for, not per line", async () => {
+    // Two sizes of a product with 3 in stock: 2 + 2 passes line by line.
+    db.products.findMany.mockResolvedValue([{ ...shirt, stock: 3 }]);
+
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "M" } },
+        { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "L" } },
+      ]),
+    ).rejects.toThrow(/Only 3 available/);
+  });
+
+  it("counts the units the buyer already holds at the summed level", async () => {
+    // A buyer re-checking out the cart they already hold: 3 in stock, 2 held
+    // by their own replaced session, 4 wanted across two sizes. Without the
+    // held units this fails on stock the buyer owns.
+    db.products.findMany.mockResolvedValue([{ ...shirt, stock: 3 }]);
+
+    await expect(
+      resolveCartFromDb(
+        [
+          { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "M" } },
+          { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "L" } },
+        ],
+        { ownHeld: new Map([["product-1", 2]]) },
+      ),
+    ).resolves.toBeTruthy();
+
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "M" } },
+        { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "L" } },
+      ]),
+    ).rejects.toThrow(/Only 3 available/);
+  });
+
+  it("treats a missing variantKey as the option-less line", async () => {
+    const { cart } = await resolveCartFromDb([{ id: "product-1", quantity: 1 }]);
+    expect(cart[0].variantKey).toBe("");
+  });
+});
+
+describe("serializeCartForSessionCompare", () => {
+  const line = (variantKey: string, quantity: number) => ({
+    id: "product-1",
+    title: "Shirt",
+    shopId: "shop-1",
+    quantity,
+    sale_price: 50,
+    regular_price: 80,
+    discount_codes: [],
+    selectedOptions: {},
+    personalizationData: null,
+    variantKey,
+  });
+
+  it("keeps two sizes of one product in a stable order", async () => {
+    const forward = serializeCartForSessionCompare([
+      line("size=M", 1),
+      line("size=L", 2),
+    ]);
+    const backward = serializeCartForSessionCompare([
+      line("size=L", 2),
+      line("size=M", 1),
+    ]);
+
+    expect(forward).toBe(backward);
+  });
+
+  it("compares a cart stored before variants existed equal to itself", async () => {
+    // The stored session cart has no variantKey at all; the fresh resolve of
+    // the same cart carries "". The two have to match, or every checkout that
+    // started before the deploy is told the price changed.
+    const stored = [
+      {
+        id: "product-1",
+        title: "Shirt",
+        shopId: "shop-1",
+        quantity: 1,
+        sale_price: 50,
+        regular_price: 80,
+        discount_codes: [],
+        selectedOptions: {},
+        personalizationData: null,
+      } as any,
+    ];
+
+    expect(serializeCartForSessionCompare(stored)).toBe(
+      serializeCartForSessionCompare([line("", 1)]),
+    );
   });
 });

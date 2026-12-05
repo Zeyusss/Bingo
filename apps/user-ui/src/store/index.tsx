@@ -5,6 +5,7 @@ import * as wishlistApi from '../services/wishlistApi';
 import { trackEvent } from "../utils/trackEvent";
 import { errorMessage, isClientRejection } from "../utils/api-error";
 import toast from "react-hot-toast";
+import { isLine, lineKeyOf, type SelectedOptions } from "../utils/variant-key";
 
 type Product = {
   id: string;
@@ -14,6 +15,10 @@ type Product = {
   quantity?: number;
   shopId: string;
   stock?: number;
+  slug?: string;
+  /** Which variant of the product this line is. "" or absent: no options. */
+  variantKey?: string;
+  selectedOptions?: SelectedOptions;
 };
 
 type Store = {
@@ -38,18 +43,21 @@ type Store = {
     location: any,
     deviceInfo: any
   ) => void;
+  /** variantKey names one line; left out, every line of the product goes. */
   removeFromCart: (
     id: string,
     user: any,
     location: any,
-    deviceInfo: any
+    deviceInfo: any,
+    variantKey?: string
   ) => void;
   updateCartItemQuantity: (
     id: string,
     quantity: number,
     user: any,
     location: any,
-    deviceInfo: any
+    deviceInfo: any,
+    variantKey?: string
   ) => void;
   addToWishlist: (
     product: Product,
@@ -80,7 +88,7 @@ type Store = {
   loadWishlistFromBackend: (user: any) => Promise<void>;
   syncCartWithBackend: boolean;
   syncWishlistWithBackend: boolean;
-  /** Product ids whose add request is still in flight. */
+  /** Lines ("<product id>|<variant key>") whose add request is still in flight. */
   addingToCartIds: string[];
 };
 
@@ -109,7 +117,10 @@ export const useStore = create<Store>()(
         // The server now handles that safely, but the buyer should still get
         // one item per click, so a second add for the same product is dropped
         // while the first is in flight.
-        const pendingId = product?.id;
+        // The pending key names the variant too: two sizes of one shirt are two
+        // adds, and only a repeat of the same size is the double-click.
+        const localKey = lineKeyOf(product);
+        const pendingId = product?.id ? `${product.id}|${localKey}` : undefined;
         if (pendingId && get().addingToCartIds.includes(pendingId)) return;
         if (pendingId) {
           set((state) => ({
@@ -119,18 +130,25 @@ export const useStore = create<Store>()(
 
         try {
          
-          const response = await cartApi.addToCart(product.id, product.quantity ?? 1);
+          const response = await cartApi.addToCart(
+            product.id,
+            product.quantity ?? 1,
+            product.selectedOptions,
+          );
           
           if (response.success) {
    
+            // The server's key is the line's name; the local one is the same
+            // key built from the options, for a server that did not send it.
+            const lineKey: string = response.cartItem?.variantKey ?? localKey;
             set((state) => {
-              const existing = state.cart?.find((item) => item.id === product.id);
+              const existing = state.cart?.find((item) => isLine(item, product.id, lineKey));
               const requestedQuantity = product.quantity ?? 1;
               
               if (existing) {
                 return {
                   cart: state.cart.map((item) =>
-                    item.id === product.id
+                    isLine(item, product.id, lineKey)
                       ? {
                           ...item,
                           quantity: (item.quantity ?? 1) + requestedQuantity,
@@ -143,7 +161,7 @@ export const useStore = create<Store>()(
               return {
                 cart: [
                   ...state.cart,
-                  { ...product, quantity: requestedQuantity },
+                  { ...product, variantKey: lineKey, quantity: requestedQuantity },
                 ],
               };
             });
@@ -173,6 +191,11 @@ export const useStore = create<Store>()(
           // it locally anyway showed a cart that checkout could not honour.
           if (isClientRejection(error)) {
             toast.error(errorMessage(error, 'This item could not be added to your cart.'));
+            // A product with sizes or colors cannot be added from a card that
+            // has no picker: the product page is where the choice is made.
+            if ((error as { code?: string }).code === 'INVALID_OPTIONS' && product.slug) {
+              window.location.assign(`/product/${product.slug}`);
+            }
             return;
           }
 
@@ -180,13 +203,13 @@ export const useStore = create<Store>()(
           
 
           set((state) => {
-            const existing = state.cart?.find((item) => item.id === product.id);
+            const existing = state.cart?.find((item) => isLine(item, product.id, localKey));
             const requestedQuantity = product.quantity ?? 1;
             
             if (existing) {
               return {
                 cart: state.cart.map((item) =>
-                  item.id === product.id
+                  isLine(item, product.id, localKey)
                     ? {
                         ...item,
                         quantity: (item.quantity ?? 1) + requestedQuantity,
@@ -199,7 +222,7 @@ export const useStore = create<Store>()(
             return {
               cart: [
                 ...state.cart,
-                { ...product, quantity: requestedQuantity },
+                { ...product, variantKey: localKey, quantity: requestedQuantity },
               ],
             };
           });
@@ -215,20 +238,24 @@ export const useStore = create<Store>()(
       },
 
  
-      removeFromCart: async (id, user, location, deviceInfo) => {
+      removeFromCart: async (id, user, location, deviceInfo, variantKey) => {
         if (!user?.id) return;
+
+        // With a key: that one line. Without: every line of the product.
+        const inLines = (item: Product) =>
+          variantKey === undefined ? item.id === id : isLine(item, id, variantKey);
 
         try {
 
-          const response = await cartApi.removeFromCart(id);
+          const response = await cartApi.removeFromCart(id, variantKey);
           
           if (response.success) {
            
-            const removeProduct = get().cart.find((item) => item.id === id);
+            const removeProduct = get().cart.find(inLines);
             
 
             set((state) => ({
-              cart: state.cart?.filter((item) => item.id !== id),
+              cart: state.cart?.filter((item) => !inLines(item)),
             }));
 
         
@@ -260,11 +287,11 @@ export const useStore = create<Store>()(
           console.warn('Backend unavailable - removing from cart locally only');
           
  
-          const removeProduct = get().cart.find((item) => item.id === id);
+          const removeProduct = get().cart.find(inLines);
           
         
           set((state) => ({
-            cart: state.cart?.filter((item) => item.id !== id),
+            cart: state.cart?.filter((item) => !inLines(item)),
           }));
 
 
@@ -425,10 +452,10 @@ export const useStore = create<Store>()(
         set({ showSideCart: false });
       },
 
-      updateCartItemQuantity: (id, quantity, user, location, deviceInfo) => {
+      updateCartItemQuantity: (id, quantity, user, location, deviceInfo, variantKey) => {
         set((state) => ({
           cart: state.cart.map((item) => {
-            if (item.id === id) {
+            if (variantKey === undefined ? item.id === id : isLine(item, id, variantKey)) {
               const itemStock = item.stock ?? 0;
               
               if (quantity <= 0) {

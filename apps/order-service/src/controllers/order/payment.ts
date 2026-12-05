@@ -565,6 +565,10 @@ export const createPaymentSession = async (
                     selectedOptions:
                       item.selectedOptions as Prisma.InputJsonValue,
                     personalizationData: item.personalizationData || null,
+                    // Recorded so a line can be told from its sibling size,
+                    // and so the cart clearing below can find the exact line
+                    // that was bought.
+                    variantKey: item.variantKey || null,
                   })),
                 },
               },
