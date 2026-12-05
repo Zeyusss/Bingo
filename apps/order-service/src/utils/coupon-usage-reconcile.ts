@@ -170,23 +170,42 @@ export const reconcileCouponUsage = async ({
     danglingRows,
   };
 
-  if (differing.length > maxFixes) {
-    result.stopped = `${differing.length} coupons differ, more than the ${maxFixes} a run may rewrite`;
-    logger.error(`Coupon usage reconcile stopped: ${result.stopped}. Nothing was written.`);
-    return result;
+  // Prisma reads an absent usedCount as 0 and matches a filter on 0 against
+  // nothing, so a coupon whose row has no usedCount can never be written here,
+  // however many runs it is given. Those are counted first and kept out of the
+  // slice: spending the ceiling on them would leave the coupons this job can
+  // fix waiting behind a backlog that never shrinks. That is the data problem
+  // coupon-data.ts already names, with the same fix.
+  const fixable: typeof differing = [];
+  for (const item of differing) {
+    if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+      result.unwritable += 1;
+      logger.error(
+        `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
+      );
+      continue;
+    }
+    fixable.push(item);
+    // Each check above is a round trip to Mongo, so the pre-check stops as soon
+    // as the slice is full: a run then costs the ceiling, not the backlog. The
+    // coupons it did not examine are left to the next run, which is where they
+    // would have gone anyway.
+    if (fixable.length >= maxFixes) break;
+  }
+
+  // A run rewrites at most `maxFixes` coupons, and a backlog larger than that is
+  // worked through a slice at a time rather than refused outright: refusing left
+  // the drift exactly where it was on every run, so a backlog past the ceiling
+  // was never repaired at all. The count it reports is the total that differs,
+  // which is known without checking each one; the slice is what this run writes.
+  const toFix = fixable;
+  if (differing.length > maxFixes && fixable.length >= maxFixes) {
+    result.stopped = `${differing.length} coupons differ in total, more than the ${maxFixes} a run may rewrite; this run rewrites the first ${toFix.length} it can and the rest wait for the next`;
+    logger.warning(`Coupon usage reconcile: ${result.stopped}.`);
   }
 
   if (!apply) {
-    for (const item of differing) {
-      // The one case this job cannot fix, found the same way the write path
-      // finds it, so the dry run counts what an apply run would really do.
-      if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
-        result.unwritable += 1;
-        logger.error(
-          `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
-        );
-        continue;
-      }
+    for (const item of toFix) {
       result.wouldFix += 1;
       const difference = item.rows - item.stored;
       logger.info(
@@ -197,7 +216,7 @@ export const reconcileCouponUsage = async ({
     return result;
   }
 
-  for (const item of differing) {
+  for (const item of toFix) {
     // Conditional on what was read: a redemption that landed while this ran
     // bumps the counter, this misses, and the next run counts it.
     const written = await prisma.discount_codes.updateMany({
@@ -210,12 +229,10 @@ export const reconcileCouponUsage = async ({
         `Coupon usage reconcile: coupon ${item.id} (${item.code}) stored usedCount ${item.stored}, rows said ${item.rows}. Set to ${item.rows}.`,
       );
     } else if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
-      result.unwritable += 1;
-      // Prisma reads an absent usedCount as 0, and a filter on 0 does not match
-      // an absent field, so this row can never be written here. That is the data
-      // problem coupon-data.ts already names, with the same fix.
+      // The row lost its usedCount between the check above and this write; the
+      // next run counts it as unwritable.
       logger.error(
-        `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
+        `Coupon usage reconcile: coupon ${item.id} (${item.code}) lost its usedCount while the run was working; left for the next run.`,
       );
     } else {
       logger.warning(

@@ -1126,9 +1126,23 @@ export const runCouponUsageReconcile = async ({
 }) => {
   const result = await reconcile({ prisma: client, logger: log, apply: true });
   if (result.stopped) {
-    await alert(
-      `The coupon usage reconcile stopped without writing: ${result.stopped}. Coupon counters stay out of step until a run completes, so the drift keeps growing: look at why so many coupons differ, then clear the backlog with the CLI (--apply --max-fixes N).`,
-    );
+    if (result.fixed > 0) {
+      // A run that writes its slice and leaves the rest is working the backlog
+      // off, not stuck: it wrote what it was allowed to. The alert below is for
+      // the run that stopped with nothing written, which is the one that means
+      // the drift will keep growing.
+      // No subtraction here: `differing` counts every coupon that differs,
+      // including ones this job can never write, so a "left" figure computed from
+      // it would be wrong. The count that differs and the count written are both
+      // exact; the rest wait for the next run, as the stop message says.
+      log.warning(
+        `[order-lifecycle] Coupon usage reconcile fixed ${result.fixed} of the ${result.differing} coupons that differ; the rest wait for the next run (${result.stopped}).`,
+      );
+    } else {
+      await alert(
+        `The coupon usage reconcile stopped without writing: ${result.stopped}. Coupon counters stay out of step until a run completes, so the drift keeps growing: look at why so many coupons differ, then clear the backlog with the CLI (--apply --max-fixes N).`,
+      );
+    }
   }
   return result;
 };

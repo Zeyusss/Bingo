@@ -13,7 +13,7 @@ type Coupon = { id: string; discountCode: string; usedCount?: number | null };
 const makePrisma = (
   coupons: Coupon[],
   rowsByCoupon: Record<string, number>,
-  { counterAbsent = false }: { counterAbsent?: boolean } = {},
+  { counterAbsent = false }: { counterAbsent?: boolean | string[] } = {},
 ) => {
   const writes: any[] = [];
   const prisma = {
@@ -38,7 +38,15 @@ const makePrisma = (
       }),
     },
     $runCommandRaw: jest.fn(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: counterAbsent ? 1 : 0 };
+      if (command?.count === "discount_codes") {
+        // Per-coupon when given a list, so a test can put unwritable coupons in
+        // front of fixable ones.
+        const id = command?.query?._id?.$oid;
+        const absent = Array.isArray(counterAbsent)
+          ? counterAbsent.includes(id)
+          : Boolean(counterAbsent);
+        return { n: absent ? 1 : 0 };
+      }
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     }),
   };
@@ -158,7 +166,7 @@ describe("reconcileCouponUsage", () => {
     );
   });
 
-  it("stops without writing when more coupons differ than a run may rewrite", async () => {
+  it("rewrites up to the ceiling and says what is left when more coupons differ", async () => {
     const coupons: Coupon[] = Array.from({ length: MAX_FIXES_PER_RUN + 1 }, (_, index) => ({
       id: `code-${index}`,
       discountCode: `CODE${index}`,
@@ -170,10 +178,52 @@ describe("reconcileCouponUsage", () => {
 
     const result = await reconcileCouponUsage({ prisma, logger, apply: true });
 
-    expect(result.stopped).toContain(`${MAX_FIXES_PER_RUN + 1} coupons differ`);
-    expect(result.fixed).toBe(0);
-    expect(writes).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("Nothing was written"));
+    expect(result.stopped).toContain(`${MAX_FIXES_PER_RUN + 1} coupons differ in total`);
+    expect(result.stopped).toContain(`this run rewrites the first ${MAX_FIXES_PER_RUN}`);
+    expect(result.fixed).toBe(MAX_FIXES_PER_RUN);
+    expect(writes).toHaveLength(MAX_FIXES_PER_RUN);
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("the rest wait for the next"));
+  });
+
+  it("works a backlog off across runs instead of leaving it forever", async () => {
+    // Seven coupons differ and a run may rewrite three: the first run fixes three,
+    // the second the next three, the third the last one. Before, every run refused
+    // and the drift never moved.
+    const coupons: Coupon[] = Array.from({ length: 7 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma, writes } = makePrisma(coupons, rows);
+    const logger = makeLogger();
+
+    const first = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
+    const second = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
+    const third = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
+
+    expect([first.fixed, second.fixed, third.fixed]).toEqual([3, 3, 1]);
+    expect(third.stopped).toBeUndefined();
+    expect(writes).toHaveLength(7);
+  });
+
+  it("stops the absent-counter check at the ceiling instead of walking the backlog", async () => {
+    // The check is a round trip per coupon, so a 500-coupon drift must not cost
+    // 500 of them under the cron lock: the run pays for its slice and stops.
+    const coupons: Coupon[] = Array.from({ length: 500 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma } = makePrisma(coupons, rows, { counterAbsent: [] });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 5 });
+
+    expect(result.fixed).toBe(5);
+    expect(prisma.$runCommandRaw).toHaveBeenCalledTimes(5);
+    expect(result.stopped).toContain("500 coupons differ in total");
   });
 
   it("takes a raised ceiling for a backlog", async () => {
@@ -220,10 +270,42 @@ describe("reconcileCouponUsage", () => {
 
     expect(result.fixed).toBe(0);
     expect(result.unwritable).toBe(1);
-    expect(writes[0]).toEqual({ where: { id: "code-1", usedCount: 0 }, data: { usedCount: 2 } });
+    // Kept out of the write path entirely: a write that cannot match would only
+    // spend the ceiling on a coupon the job can never fix.
+    expect(writes).toHaveLength(0);
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
     );
+  });
+
+  it("does not let coupons it cannot write spend the ceiling", async () => {
+    // Two coupons with no usedCount come first in findMany's order, then two the
+    // job can fix, and a run may rewrite one. Before, the slice took the two
+    // unwritable ones and fixed nothing, every run, forever.
+    const coupons: Coupon[] = [
+      { id: "absent-1", discountCode: "ABSENT1", usedCount: null },
+      { id: "absent-2", discountCode: "ABSENT2", usedCount: null },
+      { id: "code-1", discountCode: "CODE1", usedCount: 0 },
+      { id: "code-2", discountCode: "CODE2", usedCount: 0 },
+    ];
+    const rows = { "absent-1": 1, "absent-2": 1, "code-1": 1, "code-2": 1 };
+    const { prisma, writes } = makePrisma(coupons, rows, { counterAbsent: ["absent-1", "absent-2"] });
+    const logger = makeLogger();
+
+    const first = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
+    const second = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
+    const third = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
+
+    expect([first.fixed, second.fixed, third.fixed]).toEqual([1, 1, 0]);
+    expect(first.unwritable).toBe(2);
+    expect(writes.map((write) => write.where.id)).toEqual(["code-1", "code-2"]);
+    expect(coupons.find((coupon) => coupon.id === "code-1")?.usedCount).toBe(1);
+    expect(coupons.find((coupon) => coupon.id === "code-2")?.usedCount).toBe(1);
+    // The figure it reports is the total that differs, which is known without
+    // checking each one; the slice is what the run writes.
+    expect(first.stopped).toContain("4 coupons differ in total");
+    expect(first.stopped).toContain("this run rewrites the first 1 it can");
+    expect(third.stopped).toBeUndefined();
   });
 
   it("sets a counter that is stored as zero", async () => {
