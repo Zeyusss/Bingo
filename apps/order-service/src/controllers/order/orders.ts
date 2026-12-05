@@ -988,17 +988,21 @@ export const createOrder = async (
         // refunded order is not a cancelled one, and the buyer's page now shows
         // the refund line on it too.
         if (changed.count > 0) {
-          const buyerIds = [
-            ...new Set(refundedOrders.map((order: any) => order.userId).filter(Boolean)),
-          ] as string[];
-          for (const buyerId of buyerIds) {
+          // One notice per order, to the buyer of that order, carrying that order's
+          // own figure. The charge's amount is the sum across every order on the
+          // payment: naming one order with it told that buyer they were refunded
+          // money that went back for somebody else's order.
+          for (const refundedOrder of refundedOrders) {
+            const buyerId = (refundedOrder as any).userId as string | null | undefined;
+            if (!buyerId) continue;
+            const orderAmount = (orderTotalMinor(refundedOrder.total) / 100).toFixed(2);
             await prisma.notifications.create({
               data: {
                 title: "Your payment was refunded",
-                message: `We refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} for order ${refundedOrders[0]?.id ?? ""}. It can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+                message: `We refunded ${orderAmount} ${String(charge.currency ?? "").toUpperCase()} for order ${refundedOrder.id}. It can take 5 to 10 business days to appear on your statement, depending on your bank.`,
                 creatorId: buyerId,
                 receiverId: buyerId,
-                redirect_link: `/order/${refundedOrders[0]?.id ?? ""}`,
+                redirect_link: `/order/${refundedOrder.id}`,
               },
             });
           }

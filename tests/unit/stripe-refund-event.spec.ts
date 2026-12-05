@@ -522,6 +522,30 @@ describe("charge.refunded", () => {
     expect(buyer.redirect_link).toBe("/order/o1");
   });
 
+  it("tells each buyer the amount of their own order, not the whole charge", async () => {
+    // One payment, two shops' orders, 100.00 and 150.00, fully refunded with 250.00.
+    // Each buyer's own order is what went back to them; the charge's figure is both
+    // orders' money, and naming one order with the other's amount is worse than
+    // saying nothing.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 100, userId: "u1" },
+      { ...order, id: "o2", total: 150, userId: "u2", shop: { sellerId: "seller-2" } },
+    ]);
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const notices = db.notifications.create.mock.calls.map((c: any) => c[0].data);
+    const toU1 = notices.filter((n: any) => n.receiverId === "u1");
+    const toU2 = notices.filter((n: any) => n.receiverId === "u2");
+    expect(toU1).toHaveLength(1);
+    expect(toU2).toHaveLength(1);
+    expect(toU1[0].message).toContain("100.00");
+    expect(toU1[0].message).not.toContain("250.00");
+    expect(toU1[0].redirect_link).toBe("/order/o1");
+    expect(toU2[0].message).toContain("150.00");
+    expect(toU2[0].message).not.toContain("250.00");
+    expect(toU2[0].redirect_link).toBe("/order/o2");
+  });
+
   it("does not repeat the notice for a second event on a charge already recorded", async () => {
     // The order is already refundStatus "refunded", so this event changes
     // nothing; a notice reading "0 order(s) are marked refunded" would look
