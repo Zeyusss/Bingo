@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { STRIPE_API_VERSION } from "@packages/libs/stripe/api-version";
+import { stripeClientOptions } from "@packages/libs/stripe/client";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { isCashOnDelivery } from "./payment-method";
 
@@ -7,9 +7,7 @@ const logger = createLogger("order-service");
 
 // Pinned: an SDK bump must not migrate the API under every call site
 // unreviewed. See packages/libs/stripe/api-version.ts.
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-  apiVersion: STRIPE_API_VERSION,
-});
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, stripeClientOptions());
 
 // Stripe charges in minor units; the app stores floats. One place converts,
 // so a refund is always the same number the charge was.
