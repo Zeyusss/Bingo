@@ -63,12 +63,18 @@ const refundIsLive = (refund: { status?: string | null }) =>
  * Abstracted to support multiple payment providers.
  * When Paymob is integrated, add a case for paymentMethod === "paymob".
  */
-export const processRefund = async (order: {
-  id: string;
-  paymentMethod: string | null;
-  paymentIntentId: string | null;
-  total: number;
-}): Promise<{ refunded: boolean; pending: boolean; message: string }> => {
+export const processRefund = async (
+  order: {
+    id: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+    total: number;
+  },
+  // The caller may name the amount (a partial refund from a case decision) and
+  // the key it must be issued under. Both default to today's behaviour, so the
+  // existing callers are unchanged: the whole order, under its own key.
+  options: { amountMinor?: number; idempotencyKey?: string } = {},
+): Promise<{ refunded: boolean; pending: boolean; message: string }> => {
   // One test for "is this a cash order", shared with the controllers: a label
   // written by an older build ("COD", "Cash-on-Delivery") is still cash, and a
   // cash order must never reach the card refund call.
@@ -101,12 +107,15 @@ export const processRefund = async (order: {
   // legacy orders share one PaymentIntent, and cancelling one must not refund
   // the others. A zero/unknown total means the call is for the whole intent
   // (the out-of-stock path closes the entire session on purpose).
-  const amount = toMinorUnits(order.total);
+  const amount =
+    typeof options.amountMinor === "number" && Number.isFinite(options.amountMinor)
+      ? Math.round(options.amountMinor)
+      : toMinorUnits(order.total);
 
   // The idempotency key makes a repeated call for the same order return the
   // same refund instead of issuing a second one.
   const refund = await stripe.refunds.create(await refundBody({ id: order.id, paymentIntentId }, amount), {
-    idempotencyKey: `order-refund-${order.id}`,
+    idempotencyKey: options.idempotencyKey || `order-refund-${order.id}`,
   });
 
   // The answer decides what is true, not the fact that the call returned. A
@@ -178,7 +187,17 @@ export const refundAlreadyIssued = async (order: {
   const refundsForOrder = refunds.data.filter(
     (refund) => order.id && refund.metadata?.orderId === order.id,
   );
-  if (refundsForOrder.some(refundIsLive)) return true;
+  const liveForOrder = refundsForOrder.filter(refundIsLive);
+  if (liveForOrder.length > 0) {
+    if (expected === undefined) return true;
+    const covered = liveForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
+    if (covered >= expected) return true;
+    // Some of this order's money came back, but not the order's share. Neither
+    // "refunded" nor "nothing happened": saying true here told an admin that a
+    // 200-of-500 refund was the full refund, and saying false would refund the
+    // whole share on top of it.
+    return null;
+  }
 
   // Refunds written before the metadata stamp carry no order id, so an amount
   // match is the only way to attribute them. It must be an exact match: any

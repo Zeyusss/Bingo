@@ -7,6 +7,8 @@ import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent } from "../../utils/coupon-data";
+import { caseHoldsTheMoney } from "../../utils/case-rules";
+import { refundRecord } from "../../utils/order-refund-record";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -77,6 +79,10 @@ export const handlePaidOrderOutOfStock = async (details: {
         // The order's own payment method, never an assumed one: a refund must
         // go back through the provider that took the money.
         paymentMethod: true,
+        // A case that holds this order's money is the only path allowed to
+        // refund it, so the freeze is read before anything is handed back.
+        fundsFrozenAt: true,
+        openCaseId: true,
         items: { select: { productId: true, quantity: true } },
       },
     })
@@ -87,6 +93,8 @@ export const handlePaidOrderOutOfStock = async (details: {
           total: number;
           status?: string;
           paymentMethod?: string | null;
+          fundsFrozenAt?: Date | null;
+          openCaseId?: string | null;
           items?: Array<{ productId: string; quantity: number }>;
         }>,
     );
@@ -94,6 +102,24 @@ export const handlePaidOrderOutOfStock = async (details: {
     (sum, order) => sum + Number(order.total ?? 0),
     0,
   );
+
+  // One refund covers the whole session, so a single held order stops the run:
+  // refunding here would pay the buyer outside the case's key, and the case's
+  // decision would pay again. Nothing is refunded and nothing is closed - the
+  // case owns the money - and an admin is told, because the stock is still gone.
+  const held = cancelled.filter((order) => caseHoldsTheMoney(order));
+  if (held.length > 0) {
+    const heldIds = held.map((order) => order.id);
+    logger.error(
+      `Payment captured but out of stock, and a case holds the money: product ${details.productId}, session ${details.sessionId}, order(s) ${heldIds.join(", ")}. Nothing was refunded or cancelled; the case decision owns the refund.`,
+    );
+    await tellAdminACaseHoldsTheRefund({
+      orderIds: heldIds,
+      sessionId: details.sessionId,
+      productId: details.productId,
+    });
+    return;
+  }
 
   let refunded = false;
   try {
@@ -134,7 +160,7 @@ export const handlePaidOrderOutOfStock = async (details: {
       where: { id: order.id, status: order.status },
       data: {
         status: "Cancelled",
-        refundStatus: refunded ? "refunded" : "pending",
+        ...refundRecord(refunded, order.total),
         paymentIntentId: details.paymentReference,
       },
     });
@@ -167,6 +193,33 @@ export const handlePaidOrderOutOfStock = async (details: {
     amount,
     refunded,
   });
+};
+
+// The stock is gone and the money cannot be handed back from this path, because
+// a case owns it. Someone has to know: the session otherwise looks like a
+// settled refund while the buyer is still waiting on a decision.
+const tellAdminACaseHoldsTheRefund = async (details: {
+  orderIds: string[];
+  sessionId: string;
+  productId: string;
+}) => {
+  try {
+    const admin = await prisma.users.findFirst({ where: { role: "admin" }, select: { id: true } });
+    if (!admin) return;
+    await prisma.notifications.create({
+      data: {
+        title: "An out-of-stock refund is held by a case",
+        message: `Product ${details.productId} ran out after the buyer paid on session ${details.sessionId}, but order(s) ${details.orderIds.join(", ")} have a case holding the money. Nothing was refunded or cancelled here: the case's decision moves the money.`,
+        creatorId: admin.id,
+        receiverId: admin.id,
+        redirect_link: "/dashboard/orders",
+      },
+    });
+  } catch (error: any) {
+    logger.error(
+      `Could not tell an admin that a case holds the refund for session ${details.sessionId}: ${error?.message || error}`,
+    );
+  }
 };
 
 // The buyer paid and is getting their money back, so they have to hear it from

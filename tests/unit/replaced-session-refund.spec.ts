@@ -158,11 +158,12 @@ describe("payment succeeded on a replaced session", () => {
       { id: "order-a", status: "abandoned" },
     ]);
     // Then a sweep for an order the cron abandoned between the read and the claim.
-    expect(claimed[2].where).toEqual({
-      sessionId: "session-1",
-      status: "abandoned",
-      id: { in: ["order-p", "order-a"] },
-    });
+    // One update per order, because each order records its own refundedMinor and
+    // a session-wide write cannot carry a per-order amount.
+    expect(claimed.slice(2).map((c: any) => c.where)).toEqual([
+      { id: "order-p", status: "abandoned" },
+      { id: "order-a", status: "abandoned" },
+    ]);
     claimed.forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
     expect(res.status).toHaveBeenCalledWith(200);
     // Only the order still holding stock releases it.

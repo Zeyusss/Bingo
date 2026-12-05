@@ -19,6 +19,7 @@ import router from './routes/order.routes';
 import { createOrder } from './controllers/order';
 import './jobs/order-lifecycle.job';
 import './jobs/order-notifications.job';
+import './jobs/case-sweep.job';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();

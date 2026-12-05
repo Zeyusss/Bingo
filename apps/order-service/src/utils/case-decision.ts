@@ -1,0 +1,422 @@
+// Deciding a case, in one place, because three callers reach it: the admin route,
+// the sweep that decides a silent seller, and an admin overriding a decided case.
+//
+// The order of operations is the whole point of this file:
+//   1. an already-decided case answers with its own decision, so a double submit
+//      and a retry after a timeout both get the same answer and no second refund;
+//   2. the decision is claimed in Redis before any work, so two callers racing
+//      cannot both reach the provider;
+//   3. the decision is validated before the provider is called, so a bad amount
+//      never becomes a refund;
+//   4. the provider answers first, and only then is the case marked decided, with
+//      the decision event written in the same transaction.
+// A provider that fails, or answers that no money moved, leaves the case exactly
+// where it was, with the failure recorded, so the same decision can be retried
+// under the same key.
+import prisma from "@packages/libs/prisma";
+import redis from "@packages/libs/redis";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+import { resolveProvider } from "./payment-provider";
+import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
+
+const logger = createLogger("order-service");
+
+const CLAIM_TTL_SECONDS = 60;
+const DECIDED_MARKER_SECONDS = 86_400;
+
+/**
+ * The buyer hears what their own case decided.
+ *
+ * Nothing else in this path reaches them: the decision is recorded, the money
+ * moves, and without this the case closes silently. It says only what the code
+ * did - a refund that was issued, an amount that is being settled, a replacement
+ * that was agreed - and never promises a date. Best effort on purpose: a notice
+ * that cannot be written must not turn a recorded decision into an error an
+ * admin would retry.
+ */
+const tellBuyerAboutTheDecision = async (
+  orderCase: { orderId: string; userId?: string | null },
+  outcome: string,
+  amountMinor: number,
+  refundStatus: string,
+) => {
+  if (!orderCase.userId) return;
+  const amount = (amountMinor / 100).toFixed(2);
+  let title: string;
+  let message: string;
+  if (outcome === "replacement") {
+    title = "Your case was decided: a replacement";
+    message = "A replacement was agreed for this order. No money was refunded.";
+  } else if (outcome === "no_refund") {
+    title = "Your case was decided";
+    message = "Your case was reviewed and closed with no refund. The case is on your order page.";
+  } else {
+    title = "Your case was decided: refund";
+    message =
+      refundStatus === "manual_pending"
+        ? `A ${amount} EGP refund was agreed for this order. Our team settles it by hand and we will confirm when it is done.`
+        : `We refunded ${amount} EGP for this order. Card refunds usually arrive within 5 to 10 business days.`;
+  }
+  try {
+    await prisma.notifications.create({
+      data: {
+        title,
+        message,
+        creatorId: String(orderCase.userId),
+        receiverId: String(orderCase.userId),
+        redirect_link: `/order/${orderCase.orderId}`,
+      },
+    });
+  } catch (error: any) {
+    logger.warning(
+      `Could not tell user ${orderCase.userId} that order ${orderCase.orderId} was decided: ${error?.message || error}`,
+    );
+  }
+};
+
+export type DecideInput = {
+  caseId: string;
+  /** The admin, or "system" for the sweep. */
+  actorId: string;
+  actorType?: "admin" | "system";
+  outcome: string;
+  amountMinor?: number | null;
+  reasonCode?: string | null;
+  note?: string | null;
+  /** Set by the sweep, so a case decided without a person says when. */
+  auto?: boolean;
+  now?: Date;
+};
+
+export type DecideResult =
+  | {
+      ok: true;
+      alreadyDecided: boolean;
+      amountMinor: number;
+      refundStatus: string;
+    }
+  | { ok: false; code: 400 | 404 | 409 | 502; reason: string; message: string };
+
+const claimKey = (caseId: string) => `case-decision:${caseId}`;
+
+const toMinor = (total: number): number => Math.round(total * 100);
+
+/**
+ * The one writer of the frozen state. orders.fundsFrozenAt is what the refund,
+ * cancel and reconciliation paths read, and the case row keeps its own record, so
+ * both are written here together. Nothing else may set either field.
+ *
+ * Pass `tx` to join a transaction the caller already opened, which is how opening
+ * a case freezes it in the same breath as creating it.
+ */
+export const setFundsFrozen = async (input: {
+  orderId: string;
+  caseId: string;
+  frozen: boolean;
+  now?: Date;
+  tx?: any;
+}): Promise<void> => {
+  const now = input.now ?? new Date();
+  const write = async (tx: any) => {
+    await tx.order_cases.update({
+      where: { id: input.caseId },
+      data: input.frozen ? { fundsFrozenAt: now, fundsReleasedAt: null } : { fundsReleasedAt: now },
+    });
+    await tx.orders.update({
+      where: { id: input.orderId },
+      data: input.frozen
+        ? { fundsFrozenAt: now, openCaseId: input.caseId }
+        : { fundsFrozenAt: null, openCaseId: null },
+    });
+  };
+  if (input.tx) return write(input.tx);
+  await prisma.$transaction(async (tx: any) => write(tx));
+};
+
+/**
+ * An admin confirms a cash payout actually happened. This is where the ledger row
+ * for a manual refund is written, not at decision time: the decision recorded an
+ * obligation, and this records the money leaving.
+ */
+export const settleManualRefund = async (input: {
+  caseId: string;
+  adminId: string;
+  reference?: string | null;
+  now?: Date;
+}): Promise<{ ok: true } | { ok: false; code: 400 | 404 | 409; reason: string; message: string }> => {
+  const now = input.now ?? new Date();
+  const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
+  if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
+  if (orderCase.refundStatus !== "manual_pending") {
+    return {
+      ok: false,
+      code: 409,
+      reason: "not_manual_pending",
+      message: "This case has no cash refund waiting to be settled.",
+    };
+  }
+  const amountMinor = orderCase.decisionAmountMinor ?? 0;
+  if (amountMinor <= 0) {
+    return { ok: false, code: 409, reason: "no_amount", message: "This decision refunded nothing." };
+  }
+  // The key of the decision that created this obligation, not the case's current
+  // generation: a case decided, reopened and then settled must write under the
+  // decision's key, or a later legitimate settlement collides with it.
+  const key =
+    (orderCase as any).refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
+  await prisma.$transaction(async (tx: any) => {
+    await tx.ledger_entries.create({
+      data: {
+        orderId: orderCase.orderId,
+        caseId: input.caseId,
+        account: "platform",
+        entryType: "cod_settlement",
+        amountMinor,
+        currency: "EGP",
+        direction: "debit",
+        reference: input.reference ?? null,
+        idempotencyKey: `${key}-settled`,
+      },
+    });
+    await tx.order_cases.update({
+      where: { id: input.caseId },
+      data: { refundStatus: "manual_settled", refundReference: input.reference ?? null },
+    });
+    await tx.case_events.create({
+      data: {
+        caseId: input.caseId,
+        at: now,
+        actorType: "admin",
+        actorId: input.adminId,
+        kind: "refund_settled",
+        amountMinor,
+        note: input.reference ? `reference ${input.reference}` : null,
+      },
+    });
+  });
+  return { ok: true };
+};
+
+export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
+  const now = input.now ?? new Date();
+  const actorType = input.actorType ?? "admin";
+
+  const existing = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
+  if (!existing) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
+  // A decided case answers with what was decided. This is what makes a double
+  // submit, or a retry after a timeout, harmless.
+  if (existing.decidedAt) {
+    return {
+      ok: true,
+      alreadyDecided: true,
+      amountMinor: existing.decisionAmountMinor ?? 0,
+      refundStatus: existing.refundStatus ?? "none",
+    };
+  }
+  if (!canTransition(existing.status, "decided")) {
+    return {
+      ok: false,
+      code: 409,
+      reason: "bad_status",
+      message: `A case that is ${existing.status} cannot be decided.`,
+    };
+  }
+
+  // One claim per case. A caller that cannot take it is told a decision is
+  // already under way rather than being allowed to start a second one.
+  const claimed = await redis.set(claimKey(input.caseId), "processing", "EX", CLAIM_TTL_SECONDS, "NX");
+  if (!claimed) {
+    return {
+      ok: false,
+      code: 409,
+      reason: "decision_in_progress",
+      message: "A decision for this case is already being processed. Wait for it to finish.",
+    };
+  }
+
+  const release = async () => {
+    await redis.del(claimKey(input.caseId));
+  };
+
+  const order = await prisma.orders.findUnique({ where: { id: existing.orderId } });
+  if (!order) {
+    await release();
+    return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
+  }
+
+  const alreadyRefunded = Math.max(0, Math.round((order as any).refundedMinor ?? 0));
+  const check = validateDecision({
+    outcome: input.outcome,
+    amountMinor: input.amountMinor ?? null,
+    orderTotalMinor: toMinor(order.total ?? 0),
+    alreadyRefundedMinor: alreadyRefunded,
+  });
+  if (!check.ok) {
+    await release();
+    const message =
+      check.reason === "nothing_left"
+        ? "This order has already been refunded in full, so there is nothing left to refund."
+        : check.reason === "amount_above_total"
+          ? "A partial refund cannot be more than what is left of the order."
+          : check.reason === "amount_not_positive"
+            ? "A partial refund needs an amount above zero, in piastres."
+            : "That is not an outcome a case can have.";
+    return { ok: false, code: 400, reason: check.reason, message };
+  }
+
+  // The key belongs to this decision, not to the case: a reopened case is a new
+  // decision and must be able to refund again, while a retry of one decision
+  // replays instead of refunding twice.
+  const generation = caseGeneration(existing.reopenedAt);
+  const refundKey = caseRefundKey(input.caseId, generation);
+
+  let refundStatus = "none";
+  let providerName: string | null = null;
+  let providerReference: string | undefined;
+  let providerError: string | null = null;
+
+  if (check.refunds) {
+    const lookup = resolveProvider(order.paymentMethod);
+    if (!lookup.ok) {
+      await release();
+      return { ok: false, code: 400, reason: lookup.reason, message: lookup.message };
+    }
+    providerName = lookup.provider.name;
+    try {
+      const result = await lookup.provider.refund({
+        order: {
+          id: order.id,
+          paymentMethod: order.paymentMethod ?? null,
+          paymentIntentId: order.paymentIntentId ?? null,
+          total: order.total ?? 0,
+        },
+        amountMinor: check.amountMinor,
+        idempotencyKey: refundKey,
+      });
+      providerReference = result.reference;
+      refundStatus = result.manual ? "manual_pending" : result.refunded ? "refunded" : result.pending ? "pending" : "failed";
+      if (refundStatus === "failed") providerError = result.message;
+    } catch (error: any) {
+      providerError = String(error?.message || error);
+      refundStatus = "failed";
+    }
+
+    // A provider that says no, or answers that no money moved, is a failure of the
+    // decision, not a decision. It leaves the case where it was, with the failure
+    // recorded and the claim released, so it can be retried under the same key.
+    if (refundStatus === "failed") {
+      const message = providerError || "The provider did not refund the money.";
+      await prisma.order_cases.update({
+        where: { id: input.caseId },
+        data: { refundStatus: "failed", refundError: message, refundProvider: providerName },
+      });
+      await prisma.case_events.create({
+        data: {
+          caseId: input.caseId,
+          at: now,
+          actorType,
+          actorId: input.actorId,
+          kind: "refund_failed",
+          fromStatus: existing.status,
+          toStatus: existing.status,
+          reasonCode: input.reasonCode ?? null,
+          note: message.slice(0, 500),
+        },
+      });
+      await release();
+      return {
+        ok: false,
+        code: 502,
+        reason: "refund_failed",
+        message: `The refund did not go through: ${message} The case is still open and can be decided again.`,
+      };
+    }
+  }
+
+  try {
+    await prisma.$transaction(async (tx: any) => {
+      await tx.order_cases.update({
+        where: { id: input.caseId },
+        data: {
+          status: "decided",
+          decidedAt: now,
+          decidedBy: actorType === "admin" ? input.actorId : null,
+          autoDecidedAt: input.auto ? now : existing.autoDecidedAt ?? null,
+          decisionOutcome: input.outcome,
+          decisionAmountMinor: check.amountMinor,
+          reasonCode: input.reasonCode ?? null,
+          refundStatus,
+          refundProvider: providerName,
+          refundReference: providerReference ?? null,
+          // Kept on the case so the settlement of a cash refund writes its ledger
+          // row under the same key the decision used.
+          refundKey: check.refunds ? refundKey : null,
+          refundError: providerError,
+          fundsReleasedAt: now,
+        },
+      });
+      await tx.case_events.create({
+        data: {
+          caseId: input.caseId,
+          at: now,
+          actorType,
+          actorId: input.actorId,
+          kind: input.auto ? "auto_decision" : "decision",
+          fromStatus: existing.status,
+          toStatus: "decided",
+          amountMinor: check.refunds ? check.amountMinor : null,
+          reasonCode: input.reasonCode ?? null,
+          note: input.note ?? null,
+        },
+      });
+      // The ledger records money that moved. A provider refund moved it now; a
+      // cash payout has not happened yet, so its row is written when an admin
+      // settles it, not here.
+      if (check.refunds && refundStatus !== "manual_pending") {
+        await tx.ledger_entries.create({
+          data: {
+            orderId: existing.orderId,
+            caseId: input.caseId,
+            account: "platform",
+            entryType: "refund",
+            amountMinor: check.amountMinor,
+            currency: "EGP",
+            direction: "debit",
+            reference: providerReference ?? null,
+            idempotencyKey: refundKey,
+          },
+        });
+      }
+      // The order's copy of the freeze is cleared in the same transaction that
+      // decides the case, so an order cannot stay frozen behind a closed case.
+      // The refund is recorded on the order too: the cancel guard reads
+      // refundStatus, and refundedMinor is what caps a later decision at what is
+      // left rather than at the order total.
+      await tx.orders.update({
+        where: { id: existing.orderId },
+        data: {
+          fundsFrozenAt: null,
+          openCaseId: null,
+          ...(check.refunds
+            ? { refundStatus, refundedMinor: alreadyRefunded + check.amountMinor }
+            : {}),
+        },
+      });
+    });
+  } catch (error: any) {
+    // Nothing was written, so the case is still open and the claim is given back.
+    await release();
+    return {
+      ok: false,
+      code: 409,
+      reason: "decision_not_recorded",
+      message: `The refund was issued, but the decision could not be recorded: ${String(
+        error?.message || error,
+      )}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
+    };
+  }
+
+  await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
+  await tellBuyerAboutTheDecision(existing, input.outcome, check.refunds ? check.amountMinor : 0, refundStatus);
+  return { ok: true, alreadyDecided: false, amountMinor: check.amountMinor, refundStatus };
+};

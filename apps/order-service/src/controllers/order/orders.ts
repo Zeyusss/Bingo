@@ -10,6 +10,8 @@ import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
+import { caseHoldsTheMoney } from "../../utils/case-rules";
+import { orderTotalMinor, refundRecord } from "../../utils/order-refund-record";
 
 // create order
 export const createOrder = async (
@@ -253,7 +255,7 @@ export const createOrder = async (
               where: { id: order.id, status: order.status },
               data: {
                 status: "Cancelled",
-                refundStatus: refunded ? "refunded" : "pending",
+                ...refundRecord(refunded, order.total),
                 paymentIntentId: paymentIntent.id,
               },
             });
@@ -273,14 +275,18 @@ export const createOrder = async (
           // An order the cron moved to abandoned between the read and the claim
           // lost that claim; it is still unrefunded in the books, so close it
           // here. A pending order the cron has not touched cannot lose here.
-          await prisma.orders.updateMany({
-            where: { sessionId, status: "abandoned", id: { in: orders.map((o: any) => o.id) } },
-            data: {
-              status: "Cancelled",
-              refundStatus: refunded ? "refunded" : "pending",
-              paymentIntentId: paymentIntent.id,
-            },
-          });
+          // One order at a time, because what the order records about its own
+          // refund is per order: refundedMinor is that order's amount.
+          for (const order of orders) {
+            await prisma.orders.updateMany({
+              where: { id: order.id, status: "abandoned" },
+              data: {
+                status: "Cancelled",
+                ...refundRecord(refunded, order.total),
+                paymentIntentId: paymentIntent.id,
+              },
+            });
+          }
           if (releasedItems.length > 0) {
             await releaseReservation({
               sessionId,
@@ -344,7 +350,7 @@ export const createOrder = async (
             where: { id: order.id, status: order.status },
             data: {
               status: "Cancelled",
-              refundStatus: refunded ? "refunded" : "pending",
+              ...refundRecord(refunded, order.total),
               paymentIntentId: paymentIntent.id,
             },
           });
@@ -1468,6 +1474,17 @@ export const resolveDeliveryDispute = async (
       return next(new ValidationError("This order has no open dispute."));
     }
 
+    // A case that holds this order's money owns its refund. A delivery dispute
+    // and a case can be open on one order at the same time, and resolving the
+    // dispute as cancel-refund would refund the whole order outside the case's
+    // key while the case still holds it: the case could then never be decided,
+    // because its cap would see the full total already refunded, and the order
+    // would stay frozen behind a case nobody can close.
+    if (resolution === "cancel-refund") {
+      const held = caseHoldsTheMoney(order);
+      if (held) return sendApiError(res, 409, held);
+    }
+
     const now = new Date();
     // Cancelling a delivered order for the buyer puts the goods back on sale and
     // returns the coupon, exactly like the buyer's own cancel: the units are no
@@ -1479,7 +1496,10 @@ export const resolveDeliveryDispute = async (
     const claimAndRestock = () =>
       prisma.$transaction(async (tx) => {
         const result = await tx.orders.updateMany({
-          where: { id: orderId, deliveryDisputedAt: { not: null } },
+          // A decided order cannot be re-cancelled here: refundStatus is written
+          // by every path that refunds, so its absence is the proof that this
+          // order's money has not been dealt with yet.
+          where: { id: orderId, deliveryDisputedAt: { not: null }, AND: [unset("refundStatus")] },
           data:
             resolution === "delivered"
               ? {
@@ -1606,7 +1626,10 @@ export const resolveDeliveryDispute = async (
       }
       if (refundOutcome !== "pending") {
         await prisma.orders
-          .update({ where: { id: orderId }, data: { refundStatus: refundOutcome } })
+          .update({
+            where: { id: orderId },
+            data: { refundStatus: refundOutcome, refundedMinor: orderTotalMinor(order.total) },
+          })
           .catch((e: any) =>
             logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
           );
@@ -2094,6 +2117,12 @@ export const cancelOrder = async (
       );
     }
 
+    // An open case holds this order's money, and its decision is the only path
+    // that may refund it. Cancelling here would refund under this route's key
+    // while the case refunds under its own, and neither dedupes the other.
+    const held = caseHoldsTheMoney(order);
+    if (held) return sendApiError(res, 409, held);
+
     // Can only cancel if not yet packed
     const nonCancellableStatuses = ["Packed", "Shipped", "Out for Delivery", "Delivered"];
     if (order.deliveryStatus && nonCancellableStatuses.includes(order.deliveryStatus)) {
@@ -2415,7 +2444,14 @@ export const cancelOrder = async (
           ? "pending"
           : "manual";
     await prisma.orders
-      .update({ where: { id: orderId }, data: { refundStatus } })
+      .update({
+        where: { id: orderId },
+        // A cash on delivery order records nothing: nothing was ever taken, so a
+        // refundedMinor on it would read as money committed that never existed.
+        data: refundStatus
+          ? { refundStatus, refundedMinor: orderTotalMinor(order.total) }
+          : { refundStatus },
+      })
       .catch((e: any) =>
         logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
       );
