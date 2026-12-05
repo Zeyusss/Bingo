@@ -27,6 +27,7 @@ import { isProtected } from "apps/user-ui/src/utils/protected";
 import { useRouter } from "next/navigation";
 import ProductReviews from "./ProductReviews";
 import { trackEvent } from "../../../utils/trackEvent";
+import SafeHtml from "packages/ui/components/safe-html";
 
 const ProductDetails = ({ productDetails }: { productDetails: any }) => {
   const { user} = useUser();
@@ -800,13 +801,12 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
 
             {activeTab === "description" && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-                <div
+                <SafeHtml
                   className="prose prose-sm text-gray-700 max-w-none"
-                  dangerouslySetInnerHTML={{
-                    __html:
-                      productDetails?.detailed_description ||
-                      "No detailed description available.",
-                  }}
+                  html={
+                    productDetails?.detailed_description ||
+                    "No detailed description available."
+                  }
                 />
               </div>
             )}

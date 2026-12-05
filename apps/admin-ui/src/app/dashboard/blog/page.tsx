@@ -9,6 +9,7 @@ import {
   useReviewCommentReport,
 } from "../../../hooks/useBlogs";
 import { Eye, X, Check, XCircle, AlertTriangle, Trash2 } from "lucide-react";
+import SafeHtml from "packages/ui/components/safe-html";
 
 const AdminBlogReviewPage = () => {
   const [activeTab, setActiveTab] = useState<"blogs" | "reports">("blogs");
@@ -307,9 +308,7 @@ const AdminBlogReviewPage = () => {
               )}
 
               <div className="prose max-w-none break-words whitespace-pre-wrap">
-                <div
-                  dangerouslySetInnerHTML={{ __html: selectedBlog.content }}
-                />
+                <SafeHtml html={selectedBlog.content} />
               </div>
 
               <div className="mt-8 pt-4 border-t text-sm text-gray-600">
