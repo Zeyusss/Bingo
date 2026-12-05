@@ -226,6 +226,81 @@ async function main() {
   const searched = await adminPage.locator("body").innerText().catch(() => "");
   await capture(adminPage, "admin abandoned carts after searching the buyer email", `found the buyer: ${searched.includes(data.buyer.email)}`);
 
+  // 8. The forms the buyer actually uses: signup with the OTP boxes, then a
+  // signed-out password login. loginViaApi above proves the API answers; this
+  // proves the pages do, and when the password form fails it reports the POST's
+  // status and body rather than a bare navigation timeout.
+  const browserUser = {
+    name: `Screens Browser ${run}`,
+    email: `screens-browser-${run}@bingo.test`,
+    phone: "1012345699",
+    password: PASSWORD,
+  };
+  const formCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const formPage = await formCtx.newPage();
+  const loginCalls = [];
+  formPage.on("response", async (res) => {
+    if (!/\/api\/login-user/.test(res.url())) return;
+    let body = "";
+    try {
+      body = (await res.text()).slice(0, 600);
+    } catch {}
+    loginCalls.push({ url: res.url(), status: res.status(), body });
+  });
+
+  await formPage.goto(`${USER_UI}/signup`, { waitUntil: "domcontentloaded" });
+  await formPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+  await formPage.getByPlaceholder("Full Name").fill(browserUser.name);
+  await formPage.getByPlaceholder("zeyus@example.com").fill(browserUser.email);
+  const phoneBox = formPage.getByPlaceholder("(000) 000-0000");
+  await phoneBox.click();
+  await phoneBox.pressSequentially(browserUser.phone, { delay: 20 });
+  await formPage.getByPlaceholder("Your Password").fill(browserUser.password);
+  await capture(formPage, "signup form filled by the browser login check", browserUser.email);
+  await formPage.locator('button[type="submit"]').first().click();
+  await formPage.locator('input[maxlength="1"]').first().waitFor({ timeout: 30000 });
+  const boxCount = await formPage.locator('input[maxlength="1"]').count();
+  if (boxCount !== 6) throw new Error(`signup showed ${boxCount} OTP boxes, expected 6`);
+  await capture(formPage, "signup OTP boxes from the browser login check", "6 boxes");
+
+  const browserOtp = await otpFromMail(browserUser.email);
+  const otpBoxes = formPage.locator('input[maxlength="1"]');
+  for (let i = 0; i < 6; i++) await otpBoxes.nth(i).fill(browserOtp[i]);
+  await formPage.getByRole("button", { name: /verify/i }).click();
+  await formPage.waitForURL((u) => !/\/signup/.test(u.pathname), { timeout: 30000 });
+  await capture(formPage, "signed in by the signup form", formPage.url());
+
+  // Signed out again, so the password form is the only thing that can sign in.
+  await formCtx.clearCookies();
+  await formPage.goto(`${USER_UI}/login`, { waitUntil: "domcontentloaded" });
+  await formPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+  await formPage.getByPlaceholder("zeyus@example.com").fill(browserUser.email);
+  await formPage.getByPlaceholder("Your Password").fill(browserUser.password);
+  await formPage.locator('button[type="submit"]').first().click();
+  let signedIn = true;
+  try {
+    await formPage.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30000 });
+  } catch {
+    signedIn = false;
+  }
+  const loginBody = await formPage.locator("body").innerText().catch(() => "");
+  await capture(
+    formPage,
+    "password login from the browser",
+    signedIn
+      ? `signed in, POST ${JSON.stringify(loginCalls)}`
+      : `did not leave /login; POST ${JSON.stringify(loginCalls)}; page says ${loginBody.slice(0, 400)}`
+  );
+  if (!signedIn) {
+    const last = loginCalls[loginCalls.length - 1];
+    throw new Error(
+      `the password form did not sign the buyer in: ${last ? `POST ${last.status} ${last.body}` : "no POST to /api/login-user was made"}`
+    );
+  }
+  const okLogin = loginCalls.find((c) => c.status === 200);
+  if (!okLogin) throw new Error(`the password form signed in without a 200 from /api/login-user: ${JSON.stringify(loginCalls)}`);
+  await formCtx.close();
+
   await browser.close();
   await prisma.$disconnect();
 
