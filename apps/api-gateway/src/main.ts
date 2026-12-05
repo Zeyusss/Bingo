@@ -349,7 +349,13 @@ for (const [path, target] of healthMounts) {
 app.use(
   "/order/api/cancel-order",
   apiLimiter,
-  proxy(services.order, makeProxyOptions("/order/api/cancel-order", undefined, CANCEL_TIMEOUT_MS)),
+  // The resolver is not optional here: mounted this deep, the proxy would
+  // otherwise forward only the part of the path below the mount, and the order
+  // service would answer "Cannot PUT /<id>".
+  proxy(
+    services.order,
+    makeProxyOptions("/order/api/cancel-order", (req) => `/api/cancel-order${req.url}`, CANCEL_TIMEOUT_MS),
+  ),
 );
 
 app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/resource-monitor', () => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
