@@ -388,9 +388,18 @@ async function main() {
       return route.continue();
     });
     await open(p, `${ADMIN_UI}/dashboard/orders`);
+    // Either retry layer satisfies the count: the console's request manager, or
+    // React Query, which retries a failed query on its own. That is why this
+    // asserts the count and then the visible result rather than claiming one
+    // layer: what the admin must end up seeing is the data, not an empty table.
     for (let i = 0; i < 25 && attempts < 3; i++) await p.waitForTimeout(1000);
     expect(attempts >= 3, `the read was attempted ${attempts} time(s); a 5xx on a read is retried`);
     await p.unroute("**/order/api/get-admin-orders*");
+    // The third attempt went through to the real service. The seeded order's
+    // shop name is what proves the page recovered instead of settling empty.
+    await p.getByText(`Click Shop ${run}`).first().waitFor({ timeout: 30000 });
+    const tableText = await p.locator("body").innerText();
+    expect(!/no orders found/i.test(tableText), "the admin table stayed empty after the read succeeded on retry");
   });
 
   await flow("admin: a failed write is not retried, and no toast promises one", browser, async (p) => {
@@ -404,11 +413,15 @@ async function main() {
     const resend = p.getByRole("button", { name: /resend confirmation/i }).first();
     await resend.waitFor({ timeout: 30000 });
     await resend.click();
-    // Long enough for the old backoff (1s, 2s, 4s) to have fired twice.
+    // Ten seconds, because the old backoff was 1s, 2s, 4s: the third retry lands
+    // between 7.0s and 7.7s, so a shorter window would leave under a second of
+    // margin. A retry here would show up as a second POST.
     let promised = false;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 10; i++) {
       await p.waitForTimeout(1000);
       const body = await p.locator("body").innerText().catch(() => "");
+      // Matches the exact word the old toast used. A differently worded promise
+      // ("will try again", "attempting again") would not be caught here.
       if (/retrying/i.test(body)) promised = true;
     }
     expect(writes === 1, `the write was attempted ${writes} time(s); a failed write must never be retried`);
