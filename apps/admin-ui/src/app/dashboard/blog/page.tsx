@@ -307,7 +307,7 @@ const AdminBlogReviewPage = () => {
                 </div>
               )}
 
-              <div className="prose max-w-none break-words whitespace-pre-wrap">
+              <div className="prose max-w-none break-words">
                 <SafeHtml html={selectedBlog.content} />
               </div>
 
