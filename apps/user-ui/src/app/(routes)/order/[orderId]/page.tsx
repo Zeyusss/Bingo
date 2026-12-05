@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
+import { refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 
 const page = () => {
   const params = useParams();
@@ -18,6 +19,9 @@ const page = () => {
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
+  // Null unless this order is cancelled, was paid online, and carries a refund
+  // state worth telling the buyer about.
+  const refundState = order ? refundStatusOf(order) : null;
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -254,6 +258,12 @@ const page = () => {
           <span className="font-semibold">Total Paid</span>{" "}
           <span className="font-medium">{formatEgp(order.total)}</span>
         </p>
+        {refundState && (
+          <p>
+            <span className="font-semibold">Refund</span>{" "}
+            <span className="font-medium">{refundLine(refundState)}</span>
+          </p>
+        )}
         {order.discountAmount > 0 && (
           <p>
             <span className="font-semibold">Discount Applied :</span>{" "}

@@ -7,6 +7,7 @@ import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
+import { refundLabel, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 
 const OrdersTable = () => {
     const router = useRouter();
@@ -26,7 +27,18 @@ const OrdersTable = () => {
         },{
             accessorKey : "status",
             header : "Status",
-
+            cell : (info:any) => {
+                const order = info.row.original;
+                const refund = refundStatusOf(order);
+                return (
+                    <div className="flex flex-col gap-0.5">
+                        <span>{info.getValue()}</span>
+                        {refund && (
+                            <span className="text-xs text-gray-600">{refundLabel(refund)}</span>
+                        )}
+                    </div>
+                );
+            },
         },{
             accessorKey:"total",
             header: "Total (EGP)",
