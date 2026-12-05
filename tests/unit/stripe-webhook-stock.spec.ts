@@ -145,7 +145,13 @@ describe("payment_intent.succeeded webhook", () => {
       where: { userId: "user-1", productId: { in: ["product-1"] } },
       select: { id: true, productId: true, quantity: true, variantKey: true },
     });
-    expect(sendEmail).toHaveBeenCalled();
+    // The confirmation is owed, not sent here: the claim marks it and the
+    // order-notifications job sends it, so a slow SMTP server cannot hold
+    // Stripe's delivery open and a crash cannot lose the mail.
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { notifyPendingAt: expect.any(Date) } }),
+    );
+    expect(sendEmail).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
   });
 

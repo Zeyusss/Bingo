@@ -1,0 +1,291 @@
+// The confirmation email and the seller/admin alerts used to be sent inside the
+// Stripe webhook: a slow SMTP server held the delivery open and a crash between
+// marking the order paid and sending lost the mail for good. These checks pin
+// what the sweep sends, what it marks, what it retries, and the two things that
+// must not happen: a second email for the same payment, and a paid order whose
+// confirmation quietly disappears after the last retry.
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("node-cron", () => ({ __esModule: true, default: { schedule: jest.fn() } }));
+jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
+jest.mock("@packages/libs/job-runs", () => ({ recordJobRun: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+import cron from "node-cron";
+import { acquireCronLock } from "@packages/libs/cron-lock";
+import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
+
+// Read before any beforeEach clears the mocks: the module registers its tick
+// once, at import.
+const registeredTick = (cron.schedule as unknown as jest.Mock).mock.calls[0]?.[1];
+
+const orderA = {
+  id: "o1",
+  sessionId: "sess-1",
+  shopId: "shop-1",
+  userId: "u1",
+  total: 100,
+  discountAmount: 0,
+  couponCode: null,
+  shippingAddressSnapshot: { name: "Zeyad", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+  paymentMethod: "Credit Card",
+  notifyAttempts: 0,
+  lastNotifyError: null,
+  items: [{ productId: "p1", quantity: 1, price: 100, selectedOptions: {} }],
+};
+const orderB = {
+  ...orderA,
+  id: "o2",
+  shopId: "shop-2",
+  total: 50,
+  items: [{ productId: "p2", quantity: 1, price: 50, selectedOptions: {} }],
+};
+const orderC = {
+  ...orderA,
+  id: "o3",
+  sessionId: "sess-3",
+  shopId: "shop-3",
+  total: 30,
+  items: [{ productId: "p3", quantity: 1, price: 30, selectedOptions: {} }],
+};
+
+const makeDeps = (candidates: any[], rows: any[]) => {
+  const db = {
+    orders: {
+      // The sweep reads twice: candidate rows to choose the sessions, then all
+      // the orders of those sessions.
+      findMany: jest
+        .fn()
+        .mockImplementation((args: any) => Promise.resolve(args?.take ? candidates : rows)),
+      // A claim only succeeds when it moves every order of the group.
+      updateMany: jest
+        .fn()
+        .mockImplementation((args: any) =>
+          Promise.resolve({ count: args?.where?.id?.in?.length ?? 1 }),
+        ),
+    },
+    users: {
+      findUnique: jest.fn().mockResolvedValue({ name: "Zeyad", email: "z@example.com" }),
+      findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }),
+    },
+    shops: {
+      findMany: jest.fn().mockResolvedValue([
+        { id: "shop-1", sellerId: "seller-1" },
+        { id: "shop-2", sellerId: "seller-2" },
+        { id: "shop-3", sellerId: "seller-3" },
+      ]),
+    },
+    products: {
+      findMany: jest.fn().mockResolvedValue([
+        { id: "p1", title: "Mug" },
+        { id: "p2", title: "Plate" },
+        { id: "p3", title: "Bowl" },
+      ]),
+    },
+    notifications: { create: jest.fn().mockResolvedValue({}) },
+  };
+  const sendEmail = jest.fn().mockResolvedValue(true);
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+  return { db, deps: { prisma: db, sendEmail, logger } as any };
+};
+
+const loggedText = (deps: any) =>
+  (deps.logger.error as jest.Mock).mock.calls.map((c: any) => String(c[0])).join(" ");
+
+beforeEach(() => jest.clearAllMocks());
+
+describe("order notifications sweep", () => {
+  it("sends one email for a two-shop session and marks both orders", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA, orderB]);
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result).toEqual({ groups: 1, sent: 1, failed: 0, exhausted: 0, skipped: 0 });
+    expect(deps.sendEmail).toHaveBeenCalledTimes(1);
+    const [to, subject, template, data] = (deps.sendEmail as jest.Mock).mock.calls[0];
+    expect(to).toBe("z@example.com");
+    expect(subject).toBe("Your Bingo Order Confirmation");
+    expect(template).toBe("order-confirmation");
+    // Both shops' lines are in the one message, and both order ids are named.
+    expect(data.orderItems).toHaveLength(2);
+    expect(data.orderIds).toEqual(["o1", "o2"]);
+    expect(data.total).toBe(150);
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1", "o2"] } },
+      data: { notifiedAt: expect.any(Date), lastNotifyError: null, notifyLeaseUntil: null },
+    });
+  });
+
+  it("claims the group before sending, so a second sweep cannot send it again", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+
+    await runOrderNotifications(deps);
+
+    const [claim] = db.orders.updateMany.mock.calls;
+    expect(claim[0].where.id).toEqual({ in: ["o1"] });
+    // Same conditions as the read: a cancel or refund between the two loses the claim.
+    expect(claim[0].where.status).toEqual({ notIn: ["Cancelled", "abandoned", "pending_payment"] });
+    expect(JSON.stringify(claim[0].where.AND)).toContain('"refundStatus":{"isSet":false}');
+    expect(claim[0].data).toEqual({ notifyLeaseUntil: expect.any(Date) });
+    // The claim happens before the send, not after it.
+    expect(db.orders.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      (deps.sendEmail as jest.Mock).mock.invocationCallOrder[0],
+    );
+  });
+
+  it("sends nothing when another run already holds the lease", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    db.orders.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const result = await runOrderNotifications(deps);
+
+    expect(deps.sendEmail).not.toHaveBeenCalled();
+    expect(result).toEqual({ groups: 1, sent: 0, failed: 0, exhausted: 0, skipped: 1 });
+  });
+
+  it("reads every order of a session, so a session cannot be split across two batches", async () => {
+    // The candidate page ends between o1 and o2, which share a session.
+    const { db, deps } = makeDeps(
+      [{ id: "o1", sessionId: "sess-1" }, { id: "o3", sessionId: "sess-3" }],
+      [orderA, orderB, orderC],
+    );
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result.groups).toBe(2);
+    expect(deps.sendEmail).toHaveBeenCalledTimes(2);
+    const emails = (deps.sendEmail as jest.Mock).mock.calls.map((c: any) => c[3].orderIds);
+    expect(emails).toContainEqual(["o1", "o2"]);
+    expect(emails).toContainEqual(["o3"]);
+    // The second read asks for the sessions, not for the ids of the first page.
+    const secondRead = db.orders.findMany.mock.calls[1][0];
+    expect(JSON.stringify(secondRead.where)).toContain('"sessionId":{"in":["sess-1","sess-3"]}');
+  });
+
+  it("alerts each seller and an admin once", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA, orderB]);
+
+    await runOrderNotifications(deps);
+
+    const receivers = db.notifications.create.mock.calls.map((c: any) => c[0].data.receiverId);
+    expect(receivers).toEqual(expect.arrayContaining(["seller-1", "seller-2", "admin-1"]));
+    expect(receivers.filter((r: string) => r === "admin-1")).toHaveLength(1);
+  });
+
+  it("leaves the order queued when the mail does not send", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    (deps.sendEmail as jest.Mock).mockResolvedValue(false);
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result).toEqual({ groups: 1, sent: 0, failed: 1, exhausted: 0, skipped: 0 });
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1"] } },
+      data: {
+        notifyAttempts: { increment: 1 },
+        lastNotifyError: "confirmation email did not send",
+        notifyLeaseUntil: null,
+      },
+    });
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ notifiedAt: expect.any(Date) }) }),
+    );
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("only reads orders that carry the marker, are still live, and hold no lease", async () => {
+    const { db, deps } = makeDeps([], []);
+
+    await runOrderNotifications(deps);
+
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    expect(where.notifyPendingAt).toEqual({ not: null });
+    // Absent, not null: Prisma on Mongo matches a plain null against none of
+    // these, which is how the first version read zero orders in the e2e.
+    const clauses = JSON.stringify(where.AND);
+    for (const field of ["notifiedAt", "notifyAbandonedAt", "refundStatus"]) {
+      expect(clauses).toContain(`{"OR":[{"${field}":null},{"${field}":{"isSet":false}}]}`);
+    }
+    expect(where.notifiedAt).toBeUndefined();
+    // A never-claimed row has no lease field at all. Without the absent arm it
+    // matches neither null nor "before now", and the sweep reads nothing.
+    expect(clauses).toContain('{"notifyLeaseUntil":{"isSet":false}}');
+    // A dashboard refund leaves status Paid and sets refundStatus, so the
+    // buyer is not told their order was placed after the money came back.
+    // A buyer who cancelled or was refunded before the sweep must not be told
+    // their order was placed.
+    expect(where.status).toEqual({ notIn: ["Cancelled", "abandoned", "pending_payment"] });
+  });
+
+  it("does nothing when nothing is owed", async () => {
+    const { db, deps } = makeDeps([], []);
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result).toEqual({ groups: 0, sent: 0, failed: 0, exhausted: 0, skipped: 0 });
+    expect(deps.sendEmail).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("gives up loudly on the attempt that exhausts the retries", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [{ ...orderA, notifyAttempts: 4 }]);
+    (deps.sendEmail as jest.Mock).mockResolvedValue(false);
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result.exhausted).toBe(1);
+    // A terminal field, so the row leaves every later sweep...
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1"] } },
+      data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null },
+    });
+    // ...and an admin notification, because the buyer is owed a mail that will
+    // never be sent automatically.
+    const notices = db.notifications.create.mock.calls.map((c: any) => c[0].data);
+    const giveUp = notices.find((n: any) => n.title === "Order confirmation could not be sent");
+    expect(giveUp).toBeTruthy();
+    expect(giveUp.receiverId).toBe("admin-1");
+    expect(giveUp.message).toContain("o1");
+    expect(loggedText(deps)).toContain("no longer retried");
+  });
+
+  it("gives up on a row that reached the cap without being marked", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [{ ...orderA, notifyAttempts: 5 }]);
+
+    const result = await runOrderNotifications(deps);
+
+    expect(deps.sendEmail).not.toHaveBeenCalled();
+    expect(result.exhausted).toBe(1);
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1"] } },
+      data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null },
+    });
+  });
+
+  it("keeps the confirmation marked sent when only a seller alert fails", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    db.notifications.create.mockRejectedValue(new Error("mongo down"));
+
+    const result = await runOrderNotifications(deps);
+
+    // Resending the email to retry a notification would mail the buyer twice.
+    expect(result.sent).toBe(1);
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["o1"] } },
+      data: { notifiedAt: expect.any(Date), lastNotifyError: null, notifyLeaseUntil: null },
+    });
+    expect(loggedText(deps)).toContain("notification failed");
+  });
+
+  it("takes a lock that expires before the next tick", async () => {
+    (acquireCronLock as jest.Mock).mockResolvedValue(false);
+
+    await registeredTick();
+
+    // The job runs every two minutes; a longer lock would turn that into four.
+    expect(acquireCronLock).toHaveBeenCalledWith("order-notifications", 110_000);
+  });
+});

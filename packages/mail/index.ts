@@ -20,6 +20,10 @@ if (missing.length > 0) {
   );
 }
 
+// A transport with no timeouts waits for the operating system to give up, and
+// a paid order's confirmation used to be sent inline with the webhook: one
+// stalled SMTP connection held the request until Stripe retried. These cap the
+// wait so a mail problem costs seconds, not the whole delivery.
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
   port: Number(process.env.SMTP_PORT) || 587,
@@ -28,6 +32,13 @@ const transporter = nodemailer.createTransport({
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASS,
   },
+  // Chosen to fit a webhook's 20 second budget: a stalled server fails the
+  // connection in 5, and a send that connects and then goes quiet gives up at
+  // 10. The confirmation itself is sent by a job, so a slow day there costs a
+  // later email, not a Stripe retry.
+  connectionTimeout: 5_000,
+  greetingTimeout: 5_000,
+  socketTimeout: 10_000,
 });
 
 let cachedTemplateDir: string | null = null;

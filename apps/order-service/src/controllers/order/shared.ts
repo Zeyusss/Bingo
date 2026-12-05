@@ -18,6 +18,25 @@ export const stripe: Stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, stripeC
 
 export const logger = createLogger('order-service');
 
+// Stripe waits about 20 seconds for a webhook before it retries, and a stalled
+// SMTP server used to be able to hold one past that. A refund notice is a
+// courtesy on top of the in-app notification, which is already written by the
+// time the mail goes out, so the send gets a deadline instead of an open wait.
+export const NOTICE_SEND_DEADLINE_MS = 8_000;
+const withDeadline = async <T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
 export class OutOfStockError extends Error {
   constructor(public readonly productId: string) {
     super(`Not enough stock for product ${productId}`);
@@ -209,24 +228,32 @@ export const tellBuyerAboutTheRefund = async (details: {
     });
     if (!buyer?.email) return;
 
-    await sendEmail(
-      buyer.email,
-      details.subject ??
-        (details.refunded
-          ? "Your Bingo order was cancelled and refunded"
-          : "Your Bingo order was cancelled, refund on the way"),
-      details.template ?? "order-out-of-stock-refund",
-      {
-        name: buyer.name || "there",
-        product: productTitle,
-        orderIds: details.orderIds,
-        amount: details.amount.toFixed(2),
-        refunded: details.refunded,
-        refundLine: details.refunded
-          ? "Refunded to your card"
-          : "Being processed",
-      },
+    const outcome = await withDeadline(
+      sendEmail(
+        buyer.email,
+        details.subject ??
+          (details.refunded
+            ? "Your Bingo order was cancelled and refunded"
+            : "Your Bingo order was cancelled, refund on the way"),
+        details.template ?? "order-out-of-stock-refund",
+        {
+          name: buyer.name || "there",
+          product: productTitle,
+          orderIds: details.orderIds,
+          amount: details.amount.toFixed(2),
+          refunded: details.refunded,
+          refundLine: details.refunded
+            ? "Refunded to your card"
+            : "Being processed",
+        },
+      ),
+      NOTICE_SEND_DEADLINE_MS,
     );
+    if (outcome === "timeout") {
+      logger.warning(
+        `The refund email to user ${details.userId} did not finish within ${NOTICE_SEND_DEADLINE_MS}ms; the in-app notification is already written, so the buyer still hears it.`,
+      );
+    }
   } catch (error) {
     logger.error(
       `Could not email user ${details.userId} about the cancelled order (${details.reason ?? "out-of-stock"}): ${error}`,
@@ -246,8 +273,6 @@ export const completeOrders = async (
   claimFromStatuses: string[] = ["pending_payment"],
 ) => {
   const userId = user.id;
-  const name = user.name;
-  const email = user.email;
 
     // One transaction: claim each order and take its stock, or change nothing.
     // Parallel confirms of the same cart can collide in Mongo with a write
@@ -448,6 +473,15 @@ export const completeOrders = async (
           }
         }
 
+        // The buyer's confirmation and the sellers' alerts are owed from the
+        // moment this commits, but they are sent by a job, not inline here. The
+        // marker goes in the same transaction as the claim: if the process dies
+        // after this, the obligation still exists and the job sends it.
+        await tx.orders.updateMany({
+          where: { id: { in: done.map((order: any) => order.id) } },
+          data: { notifyPendingAt: new Date() },
+        });
+
         return done;
         });
         break;
@@ -518,116 +552,15 @@ export const completeOrders = async (
     }
 
     const orderId = orders[0].id;
-    const orderDate = new Date().toLocaleDateString();
-    const paymentMethod = paymentMethodLabel;
-
-    let shippingAddress = "N/A";
-    const firstSnapshot = orders[0].shippingAddressSnapshot as any;
-    if (firstSnapshot) {
-      shippingAddress = `${firstSnapshot.name}, ${firstSnapshot.street}, ${firstSnapshot.city}, ${firstSnapshot.country}, ${firstSnapshot.zip}`;
-    }
-
-    const couponCode = orders[0].couponCode || null;
-    const discountAmount = orders.reduce((sum: number, o: any) => sum + (o.discountAmount || 0), 0);
-    const shippingFee = 0;
-    const subtotal = orders.reduce((sum: number, o: any) => sum + o.total, 0) + discountAmount;
-    const total = subtotal - discountAmount + shippingFee;
-
-    const productIds = orders.flatMap((o: any) => o.items.map((i: any) => i.productId));
-    const products = await prisma.products.findMany({
-      where: { id: { in: productIds } },
-      select: { id: true, title: true },
-    });
-    const productTitleById = new Map(products.map((p) => [p.id, p.title]));
-
-    const orderItemsForEmail = orders.flatMap((o: any) =>
-      o.items.map((item: any) => ({
-        title: productTitleById.get(item.productId) || "Product",
-        quantity: item.quantity,
-        price: item.price,
-        selectedOptions: item.selectedOptions || {},
-      }))
-    );
-
-    const userUiUrl = process.env.USER_UI_URL || 'http://localhost:3000';
-    const orderTrackingUrl = `${userUiUrl}/order/${orderId}`;
-    // A cart from several shops becomes one order per shop. The email used to
-    // name only the first one, so the buyer never saw the rest.
-    const orderIds = orders.map((order) => order.id);
-    const trackingLinks = orderIds.map((id) => ({ id, url: `${userUiUrl}/order/${id}` }));
-
-    // sendEmail swallows delivery failures and answers false; a paid buyer
-    // whose confirmation never left must not vanish silently.
-    const confirmationSent = await sendEmail(
-      email,
-      "Your Bingo Order Confirmation",
-      "order-confirmation",
-      {
-        name,
-        orderId,
-        orderDate,
-        paymentMethod,
-        shippingAddress,
-        couponCode,
-        subtotal,
-        discountAmount,
-        shippingFee,
-        total,
-        orderItems: orderItemsForEmail,
-        orderTrackingUrl,
-        orderIds,
-        trackingLinks,
-      }
-    );
-    if (!confirmationSent) {
-      logger.error(`Order confirmation email was not delivered for order ${orderId} (${email}). The order is paid and complete; resend manually.`);
-    }
-
-    const shopIds = [...new Set(orders.map((o) => o.shopId))];
-
-    const sellerShops = await prisma.shops.findMany({
-      where: { id: { in: shopIds } },
-      select: {
-        id: true,
-        sellerId: true,
-        name: true,
-      },
-    });
-
+    // The confirmation email and the sellers' and admin's alerts are owed from
+    // the claim, and the job that sweeps `notifyPendingAt` sends them. Only the
+    // buyer's in-app notification stays here: it is a local write with nothing
+    // external to wait on, and the buyer lands on the order page expecting it.
     try {
-      for (const shop of sellerShops) {
-        const shopOrder = orders.find((o) => o.shopId === shop.id);
-        const firstItem = shopOrder?.items[0];
-        const productTitle = (firstItem && productTitleById.get(firstItem.productId)) || "new item";
-        const shopOrderId = shopOrder?.id || orderId;
-
-        await prisma.notifications.create({
-          data: {
-            title: "New Order Received",
-            message: `A customer just ordered ${productTitle} from your shop.`,
-            creatorId: userId,
-            receiverId: shop.sellerId,
-            redirect_link: `/order/${shopOrderId}`,
-          },
-        });
-      }
-
       const adminUser = await prisma.users.findFirst({
         where: { role: "admin" },
-        select: { id: true }
+        select: { id: true },
       });
-
-      if (adminUser) {
-        await prisma.notifications.create({
-          data: {
-            title: "Platform Order Alert",
-            message: `A new order was placed by ${name}`,
-            creatorId: userId,
-            receiverId: adminUser.id,
-            redirect_link: `/dashboard/orders`,
-          },
-        });
-      }
 
       await prisma.notifications.create({
         data: {

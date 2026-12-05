@@ -18,6 +18,7 @@ import bodyParser from "body-parser";
 import router from './routes/order.routes';
 import { createOrder } from './controllers/order';
 import './jobs/order-lifecycle.job';
+import './jobs/order-notifications.job';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();
