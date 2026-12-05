@@ -158,7 +158,7 @@ describe("reconcileCouponUsage", () => {
     );
   });
 
-  it("stops without writing when more coupons differ than a run may rewrite", async () => {
+  it("rewrites up to the ceiling and says what is left when more coupons differ", async () => {
     const coupons: Coupon[] = Array.from({ length: MAX_FIXES_PER_RUN + 1 }, (_, index) => ({
       id: `code-${index}`,
       discountCode: `CODE${index}`,
@@ -171,9 +171,32 @@ describe("reconcileCouponUsage", () => {
     const result = await reconcileCouponUsage({ prisma, logger, apply: true });
 
     expect(result.stopped).toContain(`${MAX_FIXES_PER_RUN + 1} coupons differ`);
-    expect(result.fixed).toBe(0);
-    expect(writes).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("Nothing was written"));
+    expect(result.stopped).toContain(`this run rewrites the first ${MAX_FIXES_PER_RUN}`);
+    expect(result.fixed).toBe(MAX_FIXES_PER_RUN);
+    expect(writes).toHaveLength(MAX_FIXES_PER_RUN);
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("the rest wait for the next"));
+  });
+
+  it("works a backlog off across runs instead of leaving it forever", async () => {
+    // Seven coupons differ and a run may rewrite three: the first run fixes three,
+    // the second the next three, the third the last one. Before, every run refused
+    // and the drift never moved.
+    const coupons: Coupon[] = Array.from({ length: 7 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma, writes } = makePrisma(coupons, rows);
+    const logger = makeLogger();
+
+    const first = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
+    const second = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
+    const third = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 3 });
+
+    expect([first.fixed, second.fixed, third.fixed]).toEqual([3, 3, 1]);
+    expect(third.stopped).toBeUndefined();
+    expect(writes).toHaveLength(7);
   });
 
   it("takes a raised ceiling for a backlog", async () => {

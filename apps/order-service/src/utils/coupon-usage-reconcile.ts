@@ -170,14 +170,18 @@ export const reconcileCouponUsage = async ({
     danglingRows,
   };
 
+  // A run rewrites at most `maxFixes` coupons, and a backlog larger than that is
+  // worked through a slice at a time rather than refused outright: refusing left
+  // the drift exactly where it was on every run, so a backlog past the ceiling
+  // was never repaired at all.
+  const toFix = differing.length > maxFixes ? differing.slice(0, maxFixes) : differing;
   if (differing.length > maxFixes) {
-    result.stopped = `${differing.length} coupons differ, more than the ${maxFixes} a run may rewrite`;
-    logger.error(`Coupon usage reconcile stopped: ${result.stopped}. Nothing was written.`);
-    return result;
+    result.stopped = `${differing.length} coupons differ, more than the ${maxFixes} a run may rewrite; this run rewrites the first ${maxFixes} and the rest wait for the next`;
+    logger.warning(`Coupon usage reconcile: ${result.stopped}.`);
   }
 
   if (!apply) {
-    for (const item of differing) {
+    for (const item of toFix) {
       // The one case this job cannot fix, found the same way the write path
       // finds it, so the dry run counts what an apply run would really do.
       if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
@@ -197,7 +201,7 @@ export const reconcileCouponUsage = async ({
     return result;
   }
 
-  for (const item of differing) {
+  for (const item of toFix) {
     // Conditional on what was read: a redemption that landed while this ran
     // bumps the counter, this misses, and the next run counts it.
     const written = await prisma.discount_codes.updateMany({
