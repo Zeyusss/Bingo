@@ -75,6 +75,9 @@ describe("createStripeConnectLink", () => {
 
     expect(stripeMock.accounts.create).toHaveBeenCalledWith(
       expect.objectContaining({ country: "DE" }),
+      // Keyed on the seller: a retry after a timeout replays the account Stripe
+      // already created instead of opening a second one.
+      { idempotencyKey: "connect-account-s1" },
     );
     expect(res.status).toHaveBeenCalledWith(200);
   });
