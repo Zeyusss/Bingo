@@ -136,7 +136,13 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o1" }, data: { refundedMinor: 1000, updatedAt: expect.any(Date) } },
+      {
+        // Guarded on the figure the plan was built from, so a write that lands
+        // after another writer has recorded money matches nothing instead of
+        // overwriting it.
+        where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] },
+        data: { refundedMinor: 1000, updatedAt: expect.any(Date) },
+      },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
@@ -156,7 +162,7 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o2" }, data: { refundedMinor: 30000, updatedAt: expect.any(Date) } },
+      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 30000, updatedAt: expect.any(Date) } },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
@@ -176,8 +182,8 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o1" }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
-      { where: { id: "o2" }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
+      { where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
+      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
     ]);
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     expect(message).toContain("recorded across order o1, o2");
@@ -283,6 +289,53 @@ describe("charge.refunded", () => {
     expect(logged).toContain("o1=2000");
     expect(logged).toContain("payment pi_1");
     expect(db.orders.updateMany.mock.calls.some((c: any) => c[0].data.refundUnattributedAt)).toBe(false);
+  });
+
+  it("does not lower an order that recorded a refund while the charge was being read", async () => {
+    // The handler reads the orders, then waits on Stripe for the refund list. A
+    // case decision records 50.00 on the same order during that round trip.
+    // Writing the plan's absolute target would take the order's figure down to
+    // 20.00 and re-open its cap by 30.00, so money already refunded becomes
+    // payable again. The write is guarded on the value the plan was built from,
+    // so it matches nothing, the plan is rebuilt from the fresh read, and the
+    // order keeps the 50.00 it recorded.
+    let stored = 0;
+    db.orders.findMany.mockImplementation(async () => [
+      { ...order, id: "o1", total: 8000, refundedMinor: stored },
+    ]);
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args.data?.refundedMinor === undefined) return { count: 1 };
+      const where = args.where ?? {};
+      const guarded = where.refundedMinor !== undefined || where.OR !== undefined;
+      if (guarded && where.refundedMinor !== stored) return { count: 0 };
+      stored = args.data.refundedMinor;
+      return { count: 1 };
+    });
+    // The concurrent write lands while the handler is waiting for Stripe.
+    charges.retrieve.mockImplementation(async () => {
+      stored = 5000;
+      return {
+        id: "ch_1",
+        refunds: { data: [{ id: "re_1", amount: 2000, status: "succeeded", metadata: {} }], has_more: false },
+      };
+    });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 2000, currency: "egp" });
+
+    // Never lowered: the 50.00 the case decision recorded stands, whatever this
+    // event then manages to place on top of it.
+    expect(stored).toBeGreaterThanOrEqual(5000);
+    // Every write of the figure is guarded on the value it was planned from, so a
+    // write that arrives after another writer can only miss, never overwrite.
+    const unguarded = db.orders.updateMany.mock.calls.some(
+      (c: any) =>
+        typeof c[0].data?.refundedMinor === "number" &&
+        c[0].where?.refundedMinor === undefined &&
+        c[0].where?.OR === undefined,
+    );
+    expect(unguarded).toBe(false);
+    const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(logged).toContain("Refund drift on charge ch_1");
   });
 
   it("marks both orders when a refund fits nowhere", async () => {

@@ -781,29 +781,81 @@ export const createOrder = async (
         // No list means no attribution, and the payment is marked for a person
         // rather than guessed at.
         const refundsForPlan = await readRefundList(charge);
-        const plan = refundsForPlan
-          ? planRefundAllocation(
-              refundedOrders.map((order) => ({
-                id: order.id,
-                totalMinor: orderTotalMinor(order.total),
-                refundedMinor: Math.round(Number(order.refundedMinor ?? 0)),
-                createdAt: (order as any).createdAt ?? new Date(0),
-              })),
-              refundsForPlan
-            )
-          : null;
+        const asPlanInput = (orders: typeof refundedOrders) =>
+          orders.map((order) => ({
+            id: order.id,
+            totalMinor: orderTotalMinor(order.total),
+            refundedMinor: Math.round(Number(order.refundedMinor ?? 0)),
+            createdAt: (order as any).createdAt ?? new Date(0),
+          }));
+        let plan = refundsForPlan ? planRefundAllocation(asPlanInput(refundedOrders), refundsForPlan) : null;
 
-        const toWrite = plan ? plan.allocations.filter((allocation) => allocation.addedMinor > 0) : [];
-        unplacedMinor = plan ? plan.unallocatedMinor : refundedMinor;
-
-        if (toWrite.length > 0) {
-          placedOn = toWrite.map((allocation) => allocation.orderId);
+        // The plan is built from the values read above, and the refund list is a
+        // round trip to Stripe. A case decision can record money on the same order
+        // in that gap, so a write of the plan's absolute target would take the
+        // order's figure DOWN and re-open its cap by the difference, which makes
+        // money already refunded payable again. Every write is therefore guarded on
+        // the value the plan was built from. A guard that matches nothing means
+        // someone wrote first: the plan is rebuilt from a fresh read, once. If that
+        // write conflicts too, nothing is claimed as placed and the payment is held.
+        let toWrite = plan ? plan.allocations.filter((allocation) => allocation.addedMinor > 0) : [];
+        let writeConflict = false;
+        for (let attempt = 0; plan && attempt < 2; attempt += 1) {
+          toWrite = plan.allocations.filter((allocation) => allocation.addedMinor > 0);
+          let conflicted = false;
           for (const allocation of toWrite) {
-            await prisma.orders.updateMany({
-              where: { id: allocation.orderId },
+            const written = await prisma.orders.updateMany({
+              where:
+                allocation.alreadyMinor === 0
+                  ? {
+                      id: allocation.orderId,
+                      // Prisma on Mongo does not match a plain 0 against a field
+                      // that was never set, so an order with no figure on record
+                      // needs its own arms.
+                      OR: [
+                        { refundedMinor: null },
+                        { refundedMinor: { isSet: false } },
+                        { refundedMinor: 0 },
+                      ],
+                    }
+                  : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor },
               data: { refundedMinor: allocation.targetMinor, updatedAt: new Date() },
             });
+            if ((written?.count ?? 0) === 0) {
+              conflicted = true;
+              break;
+            }
           }
+          writeConflict = conflicted;
+          if (!conflicted || attempt === 1) break;
+
+          const freshOrders = await prisma.orders.findMany({
+            where: { paymentIntentId: intentId, isDeleted: false },
+            select: {
+              id: true,
+              total: true,
+              status: true,
+              refundStatus: true,
+              refundedMinor: true,
+              userId: true,
+              shop: { select: { sellerId: true } },
+            },
+          });
+          if (!refundsForPlan || freshOrders.length !== refundedOrders.length) break;
+          plan = planRefundAllocation(asPlanInput(freshOrders), refundsForPlan);
+        }
+
+        unplacedMinor = plan ? plan.unallocatedMinor : refundedMinor;
+
+        if (writeConflict) {
+          // Money this handler could not record because the order moved under it.
+          // It is not placed, and the payment is held: a second writer's figure
+          // stands and this event's share is for a person to settle.
+          logger.warning(
+            `[stripe] Charge ${charge.id} (payment ${intentId}): an order changed while the refund was being recorded, so the plan was rebuilt and still did not match. Nothing was lowered; ${unplacedMinor} minor units are unplaced. Needs reconciliation.`
+          );
+        } else if (toWrite.length > 0) {
+          placedOn = toWrite.map((allocation) => allocation.orderId);
         }
 
         // What the orders on this payment record, and what the plan can justify
@@ -825,7 +877,7 @@ export const createOrder = async (
         // orders already record exactly what the charge says moved, which is a
         // replay of an event that was recorded the first time.
         const unplacedUnexplained = plan ? plan.unallocatedMinor > 0 && recordedTotal !== refundedMinor : false;
-        const markUnattributed = !plan || unaccountedMinor > 0 || unplacedUnexplained;
+        const markUnattributed = writeConflict || !plan || unaccountedMinor > 0 || unplacedUnexplained;
 
         if (plan && recordedTotal > refundedMinor) {
           // The orders may record more than the charge says moved, if a decision
@@ -854,7 +906,7 @@ export const createOrder = async (
             where: { paymentIntentId: intentId, isDeleted: false },
             data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
           });
-        } else if (toWrite.length === 0 && plan) {
+        } else if (!writeConflict && toWrite.length === 0 && plan) {
           // The plan placed the money and every order already records it: a
           // replayed event, or a refund this platform issued, whose amount was
           // written before the webhook arrived. Nothing to write, and nothing to
