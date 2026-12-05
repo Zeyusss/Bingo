@@ -53,6 +53,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
   tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  // Every test starts from a coupon write that lands, so a previous test's
+  // compare-and-set failure cannot leak into the next one.
+  tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  // Every test starts from a coupon write that lands, so a previous test's
+  // compare-and-set failure cannot leak into the next one.
+  tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   processRefund.mockResolvedValue({ refunded: false, message: "ok" });
   refundAlreadyIssued.mockResolvedValue(false);
 });
@@ -205,7 +211,8 @@ describe("cancelOrder", () => {
     });
   });
 
-  it("leaves the code spent when another order took its last use", async () => {    processRefund.mockRejectedValue(new Error("provider down"));
+  it("leaves the counter alone but still re-takes the redemption when the code is at its last use", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue(false);
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
@@ -213,16 +220,27 @@ describe("cancelOrder", () => {
 
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
 
-    // the order still goes back, but the code is not pushed over its own limit
+    // the order goes back, and the code is not pushed over its own limit
     expect(res.status).toHaveBeenCalledWith(502);
-    expect(tx.coupon_redemptions.create).not.toHaveBeenCalled();
     expect(tx.discount_codes.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: { usedCount: { increment: 1 } } }),
     );
-    // The drift is on the record with the code and the order, not left silent:
-    // the restored order holds a discount that is not counted.
+    // The redemption row goes back anyway: the restored order is discounted,
+    // so the buyer's allowance has to show it, or the same code can be spent
+    // again on that very order.
+    expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        couponId: "code-1",
+        userId: "user-1",
+        orderId: oid,
+      }),
+    });
+    // The drift is on the record with the code, the order and the path taken.
     expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
       expect.stringContaining("usedCount is one low for this code"),
+    );
+    expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Path: coupon at its limit"),
     );
   });
 
@@ -232,23 +250,77 @@ describe("cancelOrder", () => {
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
     tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
-    // The cancel's decrement lands; the undo's compare-and-set loses to a use
-    // another order took in between.
+    // The cancel's decrement lands; every attempt the undo makes at the
+    // compare-and-set loses to a use another order took in between.
     tx.discount_codes.updateMany
       .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValueOnce({ count: 0 });
+      .mockResolvedValue({ count: 0 });
 
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
 
     expect(res.status).toHaveBeenCalledWith(502);
-    // No redemption row is recreated, so this order's use is not counted and
-    // the code has a use to spare, not one burnt.
-    expect(tx.coupon_redemptions.create).not.toHaveBeenCalled();
+    // The row goes back even though the counter did not: this order's use is
+    // counted for the buyer, and only usedCount is left one low.
+    expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        couponId: "code-1",
+        userId: "user-1",
+        orderId: oid,
+      }),
+    });
     expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("SAVE10"),
     );
     expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("usedCount is one low for this code"),
+    );
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("Path: another use landed first"),
+    );
+    // It re-read and tried again before giving up: three reads, three
+    // compare-and-sets, not one. A single attempt leaves the counter short.
+    const increments = tx.discount_codes.updateMany.mock.calls.filter(
+      (c: any) => c[0].data?.usedCount?.increment,
+    );
+    expect(increments).toHaveLength(3);
+  });
+
+  it("re-takes the redemption when the coupon row is gone", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    tx.discount_codes.findUnique.mockResolvedValue(null);
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    // There is no counter to reconcile, but the row still records that this
+    // order used the code.
+    expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        couponId: "code-1",
+        userId: "user-1",
+        orderId: oid,
+      }),
+    });
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("Path: coupon row gone"),
+    );
+  });
+
+  it("creates one redemption row, not two, when the undo succeeds cleanly", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue(false);
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
+
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect(tx.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+    expect((globalThis as any).__logger.warning).not.toHaveBeenCalledWith(
+      expect.stringContaining("usedCount is one low"),
     );
   });
 

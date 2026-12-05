@@ -2028,48 +2028,59 @@ export const cancelOrder = async (
             // and totalSales but not the code, so a buyer whose refund failed
             // kept a one-time code the cancel had already given back.
             for (const row of releasedRedemptions) {
-              const code = await tx.discount_codes.findUnique({
-                where: { id: row.couponId },
-                select: { usedCount: true, maxUses: true },
-              });
-              if (!code) {
-                // The code row is gone, so there is no counter to give a use
-                // back to and no redemption row to recreate. The buyer keeps a
-                // spent code that no longer exists; say so rather than skip it
-                // silently.
+              // Read and compare-and-set, retried. One attempt is not enough: a
+              // use that lands between the read and the write makes the write
+              // miss, and leaving the counter one low there is not a stale
+              // number, it is a use the cap still allows. With maxUses 2 and two
+              // redemptions recorded, a third buyer would be let through. The
+              // fresh read also turns "somebody took a use" into "the code is at
+              // its limit" when that is what actually happened.
+              let counterPath: string | null = null;
+              for (let attempt = 1; attempt <= 3; attempt++) {
+                const code = await tx.discount_codes.findUnique({
+                  where: { id: row.couponId },
+                  select: { usedCount: true, maxUses: true },
+                });
+                if (!code) {
+                  counterPath = "coupon row gone";
+                  logger.warning(
+                    `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) no longer exists, so its use was not counted again and there is no counter to reconcile. Path: ${counterPath}.`,
+                  );
+                  break;
+                }
+                if (code.maxUses != null && code.usedCount >= code.maxUses) {
+                  // Another order took the last use while this cancellation was
+                  // being undone. Taking one back would put the code over its own
+                  // limit, so it stays spent and a person decides.
+                  counterPath = "coupon at its limit";
+                  logger.error(
+                    `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) is at its limit (used ${code.usedCount} of ${code.maxUses}), so the buyer's code stays spent and this order's use is not counted: usedCount is one low for this code. Path: ${counterPath}.`,
+                  );
+                  break;
+                }
+                // Matching the usedCount that was read makes this a
+                // compare-and-set: a use taken between the read and the write
+                // loses the match instead of overwriting the count.
+                const claimedUse = await tx.discount_codes.updateMany({
+                  where: { id: row.couponId, usedCount: code.usedCount },
+                  data: { usedCount: { increment: 1 } },
+                });
+                if (claimedUse.count === 1) {
+                  counterPath = null;
+                  break;
+                }
+                // A use landed between this read and this write, so go round
+                // again on a fresh read rather than leaving the counter short.
+                counterPath = "another use landed first";
+              }
+              if (counterPath === "another use landed first") {
                 logger.warning(
-                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) no longer exists, so its use was not given back.`,
+                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) took another use on each of 3 attempts while the undo was running, so its use was not counted again: usedCount is one low for this code. Path: ${counterPath}.`,
                 );
-                continue;
               }
-              if (code.maxUses != null && code.usedCount >= code.maxUses) {
-                // Another order took the last use while this cancellation was
-                // being undone. Taking one back would put the code over its own
-                // limit, so it stays spent and a person decides. Until then the
-                // counter is one low for this code: this line is the record of it.
-                logger.error(
-                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) is at its limit (used ${code.usedCount} of ${code.maxUses}), so the buyer's code stays spent and this order's use is not counted: usedCount is one low for this code.`,
-                );
-                continue;
-              }
-              // Matching the usedCount that was read makes this a compare-and-set:
-              // a use taken between the read and the write loses the match and
-              // this undo leaves the code alone instead of overwriting the count.
-              const claimedUse = await tx.discount_codes.updateMany({
-                where: { id: row.couponId, usedCount: code.usedCount },
-                data: { usedCount: { increment: 1 } },
-              });
-              if (claimedUse.count !== 1) {
-                // A use landed between the read and the write, so this undo did
-                // not take its use back. The redemption row is not recreated
-                // either, so this order's use stays uncounted and usedCount is
-                // one low for the code until somebody reconciles it: this line
-                // is what they find.
-                logger.warning(
-                  `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) took another use while the undo was running (usedCount read ${code.usedCount}, this order's use would have made it ${code.usedCount + 1}), so its use was not given back and this order's use is not counted: usedCount is one low for this code.`,
-                );
-                continue;
-              }
+              // Unconditional, and that is the point: this row is what the
+              // per-user limit counts, so without it the buyer can use the same
+              // code again on the order that was just restored.
               await tx.coupon_redemptions.create({
                 data: {
                   couponId: row.couponId,
