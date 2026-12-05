@@ -7,6 +7,7 @@ import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
 import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
+import { releaseCouponClaim } from "../../utils/coupon-claim";
 import { completeOrders, OutOfStockError } from "./shared";
 import { pathParam } from "@packages/middleware/params";
 
@@ -142,6 +143,15 @@ export const confirmCashOnDelivery = async (
           ),
           reason: `COD checkout with a blocked seller, session ${sessionId}`,
         });
+      }
+      // The checkout is over without a sale, so the coupon use it held goes back.
+      try {
+        await releaseCouponClaim({ prisma, sessionId });
+      } catch (error) {
+        console.error(
+          `Could not release the coupon claim of cancelled COD session ${sessionId}; its expiry will:`,
+          error,
+        );
       }
       await redis.del(`payment-session:${sessionId}`);
       await redis.del(`payment-session-user:${req.user.id}`);

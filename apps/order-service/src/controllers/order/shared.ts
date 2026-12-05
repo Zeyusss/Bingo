@@ -417,6 +417,12 @@ export const completeOrders = async (
             }
           }
           if (counted) {
+            // The checkout held a use for this session; the money arrived, so
+            // the claim becomes the redemption. Same transaction, so there is no
+            // moment when both exist and the buyer is never counted twice.
+            if (order.sessionId) {
+              await tx.coupon_claims.deleteMany({ where: { sessionId: order.sessionId } });
+            }
             await tx.coupon_redemptions.create({
               data: { couponId, userId, orderId: order.id },
             });
