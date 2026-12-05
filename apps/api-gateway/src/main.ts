@@ -28,6 +28,53 @@ if (!INTERNAL_SERVICE_TOKEN) {
   process.exit(1);
 }
 
+// A service that accepts the connection and never answers used to hold the
+// buyer's request open forever: the proxies carried no timeout, so the browser
+// waited until it gave up on its own. express-http-proxy has exactly one
+// setting for this: `timeout`, which it hands to the request as a socket
+// timeout, so it covers a slow connect and a silent upstream alike. There is no
+// separate connect timeout and no `proxyTimeout` in this library, and none is
+// needed: a closed or refused port fails at once and lands in the handler below
+// as a 502.
+const PROXY_TIMEOUT_MS = Number(process.env.PROXY_TIMEOUT_MS || 30_000);
+// The order cancel route refunds synchronously and takes about 42s today, so a
+// 30s leash would answer 504 for a refund that is genuinely in progress. This
+// mount goes away when the refund moves off the response path.
+const CANCEL_TIMEOUT_MS = Number(process.env.PROXY_CANCEL_TIMEOUT_MS || 60_000);
+// A health check that waits 30s is not a health check.
+const HEALTH_TIMEOUT_MS = Number(process.env.PROXY_HEALTH_TIMEOUT_MS || 5_000);
+
+// One shape for both failures, so a page can tell them apart without parsing
+// prose. A timeout is 504 and its message says the work may still be completing:
+// a timed-out POST is never retried by the client, it is confirmed by reading
+// the order back.
+const makeProxyErrorHandler = (mount: string, timeoutMs: number) => (err: any, res: any) => {
+  // The library enforces `timeout` by aborting the request, so a timeout arrives
+  // here as ECONNRESET with "socket hang up", not as ETIMEDOUT. Elapsed time is
+  // what tells the two apart: an upstream that reset us early did it before the
+  // leash ran out.
+  const elapsed = Date.now() - Number((res?.req as any)?.__proxyStartedAt || 0);
+  const aborted = err?.code === 'ECONNRESET' || err?.code === 'ABORT_ERR' || err?.code === 'ECONNABORTED';
+  const timedOut =
+    err?.code === 'ETIMEDOUT' ||
+    err?.code === 'ESOCKETTIMEDOUT' ||
+    (aborted && elapsed >= timeoutMs - 250) ||
+    /timeout|timed ?out/i.test(String(err?.message ?? err ?? ''));
+  const status = timedOut ? 504 : 502;
+  const requestId = (res?.req?.headers?.['x-request-id'] as string) || 'none';
+  console.error(
+    `[api-gateway] ${timedOut ? 'timeout' : 'upstream unreachable'} on ${mount} after ${timeoutMs}ms (request ${requestId}): ${err?.code || err?.message || err}`,
+  );
+  res.status(status).json({
+    status: 'error',
+    code: timedOut ? 'upstream_timeout' : 'upstream_unreachable',
+    message: timedOut
+      ? 'The server took too long to answer. The request may still be completing, so check before trying again.'
+      : 'The server could not be reached. This request changed nothing.',
+  });
+};
+
+
 // Basic security headers on every response. The API only returns JSON, so nothing here affects the UIs.
 app.disable("x-powered-by");
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -74,6 +121,8 @@ app.use(
   "/order/api/create-order",
   proxy(process.env.ORDER_SERVICE_URL || "http://localhost:6004", {
     parseReqBody: false,
+    timeout: PROXY_TIMEOUT_MS,
+    proxyErrorHandler: makeProxyErrorHandler('POST /order/api/create-order (stripe webhook)', PROXY_TIMEOUT_MS),
     proxyReqPathResolver: () => "/api/create-order",
     proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
       proxyReqOpts.headers = proxyReqOpts.headers || {};
@@ -229,8 +278,16 @@ app.get("/health", (req, res) => {
   res.status(200).json({ status: "ok", service: "api-gateway", uptimeSeconds: Math.round(process.uptime()) });
 });
 
-const makeProxyOptions = (pathResolver?: (req: Request) => string) => ({
+const makeProxyOptions = (
+  mount: string,
+  pathResolver?: (req: Request) => string,
+  timeoutMs: number = PROXY_TIMEOUT_MS,
+) => ({
+  timeout: timeoutMs,
+  proxyErrorHandler: makeProxyErrorHandler(mount, timeoutMs),
   proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
+    // Stamped so the error handler can tell a timeout from a reset upstream.
+    (srcReq as any).__proxyStartedAt = Date.now();
     proxyReqOpts.headers = proxyReqOpts.headers || {};
     // Services see only the gateway as the caller, so pass the real client address on.
     proxyReqOpts.headers['x-forwarded-for'] = srcReq.ip || srcReq.socket.remoteAddress || '';
@@ -254,18 +311,43 @@ const services = {
 };
 
 // routes
-app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy(services.admin, makeProxyOptions(() => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
-app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy(services.admin, makeProxyOptions(() => '/api/dashboard/system-stats'))); // ultra-high for stats
-app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy(services.admin, makeProxyOptions(() => '/api/dashboard/revenue'))); // specific route for revenue
-app.use('/admin/api/dashboard', dashboardLimiter, proxy(services.admin, makeProxyOptions((req) => `/api/dashboard${req.url}`))); // high capacity for dashboards
-app.use('/order/api/get-recent-orders', dashboardLimiter, proxy(services.order, makeProxyOptions(() => '/api/get-recent-orders'))); // high capacity for order dashboard
-app.use("/blogs", apiLimiter, proxy(services.blog, makeProxyOptions()));
-app.use("/recommendation", apiLimiter, proxy(services.recommendation, makeProxyOptions()));
-app.use("/chatting", apiLimiter, proxy(services.chatting, makeProxyOptions())); // standard limits 
-app.use("/admin", apiLimiter, proxy(services.admin, makeProxyOptions())); // standard limits
-app.use("/order", apiLimiter, proxy(services.order, makeProxyOptions())); // standard limits 
-app.use("/seller", apiLimiter, proxy(services.seller, makeProxyOptions())); // standard limits 
-app.use("/product", apiLimiter, proxy(services.product, makeProxyOptions())); // standard limits
+
+// Health checks first, on a short leash: they exist to answer fast, and one that
+// waits the normal 30s tells an operator nothing that a timeout would not.
+const healthMounts: Array<[string, string]> = [
+  ["/admin/health", services.admin],
+  ["/order/health", services.order],
+  ["/seller/health", services.seller],
+  ["/product/health", services.product],
+  ["/chatting/health", services.chatting],
+  ["/recommendation/health", services.recommendation],
+  ["/blogs/health", services.blog],
+];
+for (const [path, target] of healthMounts) {
+  app.use(path, proxy(target, makeProxyOptions(`health ${path}`, () => "/health", HEALTH_TIMEOUT_MS)));
+}
+
+// The one route that legitimately takes longer than the default: cancelling an
+// order refunds inside the request today, about 42s end to end. Deleted when
+// the refund moves off the response path.
+app.use(
+  "/order/api/cancel-order",
+  apiLimiter,
+  proxy(services.order, makeProxyOptions("/order/api/cancel-order", undefined, CANCEL_TIMEOUT_MS)),
+);
+
+app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/resource-monitor', () => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
+app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/system-stats', () => '/api/dashboard/system-stats'))); // ultra-high for stats
+app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/revenue', () => '/api/dashboard/revenue'))); // specific route for revenue
+app.use('/admin/api/dashboard', dashboardLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard', (req) => `/api/dashboard${req.url}`))); // high capacity for dashboards
+app.use('/order/api/get-recent-orders', dashboardLimiter, proxy(services.order, makeProxyOptions('/order/api/get-recent-orders', () => '/api/get-recent-orders'))); // high capacity for order dashboard
+app.use("/blogs", apiLimiter, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/recommendation", apiLimiter, proxy(services.recommendation, makeProxyOptions("/recommendation")));
+app.use("/chatting", apiLimiter, proxy(services.chatting, makeProxyOptions("/chatting"))); // standard limits 
+app.use("/admin", apiLimiter, proxy(services.admin, makeProxyOptions("/admin"))); // standard limits
+app.use("/order", apiLimiter, proxy(services.order, makeProxyOptions("/order"))); // standard limits 
+app.use("/seller", apiLimiter, proxy(services.seller, makeProxyOptions("/seller"))); // standard limits 
+app.use("/product", apiLimiter, proxy(services.product, makeProxyOptions("/product"))); // standard limits
 // Only the sensitive auth paths get the strict limit; /refresh-token gets its
 // own dedicated one. Everything else under /api (logged-in-user, addresses,
 // follows...) uses the normal API limit.
@@ -294,8 +376,8 @@ const authRouteLimiter = (req: Request, res: Response, next: NextFunction) => {
     : apiLimiter(req, res, next);
 };
 
-app.use('/api', authRouteLimiter, proxy(services.auth, makeProxyOptions((req) => `/api${req.url}`))); // auth routes
-app.use("/", generalLimiter, proxy(services.auth, makeProxyOptions())); // general limits
+app.use('/api', authRouteLimiter, proxy(services.auth, makeProxyOptions('/api', (req) => `/api${req.url}`))); // auth routes
+app.use("/", generalLimiter, proxy(services.auth, makeProxyOptions("/"))); // general limits
 
 
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
