@@ -119,8 +119,22 @@ async function seed() {
   await prisma.users.create({ data: { name: "Click Admin", email: data.admin.email, phone: "201000000021", password: await bcrypt.hash(PASSWORD, 10), role: "admin" } });
   data.freshUser = { email: `click-fresh-${run}@bingo.test`, password: PASSWORD };
   await prisma.users.create({ data: { name: "Fresh User", email: data.freshUser.email, phone: "201000000022", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
+  // An order for the order-page flows to open. It carries a real item row and a
+  // total that matches it, because a bare order row is a shape the product never
+  // writes (orders are created with their items in one write) and any read of
+  // "this buyer's cash on delivery order" would otherwise find a fixture that
+  // looks like an order holding nothing.
   data.order = await prisma.orders.create({
-    data: { shopId: data.shop.id, userId: data.customer.id, products: [data.product.id], total: 80, status: "Pending", paymentMethod: "Cash on Delivery" },
+    data: {
+      shopId: data.shop.id,
+      userId: data.customer.id,
+      products: [data.product.id],
+      total: 80,
+      status: "Pending",
+      paymentMethod: "Cash on Delivery",
+      deliveryStatus: "Ordered",
+      items: { create: [{ productId: data.product.id, quantity: 1, price: 80 }] },
+    },
   });
   data.product2 = await prisma.products.create({
     data: {
@@ -259,12 +273,17 @@ async function main() {
     const payBtn = p.getByText(/pay cash on delivery/i).first();
     await payBtn.waitFor({ timeout: 15000 });
     await payBtn.click({ timeout: 15000 });
+    // Named by its session, like the flow above: the seeded fixture order also
+    // holds this product, and a time window is a guess where the session id is
+    // the fact.
+    const sessionId = new URL(p.url()).searchParams.get("sessionId");
+    expect(sessionId, `the checkout url carries no session id: ${p.url()}`);
     let order = null;
     for (let i = 0; i < 20 && !order; i++) {
-      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, paymentMethod: { not: null }, items: { some: { productId: data.product.id } }, createdAt: { gte: new Date(Date.now() - 180000) } }, orderBy: { createdAt: "desc" } });
+      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, sessionId, paymentMethod: { not: null } }, orderBy: { createdAt: "desc" } });
       if (!order) await sleep(1000);
     }
-    expect(order, "no order after paying from a refreshed checkout");
+    expect(order, `no order for session ${sessionId} after paying from a refreshed checkout`);
   });
 
   await flow("customer: a fresh account sees an empty cart, not an error", browser, async (p) => {
