@@ -10,6 +10,7 @@ import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
 import { unset } from "@packages/libs/mongo/unset";
 import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
+import { noCaseHoldsTheMoney } from '../utils/case-rules';
 
 const logger = createLogger('order-service');
 
@@ -905,6 +906,12 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('ord
         status: 'Cancelled',
         refundStatus: 'pending',
         updatedAt: { lt: checkAfter },
+        // A case that holds the money is the only path allowed to refund it.
+        // A cancelled order cannot normally also have a case open - the case
+        // route refuses a cancelled order and the cancel route refuses a frozen
+        // one - but this job refunds unattended, so it skips a held order
+        // instead of trusting the invariant.
+        ...noCaseHoldsTheMoney(),
       },
       select: {
         id: true,

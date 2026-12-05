@@ -16,7 +16,7 @@ jest.mock("@packages/libs/prisma", () => ({
       create: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
-    users: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
   },
 }));
@@ -71,6 +71,8 @@ describe("handlePaidOrderOutOfStock", () => {
         total: true,
         status: true,
         paymentMethod: true,
+        fundsFrozenAt: true,
+        openCaseId: true,
         items: { select: { productId: true, quantity: true } },
       },
     });
@@ -92,6 +94,40 @@ describe("handlePaidOrderOutOfStock", () => {
         paymentIntentId: "pi_1",
       },
     });
+  });
+
+  it("refunds nothing and closes nothing while a case holds the money", async () => {
+    // The refund covers the whole session in one provider call, so one held order
+    // stops the run: paying here would sit outside the case's refund key and the
+    // case's decision would pay the buyer a second time.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "pending_payment", paymentMethod: "Credit Card", fundsFrozenAt: new Date(), openCaseId: "case-1" },
+    ]);
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+
+    await handlePaidOrderOutOfStock(details);
+
+    expect(processRefund).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "An out-of-stock refund is held by a case",
+        message: expect.stringContaining("o1"),
+        receiverId: "admin-1",
+      }),
+    });
+    // The buyer is told nothing here: no refund happened, and a "refunded" notice
+    // would be a lie the case's decision has not made true yet.
+    expect(mail).not.toHaveBeenCalled();
+  });
+
+  it("refunds normally when the freeze was released", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "pending_payment", paymentMethod: "Credit Card", fundsFrozenAt: null, openCaseId: null },
+    ]);
+    await handlePaidOrderOutOfStock(details);
+    expect(processRefund).toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalled();
   });
 
   it("refunds through the order's own payment method, never an assumed one", async () => {

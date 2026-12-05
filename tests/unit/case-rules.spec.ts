@@ -8,6 +8,7 @@ import {
   caseHoldsTheMoney,
   caseRefundKey,
   caseUnlockAt,
+  noCaseHoldsTheMoney,
   returnWindowDaysOf,
   validateDecision,
 } from "../../apps/order-service/src/utils/case-rules";
@@ -239,5 +240,19 @@ describe("the keys and clocks the routes depend on", () => {
     expect(adminRequestDueAt(requested).toISOString()).toBe(
       new Date(requested.getTime() + 48 * HOUR).toISOString(),
     );
+  });
+});
+
+describe("the clause that keeps a held order out of an unattended refund", () => {
+  it("accepts both an absent column and a cleared one, for both fields", () => {
+    // Mongo matches a plain null against nothing when the column was never
+    // written, so an order that never had a case would fall through a
+    // { field: null } filter and be refunded while a case held it.
+    expect(noCaseHoldsTheMoney()).toEqual({
+      AND: [
+        { OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] },
+        { OR: [{ openCaseId: null }, { openCaseId: { isSet: false } }] },
+      ],
+    });
   });
 });

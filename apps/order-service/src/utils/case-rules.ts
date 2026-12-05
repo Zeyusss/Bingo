@@ -4,6 +4,8 @@
 // so the sweep that decides a silent seller uses the same functions the admin
 // route does.
 
+import { unset } from "@packages/libs/mongo/unset";
+
 /** A product with no return window on record is a 14-day window, never "none". */
 export const RETURN_WINDOW_DEFAULT_DAYS = 14;
 
@@ -142,6 +144,19 @@ export const caseHoldsTheMoney = (order?: {
   }
   return null;
 };
+
+/**
+ * The where clause for "no case is holding this order's money".
+ *
+ * Every query that would refund or close an order unattended has to carry it, or
+ * the query picks up an order whose money a case owns and pays the buyer a second
+ * time. Mongo matches a plain null against nothing when the column was never
+ * written, so both arms are needed; the clause goes in an AND list so it cannot
+ * collide with an OR the query already has.
+ */
+export const noCaseHoldsTheMoney = () => ({
+  AND: [unset("fundsFrozenAt"), unset("openCaseId")],
+});
 
 export type DecisionCheck =
   | { ok: true; amountMinor: number; refunds: boolean }
