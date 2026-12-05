@@ -264,6 +264,18 @@ describe("charge.refunded", () => {
     expect(writes.map((d: any) => d.refundedMinor)).toEqual([1500]);
   });
 
+  it("marks the orders when the list is empty but the charge says money moved", async () => {
+    // A list that read fine and names nothing while the charge reports a refund:
+    // there is money with no refund object behind it, so it is marked for a person
+    // rather than left looking recorded.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250 }]);
+    charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
+  });
+
   it("says so when the refund list accounts for less than the charge says moved", async () => {
     // A page that did not arrive, or a refund object the expand skipped: the plan
     // is built from less than Stripe says moved, and the difference must not pass

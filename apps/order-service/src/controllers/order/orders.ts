@@ -803,6 +803,16 @@ export const createOrder = async (
             });
           }
         } else if (plan && plan.allocatedMinor > 0) {
+          // The orders may still record more than the charge says moved, if a
+          // decision wrote an amount Stripe has not settled. That is a drift a
+          // person should see, and it is not a reason to hold every case on the
+          // payment: the money is on the books, in the safe direction.
+          const recorded = plan.allocations.reduce((sum, allocation) => sum + allocation.alreadyMinor, 0);
+          if (recorded > refundedMinor) {
+            logger.warning(
+              `[stripe] Orders on payment ${intentId} record ${recorded} minor units refunded while charge ${charge.id} reports ${refundedMinor}. The orders are not marked; check the difference in Stripe.`
+            );
+          }
           // The plan placed the money and every order already records it: a
           // replayed event, or a refund this platform issued, whose amount was
           // written before the webhook arrived. Nothing to write, and nothing to
