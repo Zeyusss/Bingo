@@ -1,4 +1,5 @@
 import { parseLineKey, resolveVariant } from "../../apps/product-service/src/utils/variant-key";
+import { resolveVariant as orderResolveVariant } from "../../apps/order-service/src/utils/variant-key";
 
 const shirt = { sizes: ["M", "L"], colors: ["Red", "Blue"] };
 const plain = { sizes: [], colors: [] };
@@ -60,6 +61,47 @@ describe("resolveVariant", () => {
     const odd = { sizes: ["M|color=Red"], colors: [] };
     const result = resolveVariant(odd, { size: "M|color=Red" });
     expect(result.ok && result.key).toBe("size=M%7Ccolor%3DRed");
+  });
+});
+
+describe("the three copies of the builder agree", () => {
+  // product-service validates the cart add, order-service validates the
+  // checkout, and user-ui builds the key the other two are compared against.
+  // If one drifts, checkout keys a line differently from the cart and the
+  // dedupe and the cart clearing match the wrong row.
+  const cases: Array<[string, unknown]> = [
+    ["nothing sent", undefined],
+    ["null", null],
+    ["empty object", {}],
+    ["a full pick", { color: "Red", size: "M" }],
+    ["reversed order", { size: "M", color: "Red" }],
+    ["size only", { size: "M" }],
+    ["colour only", { color: "Red" }],
+    ["a size the product lacks", { color: "Red", size: "XL" }],
+    ["an unknown option", { color: "Red", size: "M", engraving: "x" }],
+    ["a non-string value", { color: 1, size: "M" }],
+    ["a non-object", "M"],
+    ["an array", ["M"]],
+    ["a value with a separator in it", { size: "M|color=Red" }],
+  ];
+
+  const products = [
+    { sizes: ["M", "L"], colors: ["Red", "Blue"] },
+    { sizes: ["M"], colors: [] },
+    { sizes: [], colors: ["Red"] },
+    { sizes: [], colors: [] },
+  ];
+
+  it("returns the same verdict, key and options for every case", () => {
+    for (const product of products) {
+      for (const [label, raw] of cases) {
+        expect([label, product, orderResolveVariant(product, raw)]).toEqual([
+          label,
+          product,
+          resolveVariant(product, raw),
+        ]);
+      }
+    }
   });
 });
 

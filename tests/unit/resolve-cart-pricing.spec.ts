@@ -183,6 +183,30 @@ describe("resolveCartFromDb", () => {
     ).rejects.toThrow(/Only 3 available/);
   });
 
+  it("counts the units the buyer already holds at the summed level", async () => {
+    // A buyer re-checking out the cart they already hold: 3 in stock, 2 held
+    // by their own replaced session, 4 wanted across two sizes. Without the
+    // held units this fails on stock the buyer owns.
+    db.products.findMany.mockResolvedValue([{ ...shirt, stock: 3 }]);
+
+    await expect(
+      resolveCartFromDb(
+        [
+          { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "M" } },
+          { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "L" } },
+        ],
+        { ownHeld: new Map([["product-1", 2]]) },
+      ),
+    ).resolves.toBeTruthy();
+
+    await expect(
+      resolveCartFromDb([
+        { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "M" } },
+        { id: "product-1", quantity: 2, selectedOptions: { color: "blue", size: "L" } },
+      ]),
+    ).rejects.toThrow(/Only 3 available/);
+  });
+
   it("treats a missing variantKey as the option-less line", async () => {
     const { cart } = await resolveCartFromDb([{ id: "product-1", quantity: 1 }]);
     expect(cart[0].variantKey).toBe("");
