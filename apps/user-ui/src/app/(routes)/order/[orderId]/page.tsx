@@ -1,10 +1,12 @@
 "use client";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { Loader2, XCircle } from "lucide-react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
+import { orderAfterCancel, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 
 const page = () => {
   const params = useParams();
@@ -18,6 +20,9 @@ const page = () => {
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
+  // Null unless this order is cancelled, was paid online, and carries a refund
+  // state worth telling the buyer about.
+  const refundState = order ? refundStatusOf(order) : null;
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -70,11 +75,9 @@ const page = () => {
       // needs a person. Its wording is the honest one; a fixed "cancelled
       // successfully" hides all of that from the buyer.
       toast.success(res?.data?.message || "Order cancelled successfully.");
-      setOrder((prev: any) => ({
-        ...prev,
-        status: "Cancelled",
-        deliveryStatus: "Cancelled",
-      }));
+      // The response carries the refund outcome, so the refund line shows the
+      // moment the buyer cancels, not after a reload.
+      setOrder((prev: any) => (prev ? orderAfterCancel(prev, res?.data?.refund) : prev));
     } catch (error: any) {
       toast.error(error?.response?.data?.message || "Failed to cancel order.");
     } finally {
@@ -254,6 +257,23 @@ const page = () => {
           <span className="font-semibold">Total Paid</span>{" "}
           <span className="font-medium">{formatEgp(order.total)}</span>
         </p>
+        {refundState && (
+          <p>
+            <span className="font-semibold">Refund:</span>{" "}
+            <span className="font-medium">
+              {refundLine(refundState)}
+              {refundState === "manual" && (
+                <>
+                  {" "}If you have questions,{" "}
+                  <Link href="/contact" className="text-blue-600 underline">
+                    contact us
+                  </Link>
+                  .
+                </>
+              )}
+            </span>
+          </p>
+        )}
         {order.discountAmount > 0 && (
           <p>
             <span className="font-semibold">Discount Applied :</span>{" "}
