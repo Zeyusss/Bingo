@@ -122,6 +122,26 @@ URL should answer 401 and the admin review should show it through a signed link
 that expires in ten minutes. That is the only way to check the field; unit tests
 and types cannot.
 
+## 2d. Coupon usage counters
+
+The order service recounts coupon usage itself now. A job in
+`apps/order-service/src/jobs/order-lifecycle.job.ts` runs every 6 hours
+(`23 */6 * * *`), counts `coupon_redemptions` rows per coupon, and corrects any
+`discount_codes.usedCount` that disagrees with that count. It logs every fix with
+the coupon id, the stored value and the counted value, plus a one-line summary
+each run. It never deletes a redemption row, a row whose coupon is gone is
+reported and skipped, and it stops without writing when more coupons differ than
+one run may rewrite. Nothing to do at deploy time.
+
+To look at the state without waiting for the window, run the same code by hand.
+Dry run unless `--apply` is passed:
+
+    npx ts-node --transpile-only --compiler-options '{"module":"commonjs","target":"es2022","esModuleInterop":true}' apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts
+    ... --apply   # writes the corrected counters
+
+This is for looking, and for a deliberate repair after an incident. Do not edit
+`usedCount` by hand: the next run puts it back to the counted rows anyway.
+
 ## 3. Build
 
 Next.js 16 across all three apps. Build each:

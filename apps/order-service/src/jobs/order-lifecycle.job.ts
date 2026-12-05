@@ -9,6 +9,7 @@ import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
 import { unset } from "@packages/libs/mongo/unset";
+import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
 
 const logger = createLogger('order-service');
 
@@ -1029,6 +1030,22 @@ export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', trackedRun('
     logger.error(`[order-lifecycle] refreshStaleRatingsJob failed: ${error}`);
     throw error;
   }
+}));
+
+// ─── Job 8: Reconcile coupon usage counters ──────────────────────────────────
+// Runs every 6 hours. The undo of a cancellation cannot give a use back to the
+// counter on three paths (the coupon row is gone, the code is at its cap, or
+// another use landed first) while it must still restore the redemption row, so
+// usedCount can sit below the rows, and the gap compounds across cancels. The
+// per-user limit counts rows and is never affected; this keeps the global cap
+// honest. The same code has an operator entry with a dry run:
+//   npx ts-node --transpile-only apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts
+export const reconcileCouponUsageJob = cron.schedule('23 */6 * * *', trackedRun('order_reconcile_coupon_usage', async () => {
+  if (!(await acquireCronLock('order-reconcile-coupon-usage', 5 * 60 * 60 * 1000))) {
+    return { skipped: true as const };
+  }
+  const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+  return { details: { ...result } };
 }));
 
 export { markAbandonedJob, sendRecoveryEmailsJob, cleanupAbandonedOrdersJob };
