@@ -14,6 +14,7 @@ import InterestedInCard from "./InterestedInCard";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
+import { isLine, lineKeyOf } from "apps/user-ui/src/utils/variant-key";
 
 const CartPage = () => {
   const router = useRouter();
@@ -74,20 +75,20 @@ const CartPage = () => {
     return null;
   }
 
-  const decreaseQuantity = (id: string) => {
+  const decreaseQuantity = (id: string, variantKey: string) => {
     useStore.setState((state: any) => ({
       cart: state.cart.map((item: any) =>
-        item.id === id && item.quantity > 1
+        isLine(item, id, variantKey) && item.quantity > 1
           ? { ...item, quantity: item.quantity - 1 }
           : item
       ),
     }));
   };
 
-  const increaseQuantity = (id: string) => {
+  const increaseQuantity = (id: string, variantKey: string) => {
     useStore.setState((state: any) => ({
       cart: state.cart.map((item: any) => {
-        if (item.id === id) {
+        if (isLine(item, id, variantKey)) {
           const currentQuantity = item.quantity ?? 1;
           const stock = item.stock ?? 0;
           
@@ -105,8 +106,8 @@ const CartPage = () => {
     }));
   };
 
-  const removeItem = (id: string) => {
-    removeFromCart(id, user, location, deviceInfo);
+  const removeItem = (id: string, variantKey: string) => {
+    removeFromCart(id, user, location, deviceInfo, variantKey);
   };
 
   const couponCodeApplyHandler = async () => {
@@ -244,13 +245,13 @@ const CartPage = () => {
                   {cart.map((item: any) => {
                   return (
                     <tr
-                      key={item.id}
+                      key={`${item.id}|${lineKeyOf(item)}`}
                       className="border-b border-gray-100 group hover:bg-orange-50 transition-colors duration-200"
                     >
                       {/* Remove Button */}
                       <td className="px-6 py-6 align-top">
                         <button
-                          onClick={() => removeItem(item.id)}
+                          onClick={() => removeItem(item.id, lineKeyOf(item))}
                           className="p-2 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 transition-all duration-200"
                           title="Remove item"
                         >
@@ -304,7 +305,7 @@ const CartPage = () => {
                       <td className="px-6 py-6 text-center">
                         <div className="inline-flex items-center border border-gray-300 rounded-lg overflow-hidden shadow-sm">
                           <button
-                            onClick={() => decreaseQuantity(item.id)}
+                            onClick={() => decreaseQuantity(item.id, lineKeyOf(item))}
                             className="px-4 py-2 text-gray-700 hover:bg-orange-100 hover:text-orange-500 transition-colors duration-200 font-medium"
                             disabled={item.quantity <= 1}
                           >
@@ -314,7 +315,7 @@ const CartPage = () => {
                             {item.quantity}
                           </span>
                           <button
-                            onClick={() => increaseQuantity(item.id)}
+                            onClick={() => increaseQuantity(item.id, lineKeyOf(item))}
                             className={`px-4 py-2 font-medium transition-colors duration-200 ${
                               item.stock && item.stock > 0 && item.quantity >= item.stock
                                 ? 'bg-gray-200 text-gray-400 cursor-not-allowed'

@@ -2,12 +2,15 @@ import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { resolveCouponFromDb } from "./resolve-coupon";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { resolveVariant } from "./variant-key";
 
 export interface CartLineInput {
   id: string;
   quantity?: number;
   selectedOptions?: Record<string, unknown>;
   personalizationData?: unknown;
+  /** Names one line of a product: "" when the product has no options. */
+  variantKey?: string;
 }
 
 export interface ResolvedCartLine {
@@ -20,6 +23,8 @@ export interface ResolvedCartLine {
   discount_codes: string[];
   selectedOptions: Record<string, unknown>;
   personalizationData: unknown;
+  /** "" when the product has no options, or when the client sent none. */
+  variantKey: string;
 }
 
 function unitPrice(product: {
@@ -37,7 +42,6 @@ function unitPrice(product: {
 // Client-supplied per-line extras land in the order row and the Redis
 // session verbatim, so they get a shape and a size cap. Without one a buyer
 // could park up to the 5MB body limit on every line of every order.
-const MAX_SELECTED_OPTIONS_BYTES = 2048;
 const MAX_PERSONALIZATION_BYTES = 4096;
 
 function boundedExtras(
@@ -78,8 +82,17 @@ export async function resolveCartFromDb(
     ),
   ];
 
-  if (productIds.length !== cartInput.length) {
-    throw new ValidationError("Each cart item must include a valid product id.");
+  // One product can be several lines, one per variant (a shirt in M and L), so
+  // uniqueness is per line: (productId, variantKey). Checking the product ids
+  // alone rejected every two-size cart with "Each cart item must include a
+  // valid product id", which named the wrong problem.
+  const seenLines = new Set<string>();
+  for (const item of cartInput) {
+    if (!item || typeof item.id !== "string" || item.id.length === 0) {
+      throw new ValidationError(
+        "Each cart item must include a valid product id.",
+      );
+    }
   }
 
   const products = await prisma.products.findMany({
@@ -95,11 +108,17 @@ export async function resolveCartFromDb(
       sale_price: true,
       regular_price: true,
       discount_codes: true,
+      // Checkout takes the cart from the request body, so the options on it
+      // are client text. They are checked against what the product actually
+      // offers before any of it reaches the order line.
+      sizes: true,
+      colors: true,
     },
   });
 
   const productById = new Map(products.map((p) => [p.id, p]));
   const resolved: ResolvedCartLine[] = [];
+  const requestedByProduct = new Map<string, number>();
 
   for (const item of cartInput) {
     const product = productById.get(item.id);
@@ -113,12 +132,34 @@ export async function resolveCartFromDb(
     if (!Number.isInteger(quantity) || quantity < 1) {
       throw new ValidationError(`Invalid quantity for product ${product.title}.`);
     }
-    const available = product.stock + (opts.ownHeld?.get(product.id) ?? 0);
-    if (!opts.skipStockCheck && available < quantity) {
+    // Stock is one pool per product, so the check is against the total this
+    // cart asks for, not per line. Checking line by line let two lines of the
+    // same product pass a stock that only covers one of them.
+    requestedByProduct.set(
+      product.id,
+      (requestedByProduct.get(product.id) ?? 0) + quantity,
+    );
+
+    // The key is rebuilt from the buyer's options and checked against the
+    // product's sizes and colors, never taken from the request. An option that
+    // does not validate stops the checkout with the cart's own message rather
+    // than dropping to an option-less line: an order for a size the buyer did
+    // pick, recorded as no size at all, ships the wrong thing and the seller
+    // cannot see it. A product with no options and none sent is valid and gets
+    // the key "", which is also what every cart line written before variants
+    // existed carries.
+    const variant = resolveVariant(product, item.selectedOptions);
+    if (!variant.ok) {
+      throw new ValidationError(variant.message);
+    }
+    const variantKey = variant.key;
+    const selectedOptions = variant.options;
+    if (seenLines.has(`${product.id}|${variantKey}`)) {
       throw new ValidationError(
-        `Insufficient stock for ${product.title}. Only ${available} available.`,
+        "The same item is in the cart twice. Refresh the cart and try again.",
       );
     }
+    seenLines.add(`${product.id}|${variantKey}`);
 
     const price = unitPrice(product);
     resolved.push({
@@ -129,11 +170,7 @@ export async function resolveCartFromDb(
       sale_price: price,
       regular_price: product.regular_price,
       discount_codes: product.discount_codes,
-      selectedOptions: boundedExtras(
-        item.selectedOptions,
-        MAX_SELECTED_OPTIONS_BYTES,
-        "selectedOptions",
-      ),
+      selectedOptions,
       personalizationData: item.personalizationData == null
         ? null
         : boundedExtras(
@@ -141,7 +178,23 @@ export async function resolveCartFromDb(
             MAX_PERSONALIZATION_BYTES,
             "personalizationData",
           ),
+      variantKey,
     });
+  }
+
+  if (!opts.skipStockCheck) {
+    for (const [productId, requested] of requestedByProduct) {
+      const product = productById.get(productId)!;
+      // Units this buyer already holds in the session they are replacing are
+      // still theirs, so they count as available: without this a re-checkout
+      // of the same cart fails on stock the buyer owns.
+      const available = product.stock + (opts.ownHeld?.get(productId) ?? 0);
+      if (available < requested) {
+        throw new ValidationError(
+          `Insufficient stock for ${product.title}. Only ${available} available.`,
+        );
+      }
+    }
   }
 
   const subtotal = resolved.reduce(
@@ -162,8 +215,18 @@ export function serializeCartForSessionCompare(cart: ResolvedCartLine[]): string
         shopId: item.shopId,
         selectedOptions: item.selectedOptions,
         personalizationData: item.personalizationData,
+        // A cart stored before variants existed has no variantKey, and it has
+        // to compare equal to itself on the next call: an absent key and ""
+        // are the same line.
+        variantKey: item.variantKey ?? "",
       }))
-      .sort((a, b) => a.id.localeCompare(b.id)),
+      // Two lines of one product are told apart by their key, and the order of
+      // two such lines must not depend on which one the client sent first.
+      .sort((a, b) =>
+        a.id === b.id
+          ? a.variantKey.localeCompare(b.variantKey)
+          : a.id.localeCompare(b.id),
+      ),
   );
 }
 

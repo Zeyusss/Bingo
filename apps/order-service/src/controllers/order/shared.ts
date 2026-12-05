@@ -412,22 +412,33 @@ export const completeOrders = async (
         // three of a product in the cart who checks out one keeps the other
         // two, where deleting the row would silently empty their cart of the
         // units they still want.
-        const boughtByProduct = new Map<string, number>();
+        // Keyed by the line, not the product: a buyer can hold the same shirt
+        // in M and L, and both are cart rows of one product id. Keying by
+        // product took the total bought off every row of that product, so
+        // buying M also decremented L, or deleted it.
+        const lineKey = (productId: string, variantKey: string | null | undefined) =>
+          `${productId}|${variantKey ?? ""}`;
+        const boughtByLine = new Map<string, number>();
         for (const order of done) {
           for (const item of order.items ?? []) {
-            boughtByProduct.set(
-              item.productId,
-              (boughtByProduct.get(item.productId) ?? 0) + item.quantity,
-            );
+            const key = lineKey(item.productId, item.variantKey);
+            boughtByLine.set(key, (boughtByLine.get(key) ?? 0) + item.quantity);
           }
         }
-        if (boughtByProduct.size > 0) {
+        if (boughtByLine.size > 0) {
+          const boughtProductIds = [
+            ...new Set([...boughtByLine.keys()].map((key) => key.split("|")[0])),
+          ];
           const cartRows = await tx.cart_items.findMany({
-            where: { userId, productId: { in: [...boughtByProduct.keys()] } },
-            select: { id: true, productId: true, quantity: true },
+            where: { userId, productId: { in: boughtProductIds } },
+            select: { id: true, productId: true, quantity: true, variantKey: true },
           });
           for (const row of cartRows) {
-            const quantityBought = boughtByProduct.get(row.productId) ?? 0;
+            // An order line placed before variants existed has no variantKey,
+            // and matches the option-less cart row (""). That is deliberate.
+            const quantityBought =
+              boughtByLine.get(lineKey(row.productId, row.variantKey)) ?? 0;
+            if (quantityBought === 0) continue;
             if (row.quantity <= quantityBought) {
               await tx.cart_items.delete({ where: { id: row.id } });
             } else {
