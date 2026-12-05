@@ -372,8 +372,36 @@ async function main() {
     const retry = p.getByRole("button", { name: /try again/i }).first();
     await retry.waitFor({ timeout: 30000 });
     expect(!(await p.getByText(/order not found/i).first().isVisible().catch(() => false)), "a server error said the order does not exist");
-    await p.unroute("**/order/api/get-order-details/*");
+    // Two phases, both deterministic. In dev React runs the page's effect twice,
+    // so a second fetch is already in flight when the stub comes off; if it lands
+    // first the button unmounts and a click on it times out for 30s while the
+    // order is on screen. That is the flake this flow used to have.
+    let retryRequests = 0;
+    const countRetry = (request) => {
+      if (/order\/api\/get-order-details\//.test(request.url())) retryRequests += 1;
+    };
+    p.on("request", countRetry);
+
+    // Phase one, with the stub still failing: the button must send a request and
+    // the panel must stay, so a dead button fails here instead of passing later.
+    const answered = p.waitForResponse((r) => /order\/api\/get-order-details\//.test(r.url()), {
+      timeout: 20000,
+    });
     await retry.click();
+    const firstAnswer = await answered;
+    expect(retryRequests >= 1, "the retry button sent no request at all");
+    expect(firstAnswer.status() === 500, `the retry answered ${firstAnswer.status()} while the stub was up`);
+    expect(
+      await retry.isVisible().catch(() => false),
+      "the retry button vanished while its request was still failing",
+    );
+
+    // Phase two: the stub comes off and the order has to arrive. The click is
+    // repeated only if the button is still there, because the page may already
+    // have recovered from its own second fetch.
+    await p.unroute("**/order/api/get-order-details/*");
+    p.off("request", countRetry);
+    if (await retry.isVisible().catch(() => false)) await retry.click().catch(() => {});
     await p.getByText(/order #/i).first().waitFor({ timeout: 30000 });
   });
 
