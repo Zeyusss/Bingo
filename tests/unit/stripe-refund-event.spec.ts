@@ -94,7 +94,10 @@ describe("charge.refunded", () => {
           ],
         }],
       },
-      data: { refundStatus: "refunded", updatedAt: expect.any(Date) },
+      // refundedMinor is what a case decision caps itself at. This is the only
+      // refund path no job revisits, so a missing amount here would let a case
+      // pay the buyer the whole order again.
+      data: { refundStatus: "refunded", refundedMinor: 250_00, updatedAt: expect.any(Date) },
     });
   });
 

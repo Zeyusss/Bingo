@@ -663,7 +663,16 @@ export const createOrder = async (
               ],
             }],
           },
-          data: { refundStatus: "refunded", updatedAt: new Date() },
+          // The amount too, not only the status. This is the one refund path no
+          // job revisits: the order is marked here and never looked at again, so
+          // a missing refundedMinor would leave a case decision believing nothing
+          // had been refunded and paying the buyer the whole total a second time.
+          // charge.amount_refunded is already in minor units, the unit
+          // refundedMinor and the case cap use. On a payment that covers more
+          // than one order this is the whole charge on each of them, which can
+          // only overstate what an order has refunded, and overstating makes a
+          // later decision refuse rather than pay again.
+          data: { refundStatus: "refunded", refundedMinor, updatedAt: new Date() },
         });
       }
 
