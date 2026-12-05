@@ -92,7 +92,13 @@ const login = async (p, url, emailPh, passPh, email, password) => {
 // screen instead of only that a locator was missing.
 const loginAdmin = async (p) => {
   for (let attempt = 1; attempt <= 2; attempt++) {
-    await login(p, `${ADMIN_UI}/`, "Support@bingo.com", "***********", data.admin.email, data.admin.password);
+    await open(p, `${ADMIN_UI}/`);
+    await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
+    await p.getByPlaceholder("***********").fill(data.admin.password);
+    await p.locator('button[type="submit"]').first().click();
+    // The admin form is served at "/", so leaving /login proves nothing. Only a
+    // /dashboard URL means a session exists.
+    await p.waitForURL((u) => /\/dashboard/.test(u.pathname), { timeout: 20000 }).catch(() => {});
     await open(p, `${ADMIN_UI}/dashboard/orders`);
     try {
       await p.getByPlaceholder(/search by full order id/i).waitFor({ timeout: 20000 });
@@ -105,6 +111,10 @@ const loginAdmin = async (p) => {
           { cause: error },
         );
       }
+      // Admin sign-in is rate limited per address and route, and the other admin
+      // flows spend part of that budget. A minute of waiting lets the window roll
+      // over instead of failing on a limiter that clears itself.
+      await p.waitForTimeout(65000);
     }
   }
 };
@@ -401,12 +411,16 @@ async function main() {
   // their request managers retried a failed POST until #439. These flows drive
   // the real consoles: a failed read must still be retried, a failed write must
   // never be, and no toast may promise a retry that does not happen.
-  await flow("admin: a failed read retries itself", browser, async (p) => {
+  // One sign-in covers both halves. The admin sign-in is rate limited per address
+  // and route, and a sign-in per flow is what pushed the third one into the
+  // limiter, so the two assertions share a session rather than each buying one.
+  await flow("admin: a failed read retries, and a failed write does not", browser, async (p) => {
     await loginAdmin(p);
-    let attempts = 0;
+
+    let reads = 0;
     await p.route("**/order/api/get-admin-orders*", async (route) => {
-      attempts += 1;
-      if (attempts <= 2) {
+      reads += 1;
+      if (reads <= 2) {
         return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) });
       }
       return route.continue();
@@ -416,18 +430,15 @@ async function main() {
     // React Query, which retries a failed query on its own. That is why this
     // asserts the count and then the visible result rather than claiming one
     // layer: what the admin must end up seeing is the data, not an empty table.
-    for (let i = 0; i < 25 && attempts < 3; i++) await p.waitForTimeout(1000);
-    expect(attempts >= 3, `the read was attempted ${attempts} time(s); a 5xx on a read is retried`);
+    for (let i = 0; i < 25 && reads < 3; i++) await p.waitForTimeout(1000);
+    expect(reads >= 3, `the read was attempted ${reads} time(s); a 5xx on a read is retried`);
     await p.unroute("**/order/api/get-admin-orders*");
     // The third attempt went through to the real service. The seeded order's
     // shop name is what proves the page recovered instead of settling empty.
     await p.getByText(`Click Shop ${run}`).first().waitFor({ timeout: 30000 });
     const tableText = await p.locator("body").innerText();
     expect(!/no orders found/i.test(tableText), "the admin table stayed empty after the read succeeded on retry");
-  });
 
-  await flow("admin: a failed write is not retried, and no toast promises one", browser, async (p) => {
-    await loginAdmin(p);
     let writes = 0;
     await p.route("**/order/api/admin-resend-confirmation/*", async (route) => {
       writes += 1;
