@@ -63,6 +63,15 @@ it("says pending when the provider accepted the refund but has not settled it", 
   expect(result.pending).toBe(true);
 });
 
+it("says pending, not failed, when the refund waits on the buyer's bank", async () => {
+  // requires_action is outstanding at Stripe. Throwing here sent the caller into
+  // the recovery path, which issued a repair refund on top of it.
+  create.mockResolvedValueOnce({ id: "re_5", status: "requires_action" });
+  const result = await processRefund({ id: "order-5b", paymentMethod: "Credit Card", paymentIntentId: "pi_5b", total: 10 });
+  expect(result.refunded).toBe(false);
+  expect(result.pending).toBe(true);
+});
+
 it("treats a failed or canceled refund as no money moved", async () => {
   for (const status of ["failed", "canceled"]) {
     create.mockResolvedValueOnce({ id: "re_3", status });
@@ -98,6 +107,19 @@ describe("refundAlreadyIssued", () => {
     expect(await refundAlreadyIssued(order)).toBe(true);
     list.mockResolvedValue({ data: [{ id: "re_1", status: "pending", metadata: { orderId: "order-9" } }] });
     expect(await refundAlreadyIssued(order)).toBe(true);
+  });
+
+  it("counts a requires_action refund as live, so no repair is issued on top of it", async () => {
+    list.mockResolvedValue({
+      data: [{ id: "re_wait", status: "requires_action", amount: 2500, metadata: { orderId: "order-9" } }],
+    });
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+
+    // Unattributed, it is still someone's live refund: nothing is issued.
+    list.mockResolvedValue({ data: [{ id: "re_wait", status: "requires_action", amount: 5000 }] });
+    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe(null);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("does not treat another order's refund on the same intent as this order's", async () => {

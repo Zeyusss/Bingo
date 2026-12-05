@@ -47,8 +47,16 @@ const refundBody = async (
   };
 };
 
+// A refund that is outstanding at the provider. requires_action is in here on
+// purpose: the SDK's statuses are pending, requires_action, succeeded, failed
+// and canceled, and a requires_action refund is one waiting on the buyer's bank,
+// which can still be cancelled and still takes the money. Leaving it out said
+// "no refund exists", so the recovery path issued a repair refund on top of it
+// and the buyer could be paid twice.
 const refundIsLive = (refund: { status?: string | null }) =>
-  refund.status === "succeeded" || refund.status === "pending";
+  refund.status === "succeeded" ||
+  refund.status === "pending" ||
+  refund.status === "requires_action";
 
 /**
  * Processes a refund for a cancelled order.
@@ -110,11 +118,17 @@ export const processRefund = async (order: {
   if (status === "succeeded") {
     return { refunded: true, pending: false, message: "Stripe refund issued successfully." };
   }
-  if (status === "pending") {
+  // requires_action is outstanding too, not a failure: throwing on it sent the
+  // caller into the recovery path, which then issued a second refund on top of
+  // the one the buyer's bank was already processing.
+  if (status === "pending" || status === "requires_action") {
     return {
       refunded: false,
       pending: true,
-      message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+      message:
+        status === "pending"
+          ? "Stripe accepted the refund and it is still pending; it has not settled yet."
+          : "Stripe's refund is waiting on the buyer's bank (requires_action); it is outstanding, not failed.",
     };
   }
   // Thrown, not returned: the caller treats a throw as "no money moved" and runs

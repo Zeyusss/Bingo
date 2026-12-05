@@ -1330,6 +1330,10 @@ export const resolveDeliveryDispute = async (
     // what is recorded, so a refund that did not happen is never reported as one.
     let refundOutcome: "refunded" | "pending" | "manual" | null = null;
     let refundMessage: string | undefined;
+    // "pending" comes from two different places: the provider accepted the
+    // refund and it is settling, or the call was lost and nobody can say yet.
+    // Only the first one may be described as a refund on its way.
+    let refundAccepted = false;
     if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
       const { processRefund, refundAlreadyIssued } = require("../../utils/processRefund");
       const refundOrder = {
@@ -1343,6 +1347,7 @@ export const resolveDeliveryDispute = async (
         // A refund that is still pending is not a manual one: the reconcile job
         // scans "pending" and settles it, while "manual" is never looked at again.
         refundOutcome = result?.refunded ? "refunded" : result?.pending ? "pending" : "manual";
+        refundAccepted = Boolean(result?.pending);
         refundMessage = result?.message;
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
@@ -1371,12 +1376,17 @@ export const resolveDeliveryDispute = async (
     }
 
     const title = resolution === "delivered" ? "Delivery dispute closed" : "Delivery dispute: order cancelled";
+    // A refund the provider accepted is on its way, not one that failed: saying
+    // it "did not go through" to the buyer and the seller describes a different
+    // problem and invites a second refund.
     const refundSentence =
       isCashOnDeliveryOrder(order.paymentMethod)
         ? " and the cash refund is settled by hand"
         : refundOutcome === "refunded"
           ? " and the payment was refunded"
-          : " and the automatic refund did not go through, so it is being settled by hand";
+          : refundOutcome === "pending" && refundAccepted
+            ? " and the refund was accepted and is still settling with the payment provider, so it has not appeared yet"
+            : " and the automatic refund did not go through, so it is being settled by hand";
     const message =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
