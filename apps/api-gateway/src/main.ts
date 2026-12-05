@@ -5,6 +5,7 @@ import proxy from "express-http-proxy";
 import morgan from "morgan";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { normalizeRoutePath } from "./normalize-path";
+import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
@@ -43,53 +44,28 @@ const PROXY_TIMEOUT_MS = Number(process.env.PROXY_TIMEOUT_MS || 30_000);
 const CANCEL_TIMEOUT_MS = Number(process.env.PROXY_CANCEL_TIMEOUT_MS || 60_000);
 // A health check that waits 30s is not a health check.
 const HEALTH_TIMEOUT_MS = Number(process.env.PROXY_HEALTH_TIMEOUT_MS || 5_000);
-// Stripe gives a webhook roughly 20 seconds before it gives up and retries, so a
-// 30s leash would answer after Stripe had already stopped listening. 15s answers
-// inside the window it is trying to respect; the handler is idempotent, so a
-// retry that does arrive costs nothing.
-const WEBHOOK_TIMEOUT_MS = Number(process.env.PROXY_WEBHOOK_TIMEOUT_MS || 15_000);
-
-// One shape for both failures, so a page can tell them apart without parsing
-// prose. A timeout is 504 and its message says the work may still be completing:
-// a timed-out POST is never retried by the client, it is confirmed by reading
-// the order back.
-const makeProxyErrorHandler = (mount: string, timeoutMs: number) => (err: any, res: any) => {
-  // The library enforces `timeout` by aborting the request, so a timeout arrives
-  // here as ECONNRESET with "socket hang up", not as ETIMEDOUT. Elapsed time is
-  // what tells the two apart: an upstream that reset us early did it before the
-  // leash ran out. The margin is deliberate rather than an equality, because the
-  // abort and the timer that caused it do not land in the same tick.
-  const elapsed = Date.now() - Number((res?.req as any)?.__proxyStartedAt || 0);
-  const aborted = err?.code === 'ECONNRESET' || err?.code === 'ABORT_ERR' || err?.code === 'ECONNABORTED';
-  const timedOut =
-    err?.code === 'ETIMEDOUT' ||
-    err?.code === 'ESOCKETTIMEDOUT' ||
-    (aborted && elapsed >= timeoutMs - 500) ||
-    /timeout|timed ?out/i.test(String(err?.message ?? err ?? ''));
-  const status = timedOut ? 504 : 502;
-  const requestId = (res?.req?.headers?.['x-request-id'] as string) || 'none';
-  const method = String(res?.req?.method || '').toUpperCase();
-  // A timed-out POST may have done its work and lost only the answer, so it is
-  // told to confirm rather than to try again. A GET submitted nothing, so there
-  // is nothing to confirm and the wording stays plain.
-  // Only a read is safe to repeat. Every other method can have changed
-  // something before the answer was lost, so it is told to confirm rather than
-  // to try again: a cancel is a PUT, and a refund may already be under way.
-  const isRead = method === 'GET' || method === 'HEAD';
-  const message = timedOut
-    ? isRead
-      ? 'The server took too long to answer. Try again in a moment.'
-      : 'The server took too long to answer. This request may still be completing, so check before trying again.'
-    : 'The server could not be reached. This request changed nothing.';
-  console.error(
-    `[api-gateway] ${timedOut ? 'timeout' : 'upstream unreachable'} on ${mount} (request ${requestId}, ${method || 'unknown'}): ${err?.code || err?.message || err} after ${elapsed}ms of a ${timeoutMs}ms leash`,
-  );
-  res.status(status).json({
-    status: 'error',
-    code: timedOut ? 'upstream_timeout' : 'upstream_unreachable',
-    message,
-  });
-};
+// This leash has to sit above the handler, not below it. The webhook handler can
+// spend about 18s on one event (two Stripe calls at a 4s timeout with one network
+// retry), and a leash under that would answer 504 for a refund that is still
+// going to succeed, then Stripe would retry an event the gateway had already
+// given up on. 25s clears the handler's ceiling and Stripe's ~20s window.
+//
+// Answering late is safe because a retried event cannot refund twice. The event
+// is claimed in Redis with SET NX before any work and the claim is replaced with
+// processed/needs-reconciliation. The two refund branches use different Stripe
+// idempotency keys (order-refund-<orderId> and order-refund-seller-unavailable-
+// <sessionId>), but each key is stable across retries of the same event, so a
+// retry that re-runs the same branch replays that refund instead of issuing a
+// second one. A retry that landed in the other branch still cannot over-refund,
+// because both branches call processRefund with total 0, a full refund of the
+// intent, which Stripe refuses above what remains on the charge. The only
+// duplicate a retry can produce is the buyer's notification email.
+//
+// This number is a ceiling, not a design. The durable fix is for the webhook to
+// answer 200 immediately, mark the order refund-pending, and let the reconcile
+// job issue the refund with that same key, which takes the gateway out of the
+// refund path entirely.
+const WEBHOOK_TIMEOUT_MS = Number(process.env.PROXY_WEBHOOK_TIMEOUT_MS || 25_000);
 
 // Basic security headers on every response. The API only returns JSON, so nothing here affects the UIs.
 app.disable("x-powered-by");
@@ -141,6 +117,10 @@ app.use(
     proxyErrorHandler: makeProxyErrorHandler('POST /order/api/create-order (stripe webhook)', WEBHOOK_TIMEOUT_MS),
     proxyReqPathResolver: () => "/api/create-order",
     proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
+      // The error handler reads elapsed time from this stamp. Without it a reset
+      // on this mount could not be told from a timeout, and every reset was
+      // reported as one.
+      stampProxyStart(srcReq);
       proxyReqOpts.headers = proxyReqOpts.headers || {};
       proxyReqOpts.headers["x-forwarded-for"] =
         srcReq.ip || srcReq.socket.remoteAddress || "";
@@ -303,7 +283,7 @@ const makeProxyOptions = (
   proxyErrorHandler: makeProxyErrorHandler(mount, timeoutMs),
   proxyReqOptDecorator: (proxyReqOpts: any, srcReq: Request) => {
     // Stamped so the error handler can tell a timeout from a reset upstream.
-    (srcReq as any).__proxyStartedAt = Date.now();
+    stampProxyStart(srcReq);
     proxyReqOpts.headers = proxyReqOpts.headers || {};
     // Services see only the gateway as the caller, so pass the real client address on.
     proxyReqOpts.headers['x-forwarded-for'] = srcReq.ip || srcReq.socket.remoteAddress || '';

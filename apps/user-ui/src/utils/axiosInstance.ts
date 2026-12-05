@@ -1,6 +1,7 @@
 import axios from "axios";
 import { runRedirectToLogin } from "./redirect";
 import { toast as hotToast } from "react-hot-toast";
+import { canRetryMethod } from "@packages/utils/http/retry-policy";
 import { useStore } from "../store";
 
 // Pages fetch on the server too, where the toast library is not usable and threw, so the page returned 500.
@@ -275,7 +276,20 @@ axiosInstance.interceptors.response.use(
       rateLimitState.backoffUntil = Date.now() + backoffDelay;
       rateLimitState.consecutiveErrors++;
 
-      if (rateLimitState.consecutiveErrors === 1) {
+      // A 429 is a rejection, not a lost answer, so a read may be sent again.
+      // A write is not retried here at all: the shared rule in
+      // @packages/utils/http/retry-policy is that only reads may be repeated,
+      // and a buyer's write gets confirmed rather than quietly re-sent. The
+      // toasts below say what will actually happen, so a write is never told it
+      // is "retrying automatically" when nothing will retry it.
+      const mayRetry = canRetryMethod(originalRequest);
+
+      if (!mayRetry) {
+        toast.error("The server is busy, so this was not sent. Try again in a moment.", {
+          id: "rate-limit-toast",
+          duration: 8000,
+        });
+      } else if (rateLimitState.consecutiveErrors === 1) {
         toast.loading("Optimizing your experience...", {
           id: "rate-limit-toast",
           duration: 3000,
@@ -293,6 +307,7 @@ axiosInstance.interceptors.response.use(
       }
 
       if (
+        mayRetry &&
         !originalRequest._rateLimitRetry &&
         (originalRequest.metadata?.retryCount || 0) < 3
       ) {

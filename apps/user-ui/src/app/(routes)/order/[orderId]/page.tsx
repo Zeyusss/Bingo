@@ -88,6 +88,15 @@ const page = () => {
       // moment the buyer cancels, not after a reload.
       setOrder((prev: any) => (prev ? orderAfterCancel(prev, res?.data?.refund) : prev));
     } catch (error: any) {
+      // 409 means the order is already cancelled, which is what the buyer asked
+      // for: a second click, or a stale tab. Toasting that as a failure reads as
+      // if the cancellation was rejected, so the page reloads instead and shows
+      // the order in the state it is actually in.
+      if (error?.response?.status === 409) {
+        toast(error?.response?.data?.message || "This order is already cancelled.");
+        setReloadKey((key) => key + 1);
+        return;
+      }
       if (!(error as any)?.__timeoutToastShown) {
         toast.error(error?.response?.data?.message || "Failed to cancel order.");
       }

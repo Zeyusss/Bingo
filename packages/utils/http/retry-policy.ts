@@ -5,10 +5,10 @@
 // attempt could refund twice, cancel twice or place a second order. That is why
 // the method decides, before the status is even looked at.
 //
-// Both consoles' request managers use this one predicate, so the rule cannot
-// drift between them: admin-ui clicks refunds and cancels, seller-ui clicks
-// resends and cancels, and the buyer app has its own no-retry path for a
-// timed-out write.
+// Both consoles' request managers and the buyer app's axios interceptor use this
+// one predicate, so the rule cannot drift between them: admin-ui clicks refunds
+// and cancels, seller-ui clicks resends and cancels, and user-ui is where a
+// buyer places and cancels orders.
 
 const RETRYABLE_STATUSES = [408, 429];
 
