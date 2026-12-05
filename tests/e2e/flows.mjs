@@ -90,15 +90,31 @@ const mailSample = async (to) =>
 const mailCount = async (to, subject) =>
   (await mailFor(to)).filter((m) => String(m.Subject ?? "").includes(subject)).length;
 
+// Confirmations that name one order. The sweep also sends the confirmations of
+// the cash on delivery orders this same buyer placed earlier in the suite, and
+// they land after the card payment starts, so counting every confirmation the
+// buyer has would count other orders' mail as this payment's duplicates. The
+// order id is in the body (the tracking link carries it), so the count is of
+// mail about this order only.
+const mailNaming = async (to, subject, orderId) => {
+  const hits = (await mailFor(to)).filter((m) => String(m.Subject ?? "").includes(subject));
+  let naming = 0;
+  for (const m of hits) {
+    const msg = await (await fetch(`${MAIL}/api/v1/message/${m.ID}`)).json();
+    if (`${msg.HTML ?? ""}${msg.Text ?? ""}`.includes(orderId)) naming += 1;
+  }
+  return naming;
+};
+
 // The confirmation is owed by the claim and sent by the notifications job, not
 // by the webhook, so it arrives on the job's schedule rather than at once.
 // Waiting for it is what proves the marker really does get swept.
-const waitForMail = async (to, subject, atLeast, timeoutMs = 180000) => {
+const waitForMailNaming = async (to, subject, orderId, atLeast, timeoutMs = 180000) => {
   const deadline = Date.now() + timeoutMs;
-  let count = await mailCount(to, subject);
+  let count = await mailNaming(to, subject, orderId);
   while (count < atLeast && Date.now() < deadline) {
     await sleep(5000);
-    count = await mailCount(to, subject);
+    count = await mailNaming(to, subject, orderId);
   }
   return count;
 };
@@ -565,7 +581,6 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   const stamped = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(stamped.paymentIntentId === intentId, `the order carries intent ${stamped.paymentIntentId}`);
 
-  const emailBefore = await mailCount(user.email, "Order Confirmation");
   const event = {
     id: `evt_${run}_card`,
     object: "event",
@@ -600,10 +615,10 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   expect(after.totalSales === before.totalSales + quantity, `totalSales is ${after.totalSales}, expected ${before.totalSales + quantity}`);
 
   // Sent by the order-notifications job off the marker the claim wrote.
-  const emailAfter = await waitForMail(user.email, "Order Confirmation", emailBefore + 1);
+  const emailAfter = await waitForMailNaming(user.email, "Order Confirmation", order.id, 1);
   expect(
-    emailAfter === emailBefore + 1,
-    `${emailAfter - emailBefore} confirmation emails for one payment; the mail catcher holds for ${user.email}: ${JSON.stringify(await mailSample(user.email))}`,
+    emailAfter === 1,
+    `${emailAfter} confirmation emails name order ${order.id}; the mail catcher holds for ${user.email}: ${JSON.stringify(await mailSample(user.email))}`,
   );
 
   // Stripe redelivers. The same event twice must not pay twice, take stock
@@ -615,7 +630,7 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   const afterReplay = await prisma.products.findUnique({ where: { id: product.id } });
   expect(afterReplay.stock === after.stock, `stock after the replay is ${afterReplay.stock}, expected ${after.stock}`);
   expect(afterReplay.totalSales === after.totalSales, `totalSales after the replay is ${afterReplay.totalSales}, expected ${after.totalSales}`);
-  const emailReplay = await mailCount(user.email, "Order Confirmation");
+  const emailReplay = await mailNaming(user.email, "Order Confirmation", order.id);
   expect(emailReplay === emailAfter, `${emailReplay - emailAfter} extra confirmation emails after the replay`);
 
   // Last, so a wrong method cannot hide whether the money, the stock and the
