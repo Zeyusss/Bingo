@@ -30,6 +30,7 @@ import {
   decide,
   reopenCase,
   settleRefund,
+  clearUnattributedRefund,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { caseAdminRateLimiter, caseBuyerRateLimiter, couponRateLimiter } from '../middleware/rateLimiter';
@@ -53,6 +54,9 @@ router.post("/cases/:id/decision", isAuthenticated, isAdmin, caseAdminRateLimite
 router.post("/cases/:id/reopen", isAuthenticated, isAdmin, caseAdminRateLimiter, reopenCase);
 // A cash payout is confirmed by a person, and that is what writes its ledger row.
 router.post("/cases/:id/settle-refund", isAuthenticated, isAdmin, caseAdminRateLimiter, settleRefund);
+// An unattributed refund blocks every case on the payment until a person says
+// where the money went, so the action that unblocks them is the admin's too.
+router.post("/cases/:id/clear-unattributed", isAuthenticated, isAdmin, caseAdminRateLimiter, clearUnattributedRefund);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);

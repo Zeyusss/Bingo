@@ -414,8 +414,16 @@ model orders {
   // refunded, manual, manual_pending. Read by the cancel guard and the reconcile
   // job.
   refundStatus            String?
-  // What case decisions have refunded on this order so far, in minor units, so a
-  // second decision is capped at what is left rather than at the order total.
+  // Set when a refund at the payment provider could not be attributed to this
+  // order: a partial refund on a payment that covers several orders, with no
+  // refund naming one. The money moved, so a case must not decide a refund of its
+  // own on top and the decision refuses while this is set. Cleared by an admin
+  // who settles it by hand (POST /cases/:id/clear-unattributed), which also
+  // records how much of the refund belonged to this order and who said so.
+  refundUnattributedAt DateTime?
+  // What has been refunded on this order so far, in minor units: a case decision,
+  // a charge.refunded webhook and the admin clear above all write it, so a later
+  // decision is capped at what is left rather than at the order total.
   refundedMinor           Int?
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of
@@ -854,7 +862,7 @@ model case_events {
   actorType  String
   actorId    String?
   // opened | admin_requested | seller_answered | decision | auto_decision |
-  // refund_issued | refund_failed | reopened | closed
+  // refund_issued | refund_failed | refund_attributed | reopened | closed
   kind       String
   fromStatus String?
   toStatus   String?

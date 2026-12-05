@@ -245,10 +245,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   const alreadyRefunded = Math.max(0, Math.round((order as any).refundedMinor ?? 0));
+  const orderTotalMinor = toMinor(order.total ?? 0);
   const check = validateDecision({
     outcome: input.outcome,
     amountMinor: input.amountMinor ?? null,
-    orderTotalMinor: toMinor(order.total ?? 0),
+    orderTotalMinor,
     alreadyRefundedMinor: alreadyRefunded,
   });
   if (!check.ok) {
@@ -257,11 +258,69 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       check.reason === "nothing_left"
         ? "This order has already been refunded in full, so there is nothing left to refund."
         : check.reason === "amount_above_total"
-          ? "A partial refund cannot be more than what is left of the order."
+          ? `This order has ${(Math.max(0, orderTotalMinor - alreadyRefunded) / 100).toFixed(2)} EGP left to refund, so a partial refund cannot be more than that.`
           : check.reason === "amount_not_positive"
             ? "A partial refund needs an amount above zero, in piastres."
             : "That is not an outcome a case can have.";
     return { ok: false, code: 400, reason: check.reason, message };
+  }
+
+  // The money has to still be there to give back. The order's own refund state
+  // is the record of what happened to it outside this case, and a refunding
+  // decision on an order that is already refunded, being refunded, in manual
+  // hands, or under a bank dispute would pay the buyer twice or pay them while
+  // the bank is taking the money back. Only a refunding decision is refused:
+  // no_refund and replacement move nothing, so they stay available and are how an
+  // admin closes a case whose money has already gone back.
+  //
+  // On a dispute specifically: Stripe's refund guidance says refunding while the
+  // customer's bank raises a dispute can credit the customer twice, and lists
+  // charge_for_pending_refund_disputed as a refund failure for that case
+  // (https://docs.stripe.com/refunds). And amount_refunded counts refunds only, so
+  // a dispute debit does not raise it (https://docs.stripe.com/api/charges/object):
+  // the amount ceiling cannot stand in for this check.
+  if (check.refunds) {
+    const state = (order as any).refundStatus;
+    const unattributed = (order as any).refundUnattributedAt;
+    // "refunded" is not blocked on its own, on purpose. A case that refunded part
+    // of an order leaves exactly that status behind, and reopening it must be
+    // able to pay what is left: refusing every refunding outcome once the status
+    // is set would make the amount cap unreachable and leave the rest of the
+    // money owed with no way to pay it. The cap decides how much is left and
+    // refuses with nothing_left when nothing is.
+    //
+    // The one "refunded" this guard answers is an order marked refunded with no
+    // amount on record: every path that records an amount records refundedMinor
+    // too, so an absent amount is a full refund from a path that did not, and
+    // asking a provider to refund an exhausted charge fails the decision and
+    // strands the order behind it.
+    const refundedWithNoAmount =
+      state === "refunded" && !(Number((order as any).refundedMinor ?? 0) > 0);
+    const blocked =
+      state === "disputed" ||
+      state === "manual" ||
+      state === "pending" ||
+      refundedWithNoAmount ||
+      Boolean(unattributed);
+    if (blocked) {
+      await release();
+      const why =
+        state === "disputed"
+          ? "The payment on this order is under a bank dispute, so the money is not ours to refund."
+          : refundedWithNoAmount
+            ? "This order has already been refunded."
+            : state === "manual"
+              ? "A person is already settling a refund on this order."
+              : state === "pending"
+                ? "A refund on this order is already being processed."
+                : "A refund on this order's payment could not be attributed to an order, so no refund can be issued from here.";
+      return {
+        ok: false,
+        code: 409,
+        reason: "order_refund_blocked",
+        message: `${why} No refund was issued and the case is still open: decide it as no refund or a replacement, or settle the payment by hand.`,
+      };
+    }
   }
 
   // The key belongs to this decision, not to the case: a reopened case is a new
