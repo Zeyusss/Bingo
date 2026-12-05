@@ -160,7 +160,10 @@ export const noCaseHoldsTheMoney = () => ({
 
 export type DecisionCheck =
   | { ok: true; amountMinor: number; refunds: boolean }
-  | { ok: false; reason: "unknown_outcome" | "amount_not_positive" | "amount_above_total" };
+  | {
+      ok: false;
+      reason: "unknown_outcome" | "amount_not_positive" | "amount_above_total" | "nothing_left";
+    };
 
 /**
  * What a decision is allowed to say, and the one amount it stands for.
@@ -185,7 +188,11 @@ export const validateDecision = (input: {
     return { ok: false, reason: "unknown_outcome" };
   }
   if (input.outcome === "full_refund") {
-    if (remaining <= 0) return { ok: false, reason: "amount_not_positive" };
+    // Nothing left is not a bad amount: the order is already refunded in full,
+    // and telling an admin who asked for the rest of an order that "a partial
+    // refund needs an amount above zero" is a wrong sentence about a right
+    // refusal.
+    if (remaining <= 0) return { ok: false, reason: "nothing_left" };
     return { ok: true, amountMinor: remaining, refunds: true };
   }
   if (input.outcome === "partial_refund") {

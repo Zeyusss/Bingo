@@ -1474,6 +1474,17 @@ export const resolveDeliveryDispute = async (
       return next(new ValidationError("This order has no open dispute."));
     }
 
+    // A case that holds this order's money owns its refund. A delivery dispute
+    // and a case can be open on one order at the same time, and resolving the
+    // dispute as cancel-refund would refund the whole order outside the case's
+    // key while the case still holds it: the case could then never be decided,
+    // because its cap would see the full total already refunded, and the order
+    // would stay frozen behind a case nobody can close.
+    if (resolution === "cancel-refund") {
+      const held = caseHoldsTheMoney(order);
+      if (held) return sendApiError(res, 409, held);
+    }
+
     const now = new Date();
     // Cancelling a delivered order for the buyer puts the goods back on sale and
     // returns the coupon, exactly like the buyer's own cancel: the units are no
@@ -1485,7 +1496,10 @@ export const resolveDeliveryDispute = async (
     const claimAndRestock = () =>
       prisma.$transaction(async (tx) => {
         const result = await tx.orders.updateMany({
-          where: { id: orderId, deliveryDisputedAt: { not: null } },
+          // A decided order cannot be re-cancelled here: refundStatus is written
+          // by every path that refunds, so its absence is the proof that this
+          // order's money has not been dealt with yet.
+          where: { id: orderId, deliveryDisputedAt: { not: null }, AND: [unset("refundStatus")] },
           data:
             resolution === "delivered"
               ? {

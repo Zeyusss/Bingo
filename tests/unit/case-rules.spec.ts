@@ -171,10 +171,15 @@ describe("what a decision may say", () => {
     ).toEqual({ ok: true, amountMinor: 300_00, refunds: true });
   });
 
-  it("refuses to refund an order that is already fully refunded", () => {
+  it("refuses to refund an order that is already fully refunded, in its own words", () => {
+    // Not "amount_not_positive": the admin asked for what is left of an order,
+    // and nothing is left, which is a different refusal from a bad amount.
     expect(
       validateDecision({ outcome: "full_refund", orderTotalMinor: 500_00, alreadyRefundedMinor: 500_00 }),
-    ).toEqual({ ok: false, reason: "amount_not_positive" });
+    ).toEqual({ ok: false, reason: "nothing_left" });
+    expect(
+      validateDecision({ outcome: "full_refund", orderTotalMinor: 500_00, alreadyRefundedMinor: 600_00 }),
+    ).toEqual({ ok: false, reason: "nothing_left" });
   });
 
   it("refuses an outcome it does not know", () => {

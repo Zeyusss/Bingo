@@ -792,7 +792,7 @@ model order_cases {
   helpRequestId     String    @unique @db.ObjectId
   userId            String    @db.ObjectId
   shopId            String    @db.ObjectId
-  // open | awaiting_seller | awaiting_admin | decided | closed
+  // open | awaiting_seller | decided | closed
   status            String    @default("open")
   // not_received | damaged | not_as_described | other
   type              String

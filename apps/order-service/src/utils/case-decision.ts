@@ -254,11 +254,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   if (!check.ok) {
     await release();
     const message =
-      check.reason === "amount_above_total"
-        ? "A partial refund cannot be more than the order total."
-        : check.reason === "amount_not_positive"
-          ? "A partial refund needs an amount above zero, in piastres."
-          : "That is not an outcome a case can have.";
+      check.reason === "nothing_left"
+        ? "This order has already been refunded in full, so there is nothing left to refund."
+        : check.reason === "amount_above_total"
+          ? "A partial refund cannot be more than what is left of the order."
+          : check.reason === "amount_not_positive"
+            ? "A partial refund needs an amount above zero, in piastres."
+            : "That is not an outcome a case can have.";
     return { ok: false, code: 400, reason: check.reason, message };
   }
 
