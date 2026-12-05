@@ -20,6 +20,7 @@ import {
   couponRemovedMessage,
   couponUncheckedMessage,
   reverifyCoupon,
+  reverifyCouponForCart,
 } from "../../apps/user-ui/src/utils/cart-coupon";
 import OrderSummary from "../../apps/user-ui/src/shared/components/checkout/orderSummary";
 
@@ -168,5 +169,64 @@ describe("row 24: a coupon is re-checked when the cart changes", () => {
     expect(verify).not.toHaveBeenCalled();
     expect(result.coupon).toBeNull();
     expect(result.message).toBe("");
+  });
+});
+
+describe("row 24: an answer that arrives for a cart the buyer has left", () => {
+  it("changes nothing when the cart went to another shape and came back", async () => {
+    const cartA = [{ id: "p1", variantKey: "", quantity: 1, sale_price: 400 }];
+    const cartB = [{ id: "p1", variantKey: "", quantity: 2, sale_price: 400 }];
+
+    // The coupon was checked against A, and applied.
+    const applied = await reverifyCouponForCart({
+      code: "SAVE10",
+      cart: cartA,
+      verify: jest.fn().mockResolvedValue({
+        valid: true,
+        discount: 10,
+        discountAmount: "40.00",
+        discountedProductId: "p1",
+      }),
+      currentSignature: () => cartSignature(cartA),
+      isLatest: () => true,
+    });
+    expect(applied?.coupon?.discountAmount).toBe(40);
+
+    // The buyer adds a unit, a check for B starts, and before it answers they
+    // take the unit back out. Returning to A starts no new check, because A is
+    // the cart the coupon was already checked against.
+    let onScreen = cartSignature(cartB);
+    let release: (value: any) => void = () => {};
+    const answer = new Promise((resolve) => {
+      release = resolve;
+    });
+    const pending = reverifyCouponForCart({
+      code: "SAVE10",
+      cart: cartB,
+      verify: () => answer,
+      currentSignature: () => onScreen,
+      isLatest: () => true,
+    });
+    onScreen = cartSignature(cartA);
+    release({ valid: false, message: "This coupon has expired." });
+
+    // B's answer must not reach the page: the coupon still applies to A.
+    expect(await pending).toBeNull();
+  });
+
+  it("still drops an answer that a newer check has replaced", async () => {
+    const cart = [{ id: "p1", variantKey: "", quantity: 1, sale_price: 400 }];
+    let latest = true;
+
+    const pending = reverifyCouponForCart({
+      code: "SAVE10",
+      cart,
+      verify: jest.fn().mockResolvedValue({ valid: true, discount: 5, discountAmount: "20.00" }),
+      currentSignature: () => cartSignature(cart),
+      isLatest: () => latest,
+    });
+    latest = false;
+
+    expect(await pending).toBeNull();
   });
 });

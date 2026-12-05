@@ -16,7 +16,7 @@ import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
 import { isLine, lineKeyOf } from "apps/user-ui/src/utils/variant-key";
 import { cartLineTotal, cartSubtotal, cartUnitPrice } from "apps/user-ui/src/utils/cart-price";
-import { cartSignature, reverifyCoupon } from "apps/user-ui/src/utils/cart-coupon";
+import { cartSignature, reverifyCouponForCart } from "apps/user-ui/src/utils/cart-coupon";
 
 const CartPage = () => {
   const router = useRouter();
@@ -118,16 +118,25 @@ const CartPage = () => {
   // check may write the discount.
   const cartSignatureNow = cartSignature(cart);
   const couponCheckToken = useRef(0);
+  // The cart on screen, for an answer that lands after the buyer has moved on.
+  const cartSignatureRef = useRef(cartSignatureNow);
+  cartSignatureRef.current = cartSignatureNow;
   useEffect(() => {
     if (!storedCouponCode || cartUnknown) return;
     if (cartSignatureNow === couponCartSignature) return;
     const token = ++couponCheckToken.current;
-    void reverifyCoupon(storedCouponCode, cart, (code, lines) =>
-      axiosInstance
-        .put("/order/api/verify-coupon", { couponCode: code, cart: lines })
-        .then((res) => res.data)
-    ).then((result) => {
-      if (token !== couponCheckToken.current) return;
+    void reverifyCouponForCart({
+      code: storedCouponCode,
+      cart,
+      verify: (code, lines) =>
+        axiosInstance
+          .put("/order/api/verify-coupon", { couponCode: code, cart: lines })
+          .then((res) => res.data),
+      currentSignature: () => cartSignatureRef.current,
+      isLatest: () => token === couponCheckToken.current,
+    }).then((result) => {
+      // An answer for a cart that is no longer on screen changes nothing.
+      if (!result) return;
       setCouponCartSignature(result.signature);
       if (result.coupon) {
         setDiscountAmount(result.coupon.discountAmount);

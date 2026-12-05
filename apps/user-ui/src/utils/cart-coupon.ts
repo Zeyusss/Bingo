@@ -61,6 +61,33 @@ export function couponUncheckedMessage(code: string): string {
 }
 
 /**
+ * Re-checks a coupon and lets the answer through only when it still describes
+ * the cart on screen.
+ *
+ * The sequence this exists for: a check starts for cart B, the buyer puts the
+ * cart back to A before it answers, and B's answer arrives for a cart that is no
+ * longer there. A newer-check-wins token alone does not catch it - going back to
+ * A starts no new check, because A is the cart the coupon was already checked
+ * against - so the answer would clear a coupon that applies perfectly well to
+ * what the buyer is looking at. The answer carries the signature it was computed
+ * for, and an answer for any other cart changes nothing.
+ */
+export async function reverifyCouponForCart(args: {
+  code: string;
+  cart: any[] | null | undefined;
+  verify: (code: string, cart: any[]) => Promise<any>;
+  /** The signature of the cart on screen now, read when the answer lands. */
+  currentSignature: () => string;
+  /** False when a newer check has started since this one. */
+  isLatest: () => boolean;
+}): Promise<CouponCheck | null> {
+  const check = await reverifyCoupon(args.code, args.cart, args.verify);
+  if (!args.isLatest()) return null;
+  if (check.signature !== args.currentSignature()) return null;
+  return check;
+}
+
+/**
  * Re-checks a stored coupon against the cart as it is now.
  *
  * `verify` is the verify-coupon call, so this can be tested without a server.
