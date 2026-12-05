@@ -1,7 +1,7 @@
 // The Stripe client options are shared by three services. Two things matter
 // here: the pinned API version survives, and the host override that exists for
 // the end-to-end stub can never apply to a live process.
-import { stripeClientOptions } from "../../packages/libs/stripe/client";
+import { STRIPE_MAX_RETRIES, STRIPE_TIMEOUT_MS, stripeClientOptions } from "../../packages/libs/stripe/client";
 import { STRIPE_API_VERSION } from "../../packages/libs/stripe/api-version";
 
 const saved = { ...process.env };
@@ -14,7 +14,7 @@ it("uses the real API and the pinned version when no host is set", () => {
   delete process.env.STRIPE_API_PORT;
   delete process.env.STRIPE_API_PROTOCOL;
   const options = stripeClientOptions();
-  expect(options).toEqual({ apiVersion: STRIPE_API_VERSION });
+  expect(options).toMatchObject({ apiVersion: STRIPE_API_VERSION });
   expect("host" in options).toBe(false);
 });
 
@@ -54,11 +54,32 @@ it("refuses the override unless NODE_ENV says this is not a live process", () =>
 it("still uses the real API in production when no host is set", () => {
   delete process.env.STRIPE_API_HOST;
   process.env.NODE_ENV = "production";
-  expect(stripeClientOptions()).toEqual({ apiVersion: STRIPE_API_VERSION });
+  expect(stripeClientOptions()).toMatchObject({ apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS });
 });
 
 it("still uses the real API with NODE_ENV unset and no host", () => {
   delete process.env.STRIPE_API_HOST;
   delete process.env.NODE_ENV;
-  expect(stripeClientOptions()).toEqual({ apiVersion: STRIPE_API_VERSION });
+  expect(stripeClientOptions()).toMatchObject({ apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS });
+});
+
+// The default is 80 seconds and two retries. Anything a webhook awaits has to
+// finish inside Stripe's own ~20 second window, or the retry Stripe sends races
+// the delivery that is still running.
+it("bounds every client's wait well inside a webhook's budget", () => {
+  delete process.env.STRIPE_API_HOST;
+  const options = stripeClientOptions();
+  expect(options.timeout).toBe(STRIPE_TIMEOUT_MS);
+  expect(options.maxNetworkRetries).toBe(STRIPE_MAX_RETRIES);
+  expect(options.timeout * (options.maxNetworkRetries + 1)).toBeLessThan(20_000);
+});
+
+it("keeps the bound when the client is pointed at the stub", () => {
+  process.env.STRIPE_API_HOST = "127.0.0.1";
+  process.env.STRIPE_API_PORT = "12111";
+  process.env.STRIPE_API_PROTOCOL = "http";
+  process.env.NODE_ENV = "test";
+  const options = stripeClientOptions();
+  expect(options.timeout).toBe(STRIPE_TIMEOUT_MS);
+  expect(options.maxNetworkRetries).toBe(STRIPE_MAX_RETRIES);
 });
