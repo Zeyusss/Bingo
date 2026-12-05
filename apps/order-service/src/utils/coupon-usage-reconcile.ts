@@ -34,7 +34,16 @@ export type ReconcileLogger = {
 export type ReconcileResult = {
   checked: number;
   differing: number;
+  /** Coupons this run actually wrote. Always 0 in a dry run. */
   fixed: number;
+  /**
+   * Coupons a dry run would write. Counted the same way `fixed` is: a coupon
+   * that cannot be written (no usedCount on the row) is not in here, so the
+   * number a dry run reports is the number the apply run would really set.
+   */
+  wouldFix: number;
+  /** Coupons whose row has no usedCount at all, so this job cannot write them. */
+  unwritable: number;
   danglingRows: number;
   /** Set when the run refused to write. Nothing was changed. */
   stopped?: string;
@@ -63,10 +72,18 @@ const counterIsAbsent = async (prisma: any, couponId: string): Promise<boolean> 
   }
 };
 
+const plural = (count: number, one: string, many: string): string =>
+  `${count} ${count === 1 ? one : many}`;
+
+// Says what happened, and in a dry run says what would happen without claiming
+// a coupon is fixable when this job cannot write it: an absent usedCount cannot
+// be matched by the conditional write, so those are counted apart.
 const summaryLine = (result: ReconcileResult, applied: boolean): string =>
-  `Coupon usage reconcile: checked ${result.checked} coupons, ${result.differing} differed, ` +
-  `${result.fixed} ${applied ? 'fixed' : 'would be fixed'}, ` +
-  `${result.danglingRows} dangling rows skipped` +
+  `Coupon usage reconcile: checked ${plural(result.checked, 'coupon', 'coupons')}, ` +
+  `${result.differing} differed, ` +
+  `${applied ? `${result.fixed} fixed` : `${result.wouldFix} would be fixed`}, ` +
+  `${result.unwritable > 0 ? `${result.unwritable} cannot be written (no usedCount; run scripts/backfill-legacy-defaults.mjs), ` : ''}` +
+  `${plural(result.danglingRows, 'dangling row', 'dangling rows')} skipped` +
   `${result.stopped ? `, stopped: ${result.stopped}` : ''}.`;
 
 type Differing = {
@@ -119,8 +136,9 @@ export const reconcileCouponUsage = async ({
   // delete nothing.
   const dangling = [...rowsByCoupon.keys()].filter((couponId) => !known.has(couponId));
   for (const couponId of dangling) {
+    const count = rowsByCoupon.get(couponId) ?? 0;
     logger.warning(
-      `Coupon usage reconcile: ${rowsByCoupon.get(couponId)} redemption rows point at coupon ${couponId}, which no longer exists. Left alone.`,
+      `Coupon usage reconcile: ${plural(count, 'redemption row points', 'redemption rows point')} at coupon ${couponId}, which no longer exists. Left alone.`,
     );
   }
 
@@ -143,6 +161,8 @@ export const reconcileCouponUsage = async ({
     checked: coupons.length,
     differing: differing.length,
     fixed: 0,
+    wouldFix: 0,
+    unwritable: 0,
     danglingRows: dangling.length,
   };
 
@@ -154,6 +174,16 @@ export const reconcileCouponUsage = async ({
 
   if (!apply) {
     for (const item of differing) {
+      // The one case this job cannot fix, found the same way the write path
+      // finds it, so the dry run counts what an apply run would really do.
+      if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+        result.unwritable += 1;
+        logger.error(
+          `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
+        );
+        continue;
+      }
+      result.wouldFix += 1;
       const difference = item.rows - item.stored;
       logger.info(
         `Coupon usage reconcile (dry run): coupon ${item.id} (${item.code}) stores ${item.stored}, rows say ${item.rows} (${difference > 0 ? '+' : ''}${difference}).`,
@@ -176,6 +206,7 @@ export const reconcileCouponUsage = async ({
         `Coupon usage reconcile: coupon ${item.id} (${item.code}) stored usedCount ${item.stored}, rows said ${item.rows}. Set to ${item.rows}.`,
       );
     } else if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+      result.unwritable += 1;
       // Prisma reads an absent usedCount as 0, and a filter on 0 does not match
       // an absent field, so this row can never be written here. That is the data
       // problem coupon-data.ts already names, with the same fix.

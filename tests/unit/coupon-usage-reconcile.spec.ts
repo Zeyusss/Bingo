@@ -55,11 +55,41 @@ describe("reconcileCouponUsage", () => {
 
     const result = await reconcileCouponUsage({ prisma, logger, apply: false });
 
-    expect(result).toMatchObject({ checked: 1, differing: 1, fixed: 0, danglingRows: 0 });
+    expect(result).toMatchObject({
+      checked: 1,
+      differing: 1,
+      fixed: 0,
+      wouldFix: 1,
+      unwritable: 0,
+      danglingRows: 0,
+    });
     expect(writes).toHaveLength(0);
     expect(coupons[0].usedCount).toBe(1);
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("stores 1, rows say 2"));
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("would be fixed"));
+  });
+
+  it("does not call a coupon fixable on a dry run when its row has no counter", async () => {
+    // The dry run used to count every differing coupon as "would be fixed",
+    // including the one whose row has no usedCount and can never be written, so
+    // it reported 0 for two coupons it would really have fixed. The number has
+    // to match what the apply run does.
+    const coupons: Coupon[] = [
+      { id: "code-1", discountCode: "SAVE10", usedCount: 1 },
+      { id: "code-2", discountCode: "ABSENT", usedCount: null },
+    ];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 2, "code-2": 1 }, { counterAbsent: true });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: false });
+
+    expect(result).toMatchObject({ differing: 2, wouldFix: 1, fixed: 0, unwritable: 1 });
+    expect(writes).toHaveLength(0);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("1 would be fixed"));
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining("2 would be fixed"));
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
+    );
   });
 
   it("counts the rows through groupBy, not a raw aggregation", async () => {
@@ -180,6 +210,7 @@ describe("reconcileCouponUsage", () => {
     const result = await reconcileCouponUsage({ prisma, logger, apply: true });
 
     expect(result.fixed).toBe(0);
+    expect(result.unwritable).toBe(1);
     expect(writes[0]).toEqual({ where: { id: "code-1", usedCount: 0 }, data: { usedCount: 2 } });
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
