@@ -64,7 +64,7 @@ export const resendOrderConfirmation = async (
     const now = new Date();
     if (order.notifyLeaseUntil && order.notifyLeaseUntil > now) {
       return res.status(409).json({
-        message: "A sweep is sending this order's confirmation now. Try again in a few minutes.",
+        message: "A sweep is sending this order's confirmation now, which can take up to three minutes. Try again after that.",
       });
     }
 
@@ -102,7 +102,7 @@ export const resendOrderConfirmation = async (
       }
       if (fresh?.notifyLeaseUntil && fresh.notifyLeaseUntil > new Date()) {
         return res.status(409).json({
-          message: "A sweep is sending this order's confirmation now. Try again in a few minutes.",
+          message: "A sweep is sending this order's confirmation now, which can take up to three minutes. Try again after that.",
         });
       }
       if (fresh && NO_CONFIRMATION_STATUSES.includes(fresh.status)) {
@@ -110,8 +110,13 @@ export const resendOrderConfirmation = async (
           message: `This order is ${fresh.status}, so there is no confirmation to send.`,
         });
       }
+      // A null read means the order is gone (deleted, or removed between the
+      // read and the write). Saying "the buyer was already sent it" would be a
+      // guess about an order that no longer exists.
       return res.status(409).json({
-        message: "The buyer has already been sent this order's confirmation.",
+        message: fresh
+          ? "The buyer has already been sent this order's confirmation."
+          : "This order is no longer there, so there is no confirmation to send.",
       });
     }
 

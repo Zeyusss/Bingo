@@ -10,6 +10,7 @@
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { unset } from "../../packages/libs/mongo/unset";
 import {
+  giveUpWhere,
   leaseFree,
   resendableWhere,
   stillOwed,
@@ -86,6 +87,20 @@ describe("the admin resend's filter", () => {
   it("refuses to queue an order the sweep would not mail", () => {
     expect(resendableWhere("o1", now).status).toEqual({
       notIn: ["Cancelled", "abandoned", "pending_payment"],
+    });
+    // isDeleted is required on orders, so a plain false is the right test, and
+    // it closes the window between the route's read and its write.
+    expect(resendableWhere("o1", now).isDeleted).toBe(false);
+  });
+});
+
+describe("the give-up's filter", () => {
+  it("only lands on an order that is still out of attempts", () => {
+    // Without the attempts clause a give-up decided from a read taken before an
+    // admin resend re-abandons the order the resend just queued.
+    expect(giveUpWhere(["o1", "o2"], 5)).toEqual({
+      id: { in: ["o1", "o2"] },
+      notifyAttempts: { gte: 5 },
     });
   });
 });
