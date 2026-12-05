@@ -6,30 +6,45 @@
 // already accepted could sit on /login for as long as that queue was backed off,
 // which is indistinguishable from a failed sign-in.
 //
-// So navigate first, then load. A load that fails is reported through
-// onLoadError rather than swallowed, and the buyer stays signed in on the page
-// they landed on, with the cart filling in on the next successful load.
+// So navigate first, then load. Each load reports its own failure, so the caller
+// can say which one did not arrive instead of leaving the buyer with an empty
+// cart and no explanation.
+
+export type AfterLoginLoadFailure = {
+  cart: unknown | null;
+  wishlist: unknown | null;
+  retry: () => Promise<void>;
+};
 
 type AfterLoginOptions = {
   user: unknown;
   navigate: (path: string) => void;
   loadCart: (user: any) => Promise<void>;
   loadWishlist: (user: any) => Promise<void>;
-  onLoadError?: (error: unknown) => void;
+  onLoadError?: (failure: AfterLoginLoadFailure) => void;
 };
 
-export const afterLogin = async ({
+export const afterLogin = async (options: AfterLoginOptions): Promise<void> => {
+  options.navigate("/");
+  await loadAfterLogin(options);
+};
+
+const loadAfterLogin = async ({
   user,
-  navigate,
   loadCart,
   loadWishlist,
   onLoadError,
+  navigate,
 }: AfterLoginOptions): Promise<void> => {
-  navigate("/");
+  const [cart, wishlist] = await Promise.allSettled([loadCart(user), loadWishlist(user)]);
+  const cartError = cart.status === "rejected" ? cart.reason : null;
+  const wishlistError = wishlist.status === "rejected" ? wishlist.reason : null;
 
-  try {
-    await Promise.all([loadCart(user), loadWishlist(user)]);
-  } catch (error) {
-    if (onLoadError) onLoadError(error);
+  if ((cartError || wishlistError) && onLoadError) {
+    onLoadError({
+      cart: cartError,
+      wishlist: wishlistError,
+      retry: () => loadAfterLogin({ user, loadCart, loadWishlist, onLoadError, navigate }),
+    });
   }
 };

@@ -29,8 +29,10 @@ it("navigates before the cart and wishlist loads settle", async () => {
   expect(pending).toBeInstanceOf(Promise);
 });
 
-it("reports a failed load instead of swallowing it, and does not throw", async () => {
-  const errors: unknown[] = [];
+// The real store actions are covered in login-cart-load.spec.ts, which is where
+// a rejection actually comes from: these loaders used to swallow their own error.
+it("reports which load failed, and offers a retry, without throwing", async () => {
+  const failures: any[] = [];
   const failure = new Error("cart service 429");
 
   await expect(
@@ -39,11 +41,14 @@ it("reports a failed load instead of swallowing it, and does not throw", async (
       navigate: () => {},
       loadCart: () => Promise.reject(failure),
       loadWishlist: () => Promise.resolve(),
-      onLoadError: (error) => errors.push(error),
+      onLoadError: (reported) => failures.push(reported),
     }),
   ).resolves.toBeUndefined();
 
-  expect(errors).toEqual([failure]);
+  expect(failures).toHaveLength(1);
+  expect(failures[0].cart).toBe(failure);
+  expect(failures[0].wishlist).toBeNull();
+  expect(typeof failures[0].retry).toBe("function");
 });
 
 it("still navigates when a load fails", async () => {

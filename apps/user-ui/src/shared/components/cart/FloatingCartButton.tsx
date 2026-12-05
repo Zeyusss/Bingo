@@ -9,7 +9,7 @@ interface FloatingCartButtonProps {
 }
 
 export default function FloatingCartButton({ onClick }: FloatingCartButtonProps) {
-  const { getAuthenticatedCart } = useStore();
+  const { getAuthenticatedCart, isLoadingCart } = useStore();
   const { user, isLoading } = useUser();
   
 
@@ -17,7 +17,10 @@ export default function FloatingCartButton({ onClick }: FloatingCartButtonProps)
   const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
 
 
-  if (!user || isLoading || totalItems === 0) return null;
+  // While the cart is loading, an empty count means "not known yet", not "empty":
+  // hiding the button made a signed-in buyer think the cart was gone.
+  if (!user || isLoading) return null;
+  if (totalItems === 0 && !isLoadingCart) return null;
 
   return (
     <button
@@ -30,6 +33,14 @@ export default function FloatingCartButton({ onClick }: FloatingCartButtonProps)
         {totalItems > 0 && (
           <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full h-6 w-6 flex items-center justify-center font-medium animate-pulse shadow-lg">
             {totalItems > 99 ? '99+' : totalItems}
+          </span>
+        )}
+        {totalItems === 0 && isLoadingCart && (
+          <span
+            className="absolute -top-2 -right-2 bg-blue-500 text-white text-[10px] rounded-full h-6 w-6 flex items-center justify-center font-medium animate-pulse shadow-lg"
+            aria-label="Loading your cart"
+          >
+            …
           </span>
         )}
       </div>

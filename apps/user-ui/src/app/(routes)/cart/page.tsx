@@ -21,7 +21,7 @@ const CartPage = () => {
   const { user, isLoading } = useUser();
   const location = useLocationTracking();
   const deviceInfo = useDeviceTracking();
-  const { getAuthenticatedCart, removeFromCart, updateCartItemQuantity } = useStore();
+  const { getAuthenticatedCart, removeFromCart, updateCartItemQuantity, isLoadingCart } = useStore();
   
 
   const cart = getAuthenticatedCart(user);
@@ -234,7 +234,11 @@ const CartPage = () => {
             <div className="bg-white shadow-lg rounded-xl border border-gray-100 overflow-hidden">
               <div className="px-6 py-4 bg-gray-50 border-b border-gray-200">
                 <h3 className="text-lg font-semibold text-gray-800">Shopping Cart Items</h3>
-                <p className="text-sm text-gray-600 mt-1">{cart?.length || 0} {cart?.length === 1 ? 'item' : 'items'} in your cart</p>
+                <p className="text-sm text-gray-600 mt-1">
+                  {isLoadingCart && (cart?.length || 0) === 0
+                    ? "Loading your cart…"
+                    : `${cart?.length || 0} ${cart?.length === 1 ? 'item' : 'items'} in your cart`}
+                </p>
               </div>
               <table className="w-full">
                 <thead className="bg-gray-50 border-b border-gray-200">
@@ -248,6 +252,13 @@ const CartPage = () => {
                 </thead>
 
                 <tbody>
+                  {isLoadingCart && (cart?.length || 0) === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-6 py-10 text-center text-gray-500">
+                        Loading your cart… your items are still there.
+                      </td>
+                    </tr>
+                  )}
                   {cart.map((item: any) => {
                   return (
                     <tr

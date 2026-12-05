@@ -22,8 +22,6 @@ type FormData = {
 
 const Login = () => {
   
-  useRedirectIfAuthenticated();
-  
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [rememberMe, setRememberMe] = useState(false);
@@ -60,10 +58,30 @@ const Login = () => {
         navigate: (path) => router.push(path),
         loadCart: loadCartFromBackend,
         loadWishlist: loadWishlistFromBackend,
-        onLoadError: (error) => {
-          console.error("Error loading cart/wishlist after login:", error);
+        onLoadError: ({ cart, wishlist, retry }) => {
+          console.error("Error loading cart/wishlist after login:", { cart, wishlist });
+          const what =
+            cart && wishlist ? "cart and wishlist" : cart ? "cart" : "wishlist";
           toast.error(
-            "You are signed in, but your cart could not be loaded. Refresh the page to try again."
+            (t) => (
+              <span className="flex items-center gap-3">
+                <span>
+                  You are signed in and your items are safe. We could not load your {what}.
+                </span>
+                <button
+                  type="button"
+                  className="font-semibold underline whitespace-nowrap"
+                  onClick={() => {
+                    toast.dismiss(t.id);
+                    void retry();
+                  }}
+                >
+                  Retry
+                </button>
+              </span>
+            ),
+            // Long enough to read and to reach the Retry button.
+            { duration: 10000 }
           );
         },
       });
@@ -75,6 +93,11 @@ const Login = () => {
       setServerError(errorMessage);
     },
   });
+
+  // A successful login refetches the user query, and this hook would then send
+  // the page to /profile behind the navigation home: the last navigation wins and
+  // the buyer lands on /profile. It is only for visitors who arrive signed in.
+  useRedirectIfAuthenticated(!loginMutation.isPending && !loginMutation.isSuccess);
 
   const onSubmit = (data: FormData) => {
     loginMutation.mutate(data);

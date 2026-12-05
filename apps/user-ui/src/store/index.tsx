@@ -6,6 +6,7 @@ import { trackEvent } from "../utils/trackEvent";
 import { errorMessage, isClientRejection } from "../utils/api-error";
 import toast from "react-hot-toast";
 import { isLine, lineKeyOf, type SelectedOptions } from "../utils/variant-key";
+import { mergeCartLines, mergeWishlist } from "../utils/cart-merge";
 
 // The newest quantity request for each cart line, keyed by product and variant.
 // A line's buttons can be clicked again before the first answer arrives; without
@@ -595,17 +596,23 @@ export const useStore = create<Store>()(
       },
 
 
+      // A load the buyer cannot see the result of must not be silent: the caller
+      // is told when it fails, so it can say so. It also must not overwrite a line
+      // the buyer added while the request was in flight, so the answer is merged
+      // into the local cart rather than replacing it.
       loadCartFromBackend: async (user: any) => {
         if (!user?.id) return;
-        
+
         set({ isLoadingCart: true });
         try {
           const response = await cartApi.getCartItems();
-          if (response.success) {
-            set({ cart: response.cart });
+          if (!response.success) {
+            throw new Error("The cart request did not succeed");
           }
+          set((state) => ({ cart: mergeCartLines(state.cart, response.cart) }));
         } catch (error) {
           console.error('Error loading cart from backend:', error);
+          throw error;
         } finally {
           set({ isLoadingCart: false });
         }
@@ -614,15 +621,17 @@ export const useStore = create<Store>()(
 
       loadWishlistFromBackend: async (user: any) => {
         if (!user?.id) return;
-        
+
         set({ isLoadingWishlist: true });
         try {
           const response = await wishlistApi.getWishlistItems();
-          if (response.success) {
-            set({ wishlist: response.wishlist });
+          if (!response.success) {
+            throw new Error("The wishlist request did not succeed");
           }
+          set((state) => ({ wishlist: mergeWishlist(state.wishlist, response.wishlist) as any }));
         } catch (error) {
           console.error('Error loading wishlist from backend:', error);
+          throw error;
         } finally {
           set({ isLoadingWishlist: false });
         }
