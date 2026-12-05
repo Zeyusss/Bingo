@@ -281,20 +281,38 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   if (check.refunds) {
     const state = (order as any).refundStatus;
     const unattributed = (order as any).refundUnattributedAt;
-    if (state || unattributed) {
+    // "refunded" is not blocked on its own, on purpose. A case that refunded part
+    // of an order leaves exactly that status behind, and reopening it must be
+    // able to pay what is left: refusing every refunding outcome once the status
+    // is set would make the amount cap unreachable and leave the rest of the
+    // money owed with no way to pay it. The cap decides how much is left and
+    // refuses with nothing_left when nothing is.
+    //
+    // The one "refunded" this guard answers is an order marked refunded with no
+    // amount on record: every path that records an amount records refundedMinor
+    // too, so an absent amount is a full refund from a path that did not, and
+    // asking a provider to refund an exhausted charge fails the decision and
+    // strands the order behind it.
+    const refundedWithNoAmount =
+      state === "refunded" && !(Number((order as any).refundedMinor ?? 0) > 0);
+    const blocked =
+      state === "disputed" ||
+      state === "manual" ||
+      state === "pending" ||
+      refundedWithNoAmount ||
+      Boolean(unattributed);
+    if (blocked) {
       await release();
       const why =
         state === "disputed"
           ? "The payment on this order is under a bank dispute, so the money is not ours to refund."
-          : state === "refunded"
+          : refundedWithNoAmount
             ? "This order has already been refunded."
             : state === "manual"
               ? "A person is already settling a refund on this order."
               : state === "pending"
                 ? "A refund on this order is already being processed."
-                : state
-                  ? `This order's payment is marked "${state}", so no refund can be issued from here.`
-                  : "A refund on this order's payment could not be attributed to an order, so no refund can be issued from here.";
+                : "A refund on this order's payment could not be attributed to an order, so no refund can be issued from here.";
       return {
         ok: false,
         code: 409,

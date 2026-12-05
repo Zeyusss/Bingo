@@ -345,12 +345,28 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(resolveProvider).not.toHaveBeenCalled();
   });
 
-  it("refuses when the order says refunded even if the amount was never recorded", async () => {
+  it("refuses when the order says refunded and no amount was ever recorded", async () => {
+    // Every refund path that records an amount also records the status, so this
+    // is a full refund from a path that did not. Asking a provider to refund an
+    // exhausted charge would fail the decision and strand the order behind it.
     prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "refunded" });
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
     expect(result).toMatchObject({ ok: false, code: 409, reason: "order_refund_blocked" });
     expect(resolveProvider).not.toHaveBeenCalled();
+  });
+
+  it("lets a reopened case refund what is left of a partly refunded order", async () => {
+    // The case refunded 30 of 80 and left refundStatus "refunded". Reopening it
+    // must be able to pay the remaining 50: the guard must not steal the cap's job.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "refunded", refundedMinor: 30_00 });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 50_00, refundStatus: "refunded" });
+    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: expect.objectContaining({ refundStatus: "refunded", refundedMinor: 80_00 }),
+    });
   });
 });
 
