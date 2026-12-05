@@ -17,17 +17,18 @@ const makePrisma = (coupons: Coupon[], rowsByCoupon: Record<string, number>) => 
       if (command.aggregate) {
         return {
           cursor: {
-            firstBatch: Object.entries(rowsByCoupon).map(([id, rows]) => ({ _id: id, rows })),
+            firstBatch: Object.entries(rowsByCoupon).map(([id, rows]) => ({ couponId: id, rows })),
           },
         };
       }
       writes.push(command);
       const [update] = command.updates;
-      const target = coupons.find((coupon) => coupon.id === update.q._id);
+      // _id is an ObjectId in the collection, so the filter names it as one.
+      const target = coupons.find((coupon) => coupon.id === update.q._id.$oid);
       if (!target) return { n: 0, nModified: 0 };
       // The write is conditional on what the run read.
       const matches = update.q.$or
-        ? target.usedCount == null
+        ? target.usedCount == null || target.usedCount === 0
         : target.usedCount === update.q.usedCount;
       if (!matches) return { n: 0, nModified: 0 };
       target.usedCount = update.u.$set.usedCount;
@@ -127,6 +128,35 @@ describe("reconcileCouponUsage", () => {
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("not believable"),
     );
+  });
+
+  it("names the ObjectId in the filter, so the write can match the row", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 1 }];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 2 });
+
+    await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+
+    expect(writes[0].updates[0].q._id).toEqual({ $oid: "code-1" });
+  });
+
+  it("takes a raised ceiling for a backlog", async () => {
+    const coupons: Coupon[] = Array.from({ length: MAX_FIXES_PER_RUN + 1 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma } = makePrisma(coupons, rows);
+
+    const result = await reconcileCouponUsage({
+      prisma,
+      logger: makeLogger(),
+      apply: true,
+      maxFixes: MAX_FIXES_PER_RUN + 1,
+    });
+
+    expect(result.stopped).toBeUndefined();
+    expect(result.fixed).toBe(MAX_FIXES_PER_RUN + 1);
   });
 
   it("sets a counter that was never written", async () => {

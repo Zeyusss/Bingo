@@ -13,9 +13,10 @@
 // - A redemption row is never deleted. A row pointing at a coupon that no
 //   longer exists is reported and skipped, not counted into anything.
 // - Only coupons whose stored value differs are written.
-// - A write is conditional on the value that was read, so a redemption landing
-//   between the count and the write is left for the next run instead of being
-//   overwritten.
+// - The stored values are read before the rows are counted, and a write is
+//   conditional on the value that was read. A use that lands between the read
+//   and the write bumps the counter, the filter misses, and the next run counts
+//   it; nothing is overwritten with a count taken before the change.
 // - A run that would rewrite too many coupons, or that counts something not
 //   believable, stops and says so instead of rewriting the collection.
 
@@ -53,8 +54,6 @@ type Differing = {
   code: string;
   stored: number;
   rows: number;
-  /** True when usedCount is absent or null on the row, not stored as 0. */
-  wasAbsent: boolean;
 };
 
 /**
@@ -66,25 +65,36 @@ export const reconcileCouponUsage = async ({
   prisma,
   logger,
   apply,
+  maxFixes = MAX_FIXES_PER_RUN,
 }: {
   prisma: any;
   logger: ReconcileLogger;
   apply: boolean;
+  /** Overrides the per-run ceiling. The scheduled job leaves it at the default. */
+  maxFixes?: number;
 }): Promise<ReconcileResult> => {
-  // One aggregation, not a count per coupon.
+  // The stored values first: these are what the writes below are conditioned on,
+  // so a use that lands after this read makes the write miss instead of being
+  // overwritten with a count taken before it.
+  const coupons = await prisma.discount_codes.findMany({
+    select: { id: true, discountCode: true, usedCount: true },
+  });
+
+  // One aggregation, not a count per coupon. couponId is an ObjectId, and the
+  // rest of this file works in the hex strings Prisma hands out, so the group
+  // key is stringified here.
   const grouped = await prisma.$runCommandRaw({
     aggregate: 'coupon_redemptions',
-    pipeline: [{ $group: { _id: '$couponId', rows: { $sum: 1 } } }],
+    pipeline: [
+      { $group: { _id: '$couponId', rows: { $sum: 1 } } },
+      { $project: { _id: 0, couponId: { $toString: '$_id' }, rows: 1 } },
+    ],
     cursor: { batchSize: MAX_PLAUSIBLE_ROWS },
   });
   const rowsByCoupon = new Map<string, number>();
   for (const doc of grouped?.cursor?.firstBatch ?? []) {
-    if (typeof doc?._id === 'string') rowsByCoupon.set(doc._id, Number(doc.rows ?? 0));
+    if (typeof doc?.couponId === 'string') rowsByCoupon.set(doc.couponId, Number(doc.rows ?? 0));
   }
-
-  const coupons = await prisma.discount_codes.findMany({
-    select: { id: true, discountCode: true, usedCount: true },
-  });
   const known = new Set(coupons.map((coupon: any) => coupon.id));
 
   // Real history that outlived its coupon: report it, count it into nothing,
@@ -107,13 +117,7 @@ export const reconcileCouponUsage = async ({
       continue;
     }
     if (rows !== stored) {
-      differing.push({
-        id: coupon.id,
-        code: coupon.discountCode,
-        stored,
-        rows,
-        wasAbsent: coupon.usedCount == null,
-      });
+      differing.push({ id: coupon.id, code: coupon.discountCode, stored, rows });
     }
   }
 
@@ -124,8 +128,8 @@ export const reconcileCouponUsage = async ({
     danglingRows: dangling.length,
   };
 
-  if (differing.length > MAX_FIXES_PER_RUN) {
-    result.stopped = `${differing.length} coupons differ, more than the ${MAX_FIXES_PER_RUN} a run may rewrite`;
+  if (differing.length > maxFixes) {
+    result.stopped = `${differing.length} coupons differ, more than the ${maxFixes} a run may rewrite`;
     logger.error(`Coupon usage reconcile stopped: ${result.stopped}. Nothing was written.`);
     return result;
   }
@@ -143,10 +147,18 @@ export const reconcileCouponUsage = async ({
 
   for (const item of differing) {
     // Conditional on what was read: a redemption that landed while this ran
-    // makes the write miss, and the next run counts it.
-    const filter = item.wasAbsent
-      ? { _id: item.id, $or: [{ usedCount: null }, { usedCount: { $exists: false } }] }
-      : { _id: item.id, usedCount: item.stored };
+    // makes the write miss, and the next run counts it. `_id` is an ObjectId, so
+    // it is named as one. On a stored 0 the filter also accepts a null or absent
+    // usedCount: Prisma reads an absent field as 0, so the two look the same
+    // here, and a filter on 0 alone never matches an absent field (see
+    // coupon-data.ts).
+    const filter =
+      item.stored === 0
+        ? {
+            _id: { $oid: item.id },
+            $or: [{ usedCount: 0 }, { usedCount: null }, { usedCount: { $exists: false } }],
+          }
+        : { _id: { $oid: item.id }, usedCount: item.stored };
     const written = await prisma.$runCommandRaw({
       update: 'discount_codes',
       updates: [{ q: filter, u: { $set: { usedCount: item.rows } } }],
