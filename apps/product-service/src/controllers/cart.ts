@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import prisma from '@packages/libs/prisma';
 import { orderedImages } from "@packages/libs/mongo/images-order";
 import { pathParam } from "@packages/middleware/params";
+import { parseLineKey, resolveVariant } from "../utils/variant-key";
 
 
 export const getCartItems = async (req: Request, res: Response) => {
@@ -58,6 +59,10 @@ export const getCartItems = async (req: Request, res: Response) => {
       stock: item.product.stock,
       slug: item.product.slug,
       cartItemId: item.id,
+      // One product can be several lines, one per variant. The pair
+      // (id, variantKey) names a line; id alone does not.
+      variantKey: item.variantKey,
+      selectedOptions: item.selectedOptions ?? {},
       createdAt: item.createdAt
     }));
 
@@ -149,12 +154,31 @@ export const addToCart = async (req: Request, res: Response) => {
       });
     }
 
+    const variant = resolveVariant(product, req.body.selectedOptions);
+    if (!variant.ok) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_OPTIONS',
+        message: variant.message
+      });
+    }
+    const variantKey = variant.key;
+
+    // Stock is one pool per product, so the cap covers every variant line the
+    // buyer already holds, not just this one. The checkout reservation is still
+    // the hard guard; this keeps the cart from promising more than exists.
+    const otherLines = await prisma.cart_items.aggregate({
+      where: { userId, productId, NOT: { variantKey } },
+      _sum: { quantity: true }
+    });
+    const heldElsewhere = otherLines._sum.quantity ?? 0;
+    const room = product.stock - heldElsewhere;
 
     // Two adds can arrive together: a double-click on Add to cart, or the same
     // product in two tabs. A read-then-write loses one of them, and two creates
-    // on a product that is not in the cart yet collide on the unique
-    // (userId, productId) and 500. So the add is one conditional increment, and
-    // a create that loses the race falls back to it.
+    // on a line that is not in the cart yet collide on the unique
+    // (userId, productId, variantKey) and 500. So the add is one conditional
+    // increment, and a create that loses the race falls back to it.
     const cartInclude = {
       product: {
         include: {
@@ -164,19 +188,22 @@ export const addToCart = async (req: Request, res: Response) => {
       }
     } as const;
 
+    const lineWhere = { userId_productId_variantKey: { userId, productId, variantKey } };
+
     const bumpExistingLine = () =>
       prisma.cart_items.updateMany({
         where: {
           userId,
           productId,
-          quantity: { lte: product.stock - quantity }
+          variantKey,
+          quantity: { lte: room - quantity }
         },
         data: { quantity: { increment: quantity } }
       });
 
     const findLine = () =>
       prisma.cart_items.findUnique({
-        where: { userId_productId: { userId, productId } },
+        where: lineWhere,
         include: cartInclude
       });
 
@@ -194,7 +221,7 @@ export const addToCart = async (req: Request, res: Response) => {
       cartItem = await findLine();
     } else {
       const existingLine = await prisma.cart_items.findUnique({
-        where: { userId_productId: { userId, productId } },
+        where: lineWhere,
         select: { id: true }
       });
 
@@ -203,13 +230,19 @@ export const addToCart = async (req: Request, res: Response) => {
         return tooMany();
       }
 
-      if (quantity > product.stock) {
+      if (quantity > room) {
         return tooMany();
       }
 
       try {
         cartItem = await prisma.cart_items.create({
-          data: { userId, productId, quantity },
+          data: {
+            userId,
+            productId,
+            quantity,
+            variantKey,
+            selectedOptions: variant.options
+          },
           include: cartInclude
         });
         added = true;
@@ -245,6 +278,9 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
     const userId = (req as any).user?.id;
     const { productId } = req.body;
     const quantity = parseQuantity(req.body.quantity);
+    // The line's own key, as getCartItems returned it. Left out, it means the
+    // line with no options.
+    const variantKey = parseLineKey(req.body.variantKey ?? '');
     
     if (!userId) {
       return res.status(401).json({
@@ -271,6 +307,12 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
         message: 'Invalid productId format'
       });
     }
+    if (variantKey === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid variantKey'
+      });
+    }
 
     const product = await prisma.products.findUnique({
       where: { id: productId }
@@ -283,17 +325,28 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       });
     }
 
-    if (quantity > product.stock) {
+    // Stock is one pool per product: this line may take what the buyer's other
+    // variant lines of the product leave.
+    const otherLines = await prisma.cart_items.aggregate({
+      where: { userId, productId, NOT: { variantKey } },
+      _sum: { quantity: true }
+    });
+    const room = product.stock - (otherLines._sum.quantity ?? 0);
+    if (quantity > room) {
+      // The number the buyer is refused against is the room left after their
+      // other lines of this product, not the product's whole stock: saying
+      // "only 10 available" while refusing 2 of them cannot be reconciled.
       return res.status(400).json({
         success: false,
-        message: `Only ${product.stock} items available in stock`
+        message: `Only ${Math.max(room, 0)} more of this item can be added: the other lines in your cart already hold the rest`
       });
     }
 
     await prisma.cart_items.updateMany({
       where: {
         userId,
-        productId
+        productId,
+        variantKey
       },
       data: { quantity }
     });
@@ -331,10 +384,23 @@ export const removeFromCart = async (req: Request, res: Response) => {
       });
     }
 
+    // ?variantKey=<key> removes exactly that line, and ?variantKey= (empty)
+    // removes the line with no options. Left out, every line of the product
+    // goes, which is what a client from before variants expects.
+    const rawKey = req.query.variantKey;
+    const variantKey = rawKey === undefined ? undefined : parseLineKey(rawKey);
+    if (variantKey === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid variantKey'
+      });
+    }
+
     await prisma.cart_items.deleteMany({
       where: {
         userId,
-        productId
+        productId,
+        ...(variantKey === undefined ? {} : { variantKey })
       }
     });
 

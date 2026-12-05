@@ -141,7 +141,7 @@ describe("payment_intent.succeeded webhook", () => {
     });
     expect(db.cart_items.findMany).toHaveBeenCalledWith({
       where: { userId: "user-1", productId: { in: ["product-1"] } },
-      select: { id: true, productId: true, quantity: true },
+      select: { id: true, productId: true, quantity: true, variantKey: true },
     });
     expect(sendEmail).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
@@ -161,6 +161,57 @@ describe("payment_intent.succeeded webhook", () => {
       data: { reservedStock: { decrement: 2 }, totalSales: { increment: 2 } },
     });
     expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("clears the size that was bought and leaves the other size of the same product", async () => {
+    // One shirt in M and L is two cart rows of one product id. Keying the
+    // clearing by product took the bought total off both rows.
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...order,
+        items: [
+          {
+            productId: "product-1",
+            quantity: 2,
+            price: 100,
+            selectedOptions: { size: "M" },
+            variantKey: "size=M",
+          },
+        ],
+      },
+    ]);
+    db.cart_items.findMany.mockResolvedValue([
+      { id: "cart-m", productId: "product-1", quantity: 2, variantKey: "size=M" },
+      { id: "cart-l", productId: "product-1", quantity: 1, variantKey: "size=L" },
+    ]);
+
+    await run();
+
+    expect(db.cart_items.delete).toHaveBeenCalledWith({ where: { id: "cart-m" } });
+    expect(db.cart_items.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "cart-l" } }),
+    );
+    expect(db.cart_items.delete).not.toHaveBeenCalledWith({
+      where: { id: "cart-l" },
+    });
+  });
+
+  it("matches an order line written before variants to the option-less cart row", async () => {
+    // The order line has no variantKey at all, as every order placed before
+    // this change does. It stands for the "" line, and only that one.
+    db.cart_items.findMany.mockResolvedValue([
+      { id: "cart-plain", productId: "product-1", quantity: 2, variantKey: "" },
+      { id: "cart-l", productId: "product-1", quantity: 1, variantKey: "size=L" },
+    ]);
+
+    await run();
+
+    expect(db.cart_items.delete).toHaveBeenCalledWith({
+      where: { id: "cart-plain" },
+    });
+    expect(db.cart_items.delete).not.toHaveBeenCalledWith({
+      where: { id: "cart-l" },
+    });
   });
 
   it("takes only the bought units out of the cart, not the whole line", async () => {

@@ -8,6 +8,7 @@ import { X, ShoppingBag, Plus, Minus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
+import { lineKeyOf } from "../../../utils/variant-key";
 
 interface SideCartProps {
   isOpen: boolean;
@@ -61,11 +62,11 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
     return sum + (price * quantity);
   }, 0) || 0;
 
-  const handleQuantityChange = (itemId: string, newQuantity: number) => {
+  const handleQuantityChange = (itemId: string, variantKey: string, newQuantity: number) => {
     if (newQuantity <= 0) {
-      removeFromCart(itemId, user, location, deviceInfo);
+      removeFromCart(itemId, user, location, deviceInfo, variantKey);
     } else {
-      updateCartItemQuantity(itemId, newQuantity, user, location, deviceInfo);
+      updateCartItemQuantity(itemId, newQuantity, user, location, deviceInfo, variantKey);
     }
   };
 
@@ -158,7 +159,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                           const itemTotal = itemPrice * itemQuantity;
                           
                           return (
-                            <div key={item.id} className="bg-white border border-gray-200 rounded-lg p-4 hover:shadow-sm transition-shadow">
+                            <div key={`${item.id}|${lineKeyOf(item)}`} className="bg-white border border-gray-200 rounded-lg p-4 hover:shadow-sm transition-shadow">
                               <div className="flex items-start space-x-3">
                                 <div className="flex-shrink-0">
                                   <img
@@ -171,6 +172,11 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                                   <h4 className="text-sm font-medium text-gray-900 line-clamp-2 mb-1">
                                     {item.title || item.name}
                                   </h4>
+                                  {(item.selectedOptions?.color || item.selectedOptions?.size) && (
+                                    <p className="text-xs text-gray-500 mb-1">
+                                      {[item.selectedOptions?.color, item.selectedOptions?.size].filter(Boolean).join(' / ')}
+                                    </p>
+                                  )}
                                   <p className="text-sm text-gray-500 mb-2">
                                     {formatEgp(itemPrice.toFixed(2))} each
                                   </p>
@@ -178,7 +184,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                                   <div className="flex items-center justify-between">
                                     <div className="flex items-center space-x-2">
                                       <button
-                                        onClick={() => handleQuantityChange(item.id, itemQuantity - 1)}
+                                        onClick={() => handleQuantityChange(item.id, lineKeyOf(item), itemQuantity - 1)}
                                         className="p-1 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-all"
                                         disabled={itemQuantity <= 1}
                                       >
@@ -188,7 +194,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                                         {itemQuantity}
                                       </span>
                                       <button
-                                        onClick={() => handleQuantityChange(item.id, itemQuantity + 1)}
+                                        onClick={() => handleQuantityChange(item.id, lineKeyOf(item), itemQuantity + 1)}
                                         className={`p-1 rounded transition-all ${
                                           itemQuantity >= (item.stock || 0)
                                             ? 'text-gray-300 cursor-not-allowed'
@@ -205,7 +211,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                                         {formatEgp(itemTotal.toFixed(2))}
                                       </span>
                                       <button
-                                        onClick={() => removeFromCart(item.id, user, location, deviceInfo)}
+                                        onClick={() => removeFromCart(item.id, user, location, deviceInfo, lineKeyOf(item))}
                                         className="p-1 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded transition-all"
                                       >
                                         <Trash2 className="h-4 w-4" />
