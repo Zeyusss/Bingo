@@ -1008,6 +1008,11 @@ await check("a provider that never answers cannot hold a refund request open", a
   // two calls, so a handler that spent both ceilings would be at about 17s. The
   // threshold is under the ~20s Stripe gives a delivery, not under 30s: a bound
   // that a 23.5s handler passes is not a bound.
+  //
+  // This check stalls the create only, so it measures the two-call shape. The
+  // route's real ceiling is five calls - processRefund's retrieve and create,
+  // then refundAlreadyIssued's list, its own retrieve and its repair create -
+  // about 42s if every one of them went silent. That shape is the next check.
   expect(took < 20_000, `the cancel took ${took}ms with the provider never answering`);
   const stalled = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
   expect(stalled.length >= 1, "the refund was never attempted, so nothing was stalled");
@@ -1027,6 +1032,64 @@ await check("a provider that never answers cannot hold a refund request open", a
     `order is ${after.status} with refund status ${after.refundStatus}, which is neither cancelled-with-refund-owed nor untouched`,
   );
   expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the provider stalled`);
+});
+
+// The route's ceiling is not two calls. processRefund reads the intent and
+// creates the refund, and when that fails the route asks refundAlreadyIssued,
+// which lists the intent's refunds, reads the intent again through refundBody
+// and can issue a repair refund: five calls, about 42s at 8.5s each. This check
+// silences the reads as well, which is the shape a provider that accepts the
+// connection and then stops answering actually presents to that path.
+await check("a provider silent on the reads cannot hold a refund request open either", async () => {
+  const product = state.productA;
+  const quantity = 1;
+  const total = product.regular_price * quantity;
+  const intentId = `pi_e2e_stall_reads_${run}`;
+  await prisma.products.update({
+    where: { id: product.id },
+    data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
+  });
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: intentId,
+      sessionId: `sess-${run}-stall-reads`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  stripeStub.setIntent(intentId, { amount: Math.round(total * 100), currency: "egp" });
+  // The intent read and the refunds list, each with its single retry. The create
+  // is never reached: the read that has to succeed first never answers.
+  stripeStub.hangNext(`/v1/payment_intents/${intentId}`, 2, "GET");
+  stripeStub.hangNext("/v1/refunds", 2, "GET");
+
+  const started = Date.now();
+  const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  const took = Date.now() - started;
+  stripeStub.closeHanging();
+
+  // The route's ceiling is five calls, about 42s. It is not a webhook, so
+  // Stripe's ~20s delivery window does not bound it; what has to hold is that it
+  // ends at all, at the arithmetic ceiling rather than at the SDK's 80s.
+  expect(took < 45_000, `the cancel took ${took}ms with the provider silent on every read`);
+  const made = stripeStub.calls.filter(
+    (c) => c.method === "POST" && c.path === "/v1/refunds" && c.params.payment_intent === intentId,
+  );
+  expect(made.length === 0, `${made.length} refunds were created without ever reading the intent`);
+  const after = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(after.refundStatus !== "refunded", `refund status is ${after.refundStatus} after a refund nobody could read`);
+  const coherent =
+    (after.status === "Cancelled" && after.refundStatus === "pending") ||
+    (after.status === "Paid" && after.refundStatus == null);
+  expect(coherent, `order is ${after.status} with refund status ${after.refundStatus}`);
+  expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the reads silent`);
 });
 
 // A refund whose answer was lost, or that the provider declined, is recovered

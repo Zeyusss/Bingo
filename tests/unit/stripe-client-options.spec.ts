@@ -1,6 +1,8 @@
 // The Stripe client options are shared by three services. Two things matter
 // here: the pinned API version survives, and the host override that exists for
 // the end-to-end stub can never apply to a live process.
+import { readFileSync } from "fs";
+import { join } from "path";
 import { STRIPE_MAX_RETRIES, STRIPE_TIMEOUT_MS, stripeClientOptions } from "../../packages/libs/stripe/client";
 import { STRIPE_API_VERSION } from "../../packages/libs/stripe/api-version";
 
@@ -67,18 +69,55 @@ it("still uses the real API with NODE_ENV unset and no host", () => {
 // finish inside Stripe's own ~20 second window, or the retry Stripe sends races
 // the delivery that is still running.
 //
-// The arithmetic has to be about the handler, not about one request: the refund
-// path reads the intent and then creates the refund, two calls, and each of them
-// can spend the single retry. Bounding one call's arithmetic at 17 seconds left
-// the handler at 23.5 seconds measured, which is why this check counts both.
-it("bounds a handler that makes two provider calls inside a webhook's budget", () => {
+// The arithmetic has to be about the handler, not about one request, and the
+// number of calls has to come from the code. A constant here passed for a month
+// while the refund path made two calls, and it would pass again if a third were
+// added to a webhook path: this counts the calls in the source instead, so a new
+// one fails the check rather than quietly widening the window.
+const root = join(__dirname, "../..");
+const read = (file: string) => readFileSync(join(root, file), "utf8");
+const awaitedStripeCalls = (src: string) => (src.match(/await stripe\./g) ?? []).length;
+
+it("bounds the provider calls each path actually makes inside the window it must fit", () => {
   delete process.env.STRIPE_API_HOST;
   const options = stripeClientOptions();
   expect(options.timeout).toBe(STRIPE_TIMEOUT_MS);
   expect(options.maxNetworkRetries).toBe(STRIPE_MAX_RETRIES);
   const perCall = options.timeout * (options.maxNetworkRetries + 1);
-  const twoCalls = perCall * 2;
-  expect(twoCalls).toBeLessThan(20_000);
+
+  const refundSrc = read("apps/order-service/src/utils/processRefund.ts");
+  const bodyStart = refundSrc.indexOf("const refundBody");
+  const processStart = refundSrc.indexOf("export const processRefund");
+  const repairStart = refundSrc.indexOf("export const refundAlreadyIssued");
+  // refundBody reads the intent; processRefund creates the refund with it.
+  const bodyCalls = awaitedStripeCalls(refundSrc.slice(bodyStart, processStart));
+  const processRefundCalls = awaitedStripeCalls(refundSrc.slice(processStart, repairStart)) + bodyCalls;
+  const repairCalls = awaitedStripeCalls(refundSrc.slice(repairStart)) + bodyCalls;
+  expect(processRefundCalls).toBe(2);
+  expect(repairCalls).toBe(3);
+
+  // What the webhook handler itself awaits: nothing. Every provider call a
+  // delivery makes goes through processRefund above, which is why the ceiling is
+  // two calls and not the handler's own count plus two.
+  const webhookSrc = read("apps/order-service/src/controllers/order/orders.ts");
+  const webhookBody = webhookSrc.slice(
+    webhookSrc.indexOf("export const createOrder"),
+    webhookSrc.indexOf("export const getSellerOrders"),
+  );
+  const webhookOwnCalls = awaitedStripeCalls(webhookBody);
+  expect(webhookOwnCalls).toBe(0);
+
+  // No webhook path makes three: the most is one refund, two calls, about 17s
+  // inside the 20s window. Adding a provider call to the handler or to
+  // processRefund changes the counts above and fails this check.
+  const worstWebhookPath = Math.max(webhookOwnCalls, processRefundCalls);
+  expect(worstWebhookPath).toBe(2);
+  expect(worstWebhookPath * perCall).toBeLessThan(20_000);
+
+  // The user-facing cancel is not a webhook: it awaits the refund and then the
+  // recovery check, five calls, about 42s. That is the ceiling the e2e states,
+  // and it is why the refund is moving off that response path.
+  expect((processRefundCalls + repairCalls) * perCall).toBeLessThan(45_000);
 });
 
 it("keeps the bound when the client is pointed at the stub", () => {

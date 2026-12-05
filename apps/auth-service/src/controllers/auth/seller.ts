@@ -281,17 +281,25 @@ export const createStripeConnectLink = async (
 
       let account;
       try {
-        account = await stripe.accounts.create({
-          type: "standard",
-          email: seller?.email,
-          country: countryCode,
-          capabilities: {
-            card_payments: { requested: true },
-            transfers: {
-              requested: true,
+        // Keyed on the seller, so a retry after a timeout replays the account
+        // Stripe already created instead of opening a second one. Without it a
+        // timeout that fires after Stripe created the account leaves an orphan
+        // Connect account behind every retry, and the 4s client timeout makes
+        // that likelier than the 8s one did.
+        account = await stripe.accounts.create(
+          {
+            type: "standard",
+            email: seller?.email,
+            country: countryCode,
+            capabilities: {
+              card_payments: { requested: true },
+              transfers: {
+                requested: true,
+              },
             },
           },
-        });
+          { idempotencyKey: `connect-account-${sellerId}` },
+        );
       } catch (error: any) {
         // Never let this pass as a generic failure: without this account the
         // seller cannot be paid by card at all.
