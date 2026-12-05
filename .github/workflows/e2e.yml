@@ -98,6 +98,11 @@ jobs:
         run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
 
       - name: Start services
+        # Only this step runs as a test process: the stub host override is refused
+        # unless NODE_ENV is development or test, and npm ci and the builds above
+        # must not run under it.
+        env:
+          NODE_ENV: test
         run: |
           mkdir -p /tmp/e2e
           cat > /tmp/e2e/start.sh <<'SH'
