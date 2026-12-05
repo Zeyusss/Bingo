@@ -72,10 +72,14 @@ const makeProxyErrorHandler = (mount: string, timeoutMs: number) => (err: any, r
   // A timed-out POST may have done its work and lost only the answer, so it is
   // told to confirm rather than to try again. A GET submitted nothing, so there
   // is nothing to confirm and the wording stays plain.
+  // Only a read is safe to repeat. Every other method can have changed
+  // something before the answer was lost, so it is told to confirm rather than
+  // to try again: a cancel is a PUT, and a refund may already be under way.
+  const isRead = method === 'GET' || method === 'HEAD';
   const message = timedOut
-    ? method === 'POST'
-      ? 'The server took too long to answer. This request may still be completing, so check before trying again.'
-      : 'The server took too long to answer. Try again in a moment.'
+    ? isRead
+      ? 'The server took too long to answer. Try again in a moment.'
+      : 'The server took too long to answer. This request may still be completing, so check before trying again.'
     : 'The server could not be reached. This request changed nothing.';
   console.error(
     `[api-gateway] ${timedOut ? 'timeout' : 'upstream unreachable'} on ${mount} (request ${requestId}, ${method || 'unknown'}): ${err?.code || err?.message || err} after ${elapsed}ms of a ${timeoutMs}ms leash`,

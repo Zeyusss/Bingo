@@ -1,3 +1,5 @@
+import { canRetryMethod, isRetryableRequest } from "@packages/utils/http/retry-policy";
+
 export interface RequestOptions {
   priority?: 'high' | 'medium' | 'low';
   retries?: number;
@@ -332,7 +334,7 @@ class RequestManager {
         // A 429 means the request was refused, not carried out, so repeating it
         // is safe whatever the method.
         // A caller that asked for no retries at all still gets none.
-        if (this.canRetryMethod(config) && request.retryCount < rateLimitRetryLimit(request.options)) {
+        if (canRetryMethod(config) && request.retryCount < rateLimitRetryLimit(request.options)) {
           request.retryCount++;
           const delay = this.calculateBackoffDelay(request.retryCount);
           setTimeout(() => {
@@ -426,24 +428,12 @@ class RequestManager {
   }
 
 
-  // A retry is only ever safe for a request that cannot change anything. A POST
-  // that timed out may have been carried out with only its answer lost, so a
-  // second attempt could refund twice, cancel twice or place a second order. The
-  // gateway bounds a stalled request now, and its 504 on a write means exactly
-  // that: the work may have happened. Writes are never retried, on any status.
-  private canRetryMethod(config: any): boolean {
-    const method = String(config?.method || 'GET').toUpperCase();
-    return method === 'GET' || method === 'HEAD';
+  // The rule lives in one place now, so the two consoles cannot drift:
+  // @packages/utils/http/retry-policy. Reads may be retried, writes never.
+  private isRetryableError(error: any, config?: any): boolean {
+    return isRetryableRequest(error, config);
   }
 
-  private isRetryableError(error: any, config?: any): boolean {
-    // A write is never retried, whatever the status: see canRetryMethod.
-    if (!this.canRetryMethod(config)) return false;
-    if (!error.response) return true; 
-    
-    const status = error.response.status;
-    return status >= 500 || status === 429 || status === 408;
-  }
 
 
   getStatus() {

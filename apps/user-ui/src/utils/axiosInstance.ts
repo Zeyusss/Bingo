@@ -259,6 +259,9 @@ axiosInstance.interceptors.response.use(
           : "The server took too long to answer. Try again in a moment.",
         { id: "gateway-timeout-toast", duration: 8_000 },
       );
+      // One timeout, one toast: a page that also toasts the server's message in
+      // its catch would stack a second copy of the same sentence.
+      (error as any).__timeoutToastShown = true;
       return Promise.reject(error);
     }
 
