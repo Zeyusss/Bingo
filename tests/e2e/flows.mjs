@@ -309,6 +309,18 @@ await check("seed: shop, product, blog", async () => {
     });
   state.productA = await mk("a", 5);
   state.productB = await mk("b", 1);
+  // An offer: started yesterday, ends next week. get-filtered-offers only lists
+  // products with a past starting_date and a future ending_date, so without one
+  // the /offers page, its filters, sort and pagination have no data to cover.
+  const day = 24 * 60 * 60 * 1000;
+  state.productOffer = await prisma.products.create({
+    data: {
+      title: `Lamp offer ${run}`, slug: `lamp-offer-${run}`, category: "home", subCategory: "lighting",
+      short_description: "short", detailed_description: "long", stock: 5, regular_price: 200, sale_price: 150,
+      custom_properties: {}, tags: [], colors: [], sizes: [], discount_codes: [], shopId: shop.id,
+      starting_date: new Date(Date.now() - day), ending_date: new Date(Date.now() + 7 * day),
+    },
+  });
   state.blog = await prisma.blog.create({ data: { title: `Draft ${run}`, content: "body", authorId: s.id, status: "Pending" } });
 });
 
@@ -319,6 +331,14 @@ await check("product search finds the seeded product", async () => {
   const r = await call("GET", "/product/api/search-advanced?query=mug&page=1&limit=20");
   expectStatus(r, [200], "search-advanced");
   expect(JSON.stringify(r.json).includes(state.productA.id), "the seeded product is not in the results");
+});
+
+await check("the offers list returns the seeded offer", async () => {
+  const r = await call("GET", "/product/api/get-filtered-offers?page=1&limit=12");
+  expectStatus(r, [200], "get-filtered-offers");
+  expect(JSON.stringify(r.json).includes(state.productOffer.id), "the seeded offer is not in the offers list");
+  const miss = await call("GET", "/product/api/get-filtered-offers?page=1&limit=12&priceRange=1000,2000");
+  expect(!JSON.stringify(miss.json).includes(state.productOffer.id), "the price filter did not exclude the offer");
 });
 
 // ---------- no password hashes in responses ----------
