@@ -194,10 +194,19 @@ async function main() {
   await sellerPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
   await capture(sellerPage, "seller product list", "prices must not be in dollars");
 
-  // 6. An abandoned cart for the buyer, older than the admin page's window
-  const cartItem = await prisma.cart_items.create({
-    data: { userId: data.buyerRow.id, productId: data.variantProduct.id, quantity: 2, variantKey: "color=Red|size=M" },
+  // 6. An abandoned cart for the buyer, older than the admin page's window.
+  // The buyer's own cart flow above already put this product and variant in the
+  // cart, and cart_items is unique on (userId, productId, variantKey), so a
+  // plain create hits that constraint. Reuse the row when it is there.
+  const variantKey = "color=Red|size=M";
+  const existing = await prisma.cart_items.findFirst({
+    where: { userId: data.buyerRow.id, productId: data.variantProduct.id, variantKey },
   });
+  const cartItem = existing
+    ? await prisma.cart_items.update({ where: { id: existing.id }, data: { quantity: 2 } })
+    : await prisma.cart_items.create({
+        data: { userId: data.buyerRow.id, productId: data.variantProduct.id, quantity: 2, variantKey },
+      });
   const old = new Date(Date.now() - 12 * 60 * 1000).toISOString();
   await prisma.$runCommandRaw({
     update: "cart_items",
