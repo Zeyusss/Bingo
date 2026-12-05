@@ -622,6 +622,7 @@ export const createOrder = async (
           total: true,
           status: true,
           refundStatus: true,
+          refundedMinor: true,
           userId: true,
           shop: { select: { sellerId: true } },
         },
@@ -691,6 +692,12 @@ export const createOrder = async (
         //    order it just refunded and leave the rest payable only by hand.
         // 3. Several orders and no name: the only case where guessing would be
         //    wrong, so the orders are marked and a person settles it.
+        // Stripe documents the charge's `refunds` as includable and not returned
+        // by default (it takes `expand` to fetch it), and a webhook payload is not
+        // something to count on for it. So the list is read when it is there and
+        // its absence means "no refund named an order": the payment is marked
+        // instead, which is safe but leaves a person to settle it. Attribution from
+        // metadata is best effort here, never assumed.
         const ordersById = new Map(refundedOrders.map((order) => [order.id, order]));
         const namedOrderIds = new Set<string>();
         for (const refund of ((charge.refunds?.data ?? []) as any[])) {
@@ -698,20 +705,33 @@ export const createOrder = async (
           if (typeof named === "string" && ordersById.has(named)) namedOrderIds.add(named);
         }
 
+        // The amount only: the order is not fully refunded, so its status is not
+        // "refunded". refundedMinor is what the case cap reads, and the charge's
+        // figure is cumulative for the whole payment while the order's is its own.
+        // A decision that recorded a refund Stripe still reports as pending can
+        // leave the order's figure ahead of the charge's, so assigning the charge
+        // over it would lower the cap and make the difference payable again: the
+        // higher of the two stands.
+        const recordedAtLeast = (orderId: string) => {
+          const existing = Math.max(
+            0,
+            Math.round(Number((ordersById.get(orderId) as any)?.refundedMinor ?? 0))
+          );
+          return Math.max(existing, refundedMinor);
+        };
+
         if (refundedOrders.length === 1) {
           placedOn = [refundedOrders[0].id];
           await prisma.orders.updateMany({
             where: { id: refundedOrders[0].id },
-            // The amount only: the order is not fully refunded, so its status is
-            // not "refunded". refundedMinor is what the case cap reads.
-            data: { refundedMinor, updatedAt: new Date() },
+            data: { refundedMinor: recordedAtLeast(refundedOrders[0].id), updatedAt: new Date() },
           });
         } else if (namedOrderIds.size > 0) {
           placedOn = [...namedOrderIds];
           for (const orderId of namedOrderIds) {
             await prisma.orders.updateMany({
               where: { id: orderId },
-              data: { refundedMinor, updatedAt: new Date() },
+              data: { refundedMinor: recordedAtLeast(orderId), updatedAt: new Date() },
             });
           }
         } else {

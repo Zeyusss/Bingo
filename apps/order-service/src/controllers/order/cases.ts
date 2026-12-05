@@ -352,6 +352,11 @@ export const settleRefund = async (req: Request, res: Response) => {
  * on them refuses to refund on top. Only a person can say where the money went.
  * The amount is required because clearing the mark alone would put the order back
  * to "nothing refunded" and let the next decision pay the whole total again.
+ *
+ * The amount is what to ADD: refundedMinor is a running total of everything that
+ * has gone back on this order, from case decisions, the webhook and earlier
+ * clears. Assigning it would erase the earlier refunds and raise the cap by their
+ * sum, which pays the buyer more than the order was worth.
  */
 export const clearUnattributedRefund = async (req: Request, res: Response) => {
   try {
@@ -370,7 +375,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       return sendApiError(
         res,
         400,
-        "Say how much of the refund belongs to this order, in piastres. Use 0 if none of it did."
+        "Say how much of the refund belongs to this order, in piastres, to add to what is already recorded. Use 0 if none of it did."
       );
     }
 
@@ -380,11 +385,14 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
     }
     const orderTotalMinor = Math.round(Number(order.total ?? 0) * 100);
-    if (amountMinor > orderTotalMinor) {
+    const alreadyRefunded = Math.max(0, Math.round(Number((order as any).refundedMinor ?? 0)));
+    const refundedTotal = alreadyRefunded + amountMinor;
+    if (refundedTotal > orderTotalMinor) {
+      const left = Math.max(0, orderTotalMinor - alreadyRefunded);
       return sendApiError(
         res,
         400,
-        "That is more than this order was worth, so it cannot be what the order was refunded."
+        `This order already has ${(alreadyRefunded / 100).toFixed(2)} EGP recorded as refunded, and this amount is added to it. At most ${(left / 100).toFixed(2)} EGP more can be added to this order.`
       );
     }
 
@@ -392,7 +400,8 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     await prisma.$transaction(async (tx: any) => {
       await tx.orders.update({
         where: { id: order.id },
-        data: { refundUnattributedAt: null, refundedMinor: amountMinor, updatedAt: now },
+        // Added to what is already there, never assigned over it.
+        data: { refundUnattributedAt: null, refundedMinor: refundedTotal, updatedAt: now },
       });
       await tx.case_events.create({
         data: {
@@ -402,11 +411,11 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           actorId: adminId,
           kind: "refund_attributed",
           amountMinor,
-          note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it belongs to this order.`,
+          note: `An unattributed refund was settled by hand: ${(amountMinor / 100).toFixed(2)} EGP of it is added to this order's refunded total, which is now ${(refundedTotal / 100).toFixed(2)} EGP.`,
         },
       });
     });
-    return res.status(200).json({ cleared: true, amountMinor });
+    return res.status(200).json({ cleared: true, amountMinor, refundedMinor: refundedTotal });
   } catch (error: any) {
     return sendApiError(res, 500, error?.message || "Could not clear the refund mark.");
   }

@@ -72,6 +72,39 @@ describe("clearing an unattributed refund", () => {
     });
   });
 
+  it("adds to what the order already had refunded, so the cap does not jump back up", async () => {
+    // 20.00 was already recorded on this order and the unattributed refund was
+    // another 10.00. Assigning 10.00 over the 20.00 would leave the cap at 70.00
+    // when only 30.00 had gone back, and the next full refund would pay the buyer
+    // 20.00 more than the order was worth.
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 20_00 });
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { refundUnattributedAt: null, refundedMinor: 30_00, updatedAt: expect.any(Date) },
+    });
+    expect(tx.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        kind: "refund_attributed",
+        amountMinor: 10_00,
+        note: expect.stringContaining("now 30.00 EGP"),
+      }),
+    });
+  });
+
+  it("accepts an amount that brings the order exactly to its total", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 70_00 });
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.orders.update).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { refundUnattributedAt: null, refundedMinor: 80_00, updatedAt: expect.any(Date) },
+    });
+  });
+
   it("accepts zero, for a refund that belonged to another order on the payment", async () => {
     const res = await run({ amountMinor: 0 });
 
@@ -89,10 +122,14 @@ describe("clearing an unattributed refund", () => {
     expect(tx.orders.update).not.toHaveBeenCalled();
   });
 
-  it("refuses an amount the order was never worth", async () => {
-    const res = await run({ amountMinor: 90_00 });
+  it("refuses an amount that would take the order past its total, and says how much room is left", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: 70_00 });
+    const res = await run({ amountMinor: 20_00 });
 
     expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("At most 10.00 EGP more") })
+    );
     expect(tx.orders.update).not.toHaveBeenCalled();
   });
 
