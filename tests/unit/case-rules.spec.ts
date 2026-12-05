@@ -1,0 +1,193 @@
+import {
+  CASE_WINDOW_DAYS,
+  RETURN_WINDOW_DEFAULT_DAYS,
+  adminRequestDueAt,
+  canTransition,
+  caseEligibility,
+  caseRefundKey,
+  caseUnlockAt,
+  returnWindowDaysOf,
+  validateDecision,
+} from "../../apps/order-service/src/utils/case-rules";
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const at = (iso: string) => new Date(iso);
+
+describe("the return window is never 'no returns'", () => {
+  it.each([
+    ["a product with no window on record", null, RETURN_WINDOW_DEFAULT_DAYS],
+    ["a product with an empty window", { returnWindowDays: null }, RETURN_WINDOW_DEFAULT_DAYS],
+    ["a product with zero, which is not a refusal", { returnWindowDays: 0 }, RETURN_WINDOW_DEFAULT_DAYS],
+    ["a product with a negative number", { returnWindowDays: -3 }, RETURN_WINDOW_DEFAULT_DAYS],
+    ["a product with a real window", { returnWindowDays: 7 }, 7],
+    ["a made-to-order listing at the shortest window", { returnWindowDays: 7 }, 7],
+  ])("%s", (_name, product, expected) => {
+    expect(returnWindowDaysOf(product as any)).toBe(expected);
+  });
+});
+
+describe("when a case unlocks", () => {
+  const help = at("2026-03-01T09:00:00Z");
+
+  it("is 48 hours after the ask for a damage claim", () => {
+    expect(caseUnlockAt({ helpCreatedAt: help, type: "damaged" }).toISOString()).toBe(
+      new Date(help.getTime() + 48 * HOUR).toISOString(),
+    );
+  });
+
+  it("waits for the estimated delivery date when that is later", () => {
+    const due = new Date(help.getTime() + 5 * DAY);
+    expect(
+      caseUnlockAt({ helpCreatedAt: help, type: "not_received", estimatedDeliveryAt: due }).toISOString(),
+    ).toBe(due.toISOString());
+  });
+
+  it("still waits the 48 hours when the parcel was already due", () => {
+    const due = new Date(help.getTime() - 3 * DAY);
+    expect(
+      caseUnlockAt({ helpCreatedAt: help, type: "not_received", estimatedDeliveryAt: due }).toISOString(),
+    ).toBe(new Date(help.getTime() + 48 * HOUR).toISOString());
+  });
+
+  it("does not wait for a delivery date on a damage claim", () => {
+    const due = new Date(help.getTime() + 10 * DAY);
+    expect(
+      caseUnlockAt({ helpCreatedAt: help, type: "damaged", estimatedDeliveryAt: due }).toISOString(),
+    ).toBe(new Date(help.getTime() + 48 * HOUR).toISOString());
+  });
+});
+
+describe("whether a case may open", () => {
+  const help = { createdAt: at("2026-03-01T09:00:00Z"), type: "damaged", caseOpenedAt: null };
+  const order = { status: "Paid", refundStatus: null, fundsFrozenAt: null, estimatedDeliveryAt: null };
+  const later = at("2026-03-05T09:00:00Z");
+
+  it("opens once the seller's window has run out", () => {
+    expect(caseEligibility({ order, helpRequest: help, now: later })).toEqual({ allowed: true });
+  });
+
+  it("refuses while the window is still running, and says when it unlocks", () => {
+    const result = caseEligibility({ order, helpRequest: help, now: at("2026-03-02T09:00:00Z") });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("locked");
+    expect(result.unlockAt?.toISOString()).toBe(new Date(help.createdAt.getTime() + 48 * HOUR).toISOString());
+  });
+
+  it.each([
+    ["no help request", { order, helpRequest: null, now: later }, "no_help_request"],
+    ["a cancelled order", { order: { ...order, status: "Cancelled" }, helpRequest: help, now: later }, "order_cancelled"],
+    ["an order already refunded", { order: { ...order, refundStatus: "refunded" }, helpRequest: help, now: later }, "order_refunded"],
+    ["a case already open", { order, helpRequest: { ...help, caseOpenedAt: later }, now: later }, "case_already_open"],
+    ["funds already frozen", { order: { ...order, fundsFrozenAt: later }, helpRequest: help, now: later }, "funds_frozen"],
+  ])("refuses %s", (_name, input, reason) => {
+    const result = caseEligibility(input as any);
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe(reason);
+  });
+
+  it("refuses a claim past the 30-day window, counted from the estimated delivery date", () => {
+    const estimatedDeliveryAt = at("2026-01-01T00:00:00Z");
+    const tooLate = new Date(estimatedDeliveryAt.getTime() + (CASE_WINDOW_DAYS + 1) * DAY);
+    const result = caseEligibility({
+      order: { ...order, estimatedDeliveryAt },
+      helpRequest: { createdAt: estimatedDeliveryAt, type: "damaged" },
+      now: tooLate,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("past_window");
+  });
+
+  it("stays open on the last day of the window", () => {
+    const estimatedDeliveryAt = at("2026-01-01T00:00:00Z");
+    const result = caseEligibility({
+      order: { ...order, estimatedDeliveryAt },
+      helpRequest: { createdAt: estimatedDeliveryAt, type: "damaged" },
+      now: new Date(estimatedDeliveryAt.getTime() + (CASE_WINDOW_DAYS - 1) * DAY),
+    });
+    expect(result.allowed).toBe(true);
+  });
+});
+
+describe("what a decision may say", () => {
+  const total = 80_00;
+
+  it("takes the order's own total for a full refund and ignores any amount sent", () => {
+    expect(validateDecision({ outcome: "full_refund", amountMinor: 999_00, orderTotalMinor: total })).toEqual({
+      ok: true,
+      amountMinor: total,
+      refunds: true,
+    });
+  });
+
+  it("accepts a partial refund inside the total", () => {
+    expect(validateDecision({ outcome: "partial_refund", amountMinor: 25_00, orderTotalMinor: total })).toEqual({
+      ok: true,
+      amountMinor: 25_00,
+      refunds: true,
+    });
+  });
+
+  it.each([
+    ["zero", 0, "amount_not_positive"],
+    ["negative", -100, "amount_not_positive"],
+    ["fractional minor units", 12.5, "amount_not_positive"],
+    ["missing", null, "amount_not_positive"],
+    ["above the order total", total + 1, "amount_above_total"],
+  ])("refuses a partial refund that is %s", (_name, amountMinor, reason) => {
+    expect(validateDecision({ outcome: "partial_refund", amountMinor: amountMinor as any, orderTotalMinor: total })).toEqual({
+      ok: false,
+      reason,
+    });
+  });
+
+  it("refuses an outcome it does not know", () => {
+    expect(validateDecision({ outcome: "keep_the_money", orderTotalMinor: total })).toEqual({
+      ok: false,
+      reason: "unknown_outcome",
+    });
+  });
+
+  it.each([
+    ["no_refund", 0],
+    ["replacement", 0],
+  ])("moves no money for %s, whatever amount came with it", (outcome, amountMinor) => {
+    expect(validateDecision({ outcome, amountMinor: 50_00, orderTotalMinor: total })).toEqual({
+      ok: true,
+      amountMinor,
+      refunds: false,
+    });
+  });
+});
+
+describe("the status machine does not lie", () => {
+  it.each([
+    ["open", "awaiting_seller", true],
+    ["open", "decided", true],
+    ["awaiting_seller", "awaiting_admin", true],
+    ["awaiting_admin", "decided", true],
+    ["decided", "open", true],
+    ["closed", "open", true],
+    ["decided", "awaiting_seller", false],
+    ["closed", "decided", false],
+    ["open", "closed", false],
+    ["awaiting_admin", "awaiting_seller", false],
+  ])("%s to %s is %s", (from, to, allowed) => {
+    expect(canTransition(from, to)).toBe(allowed);
+  });
+});
+
+describe("the keys and clocks the routes depend on", () => {
+  it("gives one case one refund key, so a retry cannot refund twice", () => {
+    expect(caseRefundKey("abc")).toBe("case-refund-abc");
+    expect(caseRefundKey("abc")).toBe(caseRefundKey("abc"));
+    expect(caseRefundKey("abc")).not.toBe(caseRefundKey("abd"));
+  });
+
+  it("gives the seller 48 hours from the admin's request", () => {
+    const requested = at("2026-03-01T09:00:00Z");
+    expect(adminRequestDueAt(requested).toISOString()).toBe(
+      new Date(requested.getTime() + 48 * HOUR).toISOString(),
+    );
+  });
+});

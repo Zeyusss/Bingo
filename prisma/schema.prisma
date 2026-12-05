@@ -284,9 +284,11 @@ model products {
   @@index([shopId])
   @@index([category])
   @@index([status, createdAt])
-  // The seller's return window in days. Kept in the data with a 14-day default
-  // and never shown as "no returns": the value stays even though no UI offers a
-  // refusal, so the policy is a number the product can honour.
+  // The seller's return window in days. Kept in the data and never shown as "no
+  // returns": the value stays even though no UI offers a refusal, so the policy is
+  // a number the product can honour. The default only applies to rows written
+  // after this field existed, so every product that predates it is NULL: NULL is
+  // read as 14 in the code (RETURN_WINDOW_DEFAULT_DAYS), never as "no returns".
   returnWindowDays Int? @default(14)
 }
 
@@ -770,6 +772,8 @@ model help_requests {
 
   @@index([orderId, createdAt])
   @@index([shopId, createdAt])
+  // The buyer's own help requests, newest first.
+  @@index([userId, createdAt])
 }
 
 // An opened case. The audit fields live here and on case_events: outcome, amount,
@@ -798,7 +802,10 @@ model order_cases {
   autoDecidedAt     DateTime?
   // full_refund | partial_refund | no_refund | replacement
   decisionOutcome   String?
-  decisionAmount    Float?
+  // Minor units, the same unit ledger_entries writes and the provider charges,
+  // so the decision and the ledger cannot disagree by a rounding step. Converted
+  // once, where the decision is written.
+  decisionAmountMinor Int?
   reasonCode        String?
   // The provider's answer, kept apart from the decision: a case can be decided
   // and the refund still outstanding, and saying "refunded" before the provider
@@ -809,6 +816,11 @@ model order_cases {
   refundError       String?
   reopenedAt        DateTime?
   reopenedBy        String?   @db.ObjectId
+  // The case's own record of the freeze. orders.fundsFrozenAt is what the refund,
+  // cancel and reconciliation paths read, and it is written only by the same
+  // function that writes these two, in one transaction, so there is one writer.
+  // The reconcile sweep repairs any order whose openCaseId points at a case that
+  // is decided or closed and whose funds are still marked frozen.
   fundsFrozenAt     DateTime?
   fundsReleasedAt   DateTime?
   updatedAt         DateTime  @updatedAt
@@ -817,6 +829,8 @@ model order_cases {
   @@index([status, adminRequestDueAt])
   @@index([orderId])
   @@index([shopId, status])
+  // The buyer's own cases, newest first.
+  @@index([userId, openedAt])
 }
 
 // Every state change, append-only, written in the same transaction as the change

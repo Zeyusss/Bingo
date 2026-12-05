@@ -1,0 +1,188 @@
+// The rules a case follows, as pure functions: when the buyer may open one, what
+// a decision is allowed to say, and which status changes exist. Kept out of the
+// routes so each rule can be tested as a table instead of through a database, and
+// so the sweep that decides a silent seller uses the same functions the admin
+// route does.
+
+/** A product with no return window on record is a 14-day window, never "none". */
+export const RETURN_WINDOW_DEFAULT_DAYS = 14;
+
+/** The seller's answer window. Past this, the buyer may open a case. */
+export const CASE_UNLOCK_HOURS = 48;
+
+/** How long after the estimated delivery date a case may still be opened. */
+export const CASE_WINDOW_DAYS = 30;
+
+/** The admin's request to the seller, and the silence that decides the case. */
+export const ADMIN_REQUEST_HOURS = 48;
+
+export const CASE_TYPES = ["not_received", "damaged", "not_as_described", "other"] as const;
+export type CaseType = (typeof CASE_TYPES)[number];
+
+export const DECISION_OUTCOMES = [
+  "full_refund",
+  "partial_refund",
+  "no_refund",
+  "replacement",
+] as const;
+export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
+
+export const CASE_STATUSES = [
+  "open",
+  "awaiting_seller",
+  "awaiting_admin",
+  "decided",
+  "closed",
+] as const;
+export type CaseStatus = (typeof CASE_STATUSES)[number];
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+/**
+ * The return window for a product. The column's default only applies to rows
+ * written after it existed, so every product that predates it is null, and null
+ * has to mean the default: a missing number is not a refusal to accept returns.
+ */
+export const returnWindowDaysOf = (
+  product?: { returnWindowDays?: number | null } | null,
+): number => {
+  const days = product?.returnWindowDays;
+  return typeof days === "number" && Number.isFinite(days) && days > 0
+    ? days
+    : RETURN_WINDOW_DEFAULT_DAYS;
+};
+
+/**
+ * When "Open a case" unlocks for a help request.
+ *
+ * For a damaged or not-as-described claim that is 48 hours after the ask, which
+ * is the seller's window to answer. A not-received claim also needs the estimated
+ * delivery date to have passed, so the unlock is the later of the two: telling a
+ * buyer their parcel is missing before it was due would be a claim the calendar
+ * has not earned.
+ */
+export const caseUnlockAt = (input: {
+  helpCreatedAt: Date;
+  type: string;
+  estimatedDeliveryAt?: Date | null;
+}): Date => {
+  const afterSellerWindow = input.helpCreatedAt.getTime() + CASE_UNLOCK_HOURS * HOUR;
+  if (input.type !== "not_received") return new Date(afterSellerWindow);
+  const due = input.estimatedDeliveryAt ? input.estimatedDeliveryAt.getTime() : 0;
+  return new Date(Math.max(afterSellerWindow, due));
+};
+
+export type EligibilityReason =
+  | "no_help_request"
+  | "locked"
+  | "past_window"
+  | "order_cancelled"
+  | "order_refunded"
+  | "case_already_open"
+  | "funds_frozen";
+
+export type Eligibility = {
+  allowed: boolean;
+  reason?: EligibilityReason;
+  /** When it unlocks, for the countdown the buyer sees. Only set when locked. */
+  unlockAt?: Date;
+};
+
+/**
+ * Whether a case may open now. Every refusal names its reason, because the buyer
+ * is shown why: a dead button with no sentence is the thing this replaces.
+ */
+export const caseEligibility = (input: {
+  order?: {
+    status?: string | null;
+    refundStatus?: string | null;
+    fundsFrozenAt?: Date | null;
+    estimatedDeliveryAt?: Date | null;
+  } | null;
+  helpRequest?: { createdAt: Date; type: string; caseOpenedAt?: Date | null } | null;
+  now: Date;
+}): Eligibility => {
+  const { order, helpRequest, now } = input;
+  if (!helpRequest) return { allowed: false, reason: "no_help_request" };
+  if (order?.status === "Cancelled") return { allowed: false, reason: "order_cancelled" };
+  if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
+  if (helpRequest.caseOpenedAt) return { allowed: false, reason: "case_already_open" };
+  if (order?.fundsFrozenAt) return { allowed: false, reason: "funds_frozen" };
+
+  const unlockAt = caseUnlockAt({
+    helpCreatedAt: helpRequest.createdAt,
+    type: helpRequest.type,
+    estimatedDeliveryAt: order?.estimatedDeliveryAt ?? null,
+  });
+  if (now.getTime() < unlockAt.getTime()) return { allowed: false, reason: "locked", unlockAt };
+
+  // The 30 days run from the estimated delivery date. Without one there is
+  // nothing to count from, so the window is open rather than silently expired.
+  if (order?.estimatedDeliveryAt) {
+    const closes = order.estimatedDeliveryAt.getTime() + CASE_WINDOW_DAYS * DAY;
+    if (now.getTime() > closes) return { allowed: false, reason: "past_window" };
+  }
+  return { allowed: true };
+};
+
+export type DecisionCheck =
+  | { ok: true; amountMinor: number; refunds: boolean }
+  | { ok: false; reason: "unknown_outcome" | "amount_not_positive" | "amount_above_total" };
+
+/**
+ * What a decision is allowed to say, and the one amount it stands for.
+ *
+ * Amounts are minor units throughout, the unit the provider charges and the
+ * ledger writes, so nothing here can round a refund. A full refund ignores any
+ * amount that came with it: the order's own total is the only correct number, and
+ * accepting a different one would let a caller refund more than the order.
+ */
+export const validateDecision = (input: {
+  outcome: string;
+  amountMinor?: number | null;
+  orderTotalMinor: number;
+}): DecisionCheck => {
+  if (!(DECISION_OUTCOMES as readonly string[]).includes(input.outcome)) {
+    return { ok: false, reason: "unknown_outcome" };
+  }
+  if (input.outcome === "full_refund") {
+    return { ok: true, amountMinor: input.orderTotalMinor, refunds: true };
+  }
+  if (input.outcome === "partial_refund") {
+    const amount = input.amountMinor;
+    if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0) {
+      return { ok: false, reason: "amount_not_positive" };
+    }
+    if (amount > input.orderTotalMinor) return { ok: false, reason: "amount_above_total" };
+    return { ok: true, amountMinor: amount, refunds: true };
+  }
+  // no_refund and replacement move no money, so any amount sent is ignored.
+  return { ok: true, amountMinor: 0, refunds: false };
+};
+
+const TRANSITIONS: Record<CaseStatus, CaseStatus[]> = {
+  // A case opens on the seller's silence and starts in their court; the admin can
+  // take it over, and can decide it directly.
+  open: ["awaiting_seller", "awaiting_admin", "decided"],
+  awaiting_seller: ["awaiting_admin", "decided"],
+  awaiting_admin: ["decided"],
+  // Reopening is an admin action on new facts, and it goes back to open.
+  decided: ["closed", "open"],
+  closed: ["open"],
+};
+
+/** The status changes that exist. Anything else is a bug, not a transition. */
+export const canTransition = (from: string, to: string): boolean =>
+  (TRANSITIONS[from as CaseStatus] ?? []).includes(to as CaseStatus);
+
+/**
+ * The idempotency key a decision's refund is issued under. Stable for a case, so
+ * a double submit, a retry after a timeout and the sweep racing an admin all ask
+ * the provider for the same refund rather than a second one.
+ */
+export const caseRefundKey = (caseId: string): string => `case-refund-${caseId}`;
+
+/** When a silent seller's case is decided for the buyer. */
+export const adminRequestDueAt = (requestedAt: Date): Date =>
+  new Date(requestedAt.getTime() + ADMIN_REQUEST_HOURS * HOUR);
