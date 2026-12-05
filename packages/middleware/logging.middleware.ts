@@ -101,17 +101,30 @@ export function createErrorLoggingMiddleware(serviceName: string) {
     res: Response,
     next: NextFunction
   ) => {
+    // A refusal the product means to give - a coupon already used, a cart out of
+    // stock, an address that is not the buyer's - is not a crash. Every refused
+    // checkout reached this line as "Unhandled error: You have already used this
+    // coupon." at ERROR, and that is exactly the noise that hides a real one:
+    // a genuine unhandled failure now stands out instead of matching a hundred
+    // expected 400s a day.
+    const statusCode = Number(error?.statusCode ?? 500);
+    const refused =
+      Number.isFinite(statusCode) && statusCode >= 400 && statusCode < 500;
+
     sendLog({
-      type: "error",
-      message: `Unhandled error: ${error.message}`,
+      type: refused ? "warning" : "error",
+      message: refused
+        ? `Refused ${statusCode}: ${error.message}`
+        : `Unhandled error: ${error.message}`,
       source: serviceName,
       requestId: req.requestId,
       userId: req.user?.id,
       metadata: {
         error: error.name,
         errorMessage: error.message,
-        stack: error.stack,
-        statusCode: error.statusCode || 500,
+        // A refusal is expected, so its stack is noise; a failure keeps it.
+        ...(refused ? {} : { stack: error.stack }),
+        statusCode,
         method: req.method,
         url: redactUrl(req.originalUrl || req.url),
         requestBody: deepRedactSensitive(req.body),
