@@ -558,8 +558,14 @@ const CartPage = () => {
               </div>
               <button
                 onClick={createPaymentSession}
-                disabled={loading || cartLoadFailed}
-                title={cartLoadFailed ? "Your cart could not be loaded" : undefined}
+                disabled={loading || cartUnknown}
+                title={
+                  cartLoadFailed
+                    ? "Your cart could not be loaded"
+                    : cartStillLoading
+                      ? "Your cart is still loading"
+                      : undefined
+                }
                 className="mt-4 w-full bg-orange-400 hover:bg-orange-500 text-white rounded-full py-3 font-semibold"
               >
                 {loading ? (

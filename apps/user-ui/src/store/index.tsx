@@ -6,7 +6,7 @@ import { trackEvent } from "../utils/trackEvent";
 import { errorMessage, isClientRejection } from "../utils/api-error";
 import toast from "react-hot-toast";
 import { isLine, lineKeyOf, type SelectedOptions } from "../utils/variant-key";
-import { mergeCartLines, mergeWishlist } from "../utils/cart-merge";
+import { mergeCartLines, mergeWishlist, pendingKeyOf } from "../utils/cart-merge";
 
 // The newest quantity request for each cart line, keyed by product and variant.
 // A line's buttons can be clicked again before the first answer arrives; without
@@ -133,7 +133,13 @@ export const useStore = create<Store>()(
         // The pending key names the variant too: two sizes of one shirt are two
         // adds, and only a repeat of the same size is the double-click.
         const localKey = lineKeyOf(product);
-        const pendingId = product?.id ? `${product.id}|${localKey}` : undefined;
+        // One key format everywhere: the cart merge looks a line up with
+        // pendingKeyOf, so an add recorded under any other shape would not be
+        // seen as pending and the line it added could be dropped by a load that
+        // answered with a snapshot taken before the add.
+        const pendingId = product?.id
+          ? pendingKeyOf({ id: product.id, variantKey: localKey })
+          : undefined;
         if (pendingId && get().addingToCartIds.includes(pendingId)) return;
         if (pendingId) {
           set((state) => ({

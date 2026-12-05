@@ -3,7 +3,7 @@
 // not tell a failed load from an empty cart, and a load that answered late could
 // overwrite a line the buyer added while it was in flight.
 
-jest.mock("apps/user-ui/src/services/cartApi", () => ({ getCartItems: jest.fn() }));
+jest.mock("apps/user-ui/src/services/cartApi", () => ({ getCartItems: jest.fn(), addToCart: jest.fn() }));
 jest.mock("apps/user-ui/src/services/wishlistApi", () => ({ getWishlistItems: jest.fn() }));
 jest.mock("react-hot-toast", () => ({
   __esModule: true,
@@ -20,10 +20,12 @@ const memory = new Map<string, string>();
 
 import { useStore } from "../../apps/user-ui/src/store";
 import { afterLogin } from "../../apps/user-ui/src/utils/after-login";
+import { pendingKeyOf } from "../../apps/user-ui/src/utils/cart-merge";
 import * as cartApi from "../../apps/user-ui/src/services/cartApi";
 import * as wishlistApi from "../../apps/user-ui/src/services/wishlistApi";
 
 const getCartItems = cartApi.getCartItems as jest.Mock;
+const addToCartApi = (cartApi as any).addToCart as jest.Mock;
 const getWishlistItems = wishlistApi.getWishlistItems as jest.Mock;
 
 const store = () => useStore.getState();
@@ -109,7 +111,7 @@ it("keeps a line the buyer added while the load was in flight", async () => {
 
   // The buyer reaches the shop and adds a tee while the load is pending.
   const added = { id: "p1", variantKey: "color=Red|size=M", quantity: 2, title: "Variant Tee" };
-  useStore.setState({ cart: [added], addingToCartIds: ["p1::color=Red|size=M"] });
+  useStore.setState({ cart: [added], addingToCartIds: [pendingKeyOf({ id: "p1", variantKey: "color=Red|size=M" })] });
 
   // The response is a snapshot taken before the add.
   resolveCart({ success: true, cart: [{ id: "p2", variantKey: "", quantity: 1, title: "Other" }] });
@@ -130,7 +132,7 @@ it("does not lower a quantity the buyer raised during the load", async () => {
 
   useStore.setState({
     cart: [{ ...line, quantity: 3 }],
-    updatingQuantityIds: ["p1::color=Red|size=M"],
+    updatingQuantityIds: [pendingKeyOf({ id: "p1", variantKey: "color=Red|size=M" })],
   });
   resolveCart({ success: true, cart: [{ ...line, quantity: 1 }] });
   await loading;
@@ -184,7 +186,7 @@ it("keeps the buyer's lowered number while the write is in flight", async () => 
   const line = { id: "p1", variantKey: "color=Red|size=M", quantity: 1, title: "Variant Tee" };
   useStore.setState({
     cart: [line],
-    updatingQuantityIds: ["p1::color=Red|size=M"],
+    updatingQuantityIds: [pendingKeyOf({ id: "p1", variantKey: "color=Red|size=M" })],
   });
 
   const loading = store().loadCartFromBackend(buyer);
@@ -199,4 +201,30 @@ it("does not persist a quantity write id across sessions", () => {
   const persisted = saved?.state ?? {};
   expect(persisted).not.toHaveProperty("updatingQuantityIds");
   expect(persisted).not.toHaveProperty("addingToCartIds");
+});
+
+it("keeps a line added through the real add action while a load is in flight", async () => {
+  let resolveCart: (value: any) => void = () => {};
+  getCartItems.mockReturnValue(new Promise((resolve) => { resolveCart = resolve; }));
+  addToCartApi.mockResolvedValue({
+    success: true,
+    cartItem: { id: "p1", variantKey: "color=Red|size=M" },
+  });
+
+  const loading = store().loadCartFromBackend(buyer);
+  await store().addToCart(
+    {
+      id: "p1",
+      title: "Variant Tee",
+      price: 100,
+      quantity: 1,
+      selectedOptions: { color: "Red", size: "M" },
+    } as any,
+    buyer,
+  );
+
+  resolveCart({ success: true, cart: [] });
+  await loading;
+
+  expect(store().cart.map((line: any) => line.id)).toEqual(["p1"]);
 });
