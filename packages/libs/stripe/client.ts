@@ -12,9 +12,28 @@ import { STRIPE_API_VERSION } from "./api-version";
  * nothing ran it for real: the tests only covered the arithmetic. Unset - which
  * is every environment but the E2E job - this is the real Stripe API.
  */
+// Stripe's SDK waits 80 seconds by default and retries twice, which is fine for
+// a background job and wrong for anything a webhook awaits: Stripe gives a
+// delivery about 20 seconds, so a slow provider call used to hold a delivery
+// open past the point where Stripe retries it, and that retry then raced the
+// delivery still running.
+//
+// This timeout bounds one request, not the handler. The refund path makes two
+// provider calls - it reads the intent before it can build the refund - and each
+// of those can spend its own retry, so the handler's ceiling is two calls, about
+// 8.5 seconds each and about 17 for the pair. Sizing this for a single call at 8
+// seconds put the handler at 23.5 seconds measured, past the window it exists to
+// fit inside. 4 seconds is what makes the pair fit.
+export const STRIPE_TIMEOUT_MS = 4_000;
+export const STRIPE_MAX_RETRIES = 1;
+
 export const stripeClientOptions = () => {
   const host = process.env.STRIPE_API_HOST;
-  const base = { apiVersion: STRIPE_API_VERSION } as const;
+  const base = {
+    apiVersion: STRIPE_API_VERSION,
+    timeout: STRIPE_TIMEOUT_MS,
+    maxNetworkRetries: STRIPE_MAX_RETRIES,
+  } as const;
   if (!host) return base;
   // The override exists for the end-to-end run, which talks to a stub and holds
   // no real secret. In a live process it can only do harm: a stray variable in a

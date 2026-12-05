@@ -963,6 +963,72 @@ await check("a card order cannot be cancelled twice, and the second cancel refun
   expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
 });
 
+// Stripe's SDK waits 80 seconds by default and retries twice. A provider that
+// accepts the connection and then goes quiet used to hold the request for all
+// of that, which is longer than the window Stripe itself gives a webhook before
+// it retries - so the same work ran twice. This is the measurement, not the
+// arithmetic: the stub is told to never answer the refund create, and the cancel
+// has to come back anyway.
+await check("a provider that never answers cannot hold a refund request open", async () => {
+  const product = state.productA;
+  const quantity = 1;
+  const total = product.regular_price * quantity;
+  const intentId = `pi_e2e_stall_${run}`;
+  await prisma.products.update({
+    where: { id: product.id },
+    data: { stock: { decrement: quantity }, totalSales: { increment: quantity } },
+  });
+  const order = await prisma.orders.create({
+    data: {
+      shopId: state.shopId,
+      userId: state.userId,
+      products: [product.id],
+      total,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: intentId,
+      sessionId: `sess-${run}-stall`,
+      shippingAddressId: "addr",
+      shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
+      items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
+    },
+  });
+  // The intent has to exist, or the refund path stops before the call we want
+  // to stall and this would pass without proving anything.
+  stripeStub.setIntent(intentId, { amount: Math.round(total * 100), currency: "egp" });
+  // Two hits: the first attempt and the client's single retry.
+  stripeStub.hangNext("/v1/refunds", 4);
+
+  const started = Date.now();
+  const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  const took = Date.now() - started;
+  stripeStub.closeHanging();
+
+  // 4s timeout plus one retry is about 8.5s per call, and the refund path makes
+  // two calls, so a handler that spent both ceilings would be at about 17s. The
+  // threshold is under the ~20s Stripe gives a delivery, not under 30s: a bound
+  // that a 23.5s handler passes is not a bound.
+  expect(took < 20_000, `the cancel took ${took}ms with the provider never answering`);
+  const stalled = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds");
+  expect(stalled.length >= 1, "the refund was never attempted, so nothing was stalled");
+  // The status code is not the measurement here. Whether the cancel stands or
+  // is undone depends on whether the provider could be asked about the refund,
+  // and a stalled provider cannot be asked, so either answer can be honest
+  // (a 200 that says the refund is pending, or a 502 that says the order was
+  // put back). What has to hold is that the wait was bounded and the order is
+  // left in one coherent state, never one that claims money moved.
+  const after = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(after.refundStatus !== "refunded", `refund status is ${after.refundStatus} after a refund that never answered`);
+  const coherent =
+    (after.status === "Cancelled" && after.refundStatus === "pending") ||
+    (after.status === "Paid" && after.refundStatus == null);
+  expect(
+    coherent,
+    `order is ${after.status} with refund status ${after.refundStatus}, which is neither cancelled-with-refund-owed nor untouched`,
+  );
+  expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the provider stalled`);
+});
+
 // A refund whose answer was lost, or that the provider declined, is recovered
 // through refundAlreadyIssued: it reads the intent's refunds and, when every
 // attempt failed, issues exactly one more for this order's own share with the

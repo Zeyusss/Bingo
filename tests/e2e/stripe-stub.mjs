@@ -32,6 +32,9 @@ export const startStripeStub = async (port = 12111) => {
   const intentFor = (id) =>
     intents.get(id) ?? { id, object: "payment_intent", status: "succeeded", transfer_data: null, application_fee_amount: null };
 
+  // Routes that should never answer, for the check that a slow provider cannot
+  // hold a request open. Keyed "METHOD /path", counted down per hit.
+  const hangs = new Map();
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
@@ -46,6 +49,15 @@ export const startStripeStub = async (port = 12111) => {
         idempotencyKey: req.headers["idempotency-key"] ?? null,
       };
       calls.push(call);
+
+      const hangKey = `${req.method} ${url.pathname}`;
+      const hangLeft = hangs.get(hangKey) ?? 0;
+      if (hangLeft > 0) {
+        hangs.set(hangKey, hangLeft - 1);
+        // Deliberately no response: the socket stays open the way a provider
+        // that accepts the connection and then goes quiet does.
+        return;
+      }
 
       // Checkout reads the destination account before it charges, and creates the
       // intent the buyer pays. Both are stubbed so the card path can run end to
@@ -146,6 +158,15 @@ export const startStripeStub = async (port = 12111) => {
     /** Answer the next N refund creates on this intent with a decline, the way a real one can. */
     failNextCreates: (intentId, n = 1) => {
       declinesByIntent.set(intentId, n);
+    },
+    /** Never answer the next N requests to this route, the way a stalled provider does. */
+    hangNext: (path, n = 1, method = "POST") => {
+      hangs.set(`${method} ${path}`, n);
+    },
+    /** Stop holding any open sockets, so a hung request cannot keep the stub alive. */
+    closeHanging: () => {
+      hangs.clear();
+      server.closeAllConnections?.();
     },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
