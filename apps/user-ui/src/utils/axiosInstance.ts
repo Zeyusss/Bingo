@@ -220,7 +220,9 @@ axiosInstance.interceptors.request.use(
       startTime: Date.now(),
       retryCount: config.metadata?.retryCount || 0,
     };
-    stillWorkingToast(config);
+    // A background request the buyer did not start does not get a "Still
+    // working on that…" toast either: nothing on screen is waiting for it.
+    if (!config.quiet) stillWorkingToast(config);
     return config;
   },
   (error) => {
@@ -252,7 +254,11 @@ axiosInstance.interceptors.response.use(
     // gateway's own sentence is what the buyer reads, and nothing here retries:
     // a second attempt could place a second order. The order settles through the
     // webhook, and the buyer is told to check rather than to pay again.
-    if (status === 504 && error?.response?.data?.code === "upstream_timeout") {
+    if (
+      !originalRequest?.quiet &&
+      status === 504 &&
+      error?.response?.data?.code === "upstream_timeout"
+    ) {
       const gatewayMessage = error.response.data.message;
       toast.error(
         typeof gatewayMessage === "string" && gatewayMessage
@@ -285,10 +291,14 @@ axiosInstance.interceptors.response.use(
       const mayRetry = canRetryMethod(originalRequest);
 
       if (!mayRetry) {
-        toast.error("The server is busy, so this was not sent. Try again in a moment.", {
-          id: "rate-limit-toast",
-          duration: 8000,
-        });
+        // A quiet request is a background check the buyer did not make, so the
+        // shared sentence - "this was not sent" - is both wrong and alarming.
+        if (!originalRequest?.quiet) {
+          toast.error("The server is busy, so this was not sent. Try again in a moment.", {
+            id: "rate-limit-toast",
+            duration: 8000,
+          });
+        }
       } else if (rateLimitState.consecutiveErrors === 1) {
         toast.loading("Optimizing your experience...", {
           id: "rate-limit-toast",
@@ -373,14 +383,18 @@ axiosInstance.interceptors.response.use(
       }
     }
 
+    // A quiet request is a background check the buyer did not make: it says
+    // nothing on failure, here or above, and the caller owns what is shown.
     if (status >= 500) {
       // Nothing retries this request: the caller decides, and on the order page
       // that is the Try again button. The words used to promise a retry that
       // never happened.
-      toast.error("The server had a problem with that request. Try again in a moment.", {
-        id: "server-maintenance-toast",
-        duration: 4000,
-      });
+      if (!originalRequest?.quiet) {
+        toast.error("The server had a problem with that request. Try again in a moment.", {
+          id: "server-maintenance-toast",
+          duration: 4000,
+        });
+      }
     } else if (
       status >= 400 &&
       status < 500 &&

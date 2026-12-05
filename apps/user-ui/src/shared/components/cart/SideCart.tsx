@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
 import { lineKeyOf } from "../../../utils/variant-key";
+import { cartSubtotal, cartUnitPrice } from "../../../utils/cart-price";
 
 interface SideCartProps {
   isOpen: boolean;
@@ -46,21 +47,10 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
 
   if (!mounted) return null;
 
-  const safeParsePrice = (price: any): number => {
-    if (typeof price === 'number' && !isNaN(price)) return price;
-    if (typeof price === 'string') {
-      const parsed = parseFloat(price.replace(/[^0-9.-]/g, ''));
-      return isNaN(parsed) ? 0 : parsed;
-    }
-    return 0;
-  };
-
   const totalItems = cart?.reduce((sum: number, item: any) => sum + (item.quantity || 1), 0) || 0;
-  const totalPrice = cart?.reduce((sum: number, item: any) => {
-    const price = safeParsePrice(item.price);
-    const quantity = item.quantity || 1;
-    return sum + (price * quantity);
-  }, 0) || 0;
+  // The same sum the cart page shows, from the same helper: the side cart used
+  // to total `price` alone while the page summed `sale_price`.
+  const totalPrice = cartSubtotal(cart);
 
   const handleQuantityChange = (itemId: string, variantKey: string, newQuantity: number) => {
     if (newQuantity <= 0) {
@@ -154,7 +144,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
                     <div className="px-4 py-2">
                       <div className="space-y-3">
                         {cart?.map((item: any) => {
-                          const itemPrice = safeParsePrice(item.price || item.sale_price || item.regular_price);
+                          const itemPrice = cartUnitPrice(item);
                           const itemQuantity = item.quantity || 1;
                           const itemTotal = itemPrice * itemQuantity;
                           

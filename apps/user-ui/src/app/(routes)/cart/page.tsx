@@ -8,13 +8,20 @@ import { useStore } from "apps/user-ui/src/store";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import InterestedInCard from "./InterestedInCard";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
 import { isLine, lineKeyOf } from "apps/user-ui/src/utils/variant-key";
+import { cartLineTotal, cartSubtotal, cartUnitPrice } from "apps/user-ui/src/utils/cart-price";
+import {
+  cartSignature,
+  couponTransition,
+  couponUncheckedMessage,
+  reverifyCouponForCart,
+} from "apps/user-ui/src/utils/cart-coupon";
 
 const CartPage = () => {
   const router = useRouter();
@@ -38,8 +45,13 @@ const CartPage = () => {
   const [discountPercent, setDiscountPercent] = useState(0);
   const [discountAmount, setDiscountAmount] = useState(0);
   const [storedCouponCode, setStoredCouponCode] = useState("");
+  // The cart the stored coupon was checked against. When the cart changes, the
+  // coupon is checked again.
+  const [couponCartSignature, setCouponCartSignature] = useState("");
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const [error, setError] = useState("");
+  // A notice, not an error: the coupon is still applied and nothing was lost.
+  const [couponNotice, setCouponNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [showAddressModal, setShowAddressModal] = useState(false);
   // An empty cart and a cart that has not arrived yet look the same otherwise.
@@ -80,10 +92,9 @@ const CartPage = () => {
     return () => clearTimeout(timer);
   }, [cartStillLoading]);
 
-  const subtotal = cart.reduce(
-    (total: number, item: any) => total + item.quantity * item.sale_price,
-    0
-  );
+  // One number for the rows, the line totals and the cart total: the same
+  // helper the side cart and the checkout summary use.
+  const subtotal = cartSubtotal(cart);
 
   const { data: addresses = [] } = useQuery<any[], Error>({
     queryKey: ["shipping-addresses"],
@@ -106,6 +117,109 @@ const CartPage = () => {
       router.replace("/login");
     }
   }, [isLoading, user, router]);
+
+  // The coupon was checked against the cart as it was then. Changing the cart
+  // changes what it is worth, or whether it applies at all, so the stored code
+  // is checked again.
+  //
+  // Three rules, all of them because this check now runs on its own:
+  // - debounced, because a buyer clicking the quantity up three times is one
+  //   cart, not three checks, and the verify-coupon limiter counts every call;
+  // - the coupon is cleared only on an answer saying it does not apply. A 429
+  //   or a dropped request is not a verdict, so the coupon stays and the check
+  //   retries quietly; a buyer must not lose a discount they are entitled to
+  //   because they edited their cart;
+  // - an answer that belongs to a cart no longer on screen changes nothing.
+  const cartSignatureNow = cartSignature(cart);
+  const couponCheckToken = useRef(0);
+  // Failures are counted per cart shape, so a later edit starts a fresh count
+  // instead of inheriting one that already reached the sentence.
+  const couponRetries = useRef<{ signature: string; count: number }>({ signature: "", count: 0 });
+  // The pending retry, so unmounting or editing the cart again cancels it
+  // rather than letting it fire a check for a cart that is gone.
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    },
+    []
+  );
+  const [couponCheckNonce, setCouponCheckNonce] = useState(0);
+  const cartSignatureRef = useRef(cartSignatureNow);
+  cartSignatureRef.current = cartSignatureNow;
+
+  useEffect(() => {
+    if (!storedCouponCode || cartUnknown) return;
+    if (cartSignatureNow === couponCartSignature) return;
+    const token = ++couponCheckToken.current;
+    let cancelled = false;
+    const debounce = setTimeout(() => {
+      void reverifyCouponForCart({
+        code: storedCouponCode,
+        cart,
+        // Quiet: the buyer did not send this, so a failure says nothing here.
+        // The three-failure notice below is the only thing they ever read.
+        verify: (code, lines) =>
+          axiosInstance
+            .put(
+              "/order/api/verify-coupon",
+              { couponCode: code, cart: lines },
+              { quiet: true } as any
+            )
+            .then((res) => res.data),
+        currentSignature: () => cartSignatureRef.current,
+        isLatest: () => token === couponCheckToken.current,
+      }).then((result) => {
+        if (cancelled || !result) return;
+        const transition = couponTransition(
+          { code: storedCouponCode, discountAmount, discountPercent, discountProductId },
+          result
+        );
+        if (transition.retry) {
+          // No answer: the coupon stays exactly as it is, and the check comes
+          // back. Only after it keeps failing does the buyer hear about it, and
+          // even then the coupon is not taken away.
+          if (couponRetries.current.signature !== cartSignatureNow) {
+            couponRetries.current = { signature: cartSignatureNow, count: 0 };
+          }
+          couponRetries.current.count += 1;
+          if (couponRetries.current.count >= 3) {
+            setCouponNotice(couponUncheckedMessage(storedCouponCode));
+            return;
+          }
+          if (retryTimer.current) clearTimeout(retryTimer.current);
+          retryTimer.current = setTimeout(() => setCouponCheckNonce((n) => n + 1), 4000);
+          return;
+        }
+        // A real answer resets the count: the next cart edit starts at one.
+        couponRetries.current = { signature: cartSignatureNow, count: 0 };
+        setCouponNotice("");
+        if (transition.signature) setCouponCartSignature(transition.signature);
+        setStoredCouponCode(transition.coupon.code);
+        setDiscountAmount(transition.coupon.discountAmount);
+        setDiscountPercent(transition.coupon.discountPercent);
+        setDiscountProductId(transition.coupon.discountProductId);
+        if (transition.message) setError(transition.message);
+      });
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(debounce);
+      // A newer cart change cancels the pending retry: the check for this cart
+      // is no longer the one that matters.
+      if (retryTimer.current) {
+        clearTimeout(retryTimer.current);
+        retryTimer.current = null;
+      }
+    };
+  }, [
+    cartSignatureNow,
+    couponCartSignature,
+    storedCouponCode,
+    cartUnknown,
+    cart,
+    couponCheckNonce,
+  ]);
 
   if (isLoading) {
     return (
@@ -177,6 +291,7 @@ const CartPage = () => {
         setDiscountAmount(parseFloat(res.data.discountAmount));
         setDiscountPercent(res.data.discount);
         setDiscountProductId(res.data.discountedProductId);
+        setCouponCartSignature(cartSignature(cart));
         setCouponCode("");
       } else {
         setDiscountAmount(0);
@@ -382,7 +497,7 @@ const CartPage = () => {
                       {/* Price */}
                       <td className="px-6 py-6 text-center">
                         <div className="font-semibold text-gray-900 text-lg">
-                          {formatEgp(item.price || item.sale_price || item.regular_price || 0)}
+                          {formatEgp(cartUnitPrice(item))}
                         </div>
                         <div className="text-xs text-gray-500 mt-1">per item</div>
                       </td>
@@ -422,7 +537,7 @@ const CartPage = () => {
                       {/* Subtotal */}
                       <td className="px-6 py-6 text-right">
                         <div className="font-bold text-orange-500 text-lg">
-                          {formatEgp(item.quantity * (item.price || item.sale_price || item.regular_price || 0))}
+                          {formatEgp(cartLineTotal(item))}
                         </div>
                       </td>
                     </tr>
@@ -463,6 +578,13 @@ const CartPage = () => {
                 {error && (
                   <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg">
                     <p className="text-red-600 text-sm">{error}</p>
+                  </div>
+                )}
+
+                {/* A notice, not an error: the coupon is still applied. */}
+                {couponNotice && (
+                  <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                    <p className="text-amber-800 text-sm">{couponNotice}</p>
                   </div>
                 )}
               </div>
@@ -549,6 +671,12 @@ const CartPage = () => {
                   Add address
                 </button>
               </div>
+              {storedCouponCode && discountAmount > 0 && (
+                <div className="flex justify-between mb-2 text-green-600">
+                  <span>Discount ({storedCouponCode})</span>
+                  <span>-{formatEgp(discountAmount)}</span>
+                </div>
+              )}
               <hr className="my-3" />
               <div className="flex justify-between text-lg font-semibold">
                 <span>Total</span>
