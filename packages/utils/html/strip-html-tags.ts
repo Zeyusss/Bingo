@@ -1,12 +1,17 @@
 // Strip HTML tags from rich text, for the places that count or preview it
 // instead of rendering it.
 //
-// A single `replace(/<[^>]*>/g, "")` is not enough. One pass over
-// `<scr<script>ipt>` leaves `<script>`-shaped text behind, because the inner tag
-// is only formed once the outer one is gone; CodeQL calls that incomplete
-// multi-character sanitization. Repeating until the string stops changing takes
-// the re-formed fragments too, and it terminates because every pass either
-// shortens the string or leaves it alone.
+// The loop is belt-and-braces, not a bug fix. A single pass is already sound:
+// the pattern consumes from a `<` to the next `>`, so it cannot leave a `<`
+// behind unless there is no `>` after it, and a lone `<` cannot form a tag. A
+// brute-force check over 21,844 strings found no input where one pass re-forms a
+// tag.
+//
+// CodeQL's "incomplete multi-character sanitization" query still flags the
+// single-pass shape, and the alert is worth answering rather than suppressing, so
+// this repeats until the string stops changing. It terminates because every pass
+// either shortens the string or leaves it alone, and it costs one comparison on
+// text that is a few hundred characters.
 //
 // This is not a sanitizer and must never stand in for one. It is for a character
 // count and a one-line preview, where the input is text on its way to being

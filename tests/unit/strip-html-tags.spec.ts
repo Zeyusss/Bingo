@@ -1,6 +1,7 @@
-// The preview and count helpers strip tags from rich text. One pass is not
-// enough: `<scr<script>ipt>` loses the inner tag on the first pass and forms a
-// new `<script>` out of the remainder, which is what CodeQL flags.
+// The preview and count helpers strip tags from rich text. The helper repeats
+// until nothing changes, which is what CodeQL's "incomplete multi-character
+// sanitization" query wants to see; a single pass is already sound, so these
+// tests pin the property (no `<` survives) rather than a bug that existed.
 import { stripHtmlTags } from "../../packages/utils/html/strip-html-tags";
 
 describe("stripHtmlTags", () => {
