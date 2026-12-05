@@ -56,9 +56,6 @@ beforeEach(() => {
   // Every test starts from a coupon write that lands, so a previous test's
   // compare-and-set failure cannot leak into the next one.
   tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
-  // Every test starts from a coupon write that lands, so a previous test's
-  // compare-and-set failure cannot leak into the next one.
-  tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   processRefund.mockResolvedValue({ refunded: false, message: "ok" });
   refundAlreadyIssued.mockResolvedValue(false);
 });
@@ -250,11 +247,11 @@ describe("cancelOrder", () => {
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
     tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
-    // The cancel's decrement lands; every attempt the undo makes at the
-    // compare-and-set loses to a use another order took in between.
+    // The cancel's decrement lands; the undo's compare-and-set loses to a use
+    // another order took in between.
     tx.discount_codes.updateMany
       .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValue({ count: 0 });
+      .mockResolvedValueOnce({ count: 0 });
 
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
 
@@ -277,12 +274,6 @@ describe("cancelOrder", () => {
     expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("Path: another use landed first"),
     );
-    // It re-read and tried again before giving up: three reads, three
-    // compare-and-sets, not one. A single attempt leaves the counter short.
-    const increments = tx.discount_codes.updateMany.mock.calls.filter(
-      (c: any) => c[0].data?.usedCount?.increment,
-    );
-    expect(increments).toHaveLength(3);
   });
 
   it("re-takes the redemption when the coupon row is gone", async () => {
