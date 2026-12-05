@@ -82,8 +82,9 @@ describe("runCouponUsageReconcile", () => {
     await runCouponUsageReconcile({ prisma: {}, logger, reconcile: reconcile as any, alert });
 
     expect(alert).not.toHaveBeenCalled();
-    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("fixed 50 of 57"));
-    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("7 left for the next run"));
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("fixed 50 of the 57 coupons that differ"));
+    // No "left" figure: `differing` includes coupons this job can never write.
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("the rest wait for the next run"));
   });
 
   it("says nothing when the run wrote everything it found", async () => {

@@ -186,15 +186,21 @@ export const reconcileCouponUsage = async ({
       continue;
     }
     fixable.push(item);
+    // Each check above is a round trip to Mongo, so the pre-check stops as soon
+    // as the slice is full: a run then costs the ceiling, not the backlog. The
+    // coupons it did not examine are left to the next run, which is where they
+    // would have gone anyway.
+    if (fixable.length >= maxFixes) break;
   }
 
   // A run rewrites at most `maxFixes` coupons, and a backlog larger than that is
   // worked through a slice at a time rather than refused outright: refusing left
   // the drift exactly where it was on every run, so a backlog past the ceiling
-  // was never repaired at all.
-  const toFix = fixable.length > maxFixes ? fixable.slice(0, maxFixes) : fixable;
-  if (fixable.length > maxFixes) {
-    result.stopped = `${fixable.length} coupons differ, more than the ${maxFixes} a run may rewrite; this run rewrites the first ${maxFixes} and the rest wait for the next`;
+  // was never repaired at all. The count it reports is the total that differs,
+  // which is known without checking each one; the slice is what this run writes.
+  const toFix = fixable;
+  if (differing.length > maxFixes && fixable.length >= maxFixes) {
+    result.stopped = `${differing.length} coupons differ in total, more than the ${maxFixes} a run may rewrite; this run rewrites the first ${toFix.length} it can and the rest wait for the next`;
     logger.warning(`Coupon usage reconcile: ${result.stopped}.`);
   }
 

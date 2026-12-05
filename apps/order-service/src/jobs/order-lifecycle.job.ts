@@ -1131,8 +1131,12 @@ export const runCouponUsageReconcile = async ({
       // off, not stuck: it wrote what it was allowed to. The alert below is for
       // the run that stopped with nothing written, which is the one that means
       // the drift will keep growing.
+      // No subtraction here: `differing` counts every coupon that differs,
+      // including ones this job can never write, so a "left" figure computed from
+      // it would be wrong. The count that differs and the count written are both
+      // exact; the rest wait for the next run, as the stop message says.
       log.warning(
-        `[order-lifecycle] Coupon usage reconcile fixed ${result.fixed} of ${result.differing} differing coupons; ${result.differing - result.fixed} left for the next run (${result.stopped}).`,
+        `[order-lifecycle] Coupon usage reconcile fixed ${result.fixed} of the ${result.differing} coupons that differ; the rest wait for the next run (${result.stopped}).`,
       );
     } else {
       await alert(

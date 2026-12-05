@@ -178,7 +178,7 @@ describe("reconcileCouponUsage", () => {
 
     const result = await reconcileCouponUsage({ prisma, logger, apply: true });
 
-    expect(result.stopped).toContain(`${MAX_FIXES_PER_RUN + 1} coupons differ`);
+    expect(result.stopped).toContain(`${MAX_FIXES_PER_RUN + 1} coupons differ in total`);
     expect(result.stopped).toContain(`this run rewrites the first ${MAX_FIXES_PER_RUN}`);
     expect(result.fixed).toBe(MAX_FIXES_PER_RUN);
     expect(writes).toHaveLength(MAX_FIXES_PER_RUN);
@@ -205,6 +205,25 @@ describe("reconcileCouponUsage", () => {
     expect([first.fixed, second.fixed, third.fixed]).toEqual([3, 3, 1]);
     expect(third.stopped).toBeUndefined();
     expect(writes).toHaveLength(7);
+  });
+
+  it("stops the absent-counter check at the ceiling instead of walking the backlog", async () => {
+    // The check is a round trip per coupon, so a 500-coupon drift must not cost
+    // 500 of them under the cron lock: the run pays for its slice and stops.
+    const coupons: Coupon[] = Array.from({ length: 500 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma } = makePrisma(coupons, rows, { counterAbsent: [] });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 5 });
+
+    expect(result.fixed).toBe(5);
+    expect(prisma.$runCommandRaw).toHaveBeenCalledTimes(5);
+    expect(result.stopped).toContain("500 coupons differ in total");
   });
 
   it("takes a raised ceiling for a backlog", async () => {
@@ -282,8 +301,10 @@ describe("reconcileCouponUsage", () => {
     expect(writes.map((write) => write.where.id)).toEqual(["code-1", "code-2"]);
     expect(coupons.find((coupon) => coupon.id === "code-1")?.usedCount).toBe(1);
     expect(coupons.find((coupon) => coupon.id === "code-2")?.usedCount).toBe(1);
-    // The backlog it reports is the work left that it can actually do.
-    expect(first.stopped).toContain("2 coupons differ");
+    // The figure it reports is the total that differs, which is known without
+    // checking each one; the slice is what the run writes.
+    expect(first.stopped).toContain("4 coupons differ in total");
+    expect(first.stopped).toContain("this run rewrites the first 1 it can");
     expect(third.stopped).toBeUndefined();
   });
 
