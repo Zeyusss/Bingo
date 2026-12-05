@@ -130,7 +130,18 @@ const CartPage = () => {
   // - an answer that belongs to a cart no longer on screen changes nothing.
   const cartSignatureNow = cartSignature(cart);
   const couponCheckToken = useRef(0);
-  const couponRetries = useRef(0);
+  // Failures are counted per cart shape, so a later edit starts a fresh count
+  // instead of inheriting one that already reached the sentence.
+  const couponRetries = useRef<{ signature: string; count: number }>({ signature: "", count: 0 });
+  // The pending retry, so unmounting or editing the cart again cancels it
+  // rather than letting it fire a check for a cart that is gone.
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    },
+    []
+  );
   const [couponCheckNonce, setCouponCheckNonce] = useState(0);
   const cartSignatureRef = useRef(cartSignatureNow);
   cartSignatureRef.current = cartSignatureNow;
@@ -160,15 +171,20 @@ const CartPage = () => {
           // No answer: the coupon stays exactly as it is, and the check comes
           // back. Only after it keeps failing does the buyer hear about it, and
           // even then the coupon is not taken away.
-          couponRetries.current += 1;
-          if (couponRetries.current >= 3) {
+          if (couponRetries.current.signature !== cartSignatureNow) {
+            couponRetries.current = { signature: cartSignatureNow, count: 0 };
+          }
+          couponRetries.current.count += 1;
+          if (couponRetries.current.count >= 3) {
             setError(couponUncheckedMessage(storedCouponCode));
             return;
           }
-          setTimeout(() => setCouponCheckNonce((n) => n + 1), 4000);
+          if (retryTimer.current) clearTimeout(retryTimer.current);
+          retryTimer.current = setTimeout(() => setCouponCheckNonce((n) => n + 1), 4000);
           return;
         }
-        couponRetries.current = 0;
+        // A real answer resets the count: the next cart edit starts at one.
+        couponRetries.current = { signature: cartSignatureNow, count: 0 };
         if (transition.signature) setCouponCartSignature(transition.signature);
         setStoredCouponCode(transition.coupon.code);
         setDiscountAmount(transition.coupon.discountAmount);
@@ -180,6 +196,12 @@ const CartPage = () => {
     return () => {
       cancelled = true;
       clearTimeout(debounce);
+      // A newer cart change cancels the pending retry: the check for this cart
+      // is no longer the one that matters.
+      if (retryTimer.current) {
+        clearTimeout(retryTimer.current);
+        retryTimer.current = null;
+      }
     };
   }, [
     cartSignatureNow,
