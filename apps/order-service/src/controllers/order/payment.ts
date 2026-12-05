@@ -352,7 +352,8 @@ export const createPaymentSession = async (
             await releaseCouponClaim({ prisma, sessionId: existingSessionId });
           } catch (error) {
             console.error(
-              `Could not release the coupon claim of replaced session ${existingSessionId}; its expiry will:`,
+              "Could not release the coupon claim of replaced session %s; its expiry will:",
+              existingSessionId,
               error,
             );
           }
@@ -729,7 +730,8 @@ export const createPaymentSession = async (
         await releaseCouponClaim({ prisma, sessionId });
       } catch (claimError) {
         console.error(
-          `Could not release the coupon claim of unstored session ${sessionId}; its expiry will:`,
+          "Could not release the coupon claim of unstored session %s; its expiry will:",
+          sessionId,
           claimError,
         );
       }
@@ -871,7 +873,8 @@ export const createPaymentSession = async (
           await releaseCouponClaim({ prisma, sessionId: staleSessionId });
         } catch (error) {
           console.error(
-            `Could not release the coupon claim of the replaced session ${staleSessionId}; its expiry will:`,
+            "Could not release the coupon claim of the replaced session %s; its expiry will:",
+            staleSessionId,
             error,
           );
         }

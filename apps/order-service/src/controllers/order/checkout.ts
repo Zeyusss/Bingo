@@ -149,7 +149,8 @@ export const confirmCashOnDelivery = async (
         await releaseCouponClaim({ prisma, sessionId });
       } catch (error) {
         console.error(
-          `Could not release the coupon claim of cancelled COD session ${sessionId}; its expiry will:`,
+          "Could not release the coupon claim of cancelled COD session %s; its expiry will:",
+          sessionId,
           error,
         );
       }
