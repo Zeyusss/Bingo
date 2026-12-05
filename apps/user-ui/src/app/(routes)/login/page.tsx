@@ -9,6 +9,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useState } from "react";
 import { useForm } from "react-hook-form";
+import { toast } from "react-hot-toast";
+import { afterLogin } from "../../../utils/after-login";
 import { useAuthStore } from "../../../store/authStore";
 import useRedirectIfAuthenticated from "../../../hooks/useRedirectIfAuthenticated";
 import { useStore } from "../../../store";
@@ -19,8 +21,6 @@ type FormData = {
 };
 
 const Login = () => {
-  
-  useRedirectIfAuthenticated();
   
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -49,17 +49,55 @@ const Login = () => {
       setServerError(null);
       setLoggedIn(true);
       queryClient.invalidateQueries({ queryKey: ["user"] });
-      
-      try {
-        await Promise.all([
-          loadCartFromBackend(data.user),
-          loadWishlistFromBackend(data.user)
-        ]);
-      } catch (error) {
-        console.error('Error loading cart/wishlist after login:', error);
-      }
-      
-      router.push("/");
+
+      // The password was accepted, so the buyer is signed in and goes home now.
+      // The cart and wishlist loads run after that: they share the request queue
+      // in axiosInstance, and a backed-off queue must not hold the redirect.
+      await afterLogin({
+        user: data.user,
+        navigate: (path) => router.push(path),
+        loadCart: loadCartFromBackend,
+        loadWishlist: loadWishlistFromBackend,
+        onLoadError: ({ cart, wishlist, retry }) => {
+          console.error("Error loading cart/wishlist after login:", { cart, wishlist });
+          const what =
+            cart && wishlist ? "cart or wishlist" : cart ? "cart" : "wishlist";
+          toast(
+            (t) => (
+              <span className="flex items-center gap-3">
+                <span>
+                  You&apos;re signed in, but we couldn&apos;t load your {what}. Your cart hasn&apos;t
+                  been changed; try Retry.
+                </span>
+                <button
+                  type="button"
+                  className="font-semibold underline whitespace-nowrap"
+                  onClick={() => {
+                    toast.dismiss(t.id);
+                    // A second failure raises this toast again through the same
+                    // callback; a success says so, so Retry never looks inert.
+                    void retry().then((loaded) => {
+                      if (!loaded) return;
+                      toast.success(
+                        what === "cart"
+                          ? "Your cart is loaded."
+                          : what === "wishlist"
+                            ? "Your wishlist is loaded."
+                            : "Loaded."
+                      );
+                    });
+                  }}
+                >
+                  Retry
+                </button>
+              </span>
+            ),
+            // Warning colours rather than error red: nothing failed for the buyer,
+            // and long enough to read and reach the button.
+            { duration: 10000, style: { background: "#B45309" } }
+          );
+        },
+      });
     },
     onError: (error: AxiosError) => {
       const errorMessage =
@@ -68,6 +106,11 @@ const Login = () => {
       setServerError(errorMessage);
     },
   });
+
+  // A successful login refetches the user query, and this hook would then send
+  // the page to /profile behind the navigation home: the last navigation wins and
+  // the buyer lands on /profile. It is only for visitors who arrive signed in.
+  useRedirectIfAuthenticated(!loginMutation.isPending && !loginMutation.isSuccess);
 
   const onSubmit = (data: FormData) => {
     loginMutation.mutate(data);
