@@ -1367,6 +1367,60 @@ await check("a coupon is counted when the order is placed and given back when it
   expect(again.json?.valid === true, `the code was not usable again: ${again.json?.message}`);
 });
 
+// ---------- the coupon use is held from checkout, not counted at payment ----------
+await check("a coupon use is held at checkout, and a replaced checkout does not count against the buyer", async () => {
+  const code = `E2E-CLAIM-${run}`;
+  const created = await call("POST", "/product/api/create-discount-code", {
+    jar: sellerJar,
+    body: { public_name: `E2E claim ${run}`, discountType: "percentage", discountValue: 10, discountCode: code, maxUses: 5, perUserLimit: 1 },
+  });
+  expectStatus(created, [201], "create the claim discount code");
+  const coupon = await prisma.discount_codes.findUnique({ where: { discountCode: code } });
+  expect(Boolean(coupon), "the claim discount code was not created");
+  await prisma.products.update({ where: { id: state.productA.id }, data: { discount_codes: [coupon.id] } });
+
+  // The column is a plain String. A checkout session id is a randomUUID, and
+  // typing it as an ObjectId made Prisma reject every claim with "Malformed
+  // ObjectID" - a checkout with a valid coupon answered 500 and stored no
+  // session, while the mocked-Prisma tests all passed.
+  const uuid = crypto.randomUUID();
+  const row = await prisma.coupon_claims.create({
+    data: { couponId: coupon.id, userId: state.userId, sessionId: uuid, expiresAt: new Date(Date.now() + 10 * 60 * 1000) },
+  });
+  const readBack = await prisma.coupon_claims.findUnique({ where: { sessionId: uuid } });
+  expect(readBack && readBack.sessionId === uuid, `the claim stored session ${readBack?.sessionId}`);
+  await prisma.coupon_claims.delete({ where: { id: row.id } });
+
+  const address = await prisma.address.create({
+    data: { userId: state.userId, label: "Claim", name: "E2E", phone: "201012345672", street: "3 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: false },
+  });
+  const first = await call("POST", "/order/api/create-payment-session", {
+    jar: userJar,
+    body: { cart: [{ id: state.productA.id, quantity: 1, selectedOptions: {} }], selectedAddressId: address.id, coupon: { code } },
+  });
+  expectStatus(first, [200, 201], "open a checkout with a coupon");
+  const sessionOne = first.json.sessionId;
+  const held = await prisma.coupon_claims.findUnique({ where: { sessionId: sessionOne } });
+  expect(Boolean(held) && held.couponId === coupon.id, "the checkout did not hold a use of the coupon");
+  // Held for as long as this checkout can still be paid, not for a fixed window.
+  const heldMinutes = Math.round((held.expiresAt.getTime() - Date.now()) / 60000);
+  expect(heldMinutes > 20, `the claim expires in ${heldMinutes} minutes`);
+
+  // A different cart replaces the session. The buyer's own earlier claim is not a
+  // second use: this used to come back 409 "already used" before the old claim
+  // was released, so every retry failed until the claim expired.
+  const second = await call("POST", "/order/api/create-payment-session", {
+    jar: userJar,
+    body: { cart: [{ id: state.productA.id, quantity: 2, selectedOptions: {} }], selectedAddressId: address.id, coupon: { code } },
+  });
+  expectStatus(second, [200, 201], "replace the checkout with the same coupon");
+  expect(second.json.sessionId !== sessionOne, "the replacing checkout reused the old session");
+  const replacement = await prisma.coupon_claims.findUnique({ where: { sessionId: second.json.sessionId } });
+  expect(Boolean(replacement), "the replacing checkout holds no claim");
+  const leftOnOld = await prisma.coupon_claims.count({ where: { sessionId: sessionOne } });
+  expect(leftOnOld === 0, `the replaced session still holds ${leftOnOld} claim(s)`);
+});
+
 await check("seller creates a product through the API, missing images refused", async () => {
   // creating products needs a verified seller; set the state a passed review would set
   await prisma.sellers.update({ where: { id: state.sellerId }, data: { isVerified: true } });
