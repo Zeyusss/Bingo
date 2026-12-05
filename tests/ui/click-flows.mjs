@@ -410,6 +410,11 @@ async function main() {
       return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "boom" }) });
     });
     await open(p, `${ADMIN_UI}/dashboard/orders`);
+    // The table is one page of ten, newest first, and the other flows create
+    // orders, so the seeded row is not reliably on page one. The search is the
+    // server's own (full order id, shop or buyer), so searching for this order's
+    // id puts its row on screen regardless of how many orders exist by now.
+    await p.getByPlaceholder(/search by full order id/i).fill(data.order.id);
     const resend = p.getByRole("button", { name: /resend confirmation/i }).first();
     await resend.waitFor({ timeout: 30000 });
     await resend.click();
