@@ -284,6 +284,10 @@ model products {
   @@index([shopId])
   @@index([category])
   @@index([status, createdAt])
+  // The seller's return window in days. Kept in the data with a 14-day default
+  // and never shown as "no returns": the value stays even though no UI offers a
+  // refusal, so the policy is a number the product can honour.
+  returnWindowDays Int? @default(14)
 }
 
 model productReviews {
@@ -440,6 +444,17 @@ model orders {
   // final: the same intent can be paid on a retry, so nothing is released.
   lastPaymentError        String?
   paymentFailureCount     Int           @default(0)
+  // When the order is expected to arrive. The not-received case rule needs a
+  // date to compare against, and nothing recorded one. The source is stored with
+  // it because a platform constant must never read to a buyer as the seller's
+  // promise: platform_default | seller | admin_override.
+  estimatedDeliveryAt     DateTime?
+  estimatedDeliverySource String?
+  // Set while an open case holds the order's money: the refund and cancel paths
+  // refuse a frozen order except through the case decision, and the refund
+  // reconciliation job skips it.
+  fundsFrozenAt           DateTime?
+  openCaseId              String?       @db.ObjectId
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
@@ -730,4 +745,125 @@ model audit_logs {
   @@index([createdAt])
   @@index([targetType, targetId])
   @@index([actorId])
+}
+
+// A buyer asking for help on an order. It is the step before a case: the seller
+// gets 48 hours to answer, and only after that (or after the estimated delivery
+// date, for a not-received claim) can the buyer open a case. One row per ask, so
+// a second question months later does not overwrite the first one's clock.
+model help_requests {
+  id                 String    @id @default(auto()) @map("_id") @db.ObjectId
+  orderId            String    @db.ObjectId
+  userId             String    @db.ObjectId
+  shopId             String    @db.ObjectId
+  // not_received | damaged | not_as_described | other
+  type               String
+  message            String
+  createdAt          DateTime  @default(now())
+  sellerNotifiedAt   DateTime?
+  sellerFirstReplyAt DateTime?
+  // When "Open a case" unlocks for this ask. Stored rather than computed on
+  // read, so the buyer is shown the same moment every time instead of a time
+  // that moves with the server's clock.
+  caseUnlockedAt     DateTime?
+  caseOpenedAt       DateTime?
+
+  @@index([orderId, createdAt])
+  @@index([shopId, createdAt])
+}
+
+// An opened case. The audit fields live here and on case_events: outcome, amount,
+// reason code, which admin decided, when it opened, when it was decided, and
+// every transition with a timestamp.
+model order_cases {
+  id                String    @id @default(auto()) @map("_id") @db.ObjectId
+  orderId           String    @db.ObjectId
+  helpRequestId     String    @db.ObjectId
+  userId            String    @db.ObjectId
+  shopId            String    @db.ObjectId
+  // open | awaiting_seller | awaiting_admin | decided | closed
+  status            String    @default("open")
+  // not_received | damaged | not_as_described | other
+  type              String
+  openedAt          DateTime  @default(now())
+  // Why it was allowed to open: the 48 hours ran out, or the estimated delivery
+  // date had passed. Kept so a reopened case can be read in the light it opened.
+  unlockReason      String?
+  // The admin's request to the seller, and the 48 hours it buys. The sweep that
+  // decides a silent seller reads adminRequestDueAt.
+  adminRequestAt    DateTime?
+  adminRequestDueAt DateTime?
+  decidedAt         DateTime?
+  decidedBy         String?   @db.ObjectId
+  autoDecidedAt     DateTime?
+  // full_refund | partial_refund | no_refund | replacement
+  decisionOutcome   String?
+  decisionAmount    Float?
+  reasonCode        String?
+  // The provider's answer, kept apart from the decision: a case can be decided
+  // and the refund still outstanding, and saying "refunded" before the provider
+  // answered would be a claim the money has not earned.
+  refundStatus      String?
+  refundProvider    String?
+  refundReference   String?
+  refundError       String?
+  reopenedAt        DateTime?
+  reopenedBy        String?   @db.ObjectId
+  fundsFrozenAt     DateTime?
+  fundsReleasedAt   DateTime?
+  updatedAt         DateTime  @updatedAt
+
+  // The auto-decision sweep's query: still waiting on the seller, past the due time.
+  @@index([status, adminRequestDueAt])
+  @@index([orderId])
+  @@index([shopId, status])
+}
+
+// Every state change, append-only, written in the same transaction as the change
+// itself. This is the case's own record: it does not depend on a log file or on
+// the order's history to say what happened and when.
+model case_events {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  caseId     String   @db.ObjectId
+  at         DateTime @default(now())
+  // buyer | seller | admin | system
+  actorType  String
+  actorId    String?
+  // opened | admin_requested | seller_answered | decision | auto_decision |
+  // refund_issued | refund_failed | reopened | closed
+  kind       String
+  fromStatus String?
+  toStatus   String?
+  amount     Float?
+  reasonCode String?
+  note       String?
+  metadata   Json?
+
+  @@index([caseId, at])
+}
+
+// One row per movement of money, written by the code that moves it. A case
+// decision that refunds writes the refund row and the seller debit row here in
+// the same transaction, so the ledger cannot disagree with what was refunded.
+model ledger_entries {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  orderId        String   @db.ObjectId
+  caseId         String?  @db.ObjectId
+  // platform | seller | buyer
+  account        String
+  // refund | seller_debit | fee_reversal | cod_settlement
+  entryType      String
+  // Minor units, the way the provider charges, so a float never rounds a refund.
+  amountMinor    Int
+  currency       String   @default("EGP")
+  // debit | credit
+  direction      String
+  reference      String?
+  // Unique: the second write of the same movement is refused by the database,
+  // not only by the code that meant to write it once.
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  @@index([orderId, createdAt])
+  @@index([caseId])
 }
