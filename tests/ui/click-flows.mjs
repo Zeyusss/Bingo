@@ -269,7 +269,15 @@ async function main() {
   // a buyer opening someone else's order, and a server error.
   await flow("order page: a signed-out link asks for sign in, not 'not found'", browser, async (p) => {
     await open(p, `${USER_UI}/order/${data.order.id}`);
-    await p.getByText(/sign in to see this order/i).first().waitFor({ timeout: 30000 });
+    // On a timeout, say what the buyer actually sees. Which panel renders for a
+    // signed-out buyer is a claim about the interceptor as much as the page, and
+    // a bare "timeout waiting for sign in" cannot tell the two apart.
+    try {
+      await p.getByText(/sign in to see this order/i).first().waitFor({ timeout: 30000 });
+    } catch (error) {
+      const shown = await p.locator("body").innerText().catch(() => "(no text)");
+      throw new Error(`a signed-out buyer saw: ${shown.replace(/\s+/g, " ").slice(0, 300)}`);
+    }
     expect(!(await p.getByText(/order not found/i).first().isVisible().catch(() => false)), "a signed-out buyer was told the order does not exist");
     await p.getByRole("link", { name: /sign in/i }).first().click();
     await p.waitForURL((u) => /\/login/.test(u.pathname), { timeout: 30000 });
