@@ -1,0 +1,238 @@
+// The coupon usage reconcile keeps discount_codes.usedCount in step with the
+// redemption rows. These tests run it against an in-memory store shaped the way
+// Prisma actually answers: `groupBy` returning `couponId` as a string with
+// `_count._all`, and `updateMany` returning `{ count }`. A raw aggregate or a raw
+// update would fail here rather than pass on a mock that agrees with it.
+import {
+  reconcileCouponUsage,
+  MAX_FIXES_PER_RUN,
+} from "../../apps/order-service/src/utils/coupon-usage-reconcile";
+
+type Coupon = { id: string; discountCode: string; usedCount?: number | null };
+
+const makePrisma = (
+  coupons: Coupon[],
+  rowsByCoupon: Record<string, number>,
+  { counterAbsent = false }: { counterAbsent?: boolean } = {},
+) => {
+  const writes: any[] = [];
+  const prisma = {
+    coupon_redemptions: {
+      groupBy: jest.fn(async () =>
+        Object.entries(rowsByCoupon).map(([couponId, rows]) => ({
+          couponId,
+          _count: { _all: rows },
+        })),
+      ),
+    },
+    discount_codes: {
+      findMany: jest.fn(async () => coupons),
+      updateMany: jest.fn(async (args: any) => {
+        writes.push(args);
+        const target = coupons.find((coupon) => coupon.id === args.where.id);
+        if (!target) return { count: 0 };
+        // The write is conditional on the value that was read.
+        if (target.usedCount !== args.where.usedCount) return { count: 0 };
+        target.usedCount = args.data.usedCount;
+        return { count: 1 };
+      }),
+    },
+    $runCommandRaw: jest.fn(async (command: any) => {
+      if (command?.count === "discount_codes") return { n: counterAbsent ? 1 : 0 };
+      throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
+    }),
+  };
+  return { prisma, writes };
+};
+
+const makeLogger = () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() });
+
+describe("reconcileCouponUsage", () => {
+  it("reports a coupon whose counter disagrees with its rows, and writes nothing on a dry run", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 1 }];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 2 });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: false });
+
+    expect(result).toMatchObject({
+      checked: 1,
+      differing: 1,
+      fixed: 0,
+      wouldFix: 1,
+      unwritable: 0,
+      danglingRows: 0,
+    });
+    expect(writes).toHaveLength(0);
+    expect(coupons[0].usedCount).toBe(1);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("stores 1, rows say 2"));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("would be fixed"));
+  });
+
+  it("does not call a coupon fixable on a dry run when its row has no counter", async () => {
+    // The dry run used to count every differing coupon as "would be fixed",
+    // including the one whose row has no usedCount and can never be written, so
+    // it reported 0 for two coupons it would really have fixed. The number has
+    // to match what the apply run does.
+    const coupons: Coupon[] = [
+      { id: "code-1", discountCode: "SAVE10", usedCount: 1 },
+      { id: "code-2", discountCode: "ABSENT", usedCount: null },
+    ];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 2, "code-2": 1 }, { counterAbsent: true });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: false });
+
+    expect(result).toMatchObject({ differing: 2, wouldFix: 1, fixed: 0, unwritable: 1 });
+    expect(writes).toHaveLength(0);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("1 would be fixed"));
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining("2 would be fixed"));
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
+    );
+  });
+
+  it("counts the rows through groupBy, not a raw aggregation", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 2 }];
+    const { prisma } = makePrisma(coupons, { "code-1": 2 });
+
+    const result = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+
+    // The fake throws on any raw aggregate or update, so reaching here at all
+    // means the count came from groupBy and the write from updateMany.
+    expect(prisma.coupon_redemptions.groupBy).toHaveBeenCalledWith({
+      by: ["couponId"],
+      _count: { _all: true },
+    });
+    expect(prisma.$runCommandRaw).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ checked: 1, differing: 0 });
+  });
+
+  it("sets the counter to the counted rows on --apply, and says what it changed", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 1 }];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 3 });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ checked: 1, differing: 1, fixed: 1 });
+    expect(coupons[0].usedCount).toBe(3);
+    expect(writes[0]).toEqual({ where: { id: "code-1", usedCount: 1 }, data: { usedCount: 3 } });
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("stored usedCount 1, rows said 3. Set to 3"),
+    );
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("1 fixed"));
+  });
+
+  it("changes nothing the second time it runs", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 1 }];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 2 });
+
+    await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+    const second = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+
+    expect(second).toMatchObject({ differing: 0, fixed: 0 });
+    expect(writes).toHaveLength(1);
+  });
+
+  it("reports a row whose coupon is gone and counts it into nothing", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 2 }];
+    // Two coupons are gone, carrying 4 and 2 rows: the summary counts the rows
+    // (6), because that is what its label says, while the log names each coupon.
+    const { prisma, writes } = makePrisma(coupons, {
+      "code-1": 2,
+      "code-gone": 4,
+      "code-gone-too": 2,
+    });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ checked: 1, differing: 0, fixed: 0, danglingRows: 6 });
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("4 redemption rows point at coupon code-gone"));
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("2 redemption rows point at coupon code-gone-too"));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("6 dangling rows skipped"));
+    expect(writes).toHaveLength(0);
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("point at coupon code-gone, which no longer exists"),
+    );
+  });
+
+  it("stops without writing when more coupons differ than a run may rewrite", async () => {
+    const coupons: Coupon[] = Array.from({ length: MAX_FIXES_PER_RUN + 1 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma, writes } = makePrisma(coupons, rows);
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+
+    expect(result.stopped).toContain(`${MAX_FIXES_PER_RUN + 1} coupons differ`);
+    expect(result.fixed).toBe(0);
+    expect(writes).toHaveLength(0);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("Nothing was written"));
+  });
+
+  it("takes a raised ceiling for a backlog", async () => {
+    const coupons: Coupon[] = Array.from({ length: MAX_FIXES_PER_RUN + 1 }, (_, index) => ({
+      id: `code-${index}`,
+      discountCode: `CODE${index}`,
+      usedCount: 0,
+    }));
+    const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
+    const { prisma } = makePrisma(coupons, rows);
+
+    const result = await reconcileCouponUsage({
+      prisma,
+      logger: makeLogger(),
+      apply: true,
+      maxFixes: MAX_FIXES_PER_RUN + 1,
+    });
+
+    expect(result.stopped).toBeUndefined();
+    expect(result.fixed).toBe(MAX_FIXES_PER_RUN + 1);
+  });
+
+  it("leaves a coupon alone when the count is not believable", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 2 }];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 500000 });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ differing: 0, fixed: 0 });
+    expect(writes).toHaveLength(0);
+    expect(coupons[0].usedCount).toBe(2);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("not believable"));
+  });
+
+  it("names the backfill script when a row has no counter at all", async () => {
+    // Prisma reads an absent usedCount as 0, and a filter on 0 cannot match an
+    // absent field, so this row can never be written from here.
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: null }];
+    const { prisma, writes } = makePrisma(coupons, { "code-1": 2 }, { counterAbsent: true });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+
+    expect(result.fixed).toBe(0);
+    expect(result.unwritable).toBe(1);
+    expect(writes[0]).toEqual({ where: { id: "code-1", usedCount: 0 }, data: { usedCount: 2 } });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
+    );
+  });
+
+  it("sets a counter that is stored as zero", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 0 }];
+    const { prisma } = makePrisma(coupons, { "code-1": 2 });
+
+    const result = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+
+    expect(result.fixed).toBe(1);
+    expect(coupons[0].usedCount).toBe(2);
+  });
+});

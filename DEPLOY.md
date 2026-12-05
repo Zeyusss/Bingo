@@ -122,6 +122,37 @@ URL should answer 401 and the admin review should show it through a signed link
 that expires in ten minutes. That is the only way to check the field; unit tests
 and types cannot.
 
+## 2d. Coupon usage counters
+
+The order service recounts coupon usage itself now. A job in
+`apps/order-service/src/jobs/order-lifecycle.job.ts` runs hourly
+(`23 * * * *`), counts `coupon_redemptions` rows per coupon, and corrects any
+`discount_codes.usedCount` that disagrees with that count. It logs every fix with
+the coupon id, the stored value and the counted value, plus a one-line summary
+each run. It never deletes a redemption row, a row whose coupon is gone is
+reported and skipped, and it stops without writing when more coupons differ than
+one run may rewrite. Nothing to do at deploy time.
+
+To look at the state without waiting for the window, run the same code by hand.
+Bundle it first: the repo's TypeScript 6 rejects the `ts-node --compiler-options`
+override this used to use, so a bundled CJS file is the route that runs. Dry run
+unless `--apply` is passed:
+
+    npx esbuild apps/order-service/src/jobs/coupon-usage-reconcile.cli.ts \
+      --bundle --platform=node --format=cjs --target=node20 \
+      --external:@prisma/client \
+      --outfile=node_modules/.cache/coupon-usage-reconcile.cjs
+    DATABASE_URL='mongodb://...' node node_modules/.cache/coupon-usage-reconcile.cjs
+    ... --apply                  # writes the corrected counters
+    ... --apply --max-fixes 200  # raise the per-run ceiling for a backlog
+
+`DATABASE_URL` has to be set in the environment: Prisma Client does not read
+`.env` on its own, so the command fails without it. The bundle sits under
+`node_modules/`, so it finds the generated client and never lands in the repo.
+
+This is for looking, and for a deliberate repair after an incident. Do not edit
+`usedCount` by hand: the next run puts it back to the counted rows anyway.
+
 ## 3. Build
 
 Next.js 16 across all three apps. Build each:

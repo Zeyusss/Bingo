@@ -1,0 +1,229 @@
+// Keeps discount_codes.usedCount in step with the redemption rows.
+//
+// The two can drift. The undo of a cancellation has three paths where it cannot
+// give a use back to the counter but must still restore the redemption row: the
+// coupon row is gone, the code is at its cap, or another use landed first. The
+// gap then compounds, because a later cancel decrements from the already-low
+// counter and can end up allowing a use on a code that is full.
+//
+// The per-user limit is not affected: it counts rows, and the rows are always
+// there. What drifts is the global cap. This recounts and corrects it.
+//
+// Rules this keeps:
+// - A redemption row is never deleted. A row pointing at a coupon that no
+//   longer exists is reported and skipped, not counted into anything.
+// - Only coupons whose stored value differs are written.
+// - The stored values are read before the rows are counted, and a write is
+//   conditional on the value that was read. A use that lands between the read
+//   and the write bumps the counter, the filter misses, and the next run counts
+//   it; nothing is overwritten with a count taken before the change.
+// - Counting and writing go through Prisma, not raw commands: `groupBy` returns
+//   couponId as the string the rest of the code uses, and `updateMany` is the
+//   conditional write. A raw aggregate hands back ObjectIds and a cursor, and
+//   reading only its first batch would count coupons past it as zero rows and
+//   then write that zero.
+// - A run that would rewrite too many coupons, or that counts something not
+//   believable, stops and says so instead of rewriting the collection.
+
+export type ReconcileLogger = {
+  info: (message: string) => void;
+  warning: (message: string) => void;
+  error: (message: string) => void;
+};
+
+export type ReconcileResult = {
+  checked: number;
+  differing: number;
+  /** Coupons this run actually wrote. Always 0 in a dry run. */
+  fixed: number;
+  /**
+   * Coupons a dry run would write. Counted the same way `fixed` is: a coupon
+   * that cannot be written (no usedCount on the row) is not in here, so the
+   * number a dry run reports is the number the apply run would really set.
+   */
+  wouldFix: number;
+  /** Coupons whose row has no usedCount at all, so this job cannot write them. */
+  unwritable: number;
+  danglingRows: number;
+  /** Set when the run refused to write. Nothing was changed. */
+  stopped?: string;
+};
+
+// A run that would rewrite more coupons than this stops: a number that size is
+// a symptom (a broken writer, a bad deploy), and a mass rewrite would hide it.
+export const MAX_FIXES_PER_RUN = 50;
+
+// More rows than this for one coupon is not believable here. Reported and left
+// alone rather than written into usedCount.
+export const MAX_PLAUSIBLE_ROWS = 100000;
+
+// The one raw read left, and only on a missed write: Prisma cannot filter on an
+// absent field, so this is how coupon-data.ts asks the same question. A failed
+// lookup answers false, and the caller logs the ordinary miss.
+const counterIsAbsent = async (prisma: any, couponId: string): Promise<boolean> => {
+  try {
+    const res = await prisma.$runCommandRaw({
+      count: 'discount_codes',
+      query: { _id: { $oid: couponId }, usedCount: null },
+    });
+    return Number(res?.n ?? 0) > 0;
+  } catch {
+    return false;
+  }
+};
+
+const plural = (count: number, one: string, many: string): string =>
+  `${count} ${count === 1 ? one : many}`;
+
+// Says what happened, and in a dry run says what would happen without claiming
+// a coupon is fixable when this job cannot write it: an absent usedCount cannot
+// be matched by the conditional write, so those are counted apart.
+const summaryLine = (result: ReconcileResult, applied: boolean): string =>
+  `Coupon usage reconcile: checked ${plural(result.checked, 'coupon', 'coupons')}, ` +
+  `${result.differing} differed, ` +
+  `${applied ? `${result.fixed} fixed` : `${result.wouldFix} would be fixed`}, ` +
+  `${result.unwritable > 0 ? `${result.unwritable} cannot be written (no usedCount; run scripts/backfill-legacy-defaults.mjs), ` : ''}` +
+  `${plural(result.danglingRows, 'dangling row', 'dangling rows')} skipped` +
+  `${result.stopped ? `, stopped: ${result.stopped}` : ''}.`;
+
+type Differing = {
+  id: string;
+  code: string;
+  stored: number;
+  rows: number;
+};
+
+/**
+ * Recount every coupon's redemption rows and correct the ones whose stored
+ * usedCount disagrees. With `apply: false` it reports and writes nothing.
+ * Running it twice in a row changes nothing the second time.
+ */
+export const reconcileCouponUsage = async ({
+  prisma,
+  logger,
+  apply,
+  maxFixes = MAX_FIXES_PER_RUN,
+}: {
+  prisma: any;
+  logger: ReconcileLogger;
+  apply: boolean;
+  /** Overrides the per-run ceiling. The scheduled job leaves it at the default. */
+  maxFixes?: number;
+}): Promise<ReconcileResult> => {
+  // The stored values first: these are what the writes below are conditioned on,
+  // so a use that lands after this read makes the write miss instead of being
+  // overwritten with a count taken before it.
+  const coupons = await prisma.discount_codes.findMany({
+    select: { id: true, discountCode: true, usedCount: true },
+  });
+
+  // One grouped count for the whole collection. Prisma returns couponId as the
+  // same string the coupon rows carry, and it pages the result itself, so a
+  // coupon past the first batch is still counted.
+  const grouped = await prisma.coupon_redemptions.groupBy({
+    by: ['couponId'],
+    _count: { _all: true },
+  });
+  const rowsByCoupon = new Map<string, number>();
+  for (const group of grouped ?? []) {
+    if (typeof group?.couponId === 'string') {
+      rowsByCoupon.set(group.couponId, Number(group._count?._all ?? 0));
+    }
+  }
+  const known = new Set(coupons.map((coupon: any) => coupon.id));
+
+  // Real history that outlived its coupon: report it, count it into nothing,
+  // delete nothing.
+  const dangling = [...rowsByCoupon.keys()].filter((couponId) => !known.has(couponId));
+  // Rows, not coupons: an operator reading "dangling rows" wants the number of
+  // redemption rows pointing at a coupon that is gone, which is the rows each
+  // of those ids carries, not how many ids there are.
+  const danglingRows = dangling.reduce((sum, couponId) => sum + (rowsByCoupon.get(couponId) ?? 0), 0);
+  for (const couponId of dangling) {
+    const count = rowsByCoupon.get(couponId) ?? 0;
+    logger.warning(
+      `Coupon usage reconcile: ${plural(count, 'redemption row points', 'redemption rows point')} at coupon ${couponId}, which no longer exists. Left alone.`,
+    );
+  }
+
+  const differing: Differing[] = [];
+  for (const coupon of coupons) {
+    const rows = rowsByCoupon.get(coupon.id) ?? 0;
+    const stored = typeof coupon.usedCount === 'number' ? coupon.usedCount : 0;
+    if (rows > MAX_PLAUSIBLE_ROWS) {
+      logger.error(
+        `Coupon usage reconcile: coupon ${coupon.id} (${coupon.discountCode}) counts ${rows} redemption rows, which is not believable. Left at ${stored}.`,
+      );
+      continue;
+    }
+    if (rows !== stored) {
+      differing.push({ id: coupon.id, code: coupon.discountCode, stored, rows });
+    }
+  }
+
+  const result: ReconcileResult = {
+    checked: coupons.length,
+    differing: differing.length,
+    fixed: 0,
+    wouldFix: 0,
+    unwritable: 0,
+    danglingRows,
+  };
+
+  if (differing.length > maxFixes) {
+    result.stopped = `${differing.length} coupons differ, more than the ${maxFixes} a run may rewrite`;
+    logger.error(`Coupon usage reconcile stopped: ${result.stopped}. Nothing was written.`);
+    return result;
+  }
+
+  if (!apply) {
+    for (const item of differing) {
+      // The one case this job cannot fix, found the same way the write path
+      // finds it, so the dry run counts what an apply run would really do.
+      if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+        result.unwritable += 1;
+        logger.error(
+          `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
+        );
+        continue;
+      }
+      result.wouldFix += 1;
+      const difference = item.rows - item.stored;
+      logger.info(
+        `Coupon usage reconcile (dry run): coupon ${item.id} (${item.code}) stores ${item.stored}, rows say ${item.rows} (${difference > 0 ? '+' : ''}${difference}).`,
+      );
+    }
+    logger.info(summaryLine(result, false));
+    return result;
+  }
+
+  for (const item of differing) {
+    // Conditional on what was read: a redemption that landed while this ran
+    // bumps the counter, this misses, and the next run counts it.
+    const written = await prisma.discount_codes.updateMany({
+      where: { id: item.id, usedCount: item.stored },
+      data: { usedCount: item.rows },
+    });
+    if (Number(written?.count ?? 0) === 1) {
+      result.fixed += 1;
+      logger.warning(
+        `Coupon usage reconcile: coupon ${item.id} (${item.code}) stored usedCount ${item.stored}, rows said ${item.rows}. Set to ${item.rows}.`,
+      );
+    } else if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+      result.unwritable += 1;
+      // Prisma reads an absent usedCount as 0, and a filter on 0 does not match
+      // an absent field, so this row can never be written here. That is the data
+      // problem coupon-data.ts already names, with the same fix.
+      logger.error(
+        `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
+      );
+    } else {
+      logger.warning(
+        `Coupon usage reconcile: coupon ${item.id} (${item.code}) changed while the run was working; left for the next run.`,
+      );
+    }
+  }
+
+  logger.info(summaryLine(result, true));
+  return result;
+};
