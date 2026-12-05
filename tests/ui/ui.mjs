@@ -222,11 +222,22 @@ async function main() {
   await step(browser, "user-ui desktop /offers with a price range in the URL", { ctx: desktop, page: offersPage }, go(`${USER_UI}/offers?priceRange=0,10000&page=1`));
   await step(browser, "user-ui desktop /offers after moving the price slider", { ctx: desktop, page: offersPage }, async (p) => {
     await go(`${USER_UI}/offers`)(p);
-    const slider = p.locator('input[type="range"], [role="slider"]').first();
-    if ((await slider.count()) === 0) throw new Error("no price slider found on /offers");
-    await slider.focus();
-    for (let i = 0; i < 3; i++) await p.keyboard.press("ArrowLeft");
+    // The sidebar starts closed (offers/page.tsx:43) and FilterSidebar renders
+    // nothing until it opens, so the slider only exists after this click.
+    await p.getByRole("button", { name: /filters/i }).first().click();
+    const thumb = p.locator('[role="slider"]').first();
+    await thumb.waitFor({ timeout: 10000 });
+    // The first thumb starts at the minimum, so ArrowLeft would be clamped to no
+    // change. ArrowRight raises the floor, which is a change Apply can commit and
+    // the URL write-back can record.
+    await thumb.focus();
+    await p.keyboard.press("ArrowRight");
+    await p.getByRole("button", { name: /^apply$/i }).first().click();
     await p.waitForTimeout(1500);
+    const applied = new URL(p.url()).searchParams.get("priceRange");
+    if (!applied || applied.split(",")[0] === "0") {
+      throw new Error(`applying a higher price floor did not change the URL: priceRange=${applied}`);
+    }
   });
   await offersPage.close();
 
