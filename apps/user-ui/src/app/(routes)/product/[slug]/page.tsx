@@ -69,7 +69,8 @@ const Page = async (props: { params: Promise<{ slug: string }> }) => {
       <div className="mx-auto max-w-md px-4 py-24 text-center">
         <h1 className="text-2xl font-semibold text-gray-900">This product is no longer available</h1>
         <p className="mt-3 text-sm text-gray-600">
-          The seller has removed it, or it is not published any more. Nothing was charged.
+          The seller has removed it, or it is not published any more. Viewing this page did not charge
+          you.
         </p>
         <Link
           href="/products"
