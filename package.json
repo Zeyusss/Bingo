@@ -98,7 +98,7 @@
     "@pmmmwh/react-refresh-webpack-plugin": "^0.5.7",
     "@svgr/webpack": "^8.0.1",
     "@swc-node/register": "1.12.1",
-    "@swc/cli": "0.7.10",
+    "@swc/cli": "0.8.2",
     "@swc/core": "^1.16.22",
     "@swc/helpers": "0.5.24",
     "@swc/jest": "0.2.39",

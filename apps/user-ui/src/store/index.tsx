@@ -6,6 +6,7 @@ import { trackEvent } from "../utils/trackEvent";
 import { errorMessage, isClientRejection } from "../utils/api-error";
 import toast from "react-hot-toast";
 import { isLine, lineKeyOf, type SelectedOptions } from "../utils/variant-key";
+import { mergeCartLines, mergeWishlist, pendingKeyOf } from "../utils/cart-merge";
 
 // The newest quantity request for each cart line, keyed by product and variant.
 // A line's buttons can be clicked again before the first answer arrives; without
@@ -96,6 +97,10 @@ type Store = {
   syncWishlistWithBackend: boolean;
   /** Lines ("<product id>|<variant key>") whose add request is still in flight. */
   addingToCartIds: string[];
+  /** Quantity writes still in flight, as "<product id>::<variant>". */
+  updatingQuantityIds: string[];
+  /** The buyer whose cart is in the store, so another buyer's lines are never merged in. */
+  cartOwnerId: string | null;
 };
 
 export const useStore = create<Store>()(
@@ -112,6 +117,8 @@ export const useStore = create<Store>()(
       syncCartWithBackend: true,
       syncWishlistWithBackend: true,
       addingToCartIds: [],
+      updatingQuantityIds: [],
+      cartOwnerId: null,
 
       addToCart: async (product, user, location, deviceInfo) => {
         if (!user?.id) {
@@ -126,7 +133,13 @@ export const useStore = create<Store>()(
         // The pending key names the variant too: two sizes of one shirt are two
         // adds, and only a repeat of the same size is the double-click.
         const localKey = lineKeyOf(product);
-        const pendingId = product?.id ? `${product.id}|${localKey}` : undefined;
+        // One key format everywhere: the cart merge looks a line up with
+        // pendingKeyOf, so an add recorded under any other shape would not be
+        // seen as pending and the line it added could be dropped by a load that
+        // answered with a snapshot taken before the add.
+        const pendingId = product?.id
+          ? pendingKeyOf({ id: product.id, variantKey: localKey })
+          : undefined;
         if (pendingId && get().addingToCartIds.includes(pendingId)) return;
         if (pendingId) {
           set((state) => ({
@@ -496,6 +509,9 @@ export const useStore = create<Store>()(
           ),
         }));
 
+        set((state) => ({
+          updatingQuantityIds: [...state.updatingQuantityIds, lineKey],
+        }));
         try {
           await cartApi.updateCartItemQuantity(id, next, variantKey ?? "");
         } catch (error) {
@@ -515,6 +531,10 @@ export const useStore = create<Store>()(
             errorMessage(error, 'This quantity could not be saved. Try again.'),
           );
           return;
+        } finally {
+          set((state) => ({
+            updatingQuantityIds: state.updatingQuantityIds.filter((key) => key !== lineKey),
+          }));
         }
 
         //send analytics event via API
@@ -562,6 +582,7 @@ export const useStore = create<Store>()(
        
         set({ 
           cart: [], 
+          cartOwnerId: null,
           wishlist: [], 
           compare: [],
           showSideCart: false,
@@ -595,17 +616,36 @@ export const useStore = create<Store>()(
       },
 
 
+      // A load the buyer cannot see the result of must not be silent: the caller
+      // is told when it fails, so it can say so. It also must not overwrite a line
+      // the buyer added while the request was in flight, so the answer is merged
+      // into the local cart rather than replacing it.
       loadCartFromBackend: async (user: any) => {
         if (!user?.id) return;
-        
+
         set({ isLoadingCart: true });
         try {
           const response = await cartApi.getCartItems();
-          if (response.success) {
-            set({ cart: response.cart });
+          if (!response.success) {
+            throw new Error("The cart request did not succeed");
           }
+          set((state) => {
+            const pending = new Set([
+              ...state.addingToCartIds,
+              ...state.updatingQuantityIds,
+            ]);
+            // A different buyer's lines are never merged into this one: a shared
+            // browser whose previous session expired without a logout would
+            // otherwise show the last buyer's cart to the next person.
+            const otherBuyer = state.cartOwnerId !== null && state.cartOwnerId !== user.id;
+            return {
+              cart: otherBuyer ? response.cart : mergeCartLines(state.cart, response.cart, pending),
+              cartOwnerId: user.id,
+            };
+          });
         } catch (error) {
           console.error('Error loading cart from backend:', error);
+          throw error;
         } finally {
           set({ isLoadingCart: false });
         }
@@ -614,15 +654,17 @@ export const useStore = create<Store>()(
 
       loadWishlistFromBackend: async (user: any) => {
         if (!user?.id) return;
-        
+
         set({ isLoadingWishlist: true });
         try {
           const response = await wishlistApi.getWishlistItems();
-          if (response.success) {
-            set({ wishlist: response.wishlist });
+          if (!response.success) {
+            throw new Error("The wishlist request did not succeed");
           }
+          set((state) => ({ wishlist: mergeWishlist(state.wishlist, response.wishlist) }));
         } catch (error) {
           console.error('Error loading wishlist from backend:', error);
+          throw error;
         } finally {
           set({ isLoadingWishlist: false });
         }
@@ -634,7 +676,7 @@ export const useStore = create<Store>()(
       partialize: (state) => {
         // Transient UI state: the drawer reopening on the next page, and a
         // request that was in flight when the tab closed leaving an id stuck.
-        const { showSideCart, addingToCartIds, ...saved } = state;
+        const { showSideCart, addingToCartIds, updatingQuantityIds, ...saved } = state;
         return saved;
       },
     }
