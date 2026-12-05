@@ -9,6 +9,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useState } from "react";
 import { useForm } from "react-hook-form";
+import { toast } from "react-hot-toast";
+import { afterLogin } from "../../../utils/after-login";
 import { useAuthStore } from "../../../store/authStore";
 import useRedirectIfAuthenticated from "../../../hooks/useRedirectIfAuthenticated";
 import { useStore } from "../../../store";
@@ -49,17 +51,22 @@ const Login = () => {
       setServerError(null);
       setLoggedIn(true);
       queryClient.invalidateQueries({ queryKey: ["user"] });
-      
-      try {
-        await Promise.all([
-          loadCartFromBackend(data.user),
-          loadWishlistFromBackend(data.user)
-        ]);
-      } catch (error) {
-        console.error('Error loading cart/wishlist after login:', error);
-      }
-      
-      router.push("/");
+
+      // The password was accepted, so the buyer is signed in and goes home now.
+      // The cart and wishlist loads run after that: they share the request queue
+      // in axiosInstance, and a backed-off queue must not hold the redirect.
+      await afterLogin({
+        user: data.user,
+        navigate: (path) => router.push(path),
+        loadCart: loadCartFromBackend,
+        loadWishlist: loadWishlistFromBackend,
+        onLoadError: (error) => {
+          console.error("Error loading cart/wishlist after login:", error);
+          toast.error(
+            "You are signed in, but your cart could not be loaded. Refresh the page to try again."
+          );
+        },
+      });
     },
     onError: (error: AxiosError) => {
       const errorMessage =
