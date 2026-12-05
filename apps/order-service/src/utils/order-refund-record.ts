@@ -75,6 +75,14 @@ export const recordRefundedMinor = async (input: {
   const remaining = Math.max(0, input.orderTotalMinor - alreadyRefunded);
   const overTotal = alreadyRefunded + input.amountMinor > input.orderTotalMinor;
 
+  // A clear that adds nothing is only unmarking the order: an increment of zero is
+  // a no-op, so there is no amount to cap. Refusing it with "already refunded in
+  // full" answers a question nobody asked, because the admin is not refunding
+  // anything here.
+  if (input.amountMinor === 0) {
+    return { ok: true, refundedTotal: alreadyRefunded, overTotal: false };
+  }
+
   if (!input.moneyMoved) {
     if (remaining <= 0) {
       return { ok: false, reason: "nothing_left", alreadyRefunded, remaining };
