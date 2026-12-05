@@ -823,6 +823,17 @@ export const createOrder = async (
           });
         }
 
+        // The list and the charge's own total have to agree. When they do not,
+        // the plan was built from less than Stripe says moved - a page that did
+        // not arrive, a refund object the expand skipped - and the difference is
+        // money nothing has accounted for. Say so with both numbers rather than
+        // letting the allocation look complete.
+        if (plan && plan.refundedMinor < refundedMinor) {
+          logger.warning(
+            `[stripe] Charge ${charge.id} (payment ${intentId}) reports ${refundedMinor} minor units refunded but its refund list only accounts for ${plan.refundedMinor}: ${refundedMinor - plan.refundedMinor} is unaccounted for. Needs reconciliation.`
+          );
+        }
+
         if (unplacedMinor > 0) {
           logger.warning(
             `[stripe] Refund allocation left ${unplacedMinor} minor units unplaced on charge ${charge.id} (payment ${intentId}): no order had room for it. Needs reconciliation.`

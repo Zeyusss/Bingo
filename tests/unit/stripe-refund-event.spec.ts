@@ -34,7 +34,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 import prisma from "@packages/libs/prisma";
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import redis from "@packages/libs/redis";
-import { stripe } from "../../apps/order-service/src/controllers/order/shared";
+import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 
 const db = prisma as any;
@@ -262,6 +262,21 @@ describe("charge.refunded", () => {
     );
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
     expect(writes.map((d: any) => d.refundedMinor)).toEqual([1500]);
+  });
+
+  it("says so when the refund list accounts for less than the charge says moved", async () => {
+    // A page that did not arrive, or a refund object the expand skipped: the plan
+    // is built from less than Stripe says moved, and the difference must not pass
+    // as a complete allocation.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 2000, currency: "egp" });
+
+    const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(logged).toContain("only accounts for 1000");
   });
 
   it("writes nothing when the same refund is delivered again", async () => {
