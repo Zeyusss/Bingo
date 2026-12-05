@@ -98,9 +98,10 @@ jobs:
         run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
 
       - name: Start services
-        # Only this step runs as a test process: the stub host override is refused
-        # unless NODE_ENV is development or test, and npm ci and the builds above
-        # must not run under it.
+        # Only the steps that start a service run as a test process: the stub host
+        # override is refused unless NODE_ENV is development or test, and npm ci
+        # and the builds above must not run under it. A service started without it
+        # refuses to boot and takes its routes down with it.
         env:
           NODE_ENV: test
         run: |
@@ -140,6 +141,11 @@ jobs:
           echo "all ten service ports up after ${waited}s"
 
       - name: Run flows
+        # This step restarts auth-service, so it starts a service too and needs
+        # the same NODE_ENV: without it the fresh process refuses the stub host
+        # override, dies at boot, and every route through the gateway answers 500.
+        env:
+          NODE_ENV: test
         run: |
           rm -f e2e-results.md
           early=0; node tests/e2e/flows.mjs early || early=$?
