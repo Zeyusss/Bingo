@@ -151,6 +151,20 @@ export const isWriteConflict = (error: any): boolean => {
 };
 
 /**
+ * Did the database refuse a write because the row it writes is already there?
+ *
+ * A ledger row is written under a key that identifies the movement, so two admins
+ * settling the same cash refund at once both reach the insert and the second one
+ * hits the key. That is not an error to show anyone: the money is already
+ * settled, and the driver's own message carries a file path and a code excerpt.
+ */
+export const isDuplicateKey = (error: any): boolean => {
+  const code = error?.code ?? error?.meta?.code;
+  const message = String(error?.message ?? "");
+  return code === "P2002" || code === "E11000" || /unique constraint|duplicate key/i.test(message);
+};
+
+/**
  * The one sentence each refusal says, so a third caller cannot drift back into
  * its own wording. `remaining` is in minor units.
  */

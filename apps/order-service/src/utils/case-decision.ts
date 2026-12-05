@@ -19,6 +19,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
 import {
+  isDuplicateKey,
   isWriteConflict,
   orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
@@ -186,7 +187,8 @@ export const settleManualRefund = async (input: {
   const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
   if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
   let refusal: any = null;
-  await prisma.$transaction(async (tx: any) => {
+  try {
+    await prisma.$transaction(async (tx: any) => {
     const fresh = await tx.orders.findUnique({
       where: { id: orderCase.orderId },
       select: { refundedMinor: true },
@@ -226,7 +228,22 @@ export const settleManualRefund = async (input: {
         note: input.reference ? `reference ${input.reference}` : null,
       },
     });
-  });
+    });
+  } catch (error: any) {
+    // Two admins settling the same refund at the same time both find the hold and
+    // both try to write the ledger row; the key stops the second one. The money is
+    // settled either way, so the second admin is told that, in one plain sentence,
+    // instead of being shown the driver's message.
+    if (isDuplicateKey(error)) {
+      return {
+        ok: false,
+        code: 409,
+        reason: "already_settled",
+        message: "This cash refund has already been settled, so nothing more was written.",
+      };
+    }
+    throw error;
+  }
   if (refusal) {
     const message =
       refusal.reason === "not_reserved"

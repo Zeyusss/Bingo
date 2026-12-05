@@ -320,7 +320,24 @@ export const reopenCase = async (req: Request, res: Response) => {
         if (!released.ok && released.reason === "conflict") {
           throw Object.assign(new Error("the order's refunded total moved while releasing the reservation"), { code: "P2034" });
         }
-        if (!released.ok) releaseRefused = released.reason;
+        if (!released.ok) {
+          // The hold is not there to take back, which means this case's amount is
+          // still counted against the order for a payout that is not happening. The
+          // cap stays eaten until a person looks, so the case records it rather
+          // than only answering the admin with a boolean.
+          releaseRefused = released.reason;
+          await tx.case_events.create({
+            data: {
+              caseId: orderCase.id,
+              at: now,
+              actorType: "system",
+              actorId: null,
+              kind: "reservation_release_skipped",
+              amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
+              note: `Reopening this case could not release its cash reservation: the order records less than the ${Math.round(Number(orderCase.decisionAmountMinor))} minor units this case was holding. That amount is still counted against the order and should be checked by a person.`,
+            },
+          });
+        }
       }
       await tx.order_cases.update({
         where: { id: orderCase.id },

@@ -200,6 +200,38 @@ describe("cash writes no ledger row until an admin settles it", () => {
     });
   });
 
+  it("answers a second settle of the same refund with already settled, not the driver's error", async () => {
+    // Two admins click settle at the same time. Both find the reservation and both
+    // reach the ledger insert, and the row's key stops the second one. The second
+    // admin needs to know the money is settled, not be shown a driver message with
+    // a file path and a code excerpt in it.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.$transaction
+      .mockImplementationOnce(async (fn: any) => fn(prisma.__tx))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Unique constraint failed on the fields: (`idempotencyKey`)"), { code: "P2002" }),
+      );
+
+    const [first, second] = await Promise.all([
+      settleManualRefund({ caseId: "case-1", adminId: "admin-1" }),
+      settleManualRefund({ caseId: "case-1", adminId: "admin-2" }),
+    ]);
+
+    expect(first).toEqual({ ok: true });
+    expect(second).toMatchObject({ ok: false, code: 409, reason: "already_settled" });
+    expect((second as any).message).toBe("This cash refund has already been settled, so nothing more was written.");
+    expect((second as any).message).not.toMatch(/unique|constraint|prisma|idempotencyKey|\/src\//i);
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses to settle a case with no cash refund waiting", async () => {
     prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decidedAt: new Date(), refundStatus: "refunded" });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
