@@ -158,13 +158,23 @@ async function main() {
     await p.getByText(/cash on delivery/i).first().waitFor({ timeout: 15000 });
     await p.getByText(/pay cash on delivery/i).first().click({ timeout: 15000 });
 
+    // Pin the read to THIS checkout. The seed also creates a Pending cash on
+    // delivery order for the same buyer, for the order-page flows below, and an
+    // unpinned read found that one first: the flow then reported the cart's
+    // order as holding nothing, which is what it did on every run until the
+    // session was named here.
+    const sessionId = new URL(p.url()).searchParams.get("sessionId");
+    expect(sessionId, `the checkout url carries no session id: ${p.url()}`);
     let order = null;
     for (let i = 0; i < 20 && !order; i++) {
       // the order exists as pending_payment once checkout opens, wait for the one the click creates
-      order = await prisma.orders.findFirst({ where: { userId: data.customer.id, paymentMethod: { not: null } } });
+      order = await prisma.orders.findFirst({
+        where: { userId: data.customer.id, sessionId, paymentMethod: { not: null } },
+        orderBy: { createdAt: "desc" },
+      });
       if (!order) await sleep(1000);
     }
-    expect(order, `no order after clicking pay cash on delivery, page is ${p.url()}`);
+    expect(order, `no order for session ${sessionId} after clicking pay cash on delivery, page is ${p.url()}`);
     expect(/cash on delivery|cod/i.test(order.paymentMethod ?? ""), `payment method is ${order.paymentMethod}`);
     expect(order.status === "Pending", `order status is ${order.status}`);
     const item = await prisma.order_items.findFirst({ where: { orderId: order.id } });
