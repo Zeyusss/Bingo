@@ -4,6 +4,7 @@ import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
+import { unset } from '@packages/libs/mongo/unset';
 
 const logger = createLogger('order-service');
 
@@ -58,18 +59,23 @@ const emptyResult = () => ({ groups: 0, sent: 0, failed: 0, exhausted: 0, skippe
 // An order is due when the claim marked it and nothing has been sent yet. The
 // status clause is what stops a buyer who cancelled (or was refunded) within the
 // two minutes before the sweep from being told their order was placed.
-const dueWhere = (now: Date) => ({
-  notifyPendingAt: { not: null },
-  notifiedAt: null,
-  notifyAbandonedAt: null,
-  status: { notIn: ['Cancelled', 'abandoned', 'pending_payment'] },
-  // A lease that has run out belongs to a run that died. Prisma on Mongo does
-  // not match `lt` against a missing field, so the never-claimed rows need
-  // saying separately or they would never be swept at all.
-  AND: [
-    { OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: { lt: now } }] },
-  ],
+// Every optional column is tested with unset(): on Mongo the claim writes only
+// notifyPendingAt, so notifiedAt, notifyAbandonedAt, notifyLeaseUntil and
+// refundStatus are absent, not null, and Prisma matches a plain null filter
+// against none of them. The first version of this query read nothing at all.
+//
+// refundStatus is in the clause because a refund made in the Stripe dashboard
+// writes refundStatus and leaves status Paid: without it the buyer is told
+// their order was placed after their money came back.
+const leaseFree = (now: Date) => ({
+  OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: null }, { notifyLeaseUntil: { lt: now } }],
 });
+const stillOwed = (now: Date) => ({
+  notifyPendingAt: { not: null },
+  status: { notIn: ['Cancelled', 'abandoned', 'pending_payment'] },
+  AND: [unset('notifiedAt'), unset('notifyAbandonedAt'), unset('refundStatus'), leaseFree(now)],
+});
+const dueWhere = stillOwed;
 
 // One checkout session is one email: a cart from several shops becomes one
 // order per shop, and the buyer should get one message naming all of them.
@@ -318,15 +324,10 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
     // Claim before sending. Two replicas (or two overlapping runs) both reading
     // the same due row is normal; only the one that moves the lease wins, so
     // the buyer gets one email even when a batch is slower than the lock.
+    // The same conditions as the read, so an order cancelled or refunded between
+    // the read and the claim loses the claim and gets no confirmation.
     const claimed = await deps.prisma.orders.updateMany({
-      where: {
-        id: { in: ids },
-        notifiedAt: null,
-        notifyAbandonedAt: null,
-        AND: [
-          { OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: { lt: now } }] },
-        ],
-      },
+      where: { id: { in: ids }, ...stillOwed(now) },
       data: { notifyLeaseUntil: new Date(now.getTime() + LEASE_MS) },
     });
     if (claimed.count !== ids.length) {
@@ -334,6 +335,11 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
       continue;
     }
 
+    // Send first, mark after. A process that dies between the two sends this
+    // confirmation again once the lease runs out, and so does a send that timed
+    // out but did deliver. Marking first would trade that duplicate for silently
+    // losing the only confirmation a paying buyer gets, which is worse. The lease
+    // bounds the duplicate to a crash in that window; no ordering removes it.
     try {
       const ok = await notifyGroup(deps, group);
       if (ok) {

@@ -125,12 +125,10 @@ describe("order notifications sweep", () => {
     await runOrderNotifications(deps);
 
     const [claim] = db.orders.updateMany.mock.calls;
-    expect(claim[0].where).toEqual({
-      id: { in: ["o1"] },
-      notifiedAt: null,
-      notifyAbandonedAt: null,
-      AND: [{ OR: [{ notifyLeaseUntil: { isSet: false } }, { notifyLeaseUntil: { lt: expect.any(Date) } }] }],
-    });
+    expect(claim[0].where.id).toEqual({ in: ["o1"] });
+    // Same conditions as the read: a cancel or refund between the two loses the claim.
+    expect(claim[0].where.status).toEqual({ notIn: ["Cancelled", "abandoned", "pending_payment"] });
+    expect(JSON.stringify(claim[0].where.AND)).toContain('"refundStatus":{"isSet":false}');
     expect(claim[0].data).toEqual({ notifyLeaseUntil: expect.any(Date) });
     // The claim happens before the send, not after it.
     expect(db.orders.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
@@ -205,8 +203,15 @@ describe("order notifications sweep", () => {
 
     const where = db.orders.findMany.mock.calls[0][0].where;
     expect(where.notifyPendingAt).toEqual({ not: null });
-    expect(where.notifiedAt).toBeNull();
-    expect(where.notifyAbandonedAt).toBeNull();
+    // Absent, not null: Prisma on Mongo matches a plain null against none of
+    // these, which is how the first version read zero orders in the e2e.
+    const clauses = JSON.stringify(where.AND);
+    for (const field of ["notifiedAt", "notifyAbandonedAt", "refundStatus"]) {
+      expect(clauses).toContain(`{"OR":[{"${field}":null},{"${field}":{"isSet":false}}]}`);
+    }
+    expect(where.notifiedAt).toBeUndefined();
+    // A dashboard refund leaves status Paid and sets refundStatus, so the
+    // buyer is not told their order was placed after the money came back.
     // A buyer who cancelled or was refunded before the sweep must not be told
     // their order was placed.
     expect(where.status).toEqual({ notIn: ["Cancelled", "abandoned", "pending_payment"] });
