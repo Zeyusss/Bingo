@@ -270,12 +270,20 @@ axiosInstance.interceptors.response.use(
         isRefreshing = false;
         onRefreshSuccess();
         return axiosInstance(originalRequest);
-      } catch (error) {
+      } catch (refreshError) {
         isRefreshing = false;
         refreshSubscribers = [];
         if (isProtectedRoute()) {
           handleLogout();
         }
+        // Reject with the ORIGINAL 401, not the refresh call's failure. The
+        // refresh answers 400 when there is no refresh cookie, so a caller that
+        // switches on the status saw a 400 and could not tell a signed-out buyer
+        // from a broken request: the order page showed "we could not load this
+        // order" with a retry that loops, instead of "sign in to see this order".
+        // The original error is truthful for every caller, and the refresh
+        // failure is still visible in the log below.
+        console.warn("Token refresh failed:", (refreshError as any)?.message);
         return Promise.reject(error);
       }
     }
