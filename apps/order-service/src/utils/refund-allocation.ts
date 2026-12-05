@@ -162,11 +162,13 @@ export const planRefundAllocation = (
     room.set(order.id, Math.max(0, wholeMinor(order.totalMinor)));
   }
 
-  const added = new Map<string, number>();
+  // Named refunds are absolute: the refund says which order it belongs to, so the
+  // plan's figure for that order is the money it names.
+  const namedPlaced = new Map<string, number>();
   const refundIds = new Map<string, string[]>();
   const add = (orderId: string, amount: number, refundId: string) => {
     if (amount <= 0) return;
-    added.set(orderId, (added.get(orderId) ?? 0) + amount);
+    namedPlaced.set(orderId, (namedPlaced.get(orderId) ?? 0) + amount);
     room.set(orderId, (room.get(orderId) ?? 0) - amount);
     const ids = refundIds.get(orderId) ?? [];
     if (!ids.includes(refundId)) ids.push(refundId);
@@ -186,6 +188,7 @@ export const planRefundAllocation = (
   }
   const ordered = [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
+  const refundedMinor = ordered.reduce((sum, refund) => sum + refund.amountMinor, 0);
   const known = new Set(sorted.map((order) => order.id));
   let pool = 0;
   const poolFrom: string[] = [];
@@ -207,11 +210,24 @@ export const planRefundAllocation = (
     }
   }
 
+  // The orders between them record more than this charge says moved. The excess
+  // is money the refund list does not describe, so it is the record that has taken
+  // the room, and a pool split by each order's total would report money placed
+  // that no order can take - which is how an unnamed refund went invisible while
+  // the orders looked fully accounted for.
+  const recordedTotal = sorted.reduce((sum, order) => sum + wholeMinor(order.refundedMinor), 0);
+  const recordAheadOfCharge = recordedTotal > refundedMinor;
+
   // Then everything that named no order, or named one with no room left.
-  const { placed, leftover } = splitProportionally(pool, sorted, room);
+  const poolRoom = new Map<string, number>();
+  for (const order of sorted) {
+    const absolute = room.get(order.id) ?? 0;
+    const headroom = Math.max(0, wholeMinor(order.totalMinor) - wholeMinor(order.refundedMinor));
+    poolRoom.set(order.id, recordAheadOfCharge ? Math.min(absolute, headroom) : absolute);
+  }
+  const { placed, leftover } = splitProportionally(pool, sorted, poolRoom);
   for (const [orderId, amount] of placed) {
     if (amount <= 0) continue;
-    added.set(orderId, (added.get(orderId) ?? 0) + amount);
     const ids = refundIds.get(orderId) ?? [];
     for (const refundId of poolFrom) if (!ids.includes(refundId)) ids.push(refundId);
     refundIds.set(orderId, ids);
@@ -219,7 +235,14 @@ export const planRefundAllocation = (
 
   const allocations: OrderAllocation[] = sorted.map((order) => {
     const alreadyMinor = wholeMinor(order.refundedMinor);
-    const plannedMinor = added.get(order.id) ?? 0;
+    const namedMinor = namedPlaced.get(order.id) ?? 0;
+    const poolMinor = placed.get(order.id) ?? 0;
+    // Named money is absolute. Pool money is absolute too, spread over the orders'
+    // own totals - except in the drift case, where the room it used was the
+    // record's, so it goes on top of what the order already holds.
+    const plannedMinor = recordAheadOfCharge
+      ? Math.max(alreadyMinor, namedMinor) + poolMinor
+      : namedMinor + poolMinor;
     // The higher of the two stands: a decision that recorded a refund Stripe still
     // reports as pending can leave the order ahead of this list, and writing the
     // plan over it would lower the cap and make the difference payable again.
@@ -234,8 +257,10 @@ export const planRefundAllocation = (
     };
   });
 
-  const refundedMinor = ordered.reduce((sum, refund) => sum + refund.amountMinor, 0);
-  const allocatedMinor = allocations.reduce((sum, allocation) => sum + allocation.plannedMinor, 0);
+  const allocatedMinor = sorted.reduce(
+    (sum, order) => sum + (namedPlaced.get(order.id) ?? 0) + (placed.get(order.id) ?? 0),
+    0
+  );
 
   return {
     allocations,

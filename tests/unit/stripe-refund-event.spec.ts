@@ -264,6 +264,79 @@ describe("charge.refunded", () => {
     expect(writes.map((d: any) => d.refundedMinor)).toEqual([1500]);
   });
 
+  it("logs the drift with everything needed to act on it", async () => {
+    // The charge says 10.00 moved, the order records 20.00: a warning that names
+    // the charge, both figures, the difference, the order carrying it and the
+    // payment, and holds nothing.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250, refundedMinor: 2000 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: { orderId: "o1" } }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(logged).toContain("Refund drift on charge ch_1");
+    expect(logged).toContain("amount_refunded 1000");
+    expect(logged).toContain("the orders record 2000");
+    expect(logged).toContain("difference of 1000");
+    expect(logged).toContain("o1=2000");
+    expect(logged).toContain("payment pi_1");
+    expect(db.orders.updateMany.mock.calls.some((c: any) => c[0].data.refundUnattributedAt)).toBe(false);
+  });
+
+  it("marks both orders when a refund fits nowhere", async () => {
+    // Two orders each already recording its own total, and an unnamed 50.00 on a
+    // payment that was worth 300.00. No order has room for it, so it must not look
+    // placed: both orders are marked and the unplaced money is said out loud.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 100, refundedMinor: 10000 },
+      { ...order, id: "o2", total: 200, refundedMinor: 20000, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
+    expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
+    const logged = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(logged).toContain("left 5000 minor units unplaced");
+  });
+
+  it("does not mark a replayed unnamed refund whose money is already recorded", async () => {
+    // The order records exactly what the charge says moved: nothing to write and
+    // nothing to hold, even though the plan can no longer place the pool.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250, refundedMinor: 20000 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 20000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 20000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
+    expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
+  });
+
+  it("marks the payment when the list accounts for less than the charge says moved", async () => {
+    // A page that did not arrive: the plan places 100.00 of the 200.00 Stripe says
+    // moved. The orders record less than the charge, so it is marked rather than
+    // left looking complete.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 400 }]);
+    refundsApi.list.mockResolvedValue({
+      data: [{ id: "re_1", amount: 10000, status: "succeeded", metadata: {} }],
+      has_more: false,
+    });
+    charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: true } });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 20000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
+  });
+
   it("marks the orders when the list is empty but the charge says money moved", async () => {
     // A list that read fine and names nothing while the charge reports a refund:
     // there is money with no refund object behind it, so it is marked for a person

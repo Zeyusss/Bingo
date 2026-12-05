@@ -145,6 +145,29 @@ describe("planRefundAllocation", () => {
     expect(byOrder(plan)).toEqual({ a: 3000, b: 2000 });
   });
 
+  it("leaves money that names no order unallocated when every order is at its total", () => {
+    // Both orders already record everything they were worth. Splitting the pool
+    // by their totals would report money placed that no order could take, and the
+    // unnamed refund would vanish with the orders looking fully accounted for.
+    const plan = planRefundAllocation(
+      [order("a", 10000, 10000, 1), order("b", 20000, 20000, 2)],
+      [refund("re_1", 5000)]
+    );
+    expect(plan.allocations.map((a) => a.addedMinor)).toEqual([0, 0]);
+    expect(plan.allocatedMinor).toBe(0);
+    expect(plan.unallocatedMinor).toBe(5000);
+  });
+
+  it("places unnamed money only in the room an order has left below its record", () => {
+    const plan = planRefundAllocation(
+      [order("a", 10000, 9000, 1), order("b", 20000, 20000, 2)],
+      [refund("re_1", 5000)]
+    );
+    expect(byOrder(plan)).toEqual({ a: 10000, b: 20000 });
+    expect(plan.allocatedMinor).toBe(1000);
+    expect(plan.unallocatedMinor).toBe(4000);
+  });
+
   it("handles an order with no total without dividing by zero", () => {
     const plan = planRefundAllocation([order("a", 0, 0, 1), order("b", 1000, 0, 2)], [refund("re_1", 1000)]);
     expect(byOrder(plan)).toEqual({ a: 0, b: 1000 });

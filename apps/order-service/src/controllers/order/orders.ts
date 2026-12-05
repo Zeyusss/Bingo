@@ -739,6 +739,8 @@ export const createOrder = async (
       let planAddedNothing = false;
       // Money the refund list could not place on any order. Never dropped silently.
       let unplacedMinor = 0;
+      // True when the payment was marked for a person to look at.
+      let markedUnattributed = false;
 
       if (fullyRefunded) {
         // Every order on the payment was refunded in full, so each one's own total
@@ -802,17 +804,57 @@ export const createOrder = async (
               data: { refundedMinor: allocation.targetMinor, updatedAt: new Date() },
             });
           }
-        } else if (plan && plan.allocatedMinor > 0) {
-          // The orders may still record more than the charge says moved, if a
-          // decision wrote an amount Stripe has not settled. That is a drift a
-          // person should see, and it is not a reason to hold every case on the
-          // payment: the money is on the books, in the safe direction.
-          const recorded = plan.allocations.reduce((sum, allocation) => sum + allocation.alreadyMinor, 0);
-          if (recorded > refundedMinor) {
-            logger.warning(
-              `[stripe] Orders on payment ${intentId} record ${recorded} minor units refunded while charge ${charge.id} reports ${refundedMinor}. The orders are not marked; check the difference in Stripe.`
-            );
-          }
+        }
+
+        // What the orders on this payment record, and what the plan can justify
+        // against the charge's own figure. `plan.refundedMinor` is the sum of what
+        // the refund list yielded, not what Stripe says moved: on a short or
+        // paginated list it looks satisfied while the orders record less than
+        // charge.amount_refunded, so the comparison is against the charge.
+        const recordedTotal = plan
+          ? plan.allocations.reduce((sum, allocation) => sum + allocation.alreadyMinor, 0)
+          : 0;
+        const placedTotal = plan
+          ? plan.allocations.reduce(
+              (sum, allocation) => sum + Math.max(allocation.alreadyMinor, allocation.plannedMinor),
+              0
+            )
+          : 0;
+        const unaccountedMinor = Math.max(0, refundedMinor - placedTotal);
+        // A pool that could not be placed is money nobody can act on - unless the
+        // orders already record exactly what the charge says moved, which is a
+        // replay of an event that was recorded the first time.
+        const unplacedUnexplained = plan ? plan.unallocatedMinor > 0 && recordedTotal !== refundedMinor : false;
+        const markUnattributed = !plan || unaccountedMinor > 0 || unplacedUnexplained;
+
+        if (plan && recordedTotal > refundedMinor) {
+          // The orders may record more than the charge says moved, if a decision
+          // wrote an amount Stripe has not settled, or if the money came from
+          // somewhere this list does not describe. Everything an operator needs to
+          // find it: the charge, both totals and the difference as a number, which
+          // orders carry the record and what each one carries, and the payment. A
+          // warning, so it survives at production level, and no write can lower an
+          // order from here.
+          const carriers = plan.allocations
+            .filter((allocation) => allocation.alreadyMinor > 0)
+            .map((allocation) => `${allocation.orderId}=${allocation.alreadyMinor}`)
+            .join(", ");
+          logger.warning(
+            `[stripe] Refund drift on charge ${charge.id} (payment ${intentId}): Stripe reports amount_refunded ${refundedMinor}, the orders record ${recordedTotal}, a difference of ${recordedTotal - refundedMinor} minor units. Orders: ${plan.allocations.map((allocation) => allocation.orderId).join(", ") || "none"}. Recorded on: ${carriers || "no order"}. Nothing was lowered; check the difference in Stripe.`
+          );
+        }
+
+        if (markUnattributed) {
+          // The money moved and no order says so: the list could not be read, no
+          // order had room for any of it, or the orders record less than the
+          // charge says moved and the plan cannot close the gap. A case on these
+          // orders must not decide a refund of its own until a person has looked.
+          markedUnattributed = true;
+          await prisma.orders.updateMany({
+            where: { paymentIntentId: intentId, isDeleted: false },
+            data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
+          });
+        } else if (toWrite.length === 0 && plan) {
           // The plan placed the money and every order already records it: a
           // replayed event, or a refund this platform issued, whose amount was
           // written before the webhook arrived. Nothing to write, and nothing to
@@ -822,15 +864,6 @@ export const createOrder = async (
           placedOn = plan.allocations
             .filter((allocation) => allocation.plannedMinor > 0)
             .map((allocation) => allocation.orderId);
-        } else {
-          // Nothing could be placed: the list could not be read, or no order had
-          // room for any of it. Either way the money moved and no order says so,
-          // so a case on these orders must not decide a refund of its own until a
-          // person has looked.
-          await prisma.orders.updateMany({
-            where: { paymentIntentId: intentId, isDeleted: false },
-            data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
-          });
         }
 
         // The list and the charge's own total have to agree. When they do not,
@@ -844,7 +877,7 @@ export const createOrder = async (
           );
         }
 
-        if (unplacedMinor > 0) {
+        if (unplacedMinor > 0 && recordedTotal !== refundedMinor) {
           logger.warning(
             `[stripe] Refund allocation left ${unplacedMinor} minor units unplaced on charge ${charge.id} (payment ${intentId}): no order had room for it. Needs reconciliation.`
           );
@@ -857,7 +890,7 @@ export const createOrder = async (
       const detail = fullyRefunded
         ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
         : placedOn.length > 0
-          ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedMinor > 0 ? ` ${(unplacedMinor / 100).toFixed(2)} could not be placed on any order; check it in Stripe.` : ""}`
+          ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedMinor > 0 ? ` ${(unplacedMinor / 100).toFixed(2)} could not be placed on any order; check it in Stripe.` : ""}${markedUnattributed ? " The payment is marked unattributed, so a case on it is on hold until someone clears the mark." : ""}`
           : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, so the orders are marked and every case on them is on hold; settle it in Stripe and clear the mark from the case.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
