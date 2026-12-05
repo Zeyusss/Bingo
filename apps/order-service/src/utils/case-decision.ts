@@ -22,6 +22,7 @@ import {
   isWriteConflict,
   orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
+  refundedMinorRefusal,
 } from "./order-refund-record";
 
 const logger = createLogger("order-service");
@@ -176,7 +177,24 @@ export const settleManualRefund = async (input: {
   // decision's key, or a later legitimate settlement collides with it.
   const key =
     (orderCase as any).refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
+
+  // The payout moves money now, so this is the cap's last chance: it was never
+  // checked here before, and a cash decision recorded its obligation without
+  // touching refundedMinor at all.
+  const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
+  if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
+  let refusal: any = null;
   await prisma.$transaction(async (tx: any) => {
+    const recorded = await recordRefundedMinor({
+      tx,
+      orderId: orderCase.orderId,
+      amountMinor,
+      orderTotalMinor: orderTotalMinorOf(order.total),
+    });
+    if (!recorded.ok) {
+      refusal = recorded;
+      return;
+    }
     await tx.ledger_entries.create({
       data: {
         orderId: orderCase.orderId,
@@ -206,6 +224,9 @@ export const settleManualRefund = async (input: {
       },
     });
   });
+  if (refusal) {
+    return { ok: false, code: 409, reason: refusal.reason, message: refundedMinorRefusal(refusal) };
+  }
   return { ok: true };
 };
 
@@ -423,17 +444,37 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               orderId: existing.orderId,
               amountMinor: check.amountMinor,
               orderTotalMinor: orderTotalMinorOf(order.total),
-              // The money left before this transaction: it is recorded whatever
-              // the total says, because an unrecorded refund is payable again.
-              moneyMoved: true,
+              // THIS IS THE ONE PLACE THE CAP DOES NOT REFUSE, and it must stay
+              // that way. A card refund has already left by the time this
+              // transaction runs, and refusing to record it would leave real money
+              // off the books and payable again - the worse failure by far.
+              // Over-recording only blocks a future refund and a person can correct
+              // it; under-recording lets the same money go out twice. A cash refund
+              // has not left yet (an admin settles it later, and settleManualRefund
+              // caps and records it there), so the exception does not apply to it.
+              moneyMoved: refundStatus !== "manual_pending",
             });
             if (!recorded.ok) {
               throw Object.assign(new Error("refundedMinor was written by another caller"), { code: "P2034" });
             }
             if (recorded.overTotal) {
+              // A log line is read by whoever reads logs. The admin who decided the
+              // case needs to see that this order went past its total, so it is a
+              // case event too.
               logger.warning(
                 `Order ${existing.orderId} is recorded past its total after case ${input.caseId} refunded ${check.amountMinor}: refundedMinor is now ${recorded.refundedTotal}. Money moved, so it is recorded; a person should look.`,
               );
+              await tx.case_events.create({
+                data: {
+                  caseId: input.caseId,
+                  at: now,
+                  actorType: "system",
+                  actorId: null,
+                  kind: "refund_over_total",
+                  amountMinor: check.amountMinor,
+                  note: `This decision took order ${existing.orderId} past its total: ${recorded.refundedTotal} minor units is recorded against an order worth ${orderTotalMinorOf(order.total)}. The money had already left, so it is recorded; a person should look.`,
+                },
+              });
             }
           }
           await tx.order_cases.update({
@@ -506,7 +547,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         });
         break;
       } catch (error: any) {
-        if (isWriteConflict(error) && attempt < 3) continue;
+        if (isWriteConflict(error) && attempt < 3) {
+          // A short backoff, so three attempts do not collide with the same
+          // in-flight writer and lose every one of them.
+          await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+          continue;
+        }
         throw error;
       }
     }

@@ -154,16 +154,29 @@ export const withRefundedMinor = async <T>(input: {
   orderTotalMinor: number;
   moneyMoved?: boolean;
   attempts?: number;
+  /**
+   * A condition that must still hold inside the transaction, checked before the
+   * add. The clear uses it for the unattributed mark: reading that mark before the
+   * transaction lets a second call pass a check the first has already settled, and
+   * two concurrent clears then both add and both write their event.
+   */
+  precondition?: (tx: any) => Promise<{ reason: string; message: string } | null>;
   write: (tx: any, refundedTotal: number) => Promise<T>;
 }): Promise<
   | { ok: true; result: T; refundedTotal: number; overTotal: boolean }
-  | { ok: false; reason: string; alreadyRefunded: number; remaining: number }
+  | { ok: false; reason: string; message?: string; alreadyRefunded: number; remaining: number }
 > => {
   const attempts = input.attempts ?? 3;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let outcome: any;
     try {
       outcome = await prisma.$transaction(async (tx: any) => {
+        if (input.precondition) {
+          const refusal = await input.precondition(tx);
+          if (refusal) {
+            return { ok: false, reason: refusal.reason, message: refusal.message, alreadyRefunded: 0, remaining: 0 };
+          }
+        }
         const recorded = await recordRefundedMinor({
           tx,
           orderId: input.orderId,
@@ -176,11 +189,19 @@ export const withRefundedMinor = async <T>(input: {
         return { ok: true, result, refundedTotal: recorded.refundedTotal, overTotal: recorded.overTotal };
       });
     } catch (error: any) {
-      if (isWriteConflict(error)) continue;
+      if (isWriteConflict(error)) {
+        // A short backoff: three immediate attempts can collide with the same
+        // in-flight writer and lose every one of them.
+        await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+        continue;
+      }
       throw error;
     }
     if (outcome?.ok) return outcome;
-    if (outcome?.reason === "conflict") continue;
+    if (outcome?.reason === "conflict") {
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+      continue;
+    }
     return outcome;
   }
   return { ok: false, reason: "conflict", alreadyRefunded: 0, remaining: 0 };

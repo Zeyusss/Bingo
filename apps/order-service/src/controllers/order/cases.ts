@@ -395,6 +395,23 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       orderId: order.id,
       amountMinor,
       orderTotalMinor: orderTotalMinor(order.total),
+      // The mark is read again inside the transaction, because the read above is
+      // only a fast path: two concurrent clears both pass it, and without this the
+      // second would add its amount and write its own event on a mark the first had
+      // already cleared.
+      precondition: async (tx: any) => {
+        const fresh = await tx.orders.findUnique({
+          where: { id: order.id },
+          select: { refundUnattributedAt: true },
+        });
+        if (!fresh?.refundUnattributedAt) {
+          return {
+            reason: "not_marked",
+            message: "This order's payment is not marked as having an unattributed refund.",
+          };
+        }
+        return null;
+      },
       write: async (tx: any, refundedTotal: number) => {
         await tx.case_events.create({
           data: {
@@ -417,6 +434,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     });
 
     if (!outcome.ok) {
+      if (outcome.message) return sendApiError(res, 409, outcome.message);
       return sendApiError(res, outcome.reason === "conflict" ? 409 : 400, refundedMinorRefusal(outcome));
     }
     return res.status(200).json({ cleared: true, amountMinor, refundedMinor: outcome.refundedTotal });

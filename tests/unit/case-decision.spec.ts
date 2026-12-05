@@ -66,6 +66,27 @@ beforeEach(() => {
 });
 
 describe("a case is decided once", () => {
+  it("refuses to settle a cash refund the order no longer has room for", async () => {
+    // A cash decision recorded an obligation without touching refundedMinor, and
+    // the payout is where the money actually leaves, so the cap belongs here too.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+      refundKey: "case-refund-case-1",
+    });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 790_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 790_00 });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "amount_above_total" });
+    expect((result as any).message).toContain("10.00 EGP left to refund");
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
   it("answers an already-decided case with its own decision and calls no provider", async () => {
     prisma.order_cases.findUnique.mockResolvedValue({
       ...openCase,

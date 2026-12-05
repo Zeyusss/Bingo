@@ -111,12 +111,18 @@ describe("clearing an unattributed refund", () => {
     // 30.00, and an assigning write would put 30.00 back to 30.00 and lose the
     // 20.00. The guarded increment matches nothing on the stale value, so the
     // clear re-reads and adds to the fresh one instead.
-    tx.orders.findUnique
-      .mockResolvedValueOnce({ refundedMinor: 20_00, refundUnattributedAt: new Date() })
-      .mockResolvedValueOnce({ refundedMinor: 30_00, refundUnattributedAt: new Date() });
-    tx.orders.updateMany
-      .mockResolvedValueOnce({ count: 0 })
-      .mockResolvedValueOnce({ count: 1 });
+    // the mark is read inside the transaction too, so the value moves on the
+    // second attempt and not on the second call
+    let phase = 0;
+    tx.orders.findUnique.mockImplementation(async () => ({
+      refundedMinor: phase === 0 ? 20_00 : 30_00,
+      refundUnattributedAt: new Date(),
+    }));
+    tx.orders.updateMany.mockImplementation(async () => {
+      const result = phase === 0 ? { count: 0 } : { count: 1 };
+      phase = 1;
+      return result;
+    });
 
     const res = await run({ amountMinor: 10_00 });
 
@@ -160,6 +166,28 @@ describe("clearing an unattributed refund", () => {
       status: "error",
       message: "Could not clear the refund mark. Nothing was saved, so try again.",
     });
+  });
+
+  it("refuses the second of two concurrent clears, because the mark is read in the transaction", async () => {
+    // Both requests pass the read outside the transaction. The second finds the
+    // mark already cleared inside its own transaction, so it neither adds an
+    // amount nor writes a second refund_attributed event.
+    let reads = 0;
+    tx.orders.findUnique.mockImplementation(async () => {
+      reads += 1;
+      // first clear: the mark is there, 20.00 recorded
+      if (reads <= 2) return { refundedMinor: 20_00, refundUnattributedAt: new Date() };
+      // second clear: the first one has cleared the mark and recorded 40.00
+      return { refundedMinor: 40_00, refundUnattributedAt: null };
+    });
+
+    const first = await run({ amountMinor: 20_00 });
+    const second = await run({ amountMinor: 20_00 });
+
+    expect(first.status).toHaveBeenCalledWith(200);
+    expect(second.status).toHaveBeenCalledWith(409);
+    expect(tx.case_events.create).toHaveBeenCalledTimes(1);
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2); // one amount add, one mark clear
   });
 
   it("gives up rather than writing over a total that keeps moving", async () => {
