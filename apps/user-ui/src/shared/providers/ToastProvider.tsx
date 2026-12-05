@@ -8,11 +8,12 @@ interface ToastProviderProps {
 }
 
 export default function ToastProvider({ children }: ToastProviderProps) {
-  // On a phone the top-right toast spans the width and covers the header's cart
-  // and account icons while it is up, so it sits centred below the header there (the bottom is taken by the tab bar).
+  // Below lg (1023px) the mobile header and the bottom tab bar are on screen (both
+  // lg:hidden). A top-right toast covers the header's cart and account icons, so it
+  // sits centred below the header there; the bottom is taken by the tab bar.
   const [phone, setPhone] = useState(false);
   useEffect(() => {
-    const query = window.matchMedia("(max-width: 639px)");
+    const query = window.matchMedia("(max-width: 1023px)");
     const update = () => setPhone(query.matches);
     update();
     query.addEventListener("change", update);

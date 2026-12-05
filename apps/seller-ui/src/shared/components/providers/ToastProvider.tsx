@@ -30,11 +30,23 @@ interface ToastProviderProps {
 }
 
 export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
+  // The top-right toast covers page content on a narrow screen (the seller signup
+  // steps, for one), so at tablet width and below it sits at the bottom centre.
+  const [narrow, setNarrow] = React.useState(false);
+  React.useEffect(() => {
+    const query = window.matchMedia("(max-width: 1023px)");
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   const showToast = useCallback(
     (message: string, type: "success" | "error" | "loading" | "info") => {
       const baseOptions: ToastOptions = {
         duration: type === "loading" ? 6000 : 4000,
-        position: "top-right",
+        // Every toast carries its own position, which wins over the Toaster prop,
+        // so the narrow-screen placement has to be set here too.
+        position: narrow ? "bottom-center" : "top-right",
         style: {
           background: "#fff",
           color: "#333",
@@ -99,7 +111,7 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
           break;
       }
     },
-    []
+    [narrow]
   );
 
   const showSuccess = useCallback(
@@ -135,14 +147,11 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
     <ToastContext.Provider value={contextValue}>
       {children}
       <Toaster
-        position="top-right"
+        position={narrow ? "bottom-center" : "top-right"}
         reverseOrder={false}
         gutter={8}
         containerClassName=""
-        containerStyle={{
-          top: 20,
-          right: 20,
-        }}
+        containerStyle={narrow ? { bottom: 20 } : { top: 20, right: 20 }}
         toastOptions={{
           className: "",
           duration: 4000,
