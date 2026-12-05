@@ -41,6 +41,20 @@ export const stillOwed = (now: Date) => ({
 // what unset() is for.
 export const resendableWhere = (orderId: string, now: Date) => ({
   id: orderId,
+  // isDeleted is required on orders, so a plain false is the right test here,
+  // and it closes the read-then-delete window: the route reads the order first,
+  // and a delete landing in between must not be queued for a mail.
+  isDeleted: false,
   status: { notIn: NO_CONFIRMATION_STATUSES },
   AND: [unset('notifiedAt'), unset('refundStatus'), leaseFree(now)],
+});
+
+// A give-up may only land on an order that is still out of attempts. The sweep
+// decides to give up from a read, and an admin resend can zero the attempts
+// between that read and this write: without the attempts clause the stale
+// give-up re-abandons an order the resend just re-queued, and the buyer never
+// gets the mail the admin was told was queued.
+export const giveUpWhere = (ids: string[], maxAttempts: number) => ({
+  id: { in: ids },
+  notifyAttempts: { gte: maxAttempts },
 });
