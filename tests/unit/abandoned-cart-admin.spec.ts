@@ -2,7 +2,7 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    cart_items: { findMany: jest.fn() },
+    cart_items: { findMany: jest.fn(), groupBy: jest.fn() },
     users: { findMany: jest.fn(), findUnique: jest.fn() },
   },
 }));
@@ -30,6 +30,7 @@ const call = (query: any) => {
 beforeEach(() => {
   jest.clearAllMocks();
   db.cart_items.findMany.mockResolvedValue([]);
+  db.cart_items.groupBy.mockResolvedValue([]);
   db.users.findMany.mockResolvedValue([]);
 });
 
@@ -47,13 +48,14 @@ describe("getAllAbandonedCarts", () => {
     }
   });
 
-  it("defaults to 24h and paginates the stale-user list before loading carts", async () => {
+  it("defaults to 24h and paginates the stale-buyer list before loading carts", async () => {
     const now = Date.now();
-    const staleRows = Array.from({ length: 30 }, (_, i) => ({
+    const grouped = Array.from({ length: 30 }, (_, i) => ({
       userId: `user-${i}`,
-      updatedAt: new Date(now - 25 * 3600 * 1000),
+      _count: { _all: 1 },
+      _max: { updatedAt: new Date(now - 25 * 3600 * 1000) },
     }));
-    db.cart_items.findMany.mockResolvedValueOnce(staleRows); // the light scan
+    db.cart_items.groupBy.mockResolvedValueOnce(grouped); // the scan
     db.users.findMany.mockResolvedValue(
       Array.from({ length: 10 }, (_, i) => ({ id: `user-${i}`, email: `u${i}@x.com`, name: `U${i}` })),
     );
@@ -65,21 +67,31 @@ describe("getAllAbandonedCarts", () => {
     const payload = res.json.mock.calls[0][0];
     expect(payload.totalItems).toBe(30);
     expect(payload.totalPages).toBe(3);
-    // The light scan selects only identity + time, never products or users.
-    expect(db.cart_items.findMany.mock.calls[0][0].select).toEqual({
-      userId: true,
-      updatedAt: true,
-    });
+    // The scan counts buyers in the database: one row per buyer, no cart
+    // rows and no products pulled into Node.
+    const scan = db.cart_items.groupBy.mock.calls[0][0];
+    expect(scan.by).toEqual(["userId"]);
+    expect(scan._count).toEqual({ _all: true });
+    expect(scan._max).toEqual({ updatedAt: true });
+    expect(scan.select).toBeUndefined();
     // The page load fetches carts only for the 10 users on the page.
-    const pageLoad = db.cart_items.findMany.mock.calls[1][0];
+    const pageLoad = db.cart_items.findMany.mock.calls[0][0];
     expect(pageLoad.where.userId.in).toHaveLength(10);
   });
 
-  it("answers an empty page when the search matches no user", async () => {
-    db.users.findMany.mockResolvedValueOnce([]); // search lookup
+  it("searches in the same query as the scan, so no buyer past a cap goes missing", async () => {
+    db.cart_items.groupBy.mockResolvedValueOnce([]);
+
     const res = await call({ search: "nobody" });
+
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json.mock.calls[0][0].totalItems).toBe(0);
-    expect(db.cart_items.findMany).not.toHaveBeenCalled();
+    // No separate buyer lookup, and therefore no cap to truncate it.
+    expect(db.users.findMany).not.toHaveBeenCalled();
+    const scan = db.cart_items.groupBy.mock.calls[0][0];
+    expect(scan.where.user.is.OR).toEqual([
+      { email: { contains: "nobody", mode: "insensitive" } },
+      { name: { contains: "nobody", mode: "insensitive" } },
+    ]);
   });
 });
