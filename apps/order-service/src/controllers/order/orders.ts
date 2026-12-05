@@ -12,6 +12,88 @@ import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-m
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { orderTotalMinor, refundRecord } from "../../utils/order-refund-record";
+import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
+
+// A charge's refunds, each with its own amount and the order it names.
+//
+// Stripe documents `refunds` on a charge as includable and not returned by
+// default, and a webhook payload never expands it, so the list is fetched once
+// when it is missing. One attempt, five seconds, no retries: the webhook answers
+// Stripe quickly, and a list that cannot be read is a reason to mark the payment
+// for a person, not to keep the request open.
+const REFUND_LIST_TIMEOUT_MS = 5_000;
+// Stripe pages refunds in tens. Five pages is fifty refunds on one charge, far
+// past anything this marketplace produces; the cap is there so a bad answer
+// cannot spin, and a list that hits it is logged rather than trusted.
+const REFUND_LIST_MAX_PAGES = 5;
+
+// A refund that failed or was canceled is not money returned: Stripe excludes it
+// from `charge.amount_refunded`, so counting it here would place money the buyer
+// never got and lower the cap on an order that is still owed it.
+const countsAsRefunded = (refund: any): boolean =>
+  refund?.status !== "failed" && refund?.status !== "canceled";
+
+const asAllocatableRefund = (refund: any): AllocatableRefund => ({
+  id: String(refund?.id ?? ""),
+  amountMinor: Math.round(Number(refund?.amount ?? 0)),
+  orderId: typeof refund?.metadata?.orderId === "string" ? refund.metadata.orderId : null,
+});
+
+const keepRefunds = (list: any[]): AllocatableRefund[] =>
+  list.filter(countsAsRefunded).map(asAllocatableRefund);
+
+// Reads every refund on the charge, not just the first page.
+const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[] | null> => {
+  const inline = (charge as any)?.refunds?.data;
+  try {
+    let list: any[];
+    let hasMore: boolean;
+    if (Array.isArray(inline)) {
+      list = inline;
+      hasMore = Boolean((charge as any)?.refunds?.has_more);
+    } else {
+      const expanded = (await stripe.charges.retrieve(
+        charge.id,
+        { expand: ["refunds"] },
+        { timeout: REFUND_LIST_TIMEOUT_MS, maxNetworkRetries: 0 }
+      )) as Stripe.Charge;
+      const fetched = (expanded as any)?.refunds?.data;
+      if (!Array.isArray(fetched)) {
+        logger.error(
+          `Stripe returned charge ${charge.id} without a refund list; recording the payment as unattributed rather than guessing.`
+        );
+        return null;
+      }
+      list = fetched;
+      hasMore = Boolean((expanded as any)?.refunds?.has_more);
+    }
+
+    const collected = [...list];
+    for (let page = 1; hasMore && page < REFUND_LIST_MAX_PAGES; page += 1) {
+      const last = collected[collected.length - 1]?.id;
+      if (!last) break;
+      const next = (await stripe.refunds.list(
+        { charge: charge.id, limit: 100, starting_after: last },
+        { timeout: REFUND_LIST_TIMEOUT_MS, maxNetworkRetries: 0 }
+      )) as any;
+      const pageData = Array.isArray(next?.data) ? next.data : [];
+      collected.push(...pageData);
+      hasMore = Boolean(next?.has_more);
+    }
+    if (hasMore) {
+      logger.error(
+        `Charge ${charge.id} has more refunds than ${REFUND_LIST_MAX_PAGES} pages; the allocation covers the first ${collected.length} and the rest are unplaced.`
+      );
+    }
+
+    return keepRefunds(collected);
+  } catch (error) {
+    logger.error(
+      `Could not read the refund list for charge ${charge.id}: ${(error as Error)?.message}. Recording the payment as unattributed rather than guessing.`
+    );
+    return null;
+  }
+};
 
 // create order
 export const createOrder = async (
@@ -648,97 +730,157 @@ export const createOrder = async (
       const refundedMinor = Number(charge.amount_refunded ?? 0);
       const fullyRefunded = intentTotalMinor > 0 && refundedMinor >= intentTotalMinor;
 
-      let changed = { count: 0 };
+      const changed = { count: 0 };
       // Which orders a partial refund was recorded on, for the sentence below:
       // "no order was marked" is only true when nothing could place the money.
       let placedOn: string[] = [];
+      // True when the plan placed money that every order already records, so
+      // there is nothing to write and nothing to tell anyone.
+      let planAddedNothing = false;
+      // Money the refund list could not place on any order. Never dropped silently.
+      let unplacedMinor = 0;
+      // True when the payment was marked for a person to look at.
+      let markedUnattributed = false;
+
       if (fullyRefunded) {
+        // Every order on the payment was refunded in full, so each one's own total
+        // is what it has refunded. The charge's figure is the sum across all of
+        // them, and writing it on each order told every order it had refunded the
+        // lot: two orders on one charge each believed they were 100% refunded.
+        //
         // Only what this can honestly mark: a disputed order keeps its dispute
         // (its own events resolve it) and one already recorded as refunded needs
         // no second write. The absent-field clause is there because Prisma on
         // Mongo does not match `notIn` against a missing refundStatus.
-        changed = await prisma.orders.updateMany({
-          where: {
-            paymentIntentId: intentId,
-            AND: [{
-              OR: [
-                { refundStatus: { notIn: ["refunded", "disputed"] } },
-                { refundStatus: { isSet: false } },
-              ],
-            }],
-          },
-          // The amount too, not only the status. This is the one refund path no
-          // job revisits: the order is marked here and never looked at again, so
-          // a missing refundedMinor would leave a case decision believing nothing
-          // had been refunded and paying the buyer the whole total a second time.
-          // charge.amount_refunded is already in minor units, the unit
-          // refundedMinor and the case cap use. On a payment that covers more
-          // than one order this is the whole charge on each of them, which can
-          // only overstate what an order has refunded, and overstating makes a
-          // later decision refuse rather than pay again.
-          data: { refundStatus: "refunded", refundedMinor, updatedAt: new Date() },
-        });
-      }
-
-      if (!fullyRefunded) {
-        // A partial refund still has to be recorded, and it is only unattributable
-        // when nothing says whose it was. Three cases, in order:
-        //
-        // 1. One order on the payment: attributable without guessing.
-        // 2. A refund that names an order in its metadata: processRefund stamps
-        //    metadata.orderId on every refund the platform creates, so our own
-        //    partial refunds come back attributable and must not be marked
-        //    unknown - that would block the case's next decision on the very
-        //    order it just refunded and leave the rest payable only by hand.
-        // 3. Several orders and no name: the only case where guessing would be
-        //    wrong, so the orders are marked and a person settles it.
-        // Stripe documents the charge's `refunds` as includable and not returned
-        // by default (it takes `expand` to fetch it), and a webhook payload is not
-        // something to count on for it. So the list is read when it is there and
-        // its absence means "no refund named an order": the payment is marked
-        // instead, which is safe but leaves a person to settle it. Attribution from
-        // metadata is best effort here, never assumed.
-        const ordersById = new Map(refundedOrders.map((order) => [order.id, order]));
-        const namedOrderIds = new Set<string>();
-        for (const refund of ((charge.refunds?.data ?? []) as any[])) {
-          const named = refund?.metadata?.orderId;
-          if (typeof named === "string" && ordersById.has(named)) namedOrderIds.add(named);
-        }
-
-        // The amount only: the order is not fully refunded, so its status is not
-        // "refunded". refundedMinor is what the case cap reads, and the charge's
-        // figure is cumulative for the whole payment while the order's is its own.
-        // A decision that recorded a refund Stripe still reports as pending can
-        // leave the order's figure ahead of the charge's, so assigning the charge
-        // over it would lower the cap and make the difference payable again: the
-        // higher of the two stands.
-        const recordedAtLeast = (orderId: string) => {
-          const existing = Math.max(
-            0,
-            Math.round(Number((ordersById.get(orderId) as any)?.refundedMinor ?? 0))
-          );
-          return Math.max(existing, refundedMinor);
-        };
-
-        if (refundedOrders.length === 1) {
-          placedOn = [refundedOrders[0].id];
-          await prisma.orders.updateMany({
-            where: { id: refundedOrders[0].id },
-            data: { refundedMinor: recordedAtLeast(refundedOrders[0].id), updatedAt: new Date() },
+        for (const order of refundedOrders) {
+          const orderMinor = orderTotalMinor(order.total);
+          const result = await prisma.orders.updateMany({
+            where: {
+              id: order.id,
+              AND: [{
+                OR: [
+                  { refundStatus: { notIn: ["refunded", "disputed"] } },
+                  { refundStatus: { isSet: false } },
+                ],
+              }],
+            },
+            data: {
+              refundStatus: "refunded",
+              refundedMinor: Math.max(orderMinor, Math.round(Number(order.refundedMinor ?? 0))),
+              updatedAt: new Date(),
+            },
           });
-        } else if (namedOrderIds.size > 0) {
-          placedOn = [...namedOrderIds];
-          for (const orderId of namedOrderIds) {
+          changed.count += result.count;
+        }
+      } else {
+        // A partial refund still has to be recorded, and where it goes is decided
+        // by the refund list rather than by the charge's running total. Stripe only
+        // puts `refunds` on a charge when the request expands it, so the payload
+        // usually has none and the list is read once here, outside any write, with
+        // one attempt and a timeout: a slow provider must not hold the webhook open.
+        // No list means no attribution, and the payment is marked for a person
+        // rather than guessed at.
+        const refundsForPlan = await readRefundList(charge);
+        const plan = refundsForPlan
+          ? planRefundAllocation(
+              refundedOrders.map((order) => ({
+                id: order.id,
+                totalMinor: orderTotalMinor(order.total),
+                refundedMinor: Math.round(Number(order.refundedMinor ?? 0)),
+                createdAt: (order as any).createdAt ?? new Date(0),
+              })),
+              refundsForPlan
+            )
+          : null;
+
+        const toWrite = plan ? plan.allocations.filter((allocation) => allocation.addedMinor > 0) : [];
+        unplacedMinor = plan ? plan.unallocatedMinor : refundedMinor;
+
+        if (toWrite.length > 0) {
+          placedOn = toWrite.map((allocation) => allocation.orderId);
+          for (const allocation of toWrite) {
             await prisma.orders.updateMany({
-              where: { id: orderId },
-              data: { refundedMinor: recordedAtLeast(orderId), updatedAt: new Date() },
+              where: { id: allocation.orderId },
+              data: { refundedMinor: allocation.targetMinor, updatedAt: new Date() },
             });
           }
-        } else {
+        }
+
+        // What the orders on this payment record, and what the plan can justify
+        // against the charge's own figure. `plan.refundedMinor` is the sum of what
+        // the refund list yielded, not what Stripe says moved: on a short or
+        // paginated list it looks satisfied while the orders record less than
+        // charge.amount_refunded, so the comparison is against the charge.
+        const recordedTotal = plan
+          ? plan.allocations.reduce((sum, allocation) => sum + allocation.alreadyMinor, 0)
+          : 0;
+        const placedTotal = plan
+          ? plan.allocations.reduce(
+              (sum, allocation) => sum + Math.max(allocation.alreadyMinor, allocation.plannedMinor),
+              0
+            )
+          : 0;
+        const unaccountedMinor = Math.max(0, refundedMinor - placedTotal);
+        // A pool that could not be placed is money nobody can act on - unless the
+        // orders already record exactly what the charge says moved, which is a
+        // replay of an event that was recorded the first time.
+        const unplacedUnexplained = plan ? plan.unallocatedMinor > 0 && recordedTotal !== refundedMinor : false;
+        const markUnattributed = !plan || unaccountedMinor > 0 || unplacedUnexplained;
+
+        if (plan && recordedTotal > refundedMinor) {
+          // The orders may record more than the charge says moved, if a decision
+          // wrote an amount Stripe has not settled, or if the money came from
+          // somewhere this list does not describe. Everything an operator needs to
+          // find it: the charge, both totals and the difference as a number, which
+          // orders carry the record and what each one carries, and the payment. A
+          // warning, so it survives at production level, and no write can lower an
+          // order from here.
+          const carriers = plan.allocations
+            .filter((allocation) => allocation.alreadyMinor > 0)
+            .map((allocation) => `${allocation.orderId}=${allocation.alreadyMinor}`)
+            .join(", ");
+          logger.warning(
+            `[stripe] Refund drift on charge ${charge.id} (payment ${intentId}): Stripe reports amount_refunded ${refundedMinor}, the orders record ${recordedTotal}, a difference of ${recordedTotal - refundedMinor} minor units. Orders: ${plan.allocations.map((allocation) => allocation.orderId).join(", ") || "none"}. Recorded on: ${carriers || "no order"}. Nothing was lowered; check the difference in Stripe.`
+          );
+        }
+
+        if (markUnattributed) {
+          // The money moved and no order says so: the list could not be read, no
+          // order had room for any of it, or the orders record less than the
+          // charge says moved and the plan cannot close the gap. A case on these
+          // orders must not decide a refund of its own until a person has looked.
+          markedUnattributed = true;
           await prisma.orders.updateMany({
             where: { paymentIntentId: intentId, isDeleted: false },
             data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
           });
+        } else if (toWrite.length === 0 && plan) {
+          // The plan placed the money and every order already records it: a
+          // replayed event, or a refund this platform issued, whose amount was
+          // written before the webhook arrived. Nothing to write, and nothing to
+          // hold: marking these orders unattributed would put every case on them
+          // on hold over money that is already on the books.
+          planAddedNothing = true;
+          placedOn = plan.allocations
+            .filter((allocation) => allocation.plannedMinor > 0)
+            .map((allocation) => allocation.orderId);
+        }
+
+        // The list and the charge's own total have to agree. When they do not,
+        // the plan was built from less than Stripe says moved - a page that did
+        // not arrive, a refund object the expand skipped - and the difference is
+        // money nothing has accounted for. Say so with both numbers rather than
+        // letting the allocation look complete.
+        if (plan && plan.refundedMinor < refundedMinor) {
+          logger.warning(
+            `[stripe] Charge ${charge.id} (payment ${intentId}) reports ${refundedMinor} minor units refunded but its refund list only accounts for ${plan.refundedMinor}: ${refundedMinor - plan.refundedMinor} is unaccounted for. Needs reconciliation.`
+          );
+        }
+
+        if (unplacedMinor > 0 && recordedTotal !== refundedMinor) {
+          logger.warning(
+            `[stripe] Refund allocation left ${unplacedMinor} minor units unplaced on charge ${charge.id} (payment ${intentId}): no order had room for it. Needs reconciliation.`
+          );
         }
       }
 
@@ -748,7 +890,7 @@ export const createOrder = async (
       const detail = fullyRefunded
         ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
         : placedOn.length > 0
-          ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded on order ${placedOn.join(", ")}. That is less than the order's total, so it is not marked refunded and a case can still refund the rest.`
+          ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedMinor > 0 ? ` ${(unplacedMinor / 100).toFixed(2)} could not be placed on any order; check it in Stripe.` : ""}${markedUnattributed ? " The payment is marked unattributed, so a case on it is on hold until someone clears the mark." : ""}`
           : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, so the orders are marked and every case on them is on hold; settle it in Stripe and clear the mark from the case.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
@@ -757,7 +899,11 @@ export const createOrder = async (
       // and a notice reading "0 order(s) are marked refunded" is worse than
       // silence: it looks like a refund nobody acted on. A partial refund still
       // needs a person, so that one is always told.
-      const alreadyRecorded = fullyRefunded && changed.count === 0;
+      // A full refund that changed nothing and a partial refund whose money is
+      // already recorded are the same thing to a reader: there is nothing to tell
+      // them that they do not already know.
+      const nothingNew = !fullyRefunded && planAddedNothing && unplacedMinor === 0;
+      const alreadyRecorded = (fullyRefunded && changed.count === 0) || nothingNew;
       if (!alreadyRecorded) try {
         const sellerIds = [
           ...new Set(refundedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
