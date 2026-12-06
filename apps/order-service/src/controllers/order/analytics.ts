@@ -1,8 +1,28 @@
 import { NextFunction, Response } from "express";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
+import { fetchProductLineTotals } from "../../utils/product-line-totals";
 
 // ─── Seller abandonment analytics ────────────────────────────────────────────
+// The abandoned read below deliberately does not filter on isDeleted.
+//
+// The nightly abandoned-order cleanup in
+// apps/order-service/src/jobs/order-lifecycle.job.ts soft-deletes abandoned
+// orders older than CLEANUP_AGE_DAYS, and its own comment says it does so while
+// preserving them for analytics. This read is
+// that analytics. Filtering on `isDeleted: false` here is what made the card
+// decay: after thirty days every abandoned order left the denominator while the
+// paid orders stayed, so the conversion rate climbed towards 100% and
+// revenueLost fell to zero on a shop that still had carts left behind.
+//
+// The disagreement is between one job's retention decision and this reader's
+// meaning of isDeleted, not a mistake in either on its own: the flag means "out
+// of the live collection", and for an abandonment count the history is the
+// point.
+//
+// This endpoint is display-only. Never reuse these reads for a money path:
+// `isDeleted: false` is exactly what keeps a soft-deleted order out of the
+// refund, reconciliation and totals paths, and those must keep it.
 export const getSellerAbandonmentAnalytics = async (
   req: any,
   res: Response,
@@ -18,17 +38,22 @@ export const getSellerAbandonmentAnalytics = async (
 
     const shopId = shop.id;
 
-    // Paid orders for this shop
-    const paidOrders = await prisma.orders.findMany({
-      where: { shopId, status: 'Paid', isDeleted: false },
-      include: { items: true },
-    });
-
-    // Abandoned orders for this shop
-    const abandonedOrders = await prisma.orders.findMany({
-      where: { shopId, status: 'abandoned', isDeleted: false },
-      include: { items: true },
-    });
+    // Both figures come from one aggregate each: the database groups the shop's
+    // line items by product, so one row per product comes back and no order
+    // document or line item is loaded here (row 296).
+    //
+    // The paid read keeps `isDeleted: false` - the asymmetry row 271 states: on a
+    // money-side figure the flag keeps its meaning, and nothing soft-deletes a
+    // paid order today, so it changes no number. The abandoned read does not
+    // filter on it; see the note above this handler.
+    const [paidTotals, abandonedTotals, paidOrderCount, abandonedOrderCount] = await Promise.all([
+      fetchProductLineTotals(shopId, "Paid", { includeDeleted: false }),
+      fetchProductLineTotals(shopId, "abandoned", { includeDeleted: true }),
+      // The conversion rate is per order rather than per product, so it is two
+      // counts. `count` reads no documents.
+      prisma.orders.count({ where: { shopId, status: "Paid", isDeleted: false } }),
+      prisma.orders.count({ where: { shopId, status: "abandoned" } }),
+    ]);
 
     // Build per-product stats
     const productStats: Record<string, {
@@ -39,36 +64,29 @@ export const getSellerAbandonmentAnalytics = async (
       revenueLost: number;
     }> = {};
 
-    for (const order of paidOrders) {
-      for (const item of order.items) {
-        if (!productStats[item.productId]) {
-          productStats[item.productId] = {
-            productId: item.productId,
-            paidCount: 0,
-            abandonedCount: 0,
-            revenueEarned: 0,
-            revenueLost: 0,
-          };
-        }
-        productStats[item.productId].paidCount += item.quantity;
-        productStats[item.productId].revenueEarned += item.price * item.quantity;
+    const rowFor = (productId: string) => {
+      if (!productStats[productId]) {
+        productStats[productId] = {
+          productId,
+          paidCount: 0,
+          abandonedCount: 0,
+          revenueEarned: 0,
+          revenueLost: 0,
+        };
       }
+      return productStats[productId];
+    };
+
+    for (const [productId, totals] of paidTotals) {
+      const row = rowFor(productId);
+      row.paidCount += totals.quantity;
+      row.revenueEarned += totals.revenue;
     }
 
-    for (const order of abandonedOrders) {
-      for (const item of order.items) {
-        if (!productStats[item.productId]) {
-          productStats[item.productId] = {
-            productId: item.productId,
-            paidCount: 0,
-            abandonedCount: 0,
-            revenueEarned: 0,
-            revenueLost: 0,
-          };
-        }
-        productStats[item.productId].abandonedCount += item.quantity;
-        productStats[item.productId].revenueLost += item.price * item.quantity;
-      }
+    for (const [productId, totals] of abandonedTotals) {
+      const row = rowFor(productId);
+      row.abandonedCount += totals.quantity;
+      row.revenueLost += totals.revenue;
     }
 
     // Fetch product titles for the response
@@ -102,8 +120,8 @@ export const getSellerAbandonmentAnalytics = async (
       shopId,
       totalRevenueEarned: Math.round(totalRevenueEarned * 100) / 100,
       totalRevenueLost: Math.round(totalRevenueLost * 100) / 100,
-      overallConversionRate: paidOrders.length + abandonedOrders.length > 0
-        ? Math.round((paidOrders.length / (paidOrders.length + abandonedOrders.length)) * 100)
+      overallConversionRate: paidOrderCount + abandonedOrderCount > 0
+        ? Math.round((paidOrderCount / (paidOrderCount + abandonedOrderCount)) * 100)
         : 0,
       products: stats,
     });

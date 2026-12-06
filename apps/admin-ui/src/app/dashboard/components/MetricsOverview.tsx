@@ -6,18 +6,53 @@ import {
   Store,
   ShoppingCart,
   Activity,
-  Zap,
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
 import { Button } from "./ui/Button";
+
+// One ping answers both questions this strip used to split across two cards: is
+// the database answering, and how long did that round trip take. "Not answering"
+// rather than "Unreachable", because a null from pingDatabase is a throw or the
+// 3s timeout, not proof that the database is down.
+export const databaseValue = (
+  stats?: {
+    databaseReachable?: boolean;
+    databaseLatencyMs?: number | null;
+  } | null
+): string => {
+  if (!stats || stats.databaseReachable === undefined) return "Unknown";
+  if (
+    !stats.databaseReachable ||
+    stats.databaseLatencyMs === null ||
+    stats.databaseLatencyMs === undefined
+  ) {
+    return "Not answering";
+  }
+  return `Up, ${stats.databaseLatencyMs}ms`;
+};
+
+// The card looks like it answers "is it up right now", so it says when the
+// answer was taken. The absolute time cannot go stale: a relative age is
+// computed at render and nothing re-renders between the two-minute refetches, so
+// a tab that sat hidden would read "Checked just now" over an hour-old answer -
+// the same "looks fresher than it is" claim this card was rewritten to stop.
+export const databaseCheckedLabel = (checkedAt?: string | null): string => {
+  if (!checkedAt) return "Check time not reported";
+  const at = new Date(checkedAt);
+  if (Number.isNaN(at.getTime())) return "Check time not reported";
+  return `Checked ${new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(at)}`;
+};
 
 export const MetricsOverview: React.FC = () => {
   const { data: stats, isLoading, error, refetch } = useSystemStats();
 
   if (error) {
     return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="col-span-full">
           <div className="bg-white border border-red-200 rounded-lg p-6 text-center">
             <div className="flex items-center justify-center gap-3 mb-4">
@@ -66,21 +101,15 @@ export const MetricsOverview: React.FC = () => {
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
-      title: "System Uptime",
-      value: `${stats?.uptime || 0}%`,
-      description: "Last 30 days",
+      title: "Database",
+      value: databaseValue(stats),
+      description: databaseCheckedLabel(stats?.checkedAt),
       icon: <Activity className="h-5 w-5" />,
-    },
-    {
-      title: "API Latency",
-      value: `${stats?.apiLatency || 0}ms`,
-      description: "Average response",
-      icon: <Zap className="h-5 w-5" />,
     },
   ];
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
       {metrics.map((metric, index) => (
         <MetricCard
           key={index}
@@ -89,13 +118,6 @@ export const MetricsOverview: React.FC = () => {
           description={metric.description}
           icon={metric.icon}
           isLoading={isLoading}
-          // Five cards: at sm the fifth spans both columns instead of sitting
-          // alone in a third row, and from lg the five sit in one row.
-          className={
-            index === metrics.length - 1
-              ? "sm:col-span-2 lg:col-span-1"
-              : undefined
-          }
         />
       ))}
     </div>

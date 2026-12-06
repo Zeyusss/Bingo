@@ -32,6 +32,48 @@ const perIpAndRoute = (req: any) => {
 };
 
 /**
+ * /refresh-token. The gateway limits this path per address (refreshLimiter, 30 a
+ * minute by default), and that was the only ceiling on it - the route is also
+ * reachable directly, where nothing in this service counted it.
+ *
+ * At least as generous as the gateway's default on purpose. Refresh is an
+ * ordinary client action - every 15 minutes per open tab - and a service bucket
+ * that binds before the gateway's would answer 429 to a normal burst, which for
+ * this route means a browser that cannot renew its session. Successful refreshes
+ * count too: the ceiling is on the work, not on the failures.
+ */
+const refreshMaxFromEnv = parseInt(process.env.RATE_LIMIT_REFRESH_SERVICE_MAX || "", 10);
+const refreshesAllowed = Number.isFinite(refreshMaxFromEnv) && refreshMaxFromEnv > 0
+  ? refreshMaxFromEnv
+  : 60;
+
+// The store's prefix, named so a test can prove the bucket is its own: sharing a
+// counter with the login limiter would let one spend the other's allowance.
+export const REFRESH_LIMITER_STORE = "auth-refresh";
+
+// Exported rather than inlined because two of these are decisions rather than
+// numbers, and neither is observable through the middleware's behaviour in a
+// test harness: a successful refresh must count (the login limiter skips
+// successes, this one must not), and the ceiling must stay above the gateway's.
+export const refreshLimiterOptions = {
+  windowMs: 60 * 1000,
+  max: refreshesAllowed,
+  skipSuccessfulRequests: false,
+};
+
+export const refreshRateLimiter = rateLimit({
+  ...refreshLimiterOptions,
+  store: new RedisRateLimitStore(REFRESH_LIMITER_STORE),
+  keyGenerator: perIpAndRoute,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many session refreshes. Please wait a moment before trying again.",
+  },
+});
+
+/**
  * Login routes: only failed attempts count (a 4xx/5xx response), so successful
  * logins from a shared IP never use the allowance up.
  */

@@ -1,6 +1,7 @@
 import * as jwt from "jsonwebtoken";
 import prisma from "@packages/libs/prisma";
 import { tokenVersionGuard } from "./token-version-guard";
+import { ACCESS_TOKEN_COOKIE_NAMES } from "@packages/libs/auth/cookie-options";
 
 // Logout only has the cookies the browser is dropping: the route has no auth
 // middleware. The refresh tokens are revoked from those cookies already, but the
@@ -13,11 +14,10 @@ import { tokenVersionGuard } from "./token-version-guard";
 // mint a new access token with the new version on their next refresh. What they
 // lose is the access token already in flight on a sensitive route, which is the
 // same 15-minute token a thief would be holding.
-const ACCESS_COOKIES = [
-  "access_token",
-  "seller_access_token",
-  "admin_access_token",
-] as const;
+// From the one map, not three literals: a cookie renamed there and spelled by
+// hand here would be revoked nowhere, and logout would leave a live access
+// token behind for the rest of its fifteen minutes.
+const ACCESS_COOKIES = ACCESS_TOKEN_COOKIE_NAMES;
 
 export type LogoutBumpResult = {
   // Accounts whose session generation moved: tokens issued before this moment

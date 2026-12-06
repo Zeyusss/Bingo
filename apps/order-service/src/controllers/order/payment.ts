@@ -830,7 +830,19 @@ export const createPaymentSession = async (
                 recoveryEmailSentAt: new Date(),
               },
             });
-            if (claimed.count !== 1) continue;
+            if (claimed.count !== 1) {
+              // Taken by another writer between the read above and this claim:
+              // the sweep stamped it, the cron abandoned it, or the webhook paid
+              // it. Skipping is the right move, but it is the one outcome that
+              // leaves an order of the replaced session open, and until now
+              // nothing recorded it - releasedLines does not move, so the
+              // fallback below cannot tell "no order to close" from "every
+              // order skipped".
+              console.error(
+                `Replaced session ${existingSessionId} left order ${replaced.id} alone: its claim was taken by another writer.`,
+              );
+              continue;
+            }
             releasedLines += replaced.items.length;
             await releaseReservation({
               sessionId: existingSessionId,
@@ -838,9 +850,19 @@ export const createPaymentSession = async (
               reason: `session ${existingSessionId} replaced`,
             });
           }
-          if (releasedLines === 0) {
-            // No pending order to close (an older session, or one whose orders
-            // were already settled): release what the session itself holds.
+          if (releasedLines === 0 && replacedOrders.length === 0) {
+            // No pending order to close at all (an older session that never
+            // produced one): release what the session itself holds.
+            //
+            // Not when there were orders and none of them was claimed. Every way
+            // a claim can miss leaves the units accounted for - the cron
+            // abandoned the order and gave them back, the webhook paid it and
+            // commitReservation converted the counter, or a reconciliation
+            // stamped it after taking them back - so a release here would be a
+            // second one. For a session the reservation table tracks that is a
+            // no-op; for a session with no rows it lands on the product
+            // aggregate, where the reservedStock guard lets it through when
+            // another buyer's hold covers the quantity, and takes their units.
             await releaseReservation({
               sessionId: existingSessionId,
               items: (session.cart ?? []).map((item: any) => ({
@@ -849,6 +871,13 @@ export const createPaymentSession = async (
               })),
               reason: `session ${existingSessionId} replaced`,
             });
+          } else if (releasedLines === 0) {
+            // The decision, not only the skip above: a hold with no release in
+            // the log reads as the bug, and this says the release was withheld
+            // on purpose.
+            console.error(
+              `Replaced session ${existingSessionId} left its own hold alone: none of its ${replacedOrders.length} order(s) was claimed, so their units are already accounted for.`,
+            );
           }
           await redis.del(existingKey);
           // The pointer still names this session unless a second tab started
@@ -1458,10 +1487,14 @@ export const verifyingPaymentSession = async (
     }
 
     const session = JSON.parse(sessionData);
-    if (session.userId !== userId) {
-      return sendApiError(res, 403, "Forbidden");
-    }
-    if (!userId) {
+    // Unreachable behind the route: /verify-payment-session sits behind
+    // isAuthenticated + hasUserAccount, and isAuthenticated sets req.user.id
+    // from the token, so userId is always a string by the time a request gets
+    // here. Kept for two reasons: it narrows the type for the calls below, which
+    // is why nothing below needs a non-null assertion, and a direct call with no
+    // user id and a stored session would otherwise fall through this check and
+    // hand the session object back.
+    if (!userId || session.userId !== userId) {
       return sendApiError(res, 403, "Forbidden");
     }
 

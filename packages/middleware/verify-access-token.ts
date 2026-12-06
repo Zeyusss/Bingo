@@ -1,5 +1,20 @@
 import * as jwt from "jsonwebtoken";
 import prisma from "@packages/libs/prisma";
+import { ACCESS_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
+
+// The order the socket reads cookies in, and deliberately not the guards':
+// chat has no admin identity, so a browser carrying both an admin and a
+// buyer or seller session must stay its buyer/seller self here. The admin
+// cookie is the fallback that lets the admin app's own socket - its log
+// viewer - connect at all. The names come from the one map, so a renamed
+// cookie is renamed here too; the spec walks every role in that map, so a
+// role added without being read here fails instead of going quiet.
+const SOCKET_COOKIE_ORDER = [
+  ACCESS_COOKIE_BY_ROLE.user,
+  ACCESS_COOKIE_BY_ROLE.seller,
+  ACCESS_COOKIE_BY_ROLE.admin,
+] as const;
+
 
 export interface DecodedAccessToken {
   id: string;
@@ -25,22 +40,61 @@ export function verifyAccessToken(
   authHeader?: string
 ): DecodedAccessToken {
   const secret = process.env.ACCESS_TOKEN_SECRET as string;
-  let token: string | undefined;
 
+  // Every name the app sets, not two of the three. With two literals a rename
+  // or a third role did not throw: the socket authenticated as nobody, so
+  // presence and delivery stopped for that role and nothing was logged.
+  //
+  // And every candidate is *tried*, not just the first one that exists. Access
+  // cookies are session cookies with no maxAge, so a browser that has logged
+  // into more than one site carries an expired token for the first name and a
+  // live one for a later name. Reading only the first present cookie verified
+  // the stale one, `jwt.verify` threw, and the live session behind it never got
+  // its turn - the admin cookie in particular was a fallback only when the
+  // other two were absent, never when they were stale.
+  const candidates: string[] = [];
   if (cookieHeader) {
     const cookies = parseCookies(cookieHeader);
-    token = cookies["access_token"] || cookies["seller_access_token"];
+    for (const name of SOCKET_COOKIE_ORDER) {
+      const value = cookies[name];
+      if (value) candidates.push(value);
+    }
   }
 
-  if (!token && authHeader?.startsWith("Bearer ")) {
-    token = authHeader.slice(7);
+  // A bearer token is the fallback for a client that sends no cookies at all,
+  // and it stays exactly that. The header can be set by script and the cookie
+  // cannot, so letting a valid bearer re-identify a browser whose cookies all
+  // failed would change what the socket's authentication means: it would become
+  // whatever the page's JS chose to send, for a browser that is still holding a
+  // session. The cost of keeping it is real and is the price of that guarantee -
+  // a webview that stores a token and sends it as a header will refuse silently
+  // whenever a stale cookie is also present - and it is the right way round,
+  // because the failure is a session that does not connect rather than one that
+  // connects as somebody else.
+  if (candidates.length === 0 && authHeader?.startsWith("Bearer ")) {
+    candidates.push(authHeader.slice(7));
   }
 
-  if (!token) throw new Error("No access token");
+  if (candidates.length === 0) throw new Error("No access token");
 
-  const decoded = jwt.verify(token, secret) as DecodedAccessToken;
-  if (!decoded?.id || !decoded?.role) throw new Error("Invalid token payload");
-  return decoded;
+  let firstError: unknown;
+  for (const candidate of candidates) {
+    try {
+      const decoded = jwt.verify(candidate, secret) as DecodedAccessToken;
+      if (!decoded?.id || !decoded?.role) {
+        firstError = firstError ?? new Error("Invalid token payload");
+        continue;
+      }
+      return decoded;
+    } catch (error) {
+      // The first failure is the one worth throwing: with a single candidate -
+      // every request that carries one cookie - it is the same error the caller
+      // saw before, TokenExpiredError included.
+      firstError = firstError ?? error;
+    }
+  }
+
+  throw firstError instanceof Error ? firstError : new Error("No access token");
 }
 
 export async function verifyAccessTokenWithDb(

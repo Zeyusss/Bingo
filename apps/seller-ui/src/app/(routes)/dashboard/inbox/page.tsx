@@ -39,7 +39,7 @@ const ChatPageInner = () => {
   const messageContainerRef = useRef<HTMLDivElement | null>(null);
   const { seller } = useSeller({ enabled: true });
   const conversationId = searchParams.get("conversationId");
-  const { ws } = useWebSocket();
+  const { ws, wsReady } = useWebSocket();
   const queryClient = useQueryClient();
 
   // The badge is cleared per message, so a MARK_AS_SEEN has to name the ones on
@@ -50,13 +50,21 @@ const ChatPageInner = () => {
   const sendSeen = useCallback(
     (target: string, keys: string[]) => {
       if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return 0;
-      ws.send(
-        JSON.stringify({
-          type: "MARK_AS_SEEN",
-          conversationId: target,
-          seenMessageKeys: keys,
-        })
-      );
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "MARK_AS_SEEN",
+            conversationId: target,
+            seenMessageKeys: keys,
+          })
+        );
+      } catch {
+        // The socket can leave OPEN between the check above and this call - it
+        // is closing, or the page is going away - and a throw here would take
+        // down the effect or the send that asked for the mark. Nothing was
+        // cleared, which is the same state as the guard returning early.
+        return 0;
+      }
       return keys.length;
     },
     [ws]
@@ -73,6 +81,30 @@ const ChatPageInner = () => {
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
+  // Page and hasMore belong to the thread, not to the page. As single states
+  // they outlived a switch of thread: open A, load an older page of A, then
+  // click a thread B that is still in the cache - B is not fetched again, so the
+  // queryFn that resets the pager never ran, and B's "Load Previous Messages"
+  // asked for page 3 of B. B's second page never showed, and where A had no more
+  // pages B drew no pager at all, so a thread with history looked finished. The
+  // reconnect branch's `page === 1` read the same stale number. Keyed by
+  // conversationId, each thread carries its own numbers, and a thread that was
+  // never fetched falls back to the first page.
+  const [threadPaging, setThreadPaging] = useState<
+    Record<string, { page: number; hasMore: boolean }>
+  >({});
+  const paging = conversationId ? threadPaging[conversationId] : undefined;
+  const page = paging?.page ?? 1;
+  const hasMore = paging?.hasMore ?? false;
+  // Loading belongs to the request in flight, so it names the thread that asked
+  // rather than being a flag any thread can flip: a switch mid-request must not
+  // leave the new thread's button spinning or disabled.
+  const [loadingOlderFor, setLoadingOlderFor] = useState<string | null>(null);
+  const loadingOlder = !!conversationId && loadingOlderFor === conversationId;
+  // The socket is back but this thread was deliberately not refetched, because
+  // the reader had paged back. Without a line saying so, the reconnect banner
+  // disappearing would claim the thread is current when it is not.
+  const [needsReload, setNeedsReload] = useState(false);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
 
   const { data: messages = [] } = useQuery({
@@ -82,11 +114,63 @@ const ChatPageInner = () => {
       const res = await axiosInstance.get(
         `/chatting/api/get-seller-messages/${conversationId}?page=1`
       );
+      // This fetch is the thread's page one, and the record it writes here is
+      // what the pager reads when the thread is reopened from the cache without
+      // being fetched again.
+      setThreadPaging((prev) => ({
+        ...prev,
+        [conversationId]: { page: 1, hasMore: !!res.data.hasMore },
+      }));
       return res.data.messages.reverse();
     },
     enabled: !!conversationId,
     staleTime: 2 * 60 * 1000,
   });
+
+  // Row 114: the endpoint has always answered ten at a time with a `hasMore`
+  // flag, and this page asked for page 1 and threw the flag away - so in a
+  // thread of fourteen the eleventh-oldest message could not be reached at all,
+  // and scrolling to the top loaded nothing. The buyer inbox has had this since
+  // its rebuild; this is the same shape, against the seller endpoint.
+  const loadMoreMessages = async () => {
+    // Two clicks before the re-render both read the same page number and
+    // prepend the same page twice, so the thread shows every older message
+    // doubled. The guard is a state flag rather than the button's disabled
+    // attribute alone, because a click can land before React has repainted it.
+    if (!conversationId || loadingOlder) return;
+    const target = conversationId;
+    setLoadingOlderFor(target);
+    try {
+      const nextPage = (threadPaging[target]?.page ?? 1) + 1;
+      const res = await axiosInstance.get(
+        `/chatting/api/get-seller-messages/${target}?page=${nextPage}`
+      );
+      const older = res.data.messages.reverse();
+      queryClient.setQueryData(["messages", target], (old: any = []) => {
+        // A page that arrives twice - a double click that got past the flag, a
+        // retry, or a row a socket frame already brought in - must not draw a
+        // second bubble. The same id check the socket path uses, kept on the
+        // side that is already on screen: that row may have been updated since
+        // the page was served, and the older copy would put it back.
+        const rendered = new Set(old.map((msg: any) => msg.id));
+        return [
+          ...older.filter((msg: any) => !rendered.has(msg.id)),
+          ...old,
+        ];
+      });
+      setThreadPaging((prev) => ({
+        ...prev,
+        [target]: { page: nextPage, hasMore: !!res.data.hasMore },
+      }));
+      // This marks the page it loaded, not the rows that came into view: the
+      // older messages are prepended above the fold, so the ones the reader has
+      // not scrolled to are cleared too. Narrowing it would mean measuring what
+      // the container actually shows, which this page does not do.
+      markSeen(target, older);
+    } finally {
+      setLoadingOlderFor((current) => (current === target ? null : current));
+    }
+  };
   useEffect(() => {
     if (!conversationId || messages.length === 0) return;
     const timeout = setTimeout(scrollToBottom, 100);
@@ -140,6 +224,116 @@ const ChatPageInner = () => {
     if (conversations) setChats(conversations);
   }, [conversations]);
 
+  // Row 204: the socket reconnects on its own when its token expires or the
+  // service restarts, and every frame sent while it was down is gone - the
+  // thread on screen kept showing the messages it had and never asked again, so
+  // a message stored during the gap simply never appeared. The thread and the
+  // conversation list are refetched when the socket comes back. The page cannot
+  // listen for the socket's own open event: it only receives the new socket
+  // after that event fired, and wsReady is what the provider flips. Only a close
+  // this tab saw counts, so a hard load - where the socket opens after mount -
+  // does not refetch a thread it has just fetched.
+  const wasReadyRef = useRef(wsReady);
+  const sawCloseRef = useRef(false);
+  useEffect(() => {
+    const wasReady = wasReadyRef.current;
+    if (wasReady && !wsReady) sawCloseRef.current = true;
+    if (wsReady && !wasReady && sawCloseRef.current) {
+      sawCloseRef.current = false;
+      // A reader who has paged back keeps what they loaded: re-reading page one
+      // would throw the older pages away and snap the thread to the newest ten.
+      // The reconnect banner already says the thread may be stale, and a reader
+      // at the newest page still gets the refetch.
+      if (conversationId && page === 1) {
+        // The line comes down only once the refetch has actually landed: a
+        // failed refetch resolves in TanStack Query 5 too, and taking the line
+        // away there would leave the old thread on screen with nothing saying it
+        // is old - the failure keeps the line up, which is also the way back to
+        // a retry.
+        void queryClient
+          .invalidateQueries({ queryKey: ["messages", conversationId] })
+          .then(() => {
+            if (queryClient.getQueryState(["messages", conversationId])?.status === "error") {
+              setNeedsReload(true);
+              return;
+            }
+            setNeedsReload(false);
+            // The thread has to be marked again, and only once the refetch has
+            // landed: dropping the marker before it resolves lets the next pass
+            // mark the cache as it was, whose keys are already cleared.
+            setMarkedAsSeenConversations((prev) => {
+              if (!prev.has(conversationId)) return prev;
+              const next = new Set(prev);
+              next.delete(conversationId);
+              return next;
+            });
+          });
+      } else if (conversationId) {
+        // Paged back, so nothing was refetched: say so and stay saying it. The
+        // badge stays too - it is the only signal that a message arrived.
+        setNeedsReload(true);
+      }
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    }
+    wasReadyRef.current = wsReady;
+  }, [wsReady, conversationId, queryClient, page]);
+
+  // Leaving and coming back loads the thread again, which makes the line true
+  // again as well.
+  useEffect(() => {
+    setNeedsReload(false);
+  }, [conversationId]);
+
+  // The line's own way out: refetch page one, which is exactly what the skipped
+  // invalidation would have done.
+  const reloadThread = () => {
+    if (!conversationId) return;
+    // The line stays up until the refetch has actually landed. A refetch that
+    // fails resolves the same as one that succeeds in TanStack Query 5, so
+    // dropping the line here would leave the old thread on screen with nothing
+    // saying it is old and no control to try again - and the mark below would
+    // name keys already on screen while the server never hears about the missed
+    // message, which is how the badge comes back with nothing to explain it.
+    void queryClient
+      .invalidateQueries({ queryKey: ["messages", conversationId] })
+      .then(() => {
+        if (queryClient.getQueryState(["messages", conversationId])?.status === "error") {
+          setNeedsReload(true);
+          return;
+        }
+        setNeedsReload(false);
+        // This refetch is what puts the missed message on screen, so the badge
+        // has to stop counting it in the same breath - otherwise the blue "1"
+        // sits on the open thread beside the very message it is counting, which
+        // is row 201 the other way round. The marking pass above cannot do it:
+        // it is guarded by markedAsSeenConversations, and this visit spent that
+        // mark on the first load, so the count would only clear after switching
+        // threads and coming back. So the thread is marked here, and only once
+        // the refetch has landed - for the same reason the reconnect path waits:
+        // marking before it resolves names the cache as it was, whose keys are
+        // already cleared.
+        const reloaded = queryClient.getQueryData(["messages", conversationId]) as
+          | any[]
+          | undefined;
+        if (markSeen(conversationId, reloaded ?? []) > 0) {
+          setChats((prev) => withoutUnread(prev, conversationId));
+          setMarkedAsSeenConversations((prev) => new Set(prev).add(conversationId));
+        }
+        // Page one starts at the newest message, so a thread the reader had
+        // scrolled back through comes back opening at the top of what arrived -
+        // the message the strip promised is below the fold, and by now the strip
+        // and the count are both gone, so nothing else points at it. Take them
+        // to it rather than leaving them to find it. This is here, on a reload
+        // that landed, and not on every change of the thread: loading an older
+        // page must not drag the reader to the bottom of the thread.
+        scrollToBottom();
+        // After the mark, not before: the list read back here then carries the
+        // count the server has already been told to clear, rather than restoring
+        // the badge that was just dropped.
+        queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      });
+  };
+
   // Take back one of your own messages. The server hides it for both sides and
   // pushes MESSAGE_DELETED, which removes it from every open tab; it is also
   // removed here straight away so the click feels instant.
@@ -186,30 +380,31 @@ const ChatPageInner = () => {
                 newMsg.senderType === "seller" &&
                 newMsg.senderId === seller?.id;
 
+              // The stored row's id, sender and time are kept. Without them the
+              // bubble this page drew could not be deleted (the delete asks for
+              // an id), could not be told apart from the other side's messages
+              // by senderId, and lost the server's timestamp to a client clock.
+              const settled = {
+                id: newMsg.id,
+                senderId: newMsg.senderId,
+                content: newMsg.messageBody || newMsg.content || "",
+                senderType: newMsg.senderType,
+                seen: false,
+                createdAt: newMsg.createdAt || new Date().toISOString(),
+              };
+              // A frame that arrives twice - a resend after reconnect, or an
+              // echo for a row a refetch already brought in - replaces its row
+              // instead of drawing a second bubble for it.
+              const withoutSameId = (list: any[]) =>
+                newMsg.id ? list.filter((msg: any) => msg.id !== newMsg.id) : list;
+
               if (isOwnMessage) {
                 const filteredMessages = old.filter(
                   (msg: any) => !msg.isOptimistic
                 );
-                return [
-                  ...filteredMessages,
-                  {
-                    content: newMsg.messageBody || newMsg.content || "",
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
-              } else {
-                return [
-                  ...old,
-                  {
-                    content: newMsg.messageBody || newMsg.content || "",
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
+                return [...withoutSameId(filteredMessages), settled];
               }
+              return [...withoutSameId(old), settled];
             }
           );
           scrollToBottom();
@@ -325,14 +520,29 @@ const ChatPageInner = () => {
       (old: any = []) => [...old, optimisticMessage]
     );
 
-    ws?.send(JSON.stringify(payload));
-    
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      // The socket can leave OPEN between the check above and this call - it is
+      // closing, or the page is going away. Without this, the throw left the
+      // optimistic bubble on screen with no error and nothing behind it, and the
+      // composer had already been emptied.
+      queryClient.setQueryData(
+        ["messages", selectedChat.conversationId],
+        (old: any = []) => old.filter((msg: any) => msg.id !== tempMessageId)
+      );
+      setSendError(
+        "Chat is reconnecting. Your message was not sent. Try again when connected."
+      );
+      return;
+    }
+
     // Sending is reading: whatever the thread is showing has been seen.
     markSeen(
       selectedChat.conversationId,
       queryClient.getQueryData<any[]>(["messages", selectedChat.conversationId]) ?? []
     );
-    
+
     setChats((prevChats) =>
       prevChats.map((chat) =>
         chat.conversationId === selectedChat.conversationId
@@ -376,7 +586,22 @@ const ChatPageInner = () => {
       (old: any = []) => [...old, optimisticMessage]
     );
 
-    ws.send(JSON.stringify(payload));
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      // The socket can leave OPEN between the check above and this call - it is
+      // closing, or the page is going away. Without this, the throw left the
+      // bubble on screen as if the image had gone, with no error and nothing
+      // behind it.
+      queryClient.setQueryData(
+        ["messages", selectedChat.conversationId],
+        (old: any = []) => old.filter((msg: any) => msg.id !== tempMessageId)
+      );
+      setSendError(
+        "Chat is reconnecting. Your image was not sent. Try again when connected."
+      );
+      return;
+    }
 
     setChats((prevChats) =>
       prevChats.map((chat) =>
@@ -443,8 +668,16 @@ const ChatPageInner = () => {
                             height={44}
                             className="rounded-full object-cover border-2 border-white shadow-sm w-11 h-11"
                           />
-                          {chat.user?.isOnline && (
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-green-500 border-2 border-white" />
+                          {/* One condition for the dot and the line: a green
+                              dot beside an amber "may be out of date" reads as
+                              online at a glance, which is the disagreement this
+                              fixes. */}
+                          {(!wsReady || chat.user?.isOnline) && (
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                                wsReady ? "bg-green-500" : "bg-amber-400"
+                              }`}
+                            />
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -490,8 +723,12 @@ const ChatPageInner = () => {
                       height={48}
                       className="rounded-full border-2 border-white shadow-sm object-cover w-12 h-12"
                     />
-                    {selectedChat.user?.isOnline && (
-                      <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-green-500 border-2 border-white" />
+                    {(!wsReady || selectedChat.user?.isOnline) && (
+                      <span
+                        className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white ${
+                          wsReady ? "bg-green-500" : "bg-amber-400"
+                        }`}
+                      />
                     )}
                   </div>
                   <div>
@@ -499,26 +736,90 @@ const ChatPageInner = () => {
                       {selectedChat.user?.name}
                     </h2>
                     <p className={`text-sm flex items-center gap-1 ${
-                      selectedChat.user?.isOnline ? "text-green-600" : "text-slate-500"
+                      !wsReady
+                        ? "text-amber-700"
+                        : selectedChat.user?.isOnline
+                          ? "text-green-600"
+                          : "text-slate-500"
                     }`}>
                       <span className={`w-2 h-2 rounded-full ${
-                        selectedChat.user?.isOnline ? "bg-green-500" : "bg-slate-400"
+                        !wsReady
+                          ? "bg-amber-400"
+                          : selectedChat.user?.isOnline
+                            ? "bg-green-500"
+                            : "bg-slate-400"
                       }`} />
-                      {selectedChat.user?.isOnline
-                        ? "Online"
-                        : formatLastSeen(selectedChat.user?.lastSeenAt)}
+                      {/* While our own socket is down this page cannot know
+                          whether the other person is still there: the last
+                          presence frame it has may be minutes old. Saying
+                          "Online" right beside "Chat is reconnecting" reads as
+                          a fact the page cannot support. */}
+                      {!wsReady
+                        ? "Online status may be out of date"
+                        : selectedChat.user?.isOnline
+                          ? "Online"
+                          : formatLastSeen(selectedChat.user?.lastSeenAt)}
                     </p>
                   </div>
                 </div>
+
+                {/* A thread that was open while the socket was down can be
+                    missing messages the server already stored, and nothing on
+                    the page said so. The refetch above fixes it once the socket
+                    is back; this says it while it is not. */}
+                {!wsReady && (
+                  <div
+                    role="status"
+                    className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
+                  >
+                    Chat is reconnecting. Messages may be out of date until it reconnects.
+                  </div>
+                )}
+                {/* Reconnected, but this thread was not refetched because the
+                    reader had paged back. The reconnecting banner going away
+                    would otherwise say the thread is current. */}
+                {wsReady && needsReload && (
+                  <div
+                    role="status"
+                    className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200 flex items-center gap-2"
+                  >
+                    <span>
+                      New messages may have arrived while you were reading older ones.
+                    </span>
+                    <button
+                      onClick={reloadThread}
+                      className="underline font-medium hover:text-amber-900"
+                    >
+                      Reload to see them
+                    </button>
+                  </div>
+                )}
 
                 {/* Messages Container */}
                 <div
                   ref={messageContainerRef}
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
+                  {hasMore && (
+                    <div className="flex justify-center mb-4">
+                      <button
+                        onClick={loadMoreMessages}
+                        disabled={loadingOlder}
+                        className={`text-xs px-4 py-2 rounded-full transition-colors ${
+                          loadingOlder
+                            ? "bg-slate-100 text-slate-400 cursor-not-allowed"
+                            : "bg-slate-200 hover:bg-slate-300 text-slate-700"
+                        }`}
+                      >
+                        {loadingOlder ? "Loading…" : "Load Previous Messages"}
+                      </button>
+                    </div>
+                  )}
                   {messages.map((msg: any, index: number) => (
                     <div
-                      key={index}
+                      // Keyed by the stored id, so prepending an older page does
+                      // not remount every row and reload its images.
+                      key={msg.id ?? index}
                       className={`flex flex-col ${
                         msg.senderType === "seller"
                           ? "items-end"

@@ -3,8 +3,8 @@
 // It carried six invented deltas ("+12.5% vs last month", "-5.3% vs last hour")
 // and a "Health Score" of 98.5% with no formula behind it: nothing in
 // useSystemStats holds a previous period or a health figure. This renders the
-// real strip with distinctive values from the mocked hook and asserts that the
-// percentages on the cards are the hook's own.
+// real strip with distinctive values from the mocked hook and asserts that what
+// appears on the cards is what the hook returned.
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -12,8 +12,9 @@ const STATS = {
   totalUsers: 5555,
   activeSellers: 111,
   ordersToday: 313,
-  uptime: 99,
-  apiLatency: 250,
+  databaseReachable: true,
+  databaseLatencyMs: 250,
+  checkedAt: "2026-12-06T11:00:00.000Z",
 };
 
 jest.mock("apps/admin-ui/src/hooks/useDashboardData", () => ({
@@ -23,8 +24,9 @@ jest.mock("apps/admin-ui/src/hooks/useDashboardData", () => ({
       totalUsers: 5555,
       activeSellers: 111,
       ordersToday: 313,
-      uptime: 99,
-      apiLatency: 250,
+      databaseReachable: true,
+      databaseLatencyMs: 250,
+      checkedAt: "2026-12-06T11:00:00.000Z",
     },
     isLoading: false,
     error: null,
@@ -38,8 +40,8 @@ import { MetricsOverview } from "../../apps/admin-ui/src/app/dashboard/component
 // listed them.
 const FABRICATED_TRENDS = [12.5, 8.2, -2.1, 0.1, -5.3, 1.2];
 
-// Every text node that ends in a percent sign: the values the card shows, and
-// nothing else. A delta badge would be one of these too.
+// Every text node that ends in a percent sign: a value the card shows, or a
+// delta badge. The strip should have none of the second kind.
 const percentTexts = (html: string) =>
   Array.from(html.matchAll(/>([^<>]*%)</g)).map((match) => match[1].trim());
 
@@ -49,17 +51,17 @@ describe("admin metric strip", () => {
   it("prints the values the hook returned", () => {
     expect(html).toContain(STATS.totalUsers.toLocaleString());
     expect(html).toContain(STATS.activeSellers.toLocaleString());
-    expect(html).toContain(`${STATS.apiLatency}ms`);
+    expect(html).toContain(STATS.ordersToday.toLocaleString());
+    expect(html).toContain(`${STATS.databaseLatencyMs}ms`);
   });
 
   it("drops the health score that had no formula", () => {
     expect(html).not.toContain("Health Score");
     expect(html).not.toContain("98.5");
-    // Five cards, five columns from lg: no empty sixth cell where it used to
-    // sit, and no remainder row at 1024.
-    expect(html).toContain("lg:grid-cols-5");
-    // The fifth card spans both columns while the grid is two wide.
-    expect(html).toContain("sm:col-span-2");
+    // Four cards, four columns from lg: two rows of two at sm, one row at lg,
+    // and no remainder at any width.
+    expect(html).toContain("lg:grid-cols-4");
+    expect(html).not.toContain("sm:col-span-2");
   });
 
   it("prints no comparison it did not measure", () => {
@@ -67,7 +69,8 @@ describe("admin metric strip", () => {
     for (const value of FABRICATED_TRENDS) {
       expect(html).not.toContain(`${value}%`);
     }
-    // The only percentage on the strip is the uptime from the hook.
-    expect(percentTexts(html)).toEqual([`${STATS.uptime}%`]);
+    // The two database cards report reachability and a round trip, not rates,
+    // so no percentage belongs on this strip at all.
+    expect(percentTexts(html)).toEqual([]);
   });
 });
