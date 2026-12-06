@@ -77,7 +77,7 @@ it("exits 1 as a CLI when the environment is wrong, and 0 when it is right", () 
 // rather than importing it. This is the guard against the two drifting apart:
 // same inputs, same verdict.
 describe("the deploy script and the gateway's boot guard agree", () => {
-  const table: Array<{ sameSite?: string; secure?: string; nodeEnv?: string; corsOrigins?: string; cookieDomain?: string }> = [
+  const table: Array<{ sameSite?: string; secure?: string; nodeEnv?: string; corsOrigins?: string; cookieDomain?: string; sameHost?: string }> = [
     {},
     { sameSite: "lax" },
     { sameSite: "strict" },
@@ -93,12 +93,21 @@ describe("the deploy script and the gateway's boot guard agree", () => {
     { sameSite: "Lax", nodeEnv: "production" },
     { sameSite: " none ", nodeEnv: "production", corsOrigins: "https://shop.example.com", cookieDomain: ".example.com" },
     { sameSite: "", nodeEnv: "production" },
+    // Row 297: the split that actually happens is Lax + CORS_ORIGINS + no domain.
+    { nodeEnv: "production", corsOrigins: "https://shop.example.com" },
+    { nodeEnv: "production", corsOrigins: "https://shop.example.com", cookieDomain: ".example.com" },
+    { nodeEnv: "production", corsOrigins: "https://shop.example.com", sameHost: "true" },
+    { nodeEnv: "development", corsOrigins: "https://shop.example.com" },
+    { sameSite: "lax", nodeEnv: "production", corsOrigins: "https://shop.example.com" },
+    { nodeEnv: "production", cookieDomain: "https://example.com" },
+    { nodeEnv: "production", cookieDomain: ".example.com/path" },
+    { nodeEnv: "production", cookieDomain: "  .example.com  " },
   ];
 
   it.each(table)("agrees on %j", (row) => {
     const secure = row.secure === "true" || row.nodeEnv === "production";
-    const guard = cookieSameSiteProblem(row.sameSite, row.secure, row.nodeEnv, row.corsOrigins, row.cookieDomain);
-    const script = sameSiteProblem(row.sameSite, secure, row.corsOrigins, row.cookieDomain);
+    const guard = cookieSameSiteProblem(row.sameSite, row.secure, row.nodeEnv, row.corsOrigins, row.cookieDomain, row.sameHost);
+    const script = sameSiteProblem(row.sameSite, secure, row.corsOrigins, row.cookieDomain, row.nodeEnv, row.sameHost);
 
     expect(Boolean(script)).toBe(Boolean(guard));
     if (guard && script) expect(script).toBe(guard);

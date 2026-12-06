@@ -96,26 +96,40 @@ export function cookieSameSiteProblem(
   nodeEnv: string | undefined = process.env.NODE_ENV,
   envCorsOrigins: string | undefined = process.env.CORS_ORIGINS,
   envCookieDomain: string | undefined = process.env.COOKIE_DOMAIN,
+  envSameHost: string | undefined = process.env.COOKIE_SAME_HOST,
 ): string | null {
   const value = (envSameSite ?? "").trim();
-  if (!value) return null;
-  if (value !== "lax" && value !== "strict" && value !== "none") {
+  const domain = (envCookieDomain ?? "").trim();
+  const cors = (envCorsOrigins ?? "").trim();
+  const sameHost = (envSameHost ?? "").trim() === "true";
+
+  if (value && value !== "lax" && value !== "strict" && value !== "none") {
     return `COOKIE_SAME_SITE="${value}" is not one of lax, strict, none. The cookie carries it as-is, so every browser drops it.`;
   }
   if (value === "none" && !(envSecure === "true" || nodeEnv === "production")) {
     return "COOKIE_SAME_SITE=none needs Secure (NODE_ENV=production or COOKIE_SECURE=true); a browser rejects SameSite=None without it.";
   }
-  if (value === "none" && !(envCorsOrigins ?? "").trim()) {
+  if (value === "none" && !cors) {
     return "COOKIE_SAME_SITE=none sends the auth cookie on cross-site requests, so the gateway's Origin check is the only CSRF control left, and CORS_ORIGINS is what that check compares against. Set CORS_ORIGINS, or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
   }
-  // `none` is only ever needed when the UIs and the API are not on one host, and
-  // that layout always needs a Domain on the CSRF cookie: a cookie is scoped to a
-  // host, so a UI on shop.example.com cannot read one api.example.com set. Without
-  // it every write on the split deployment 403s while reads keep working, with
-  // nothing in the logs. A single-host deployment that sets `none` anyway loses
-  // nothing by naming its own host here, so refusing blocks no real layout.
-  if (value === "none" && !(envCookieDomain ?? "").trim()) {
-    return "COOKIE_SAME_SITE=none needs COOKIE_DOMAIN. Without a domain the CSRF cookie is host-only, so a UI on another host cannot read the token and every write fails with a CSRF 403 while reads keep working - and nothing is logged. Set COOKIE_DOMAIN to the parent domain (for example .example.com), or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
+  // The value goes into the cookie as-is: a scheme or a path makes the browser
+  // drop the attribute and the cookie with it, which is the same outage by a
+  // different route. Catch the copy-paste at boot.
+  if (domain && /[\/:]/.test(domain)) {
+    return `COOKIE_DOMAIN="${domain}" contains a scheme or a path. It is sent verbatim as the cookie's Domain attribute, so the browser drops the cookie; use the parent domain alone, for example .example.com.`;
+  }
+  if (value === "none" && !domain) {
+    return "COOKIE_SAME_SITE=none needs COOKIE_DOMAIN. Without a domain the CSRF cookie is host-only, so a UI on another host cannot read the token and every write fails with a CSRF 403 while reads keep working - and nothing is logged. Set COOKIE_DOMAIN to the parent domain (for example .example.com), or leave COOKIE_SAME_SITE unset (SameSite=Lax). Note that a UI on a different registrable domain cannot read this cookie at all, so the cookie-based token needs the UIs and the API on one registrable domain.";
+  }
+  // The split that actually happens is a UI on one subdomain calling an API on
+  // another: one site, so nobody sets `none`, and the CSRF cookie is still
+  // host-only on the API host and unreadable from the page. A deployment with a
+  // split names its UI origins in CORS_ORIGINS, because without it the cross-origin
+  // request is refused before any of this matters - so origins with no domain is the
+  // split, and COOKIE_SAME_HOST=true is the opt-out for the deploy that lists
+  // origins while serving the UIs from the API's own host.
+  if (nodeEnv === "production" && cors && !domain && !sameHost) {
+    return "CORS_ORIGINS names UI origins but COOKIE_DOMAIN is not set. If the UIs are on a different host from the API, the CSRF cookie is host-only there and the page cannot read it, so every write fails with a CSRF 403 while reads keep working. Set COOKIE_DOMAIN to the parent domain (for example .example.com), or set COOKIE_SAME_HOST=true if the UIs are served from the API's own host.";
   }
   return null;
 }

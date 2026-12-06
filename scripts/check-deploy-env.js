@@ -22,22 +22,29 @@
 
 const VALID_SAME_SITE = ["lax", "strict", "none"];
 
-const sameSiteProblem = (sameSite, secure, corsOrigins, cookieDomain) => {
+const sameSiteProblem = (sameSite, secure, corsOrigins, cookieDomain, nodeEnv, sameHost) => {
   const value = (sameSite ?? "").trim();
-  if (!value) return null;
-  if (!VALID_SAME_SITE.includes(value)) {
+  const domain = (cookieDomain ?? "").trim();
+  const cors = (corsOrigins ?? "").trim();
+  const optOut = (sameHost ?? "").trim() === "true";
+
+  if (value && !VALID_SAME_SITE.includes(value)) {
     return `COOKIE_SAME_SITE="${value}" is not one of ${VALID_SAME_SITE.join(", ")}. The cookie carries it as-is, so every browser drops it.`;
   }
   if (value === "none" && !secure) {
     return "COOKIE_SAME_SITE=none needs Secure (NODE_ENV=production or COOKIE_SECURE=true); a browser rejects SameSite=None without it.";
   }
-  if (value === "none" && !(corsOrigins ?? "").trim()) {
+  if (value === "none" && !cors) {
     return "COOKIE_SAME_SITE=none sends the auth cookie on cross-site requests, so the gateway's Origin check is the only CSRF control left, and CORS_ORIGINS is what that check compares against. Set CORS_ORIGINS, or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
   }
-  // Row 297: without a Domain the CSRF cookie is host-only, so a UI on another
-  // host cannot read the token and every write 403s with nothing in the logs.
-  if (value === "none" && !(cookieDomain ?? "").trim()) {
-    return "COOKIE_SAME_SITE=none needs COOKIE_DOMAIN. Without a domain the CSRF cookie is host-only, so a UI on another host cannot read the token and every write fails with a CSRF 403 while reads keep working - and nothing is logged. Set COOKIE_DOMAIN to the parent domain (for example .example.com), or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
+  if (domain && /[\/:]/.test(domain)) {
+    return `COOKIE_DOMAIN="${domain}" contains a scheme or a path. It is sent verbatim as the cookie's Domain attribute, so the browser drops the cookie; use the parent domain alone, for example .example.com.`;
+  }
+  if (value === "none" && !domain) {
+    return "COOKIE_SAME_SITE=none needs COOKIE_DOMAIN. Without a domain the CSRF cookie is host-only, so a UI on another host cannot read the token and every write fails with a CSRF 403 while reads keep working - and nothing is logged. Set COOKIE_DOMAIN to the parent domain (for example .example.com), or leave COOKIE_SAME_SITE unset (SameSite=Lax). Note that a UI on a different registrable domain cannot read this cookie at all, so the cookie-based token needs the UIs and the API on one registrable domain.";
+  }
+  if (nodeEnv === "production" && cors && !domain && !optOut) {
+    return "CORS_ORIGINS names UI origins but COOKIE_DOMAIN is not set. If the UIs are on a different host from the API, the CSRF cookie is host-only there and the page cannot read it, so every write fails with a CSRF 403 while reads keep working. Set COOKIE_DOMAIN to the parent domain (for example .example.com), or set COOKIE_SAME_HOST=true if the UIs are served from the API's own host.";
   }
   return null;
 };
@@ -46,7 +53,7 @@ const checkDeployEnv = (env = process.env) => {
   const sameSite = (env.COOKIE_SAME_SITE ?? "").trim();
   const nodeEnv = env.NODE_ENV || "development";
   const secure = env.COOKIE_SECURE === "true" || nodeEnv === "production";
-  const problem = sameSiteProblem(sameSite, secure, env.CORS_ORIGINS, env.COOKIE_DOMAIN);
+  const problem = sameSiteProblem(sameSite, secure, env.CORS_ORIGINS, env.COOKIE_DOMAIN, nodeEnv, env.COOKIE_SAME_HOST);
 
   return {
     problems: problem ? [problem] : [],
