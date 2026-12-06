@@ -352,10 +352,52 @@ export const createPaymentSession = async (
           where: { sessionId: existingSessionId, status: "pending_payment" },
           select: {
             id: true,
+            paymentIntentId: true,
             items: { select: { productId: true, quantity: true } },
           },
         });
         closeReplacedSession = async () => {
+          // Money first, state second. The old checkout's intents are cancelled
+          // before anything this session holds is given up: a cancel that fails
+          // means the buyer's old tab can still pay, and abandoning the orders
+          // and releasing their stock first would leave a paid order with no
+          // stock and no owner. Every intent the session could charge is
+          // checked - its own, and any recorded on its orders - because an order
+          // carrying a different intent is a second way to pay.
+          const replacedIntents = [
+            ...new Set(
+              [session.paymentIntentId, ...replacedOrders.map((order) => order.paymentIntentId)].filter(
+                (intentId): intentId is string => Boolean(intentId),
+              ),
+            ),
+          ];
+          for (const intentId of replacedIntents) {
+            try {
+              await stripe.paymentIntents.cancel(intentId);
+              continue;
+            } catch (cancelError) {
+              // A failed cancel is only safe to walk away from when the intent
+              // is provably dead. A succeeded intent, one mid-challenge, one
+              // already processing, and a Stripe that cannot be read all may
+              // still take the money, so they leave the orders pending for the
+              // webhook or the sweep to settle. What counts as payable here is
+              // wider than LIVE_INTENT_STATUSES: requires_payment_method and
+              // requires_action are exactly what an old tab holds.
+              if ((cancelError as any)?.code === "resource_missing") continue;
+              let status: string | null = null;
+              try {
+                status = (await stripe.paymentIntents.retrieve(intentId)).status;
+              } catch (lookError) {
+                if ((lookError as any)?.code === "resource_missing") continue;
+                status = null;
+              }
+              if (status === "canceled") continue;
+              console.error(
+                `Replaced session ${existingSessionId} keeps its orders: payment intent ${intentId} is ${status ?? "unreadable"}, so it may still charge (${cancelError}).`,
+              );
+              return;
+            }
+          }
           // The replaced checkout's claim is already gone: the new checkout
           // deleted it in its own transaction and moved the use. This release is
           // for the claim the new checkout did not take over, which is the one
@@ -404,17 +446,6 @@ export const createPaymentSession = async (
               })),
               reason: `session ${existingSessionId} replaced`,
             });
-          }
-          if (session.paymentIntentId) {
-            try {
-              await stripe.paymentIntents.cancel(session.paymentIntentId);
-            } catch (error) {
-              // Already succeeded or long gone: the webhook or the cron owns it.
-              console.error(
-                `Could not cancel payment intent ${session.paymentIntentId} of replaced session ${existingSessionId}:`,
-                error,
-              );
-            }
           }
           await redis.del(existingKey);
           // The pointer still names this session unless a second tab started
