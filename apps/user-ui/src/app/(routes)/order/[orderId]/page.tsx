@@ -359,6 +359,20 @@ const page = () => {
           })}
         </div>
       </div>
+      {order?.estimatedDeliveryAt ? (
+        // The date the seller promised when they shipped. Written on the order,
+        // so the buyer can hold the promise rather than guess at it.
+        <p className="mb-4 text-sm text-gray-700">
+          Estimated delivery:{" "}
+          <span className="font-medium">
+            {new Date(order.estimatedDeliveryAt).toLocaleDateString("en-GB", {
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+            })}
+          </span>
+        </p>
+      ) : null}
       {awaitingReceiptConfirm && (
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <button

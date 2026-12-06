@@ -143,6 +143,9 @@ const Page = () => {
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
+  // What the seller promises the buyer when the order ships. Empty means the
+  // server promises seven days from that moment.
+  const [estimatedDelivery, setEstimatedDelivery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{
     message: string;
@@ -175,6 +178,9 @@ const Page = () => {
     try {
       await axiosInstance.put(`/order/api/update-status/${order?.id}`, {
         deliveryStatus: newStatus,
+        ...(newStatus === "Shipped" && estimatedDelivery
+          ? { estimatedDeliveryAt: estimatedDelivery }
+          : {}),
       });
       await fetchOrder();
       setToast({ message: "Status updated successfully!", type: "success" });
@@ -295,6 +301,19 @@ const Page = () => {
                   </option>
                 ))}
               </select>
+              {statuses[currentStatusIdx + 1] === "Shipped" && (
+                <label className="flex items-center gap-2 text-sm text-gray-700 font-[Work Sans]">
+                  Estimated delivery (optional)
+                  <input
+                    type="date"
+                    value={estimatedDelivery}
+                    onChange={(e) => setEstimatedDelivery(e.target.value)}
+                    disabled={updating}
+                    min={new Date().toISOString().slice(0, 10)}
+                    className="border border-gray-300 bg-white text-gray-800 px-3 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                  />
+                </label>
+              )}
               {updating && (
                 <Loader2 className="animate-spin w-4 h-4 text-orange-500 ml-2" />
               )}

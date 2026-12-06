@@ -15,6 +15,9 @@ export const CASE_UNLOCK_HOURS = 48;
 /** How long after the estimated delivery date a case may still be opened. */
 export const CASE_WINDOW_DAYS = 30;
 
+/** When a seller ships without naming a date, the promise is this far out. */
+export const DEFAULT_ESTIMATED_DELIVERY_DAYS = 7;
+
 /** The admin's request to the seller, and the silence that decides the case. */
 export const ADMIN_REQUEST_HOURS = 48;
 
