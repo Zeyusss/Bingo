@@ -14,6 +14,8 @@
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
 import prisma from "@packages/libs/prisma";
+import { buyerRefundCopy } from "./buyer-refund-copy";
+import { isCashOnDelivery } from "./payment-method";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { resolveProvider } from "./payment-provider";
@@ -46,6 +48,7 @@ const tellBuyerAboutTheDecision = async (
   outcome: string,
   amountMinor: number,
   refundStatus: string,
+  paymentMethod?: string | null,
 ) => {
   if (!orderCase.userId) return;
   const amount = (amountMinor / 100).toFixed(2);
@@ -60,16 +63,26 @@ const tellBuyerAboutTheDecision = async (
     // the buyer it is closed would make a later reopen look like a mistake.
     message = "Your case was reviewed and decided with no refund. It is on your order page.";
   } else {
-    title = "Your case was decided: refund";
-    // "pending" is the provider accepting the refund, not the money landing: the
-    // schema keeps the two apart so the buyer is not told a refund happened when
-    // it is still settling. Only a settled refund says "we refunded".
-    message =
-      refundStatus === "manual_pending"
-        ? `A ${amount} EGP refund was agreed for this order. Our team settles it by hand and we will confirm when it is done.`
-        : refundStatus === "pending"
-          ? `A ${amount} EGP refund for this order has been accepted by the payment provider and is on its way. It can take a few days to appear on your statement.`
-          : `We refunded ${amount} EGP for this order. Card refunds usually arrive within 5 to 10 business days.`;
+    // The same words the cancellation and the reconcile job use, with this
+    // path's own opening clause: a case decided an amount, and no order was
+    // cancelled here. The title comes from the same place, so it cannot say a
+    // confirmation is happening where nothing watches the refund. The follow-up
+    // is "none" for that reason: no sweep re-checks a case's refund after the
+    // decision and nothing tells the buyer when it confirms, so the wording
+    // promises neither.
+    const lead = `A refund of ${amount} EGP was agreed for this order`;
+    const copy = buyerRefundCopy[
+      refundStatus === "manual_pending" ? "manual" : refundStatus === "pending" ? "pending" : "refunded"
+    ]({
+      lead,
+      followUp: "none",
+      scope: "agreed",
+      // A cash refund is handed over, so the closing line must not describe a
+      // card statement.
+      method: isCashOnDelivery(paymentMethod) ? "cash" : "card",
+    });
+    title = copy.title;
+    message = copy.message;
   }
   try {
     await prisma.notifications.create({
@@ -661,6 +674,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
-  await tellBuyerAboutTheDecision(existing, input.outcome, check.refunds ? check.amountMinor : 0, refundStatus);
+  await tellBuyerAboutTheDecision(
+    existing,
+    input.outcome,
+    check.refunds ? check.amountMinor : 0,
+    refundStatus,
+    order.paymentMethod,
+  );
   return { ok: true, alreadyDecided: false, amountMinor: check.amountMinor, refundStatus };
 };

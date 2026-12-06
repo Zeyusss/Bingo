@@ -472,7 +472,7 @@ describe("cancelOrder", () => {
     expect(tx.products.updateMany).not.toHaveBeenCalled();
   });
 
-  it("tells the buyer a person is settling a card refund that did not go through", async () => {
+  it("tells the buyer a card refund that did not go through needs the team", async () => {
     processRefund.mockResolvedValue({ refunded: false, message: "the provider refused the refund" });
     const { res } = await run({
       ...baseOrder,
@@ -483,13 +483,73 @@ describe("cancelOrder", () => {
     const buyer = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
       .find((d: any) => d.receiverId === "user-1");
-    expect(buyer.title).toBe("A person is settling your refund");
-    expect(buyer.message).toContain("a person is settling it by hand");
+    // What the buyer is told, in full: the refund needs the team, and nobody
+    // claims to be on it. The settle route writes no buyer notification, so a
+    // promise that they would hear when it is done would be false.
+    expect(buyer.title).toBe("We could not refund this order automatically");
+    expect(buyer.message).toBe(
+      `Order ${oid} was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+    );
+    expect(buyer.message).not.toMatch(/person is settling|on it now|you will be told/i);
     // No promise of automatic checking: the reconcile job only scans "pending",
     // so a "manual" order is never looked at again.
     expect(buyer.message).not.toMatch(/keep checking|will tell you when it clears/i);
     // The toast says the same thing as the notification.
-    expect(res.json.mock.calls[0][0].message).toContain("a person is settling it by hand");
+    expect(res.json.mock.calls[0][0].message).toBe(
+      `Order ${oid} was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+    );
+  });
+
+  it("says only what it can keep, on every refund state the buyer can be left in", async () => {
+    // The controller had its own copy of these three states and it drifted from
+    // the job's: it promised the buyer a notification nobody sends, said a person
+    // was already on a manual refund, and told a buyer the stock was back. This
+    // walks all four states through the buyer's own route and pins the exact
+    // sentence, so a change here is visible as a failure rather than as a phrase
+    // quietly disappearing.
+    const oidText = `Order ${oid} was cancelled.`;
+    const expected = {
+      refunded: `${oidText} The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      pending: `${oidText} We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.`,
+      manual: `${oidText} You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      none: `${oidText} Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
+    } as const;
+
+    const runState = async (state: keyof typeof expected) => {
+      jest.clearAllMocks();
+      db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+      tx.orders.updateMany.mockResolvedValue({ count: 1 });
+      tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+      refundAlreadyIssued.mockResolvedValue(false);
+      if (state === "refunded") {
+        processRefund.mockResolvedValue({ refunded: true, message: "ok" });
+        return run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+      }
+      if (state === "pending") {
+        processRefund.mockRejectedValue(new Error("timeout"));
+        refundAlreadyIssued.mockResolvedValue(null);
+        return run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+      }
+      if (state === "manual") {
+        processRefund.mockResolvedValue({ refunded: false, message: "the provider refused the refund" });
+        return run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+      }
+      return run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+    };
+
+    for (const state of Object.keys(expected) as (keyof typeof expected)[]) {
+      const { res } = await runState(state);
+      const buyer = db.notifications.create.mock.calls
+        .map((c: any[]) => c[0].data)
+        .find((d: any) => d.receiverId === "user-1");
+      // What the buyer is told, and the same sentence in the toast.
+      expect(buyer.message).toBe(expected[state]);
+      expect(res.json.mock.calls[0][0].message).toBe(expected[state]);
+      // And nothing it cannot keep.
+      expect(buyer.message).not.toMatch(
+        /on its way|person is settling|on it now|you will be told|a few days|day or two|stock is back/i,
+      );
+    }
   });
 
   it("does not tell a card buyer nothing was paid when the refund needs a person", async () => {
@@ -523,6 +583,8 @@ describe("cancelOrder", () => {
       paymentMethod: "Credit Card",
       paymentIntentId: "pi_1",
     });
-    expect(res.json.mock.calls[0][0].message).toBe("Order cancelled and the payment refunded.");
+    expect(res.json.mock.calls[0][0].message).toBe(
+      `Order ${oid} was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+    );
   });
 });
