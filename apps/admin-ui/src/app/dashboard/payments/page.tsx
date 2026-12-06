@@ -10,7 +10,6 @@ import HelpButton from "../../shared/components/HelpButton";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
 import { clampPage } from "@packages/utils/list-page";
-import { platformFee } from "@packages/utils/platform-fee";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 type OrdersApiResponse = {
@@ -255,8 +254,8 @@ const PaymentsPage = () => {
               <TableHead className="text-center">Order ID</TableHead>
               <TableHead className="text-center">Shop</TableHead>
               <TableHead className="text-center">Buyer</TableHead>
-              <TableHead className="text-center">Seller Earning</TableHead>
-              <TableHead className="text-center">Admin Fee</TableHead>
+              <TableHead className="text-center">Seller Earning (after refunds)</TableHead>
+              <TableHead className="text-center">Admin Fee (after refunds)</TableHead>
               <TableHead className="text-center">Status</TableHead>
               <TableHead className="text-center">Date</TableHead>
             </TableRow>
@@ -282,16 +281,20 @@ const PaymentsPage = () => {
               </TableRow>
             ) : (
               orders.map((order: any) => {
-                // Cash on delivery takes no platform fee: the seller collected
-                // the whole amount in cash, so a fee here would invent money
-                // that was never taken. Card orders pay the fee the payment
-                // intent charged, from the shared rate the server charges it
-                // with, so this cannot drift from what was actually taken.
+                // Both money columns are the server's answer: net of what was
+                // refunded, and null when the order took no money - a checkout
+                // that was never paid, a cancelled or abandoned order. This page
+                // used to recompute them from `total` for every row the list
+                // returned, so a fee and a seller share were printed for money
+                // that never arrived and for money that had gone back (row 408).
+                //
+                // Cash on delivery still reads "None (cash)" rather than 0.00:
+                // the seller collected the whole amount at the door, so a fee
+                // there would invent money that was never taken.
+                const adminFee = order.platformFee;
+                const sellerShare = order.sellerEarning;
+                const tookMoney = typeof adminFee === "number" && typeof sellerShare === "number";
                 const isCash = isCashOnDelivery(order.paymentMethod);
-                const adminFee = isCash
-                  ? 0
-                  : platformFee(order.total);
-                const sellerShare = order.total - adminFee;
                 return (
                   <TableRow key={order.id}>
                     <TableCell className="text-center">
@@ -310,16 +313,24 @@ const PaymentsPage = () => {
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
-                      <span className="text-green-600 font-semibold">
-                        {formatEgp(sellerShare)}
-                      </span>
+                      {tookMoney ? (
+                        <span className="text-green-600 font-semibold">
+                          {formatEgp(sellerShare)}
+                        </span>
+                      ) : (
+                        <span className="text-gray-400 text-sm">Not paid</span>
+                      )}
                     </TableCell>
                     <TableCell className="text-center">
-                      <span className="text-purple-600 font-semibold">
-                        {isCash
-                          ? "None (cash)"
-                          : formatEgp(adminFee)}
-                      </span>
+                      {!tookMoney ? (
+                        <span className="text-gray-400 text-sm">Not paid</span>
+                      ) : isCash ? (
+                        <span className="text-purple-600 font-semibold">None (cash)</span>
+                      ) : (
+                        <span className="text-purple-600 font-semibold">
+                          {formatEgp(adminFee)}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-center">
                       <span
