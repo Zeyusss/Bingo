@@ -3347,12 +3347,13 @@ export const cancelOrder = async (
     // bearer behind a live buyer cookie, where the buyer is the primary identity
     // until isAdmin fills `req.user` from `req.admin`.
     //
-    // No fallback to `req.admin`: with the admin beside the operator it would
-    // name the admin even while that line was regressed, so it kept these records
-    // correct and hid the regression. Reading `req.user.id` means a regression of
-    // that line shows up here as the buyer's id in both records, which the tests
-    // catch. That is what removing the copies buys - the regression stops being
-    // masked, not the records getting better.
+    // No fallback to `req.admin`, and not because it would be dead: on the
+    // buyer's own route (cancel-order, hasUserAccount) a buyer cookie plus an
+    // admin bearer made the fallback file the seller's notice under the admin
+    // while the message said the buyer cancelled. Reading `req.user.id` files it
+    // under the buyer, who is who cancelled. On the admin routes the fallback was
+    // dead - isAdmin has already made `req.user` the operator - so the same line
+    // was dead there and wrong here, and both directions show up in a probe.
     const actorId = req.user.id;
 
     // The seller finds out from the buyer's notification, not from us: their
