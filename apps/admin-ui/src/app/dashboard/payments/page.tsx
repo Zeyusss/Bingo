@@ -11,6 +11,7 @@ import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
 import { clampPage } from "@packages/utils/list-page";
 import { platformFee } from "@packages/utils/platform-fee";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -286,10 +287,8 @@ const PaymentsPage = () => {
                 // that was never taken. Card orders pay the fee the payment
                 // intent charged, from the shared rate the server charges it
                 // with, so this cannot drift from what was actually taken.
-                const isCashOnDelivery = /cash on delivery|cod/i.test(
-                  order.paymentMethod ?? ""
-                );
-                const adminFee = isCashOnDelivery
+                const isCash = isCashOnDelivery(order.paymentMethod);
+                const adminFee = isCash
                   ? 0
                   : platformFee(order.total);
                 const sellerShare = order.total - adminFee;
@@ -317,7 +316,7 @@ const PaymentsPage = () => {
                     </TableCell>
                     <TableCell className="text-center">
                       <span className="text-purple-600 font-semibold">
-                        {isCashOnDelivery
+                        {isCash
                           ? "None (cash)"
                           : formatEgp(adminFee)}
                       </span>

@@ -1,9 +1,5 @@
-// One answer to "is this a cash on delivery order", for every path that has to
-// decide whether money moved. The label is written by this service, but a row
-// from an older build or a hand edit can say "COD" or "Cash-on-Delivery", and
-// three different tests for the same question is how a cash order ends up in
-// the card refund path and gets a refund status it should never have.
-const CASH_ON_DELIVERY = /cash[\s_-]*on[\s_-]*delivery|\bcod\b/i;
-
-export const isCashOnDelivery = (paymentMethod?: string | null): boolean =>
-  CASH_ON_DELIVERY.test(paymentMethod ?? "");
+// Re-exported from the shared package. The order service writes the label, the
+// refund path and the payment-success page read it, and a second copy of the
+// test is how a "Cash-on-Delivery" row gets treated as a card order in one place
+// and a cash order in another. One definition, in packages/utils/payment-method.ts.
+export { isCashOnDelivery, CASH_ON_DELIVERY } from "@packages/utils/payment-method";

@@ -4,6 +4,8 @@
 // settled, never that the money is back, and "manual" says our team has been
 // told, not that someone is working on it this minute.
 
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+
 export type RefundStatus = "refunded" | "pending" | "manual";
 
 type OrderRefund = {
@@ -11,10 +13,6 @@ type OrderRefund = {
   refundStatus?: string | null;
   paymentMethod?: string | null;
 };
-
-// Same test the order service uses (apps/order-service/src/utils/payment-method.ts):
-// the label is written by that service, but an older row can say "COD".
-const CASH_ON_DELIVERY = /cash[\s_-]*on[\s_-]*delivery|\bcod\b/i;
 
 /**
  * The refund state to show a buyer, or null when there is nothing to say.
@@ -26,7 +24,7 @@ const CASH_ON_DELIVERY = /cash[\s_-]*on[\s_-]*delivery|\bcod\b/i;
  * redundant: it is the only thing standing between that row and the buyer.
  */
 export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
-  if (CASH_ON_DELIVERY.test(order.paymentMethod ?? "")) return null;
+  if (isCashOnDelivery(order.paymentMethod)) return null;
   const value = order.refundStatus;
   const known = value === "refunded" || value === "pending" || value === "manual";
   if (!known) return null;

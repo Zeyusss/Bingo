@@ -299,7 +299,7 @@ Back to Cart
     setCodError(null);
     try {
       await axiosInstance.post("/order/api/confirm-cod-order", { sessionId });
-      router.push(`/payment-success?sessionId=${sessionId}&method=cod`);
+      router.push(`/payment-success?sessionId=${sessionId}`);
     } catch (err: any) {
       const refusal = err?.response?.data;
       // The session went away between the verify call and this click. Nothing was

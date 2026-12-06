@@ -1,11 +1,12 @@
 'use client'
 import React, { useEffect, useState, Suspense } from 'react';
-import { CheckCircle, Loader2, XCircle, Clock } from "lucide-react";
+import { CheckCircle, Loader2, Clock } from "lucide-react";
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useStore } from 'apps/user-ui/src/store';
 import confetti from "canvas-confetti"
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
-import { View, viewFromParams, decideView } from './view';
+import { View, decideView } from './view';
+import { isCashOnDelivery } from '@packages/utils/payment-method';
 
 // How many times an unsettled payment is looked up again before the page stops
 // polling and leaves the buyer a button. 12 x 5s = about a minute.
@@ -15,10 +16,12 @@ const POLL_MS = 5000;
 function PaymentSuccessContent() {
     const searchParams = useSearchParams();
     const sessionId = searchParams.get("sessionId");
-    const isCod = searchParams.get("method") === "cod";
-    const redirectStatus = searchParams.get("redirect_status");
     const router = useRouter();
-    const [view, setView] = useState<View>(() => viewFromParams(redirectStatus));
+    // Nothing on this page reads the URL for a verdict any more - not
+    // redirect_status, not method: the order the server returns decides, in
+    // decideView, and the row's own paymentMethod says whether it is a cash order.
+    const [view, setView] = useState<View>('checking');
+    const [isCash, setIsCash] = useState(false);
     // Bumped by the poll and by the "Check again" button; every change looks the
     // order up again.
     const [checks, setChecks] = useState(0);
@@ -26,12 +29,19 @@ function PaymentSuccessContent() {
     const [loading, setLoading] = useState(true);
     const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
 
+    // A second checkout in the same tab reuses this component, so the session is
+    // part of what the lookup keys on: without it the previous session's view and
+    // order id stayed on screen, and the second payment inherited the first one's
+    // success.
     useEffect(() => {
-        // A failed payment has no order to look for.
-        if (view === 'failed') {
-            setLoading(false);
-            return;
-        }
+        setView('checking');
+        setIsCash(false);
+        setOrderId(null);
+        setWhatsappUrl(null);
+        setChecks(0);
+    }, [sessionId]);
+
+    useEffect(() => {
         let cancelled = false;
         setLoading(true);
         const look = async () => {
@@ -42,6 +52,11 @@ function PaymentSuccessContent() {
                 // The order of this checkout session, not just the newest one.
                 const mine = all.filter((order: any) => sessionId && order.sessionId === sessionId);
                 if (mine.length > 0) {
+                    setIsCash(
+                        mine.some((order: { paymentMethod?: string | null }) =>
+                            isCashOnDelivery(order.paymentMethod)
+                        )
+                    );
                     setOrderId(mine[0].id);
                     try {
                         const link = await axiosInstance.get(`/order/api/whatsapp-link/${mine[0].id}`);
@@ -51,7 +66,7 @@ function PaymentSuccessContent() {
                     }
                 }
                 if (cancelled) return;
-                const decided = decideView(mine, isCod);
+                const decided = decideView(mine);
                 // Out of looks: stop saying "processing" and hand it to the buyer.
                 setView(decided === 'processing' && checks >= MAX_CHECKS ? 'unconfirmed' : decided);
             } catch (error) {
@@ -67,7 +82,7 @@ function PaymentSuccessContent() {
         return () => {
             cancelled = true;
         };
-    }, [checks]);
+    }, [checks, sessionId]);
 
     // Keep looking while the payment is still being confirmed.
     useEffect(() => {
@@ -95,8 +110,8 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
         },
         success: {
             icon: <CheckCircle className='w-16 h-16 mx-auto text-green-500' />,
-            title: isCod ? 'Order Placed' : 'Payment Successful',
-            text: isCod
+            title: isCash ? 'Order Placed' : 'Payment Successful',
+            text: isCash
                 ? 'Thank you for your order. You will pay in cash when it is delivered.'
                 : 'Thank you for your purchase. Your order has been placed successfully!',
         },
@@ -104,11 +119,6 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
             icon: <Clock className='w-16 h-16 mx-auto text-amber-500' />,
             title: 'We are checking your payment',
             text: 'We have not confirmed a placed order yet. Your payment may already have been taken. Your cart is kept. Do not pay again while we check. You can check My Orders or contact support.',
-        },
-        failed: {
-            icon: <XCircle className='w-16 h-16 mx-auto text-red-500' />,
-            title: 'Payment did not go through',
-            text: 'You have not been charged for this attempt, and your cart is kept. You can try again or choose another payment method.',
         },
         unconfirmed: {
             icon: <Clock className='w-16 h-16 mx-auto text-amber-500' />,
@@ -125,27 +135,18 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
         <div className='mb-4'>{shown.icon}</div>
         <h2 className='text-2xl font-semibold text-gray-800 mb-2'>{shown.title}</h2>
         <p className='text-sm text-gray-600 mb-6'>{shown.text}</p>
-        {view === 'failed' && sessionId ? (
-          <button
-            onClick={() => router.push(`/checkout?sessionId=${sessionId}`)}
-            className='w-full px-6 py-2.5 rounded-xl bg-blue-600 text-white hover:bg-blue-500 transition duration-300 shadow-md'
-          >
-            Try again
-          </button>
-        ) : (
-          <button
-            onClick={() => canTrack ? router.push(`/order/${orderId}`) : router.push('/profile?tab=Orders')}
-            disabled={loading}
-            className={`w-full px-6 py-2.5 rounded-xl transition duration-300 shadow-md hover:shadow-lg flex items-center justify-center gap-2 ${
-              loading
-                ? 'bg-gray-400 text-white cursor-not-allowed'
-                : 'bg-blue-600 text-white hover:bg-blue-500'
-            }`}
-          >
-            {loading && <Loader2 className='animate-spin w-4 h-4'/>}
-            {loading ? 'Loading...' : canTrack ? 'Track Order' : 'View My Orders'}
-          </button>
-        )}
+        <button
+          onClick={() => canTrack ? router.push(`/order/${orderId}`) : router.push('/profile?tab=Orders')}
+          disabled={loading}
+          className={`w-full px-6 py-2.5 rounded-xl transition duration-300 shadow-md hover:shadow-lg flex items-center justify-center gap-2 ${
+            loading
+              ? 'bg-gray-400 text-white cursor-not-allowed'
+              : 'bg-blue-600 text-white hover:bg-blue-500'
+          }`}
+        >
+          {loading && <Loader2 className='animate-spin w-4 h-4'/>}
+          {loading ? 'Loading...' : canTrack ? 'Track Order' : 'View My Orders'}
+        </button>
         {(view === 'processing' || view === 'unconfirmed') && sessionId && (
           <button
             onClick={() => { setView('checking'); setChecks((count) => count + 1); }}
@@ -162,11 +163,6 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
               <p className='mt-2 break-all'>Checkout reference: <span className='font-mono'>{sessionId}</span></p>
             )}
           </div>
-        )}
-        {view === 'failed' && (
-          <p className='mt-3 text-sm'>
-            <button className='underline text-gray-600' onClick={() => router.push('/cart')}>Back to cart</button>
-          </p>
         )}
         {view === 'success' && whatsappUrl && (
           <p className='mt-4 text-sm'>
