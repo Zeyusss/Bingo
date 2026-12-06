@@ -57,7 +57,10 @@ jest.mock("../../apps/auth-service/src/controllers/auth/shared", () => ({
 }));
 
 import redis from "@packages/libs/redis";
-import { refreshRateLimiter } from "../../apps/auth-service/src/middleware/loginRateLimiter";
+import {
+  refreshLimiterOptions,
+  refreshRateLimiter,
+} from "../../apps/auth-service/src/middleware/loginRateLimiter";
 import authRoutes from "../../apps/auth-service/src/routes/auth.routes";
 
 const counts = (redis as any).__counts as Map<string, number>;
@@ -111,6 +114,23 @@ it("is attached to the refresh route itself", () => {
   const refresh = layers.find((layer: any) => layer.route.path === "/refresh-token");
   expect(refresh).toBeDefined();
   expect(refresh.route.stack[0].handle).toBe(refreshRateLimiter);
+});
+
+it("counts successful refreshes, and says so in its options", () => {
+  // The login limiter skips successes so a shared address never spends its login
+  // allowance on real logins. This one must not: the ceiling here is on the work,
+  // and skipping successes would make the ceiling optional for a client that only
+  // ever refreshes.
+  expect(refreshLimiterOptions.skipSuccessfulRequests).toBeFalsy();
+});
+
+it("writes its own bucket, not the login limiter's", async () => {
+  await hit();
+  const keys = [...counts.keys()];
+  expect(keys.length).toBeGreaterThan(0);
+  // The literal prefix, not the exported constant: a test that reads the same
+  // constant it is checking passes when both are changed to share login's bucket.
+  for (const key of keys) expect(key.startsWith("ratelimit:auth-refresh:")).toBe(true);
 });
 
 it("lets a burst larger than the gateway's own default through", async () => {

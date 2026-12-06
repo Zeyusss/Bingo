@@ -47,10 +47,23 @@ const refreshesAllowed = Number.isFinite(refreshMaxFromEnv) && refreshMaxFromEnv
   ? refreshMaxFromEnv
   : 60;
 
-export const refreshRateLimiter = rateLimit({
-  store: new RedisRateLimitStore("auth-refresh"),
+// The store's prefix, named so a test can prove the bucket is its own: sharing a
+// counter with the login limiter would let one spend the other's allowance.
+export const REFRESH_LIMITER_STORE = "auth-refresh";
+
+// Exported rather than inlined because two of these are decisions rather than
+// numbers, and neither is observable through the middleware's behaviour in a
+// test harness: a successful refresh must count (the login limiter skips
+// successes, this one must not), and the ceiling must stay above the gateway's.
+export const refreshLimiterOptions = {
   windowMs: 60 * 1000,
   max: refreshesAllowed,
+  skipSuccessfulRequests: false,
+};
+
+export const refreshRateLimiter = rateLimit({
+  ...refreshLimiterOptions,
+  store: new RedisRateLimitStore(REFRESH_LIMITER_STORE),
   keyGenerator: perIpAndRoute,
   standardHeaders: true,
   legacyHeaders: false,
