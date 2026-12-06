@@ -12,6 +12,7 @@ import path from "path";
 import {
   checkRouteGuards,
   checkNotFoundHandlers,
+  entryProblems,
   ALLOWED,
   MOUNT,
 } from "../../scripts/check-route-guards";
@@ -139,6 +140,70 @@ describe("every route carries its guard", () => {
 
   it("fails when an allowlist entry's own guard is missing from the route", () => {
     expect(fixtureRules("allowance-guard")).toContain("missing-allowance-guard");
+  });
+
+  describe("an allowlist entry waives only what its basis proves", () => {
+    const rulesWith = (name: string, allowed: object[]) =>
+      checkRouteGuards(fixture(name), allowed as any).violations.map((v) => v.rule);
+
+    it("holds every real entry to its basis", () => {
+      const problems = ALLOWED.flatMap((e) => entryProblems(e as any));
+      expect(problems).toEqual([]);
+    });
+
+    it("waives a GET read on a public-read basis (positive control)", () => {
+      const entry = { method: "GET", path: "/product/api/private-thing", basis: "public-read", reason: "x" };
+      expect(rulesWith("unguarded-read", [entry])).not.toContain("unguarded-route");
+    });
+
+    it("does not waive a write on a read basis, however the reason is worded", () => {
+      const entry = {
+        method: "POST",
+        path: "/order/api/dump-everything",
+        basis: "public-read",
+        reason: "a public read of published rows",
+      };
+      const rules = rulesWith("unguarded-write", [entry]);
+      expect(rules).toContain("allowance-basis");
+      expect(rules).toContain("unguarded-route");
+    });
+
+    it("does not waive on a free-text reason with no basis or an unknown one", () => {
+      for (const extra of [{}, { basis: "trust-me" }]) {
+        const entry = { method: "GET", path: "/product/api/private-thing", reason: "it is fine", ...extra };
+        const rules = rulesWith("unguarded-read", [entry]);
+        expect(rules).toContain("allowance-basis");
+        expect(rules).toContain("unguarded-route");
+      }
+    });
+
+    it("refuses a guarded entry that names no guard, and a public one that names one", () => {
+      expect(entryProblems({ method: "POST", path: "/p", basis: "guarded", reason: "r" } as any)).toHaveLength(1);
+      expect(
+        entryProblems({ method: "GET", path: "/p", basis: "public-read", guard: "user-account", reason: "r" } as any),
+      ).toHaveLength(1);
+    });
+
+    it("refuses a session-only guard whose reason names a role", () => {
+      // isAuthenticated accepts a seller as readily as a buyer, so "a buyer's
+      // review" is wider than what the guard refuses.
+      const entry = {
+        method: "POST",
+        path: "/seller/api/create-review",
+        basis: "guarded",
+        guard: "auth",
+        reason: "a buyer's shop review",
+      };
+      expect(rulesWith("allowance-guard", [entry])).toContain("allowance-basis");
+      // The role guard the reason actually names is the one that must be present.
+      const fixed = { ...entry, guard: "user-account" };
+      expect(rulesWith("allowance-guard", [fixed])).toContain("missing-allowance-guard");
+    });
+
+    it("never lets an entry cover a method its basis does not", () => {
+      expect(entryProblems({ method: "DELETE", path: "/p", basis: "signed-link", reason: "r" } as any)).toHaveLength(1);
+      expect(entryProblems({ method: "GET", path: "/p", basis: "no-session", reason: "r" } as any)).toHaveLength(1);
+    });
   });
 
   it("applies a router.use base guard only to the routes registered after it", () => {
