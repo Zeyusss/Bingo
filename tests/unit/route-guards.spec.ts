@@ -8,10 +8,13 @@
 // fixtures/route-guards are the proof that each rule bites: every one of them is
 // a tree the checker must refuse, so a rule that stops firing fails here instead
 // of quietly reporting "ok" on the real tree.
+import fs from "fs";
+import os from "os";
 import path from "path";
 import {
   checkRouteGuards,
   checkNotFoundHandlers,
+  entryProblems,
   ALLOWED,
   MOUNT,
 } from "../../scripts/check-route-guards";
@@ -139,6 +142,175 @@ describe("every route carries its guard", () => {
 
   it("fails when an allowlist entry's own guard is missing from the route", () => {
     expect(fixtureRules("allowance-guard")).toContain("missing-allowance-guard");
+  });
+
+  describe("an allowlist entry waives only what its basis proves", () => {
+    const rulesWith = (name: string, allowed: object[]) =>
+      checkRouteGuards(fixture(name), allowed as any).violations.map((v) => v.rule);
+
+    it("holds every real entry to its basis", () => {
+      const problems = ALLOWED.flatMap((e) => entryProblems(e as any));
+      expect(problems).toEqual([]);
+    });
+
+    it("waives a GET read on a public-read basis (positive control)", () => {
+      const entry = { method: "GET", path: "/product/api/private-thing", basis: "public-read", reason: "x" };
+      expect(rulesWith("unguarded-read", [entry])).not.toContain("unguarded-route");
+    });
+
+    it("does not waive a write on a read basis, however the reason is worded", () => {
+      const entry = {
+        method: "POST",
+        path: "/order/api/dump-everything",
+        basis: "public-read",
+        reason: "a public read of published rows",
+      };
+      const rules = rulesWith("unguarded-write", [entry]);
+      expect(rules).toContain("allowance-basis");
+      expect(rules).toContain("unguarded-route");
+    });
+
+    it("does not waive on a free-text reason with no basis or an unknown one", () => {
+      for (const extra of [{}, { basis: "trust-me" }]) {
+        const entry = { method: "GET", path: "/product/api/private-thing", reason: "it is fine", ...extra };
+        const rules = rulesWith("unguarded-read", [entry]);
+        expect(rules).toContain("allowance-basis");
+        expect(rules).toContain("unguarded-route");
+      }
+    });
+
+    it("refuses a guarded entry that names no guard, and a public one that names one", () => {
+      expect(entryProblems({ method: "POST", path: "/p", basis: "guarded", reason: "r" } as any)).toHaveLength(1);
+      expect(
+        entryProblems({ method: "GET", path: "/p", basis: "public-read", guard: "user-account", reason: "r" } as any),
+      ).toHaveLength(1);
+    });
+
+    it("refuses a session-only guard whose reason names a role", () => {
+      // isAuthenticated accepts a seller as readily as a buyer, so "a buyer's
+      // review" is wider than what the guard refuses.
+      const entry = {
+        method: "POST",
+        path: "/seller/api/create-review",
+        basis: "guarded",
+        guard: "auth",
+        reason: "a buyer's shop review",
+      };
+      expect(rulesWith("allowance-guard", [entry])).toContain("allowance-basis");
+      // The role guard the reason actually names is the one that must be present.
+      const fixed = { ...entry, guard: "user-account" };
+      expect(rulesWith("allowance-guard", [fixed])).toContain("missing-allowance-guard");
+    });
+
+    it("does not let no-session cover a write just because it is unguarded", () => {
+      // A buyer write that lost hasUserAccount, listed as no-session, must not pass.
+      const entry = { method: "POST", path: "/order/api/dump-everything", basis: "no-session", reason: "sign-in" };
+      const rules = rulesWith("unguarded-write", [entry]);
+      expect(rules).toContain("allowance-basis");
+      expect(rules).toContain("unguarded-route");
+      // A real sign-in route is still accepted.
+      expect(entryProblems({ method: "POST", path: "/api/login-user", basis: "no-session", reason: "sign-in" } as any)).toEqual([]);
+    });
+
+    it("does not read a trailing * as a prefix waiver", () => {
+      const entry = { method: "GET", path: "/product/api/*", basis: "public-read", reason: "everything" };
+      const rules = rulesWith("unguarded-read", [entry]);
+      expect(rules).toContain("allowance-basis");
+      expect(rules).toContain("unguarded-route");
+    });
+
+    describe("a signed entry proves its claim from the code", () => {
+      const REAL = path.join(__dirname, "../..");
+      const WEBHOOK = ALLOWED.find((e: any) => e.basis === "signed-webhook") as any;
+      const LINK = ALLOWED.find((e: any) => e.basis === "signed-link") as any;
+      const ORDERS = "apps/order-service/src/controllers/order/orders.ts";
+      const MAIN = "apps/order-service/src/main.ts";
+      const INDEX = "apps/order-service/src/controllers/order/index.ts";
+      const LINK_CTRL = "apps/product-service/src/controllers/abandoned-cart.ts";
+      const TOKEN = "packages/utils/unsubscribe-token.ts";
+      const LINK_ROUTES = "apps/product-service/src/routes/abandoned-cart.routes.ts";
+
+      // A copy of the real files the proofs read, with one edit applied.
+      const tree = (edits: Record<string, (src: string) => string> = {}) => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "proof-"));
+        for (const rel of [ORDERS, MAIN, INDEX, LINK_CTRL, TOKEN, LINK_ROUTES]) {
+          const dest = path.join(root, rel);
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          const src = fs.readFileSync(path.join(REAL, rel), "utf8");
+          fs.writeFileSync(dest, edits[rel] ? edits[rel](src) : src);
+        }
+        return root;
+      };
+      const replaceOnce = (from: string | RegExp, to: string) => (src: string) => {
+        expect(src).toMatch(from);
+        return src.replace(from, to);
+      };
+
+      it("passes on the real files", () => {
+        expect(entryProblems(WEBHOOK, tree())).toEqual([]);
+        expect(entryProblems(LINK, tree())).toEqual([]);
+      });
+
+      it("fails when the constructEvent call is replaced by a comment", () => {
+        const root = tree({ [ORDERS]: replaceOnce("stripe.webhooks.constructEvent(", "// stripe.webhooks.constructEvent(") });
+        expect(entryProblems(WEBHOOK, root).join("\n")).toMatch(/no call matching/);
+      });
+
+      it("does not read a call named inside a string", () => {
+        const root = tree({
+          [ORDERS]: replaceOnce("stripe.webhooks.constructEvent(", 'console.log("stripe.webhooks.constructEvent(", ('),
+        });
+        expect(entryProblems(WEBHOOK, root).join("\n")).toMatch(/no call matching/);
+      });
+
+      it("does not take a mention in another function of the same file", () => {
+        const root = tree({
+          [ORDERS]: (src) =>
+            src.replace("stripe.webhooks.constructEvent(", "verifyElsewhere(") +
+            "\nexport const other = () => stripe.webhooks.constructEvent(a, b, c);\n",
+        });
+        expect(entryProblems(WEBHOOK, root).join("\n")).toMatch(/no call matching/);
+      });
+
+      it("fails without the raw parser, or with a JSON parser registered first", () => {
+        const noRaw = tree({ [MAIN]: replaceOnce('bodyParser.raw({type:"application/json"}), ', "") });
+        expect(entryProblems(WEBHOOK, noRaw).join("\n")).toMatch(/no raw body parser/);
+        const jsonFirst = tree({ [MAIN]: replaceOnce("app.post(\"/api/create-order\"", "app.use(express.json());\napp.post(\"/api/create-order\"") });
+        expect(entryProblems(WEBHOOK, jsonFirst).join("\n")).toMatch(/JSON body parser/);
+      });
+
+      it("fails when the route binds a different handler", () => {
+        const root = tree({ [MAIN]: replaceOnce(/\ncreateOrder\n\)/, "\nsomethingElse\n)") });
+        expect(entryProblems(WEBHOOK, root).join("\n")).toMatch(/not createOrder/);
+      });
+
+      it("fails when the unsubscribe handler stops checking the token, or checks it too late", () => {
+        const gone = tree({ [LINK_CTRL]: replaceOnce("!isValidUnsubscribeToken(userId, token)", "false") });
+        expect(entryProblems(LINK, gone).join("\n")).toMatch(/no call matching/);
+        const late = tree({
+          [LINK_CTRL]: replaceOnce(
+            /if \(!\/\^\[0-9a-fA-F\]\{24\}\$\/\.test\(userId\) \|\| !isValidUnsubscribeToken\(userId, token\)\) \{\s*return done\("This unsubscribe link is invalid or has expired\."\);\s*\}\s*await optOutOfCartEmails\(userId\);/,
+            "await optOutOfCartEmails(userId); if (!isValidUnsubscribeToken(userId, token)) { return done('x'); }",
+          ),
+        });
+        expect(entryProblems(LINK, late).join("\n")).toMatch(/before it runs the check/);
+      });
+
+      it("fails when the token helper no longer signs", () => {
+        const root = tree({ [TOKEN]: (src) => src.replace(/\.createHmac\(/g, ".somethingElse(") });
+        expect(entryProblems(LINK, root).join("\n")).toMatch(/no call matching/);
+      });
+
+      it("refuses a signed entry that carries no proof", () => {
+        const { proof, ...bare } = WEBHOOK;
+        expect(entryProblems(bare, tree()).join("\n")).toMatch(/no proof/);
+      });
+    });
+
+    it("never lets an entry cover a method its basis does not", () => {
+      expect(entryProblems({ method: "DELETE", path: "/p", basis: "signed-link", reason: "r" } as any).length).toBeGreaterThan(0);
+      expect(entryProblems({ method: "GET", path: "/p", basis: "no-session", reason: "r" } as any).length).toBeGreaterThan(0);
+    });
   });
 
   it("applies a router.use base guard only to the routes registered after it", () => {
