@@ -84,6 +84,33 @@ describe("cancelOrder", () => {
     expect(processRefund).toHaveBeenCalled();
   });
 
+  it("refuses a buyer cancelling an order that is not theirs", async () => {
+    // The ownership guard is the only thing standing between a signed-in buyer
+    // and anyone else's paid order, and it is conditional on the operator flag.
+    // Here the caller is not the owner: nothing moves.
+    const { res } = await run({
+      ...baseOrder,
+      userId: "someone-else",
+      status: "Paid",
+      paymentMethod: "Credit Card",
+    });
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(processRefund).not.toHaveBeenCalled();
+  });
+
+  it("lets the buyer cancel their own order", async () => {
+    // The other arm of the same guard: the owner is allowed through.
+    const { res } = await run({
+      ...baseOrder,
+      userId: "user-1",
+      status: "Paid",
+      paymentMethod: "Credit Card",
+    });
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses a pending order that is not cash on delivery", async () => {
     const { next } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Credit Card" });
     expect(next).toHaveBeenCalled();

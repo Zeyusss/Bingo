@@ -23,6 +23,7 @@ import {
   getOrderWhatsAppLink,
   resolveDeliveryDispute,
   resendOrderConfirmation,
+  adminCancelOrder,
   createHelpRequest,
   getHelpRequest,
   openCase,
@@ -154,6 +155,30 @@ router.post(
     },
   }),
   resendOrderConfirmation
+);
+// The operator's cancellation: the buyer's own route, run for an admin, so the
+// claim, the restock, the coupon release and the refund are one path and cannot
+// drift. What it adds is a required reason, kept on the order, and an audit row
+// naming the admin. Pre-dispatch only - an order that has been delivered is a
+// return, not a cancellation, and returns are not built yet.
+router.post(
+  "/admin-cancel-order/:orderId",
+  isAuthenticatedFresh,
+  isAdmin,
+  rateLimit({
+    windowMs: ADMIN_CASE_LIMIT.windowMs,
+    max: ADMIN_CASE_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-cancel"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_LIMIT.key,
+    message: {
+      success: false,
+      message: "Too many cancellation requests. Please wait a minute before trying again.",
+      retryAfter: 60,
+    },
+  }),
+  adminCancelOrder
 );
 router.get("/get-user-orders", isAuthenticated, hasUserAccount, getUserOrders);
 router.get("/get-recent-orders", isAuthenticated, isAdmin, getRecentOrders);

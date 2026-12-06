@@ -85,6 +85,7 @@ describe("the admin limiters", () => {
       ["/admin-refunds-needing-attention", "refundQueueAdminRateLimiter"],
       ["/admin-settle-refund/:orderId", "refundQueueAdminRateLimiter"],
       ["/admin-resend-confirmation/:orderId", "rateLimit({"],
+      ["/admin-cancel-order/:orderId", "rateLimit({"],
     ];
     for (const [routePath, limiter] of expected) {
       const at = routes.indexOf(routePath);
