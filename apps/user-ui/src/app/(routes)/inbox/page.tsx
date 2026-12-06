@@ -3,7 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWebSocket } from "apps/user-ui/src/context/web-socket-context";
 import useRequireAuth from "apps/user-ui/src/hooks/useRequiredAuth";
 import ChatInput from "apps/user-ui/src/shared/components/chats/chatinput";
-import { readSendFailure, splitOptimistic } from "apps/user-ui/src/shared/components/chats/chat-frames";
+import {
+  applyEcho,
+  lastSettledContent,
+  readSendFailure,
+  splitOptimistic,
+} from "apps/user-ui/src/shared/components/chats/chat-frames";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import Image from "next/image";
@@ -131,7 +136,16 @@ const Page = () => {
         (msg: any) => typeof msg?.content === "string" && msg.content
       )?.content;
       if (lost) setMessage((current) => (current ? current : lost));
-      // The sidebar's last line was drawn from the same bubble.
+      // The conversation list was drawn from the same bubble, so it goes back
+      // to the newest line the server has confirmed. Refetching it is not
+      // enough: the list the server returns is unchanged, react-query keeps the
+      // same object and the state that holds the optimistic line never updates.
+      const previousLine = lastSettledContent(cached);
+      setChats((prevChats) =>
+        prevChats.map((chat) =>
+          chat.conversationId === target ? { ...chat, lastMessage: previousLine } : chat
+        )
+      );
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     };
 
@@ -157,28 +171,16 @@ const Page = () => {
       }
       if (data.type === 'NEW_MESSAGE') {
         const newMsg = data.payload;
-        const settled = {
-          id: newMsg.id,
-          content: newMsg.content,
-          senderType: newMsg.senderType,
-          seen: false,
-          createdAt: newMsg.createdAt || new Date().toISOString(),
-        };
+        const isOwnMessage = newMsg.senderType === "user" && newMsg.senderId === user?.id;
 
         if (newMsg.conversationId === conversationId) {
+          // The echo settles the bubble this tab drew, and only that one: a
+          // second message still in flight is not wiped by the first answer.
+          // It also keeps one entry per stored id, so a refetch that landed
+          // between the store and the frame does not double the message.
           queryClient.setQueryData(
             ["messages", conversationId],
-            (old: any = []) => {
-              const isOwnMessage = newMsg.senderType === "user" && newMsg.senderId === user?.id;
-              // The echo settles the bubble this tab drew, and only that one:
-              // a second message still in flight is not wiped by the first
-              // answer. Without the id, fall back to every optimistic bubble.
-              if (!isOwnMessage) return [...old, settled];
-              const withoutTheSentOne = newMsg.clientMessageId
-                ? old.filter((msg: any) => msg.id !== newMsg.clientMessageId)
-                : old.filter((msg: any) => !msg.isOptimistic);
-              return [...withoutTheSentOne, settled];
-            }
+            (old: any = []) => applyEcho(old, newMsg, isOwnMessage)
           );
           scrollToBottom();
         }
@@ -231,11 +233,17 @@ const Page = () => {
   // screen and the conversation list are refetched when it comes back, so a
   // message stored in that window appears and a bubble that never got its echo
   // settles instead of hanging. The page cannot listen for the socket's own
-  // open event: it only receives the new socket after that event has fired,
-  // and wsReady is what the provider flips on it.
+  // open event: it only receives the new socket after that event has fired, and
+  // wsReady is what the provider flips on it. Only a close this tab saw counts,
+  // so a hard load of the inbox - where the socket opens after mount - does not
+  // refetch a thread it has just fetched.
   const wasReadyRef = useRef(wsReady);
+  const sawCloseRef = useRef(false);
   useEffect(() => {
-    if (wsReady && !wasReadyRef.current) {
+    const wasReady = wasReadyRef.current;
+    if (wasReady && !wsReady) sawCloseRef.current = true;
+    if (wsReady && !wasReady && sawCloseRef.current) {
+      sawCloseRef.current = false;
       if (conversationId) {
         queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
       }

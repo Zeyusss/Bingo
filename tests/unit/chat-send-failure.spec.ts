@@ -4,6 +4,8 @@
 // decisions the inbox now makes when that frame arrives.
 
 import {
+  applyEcho,
+  lastSettledContent,
   readSendFailure,
   splitOptimistic,
 } from "../../apps/user-ui/src/shared/components/chats/chat-frames";
@@ -58,4 +60,48 @@ it("without a bubble id, every unsettled bubble in the thread comes off", () => 
 it("keeps a message the server confirmed even when nothing is in flight", () => {
   expect(splitOptimistic([stored], "temp-1")).toEqual({ kept: [stored], failed: [] });
   expect(splitOptimistic([], "temp-1")).toEqual({ kept: [], failed: [] });
+});
+
+it("puts the last stored line back in the conversation list when a send fails", () => {
+  // The sidebar drew "too long" the moment it was typed. Refetching the list
+  // does not help - the server's list is unchanged, so react-query hands back
+  // the same object and the state holding that line never updates.
+  expect(lastSettledContent([stored, inFlight, alsoInFlight])).toBe("an older message");
+  expect(lastSettledContent([stored, { id: "m2", content: "hello", senderType: "user" }, inFlight])).toBe(
+    "hello",
+  );
+  // Nothing was ever stored in this thread: the line goes away, it does not
+  // fall back to the failed text.
+  expect(lastSettledContent([inFlight])).toBe("");
+  expect(lastSettledContent([])).toBe("");
+});
+
+it("settles the bubble and keeps one entry per stored id", () => {
+  const echo = {
+    id: "m2",
+    content: "hello",
+    senderType: "user",
+    createdAt: "2026-12-06T00:00:00.000Z",
+    clientMessageId: "temp-9",
+  };
+  const optimisticHello = { id: "temp-9", content: "hello", senderType: "user", isOptimistic: true };
+  const alreadyRefetched = { id: "m2", content: "hello", senderType: "user" };
+
+  const next = applyEcho([stored, optimisticHello, alreadyRefetched], echo, true);
+
+  expect(next.map((msg) => msg.id)).toEqual(["m1", "m2"]);
+  expect(next[1]).toMatchObject({ seen: false, createdAt: "2026-12-06T00:00:00.000Z" });
+});
+
+it("leaves a second bubble in flight alone when the first echo lands", () => {
+  const next = applyEcho([stored, inFlight, alsoInFlight], { id: "m2", content: "too long", senderType: "user", clientMessageId: "temp-1" }, true);
+
+  expect(next.map((msg) => msg.id)).toEqual(["m1", "temp-2", "m2"]);
+});
+
+it("appends a message from the other side without touching the thread", () => {
+  const next = applyEcho([stored], { id: "m3", content: "from the seller", senderType: "seller" }, false);
+
+  expect(next.map((msg) => msg.id)).toEqual(["m1", "m3"]);
+  expect(next[1].senderType).toBe("seller");
 });

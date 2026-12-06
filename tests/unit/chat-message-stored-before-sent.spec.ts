@@ -361,7 +361,18 @@ it("treats a duplicate insert as stored, not as a failed send", async () => {
   // Same sender, same text, same millisecond: the unique index answers for a
   // row that is already there.
   db.message.create.mockRejectedValue({ code: "P2002" });
-  db.message.findFirst.mockResolvedValue({ id: "m9" });
+  db.message.findFirst.mockImplementation(async ({ where }: any) => {
+    // The read-back has to name the row the unique index matched; an empty
+    // where would "find" the wrong message.
+    expect(where).toMatchObject({
+      conversationId: "c1",
+      senderId: "u1",
+      senderType: "user",
+      content: "hello",
+    });
+    expect(where.createdAt).toBeInstanceOf(Date);
+    return { id: "m9" };
+  });
 
   buyer.ws.send(
     JSON.stringify({
