@@ -3,6 +3,7 @@ import { Facebook, Instagram, Youtube, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
 import axiosInstance from "../../../utils/axiosInstance";
 
 const Footer = () => {
@@ -194,14 +195,12 @@ const Footer = () => {
             </p>
           </div>
           <div className="flex items-center gap-4">
-            <span className="text-xs text-gray-500">Secure Payments:</span>
-            <Image
-              src="/assets/Footer/payments.png"
-              alt="Payment Methods"
-              width={200}
-              height={20}
-              className="opacity-80 hover:opacity-100 transition-opacity"
-            />
+            <span className="text-xs text-gray-500">Payment methods:</span>
+            <ul className="flex items-center gap-3 text-xs text-gray-400">
+              {CHECKOUT_PAYMENT_METHODS.map((method) => (
+                <li key={method.id}>{method.label}</li>
+              ))}
+            </ul>
           </div>
         </div>
       </div>
