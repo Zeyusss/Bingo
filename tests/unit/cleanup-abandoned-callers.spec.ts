@@ -19,15 +19,23 @@
 // The one name that is matched is the stamp guard's, and it is read from its own
 // declaration in the job file rather than written in here, so renaming the helper
 // moves the check with it.
-const { readFileSync, readdirSync } = require("node:fs");
+const { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs");
 const { join, relative } = require("node:path");
+const { tmpdir } = require("node:os");
 
 const root = join(__dirname, "../..");
 const JOB = "apps/order-service/src/jobs/order-lifecycle.job.ts";
 
+// Build output is not source. `nx build` leaves a dist/ beside each service, and
+// apps/order-service/dist/main.js is a bundle of the job module itself: walking
+// it made this spec fail on a tree that had merely been built, which is a
+// pipeline that worked reporting a second caller that does not exist. Same for
+// the other output directories a build, a dev server or a coverage run leaves.
+const NOT_SOURCE = new Set(["node_modules", "dist", "build", ".next", "coverage", "out"]);
+
 const walk = (dir: string, out: string[] = []): string[] => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+    if (NOT_SOURCE.has(entry.name) || entry.name.startsWith(".")) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) walk(full, out);
     else if (/\.(ts|tsx|js|mjs)$/.test(entry.name)) out.push(full);
@@ -145,6 +153,30 @@ describe("the pointer the cleanup relies on is preserved on a stamped order", ()
     for (const clear of pointerClears()) {
       const guarded = names.some((name) => clear.statement.includes(name));
       expect({ file: clear.file, guarded }).toEqual({ file: clear.file, guarded: true });
+    }
+  });
+});
+
+describe("the walk reads source, not build output", () => {
+  // The failure this pins: with apps/order-service/dist present, the bundle at
+  // dist/main.js carries the job module's text, so every "named nowhere except
+  // the job file" check in this file failed on a built tree - twice reproduced.
+  it("skips dist, build, coverage, out and .next", () => {
+    const tree = mkdtempSync(join(tmpdir(), "cleanup-walk-"));
+    try {
+      for (const dir of ["dist", "build", "coverage", "out", ".next"]) {
+        mkdirSync(join(tree, dir), { recursive: true });
+        writeFileSync(join(tree, dir, "main.js"), "cleanupAbandonedOrders");
+      }
+      mkdirSync(join(tree, "src"), { recursive: true });
+      writeFileSync(join(tree, "src", "real.ts"), "export {}");
+      writeFileSync(join(tree, "notes.md"), "cleanupAbandonedOrders");
+
+      const found = walk(tree).map((file: string) => relative(tree, file));
+
+      expect(found).toEqual([join("src", "real.ts")]);
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
     }
   });
 });

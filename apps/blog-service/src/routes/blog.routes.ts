@@ -26,6 +26,7 @@ import {
   deleteBlogByAdmin,
   deleteCommentByAdmin,
   uploadBlogImage,
+  deleteBlogImage,
 } from "../controllers/blog"; 
 
 import { isSeller, isAdmin, isUser } from "@packages/middleware/authorizeRoles";
@@ -109,6 +110,10 @@ router.put("/admin/reports/:reportId/review", blogAuthenticatedRateLimiter, isAu
 
 // Image upload route
 router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, uploadBlogImage);
+
+// Row 380: an upload is recorded against the seller's shop and can be removed
+// again. A delete, so it carries the CSRF token like the other seller writes.
+router.delete("/images/:fileId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, deleteBlogImage);
 
 // public should be at the end i dont know why :)
 // Row 377: a page of comments at a time. Public, like the post it belongs to,

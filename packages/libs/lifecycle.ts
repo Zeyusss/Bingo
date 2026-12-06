@@ -15,7 +15,7 @@ const DEFAULT_DRAIN_MS = 20_000;
 const LOG_FLUSH_MS = 3_000;
 const POLL_MS = 50;
 
-type RegisteredJob = { task?: ScheduledTask; running: number };
+type RegisteredJob = { task?: ScheduledTask; running: number; expression: string };
 
 // Every cron this process owns, by name, with how many of its runs are in
 // flight. Filled by scheduleJob, which every job file uses instead of calling
@@ -26,6 +26,12 @@ const jobs = new Map<string, RegisteredJob>();
  * Registers a cron and remembers it, so shutdown can stop the schedule and tell
  * whether a run was still going. Use this instead of cron.schedule.
  *
+ * `noOverlap` is on by default: a tick that arrives while this process is still
+ * running the same job is skipped instead of starting a second run beside it.
+ * That is per process and nothing more. Three replicas each skip their own
+ * overlapping ticks and still run the job three times, so the cross-replica
+ * guarantee rests on the claim in `cron-lock`, not on this.
+ *
  * The wrapper around the handler is what makes "a job was running when SIGTERM
  * arrived" knowable. node-cron's own isBusy() reports its state machine, which
  * stop() flips to 'stopped' even while an execution is still in flight, so it
@@ -35,9 +41,9 @@ export const scheduleJob = (
   name: string,
   expression: string,
   handler: (context?: unknown) => unknown,
-  options: { timezone?: string } = {},
+  options: { timezone?: string; noOverlap?: boolean } = {},
 ): ScheduledTask => {
-  const job: RegisteredJob = { running: 0 };
+  const job: RegisteredJob = { running: 0, expression };
 
   const tracked = async (context?: unknown) => {
     job.running += 1;
@@ -48,7 +54,11 @@ export const scheduleJob = (
     }
   };
 
-  const task = cron.schedule(expression, tracked, { ...options, name });
+  const task = cron.schedule(expression, tracked, {
+    ...options,
+    name,
+    noOverlap: options.noOverlap ?? true,
+  });
   job.task = task;
   jobs.set(name, job);
   return task;
@@ -60,6 +70,14 @@ export const runningJobs = (): string[] =>
 
 /** Names of every job registered in this process, for tests and diagnostics. */
 export const registeredJobs = (): string[] => [...jobs.keys()];
+
+/**
+ * Every job this process has registered, with the schedule it runs on. The
+ * schedule is kept from the same call that registered it, so it cannot say
+ * something the cron does not.
+ */
+export const registeredJobSpecs = (): { name: string; expression: string }[] =>
+  [...jobs.entries()].map(([name, job]) => ({ name, expression: job.expression }));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

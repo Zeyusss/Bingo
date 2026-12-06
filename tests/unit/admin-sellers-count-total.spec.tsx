@@ -12,10 +12,28 @@ import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axios from "axios";
 
-jest.mock("axios", () => ({
-  __esModule: true,
-  default: { get: jest.fn(), post: jest.fn(), delete: jest.fn(), patch: jest.fn() },
-}));
+// The page now writes through the shared axiosInstance, whose module calls
+// axios.create at import time; the mock has to answer that too.
+jest.mock("axios", () => {
+  const instance = {
+    get: jest.fn(),
+    post: jest.fn(),
+    put: jest.fn(),
+    patch: jest.fn(),
+    delete: jest.fn(),
+    interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } },
+  };
+  return {
+    __esModule: true,
+    default: {
+      get: jest.fn(),
+      post: jest.fn(),
+      delete: jest.fn(),
+      patch: jest.fn(),
+      create: jest.fn(() => instance),
+    },
+  };
+});
 
 jest.mock("react-hot-toast", () => ({
   toast: { success: jest.fn(), error: jest.fn() },

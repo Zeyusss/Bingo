@@ -9,7 +9,16 @@ interface BufferedMessage {
     senderType : string;
     content : string;
     createdAt: string;
+    // Row 383: the producer sends the id the client drew for its bubble, which
+    // is the row's idempotency key. A message published before this existed has
+    // none, and falls back to a key built from the sender and the millisecond -
+    // the old behaviour, kept only for those already in the topic.
+    clientMessageId? : string;
 }
+
+const idempotencyKey = (msg: BufferedMessage): string =>
+    msg.clientMessageId?.trim() ||
+    `legacy:${msg.senderId}:${msg.createdAt}`;
 
 const TOPIC = "chat.new_message";
 const GROUP_ID = "chat-message-db-writer";
@@ -88,6 +97,10 @@ export async function startConsumer(){
                                 senderId: msg.senderId,
                                 senderType: msg.senderType,
                                 content: msg.content,
+                                // Row 383: the same key the socket wrote the row
+                                // under, so a redelivery is answered by the
+                                // unique index instead of stored twice.
+                                clientMessageId: idempotencyKey(msg),
                                 createdAt: new Date(msg.createdAt),
                             },
                         });

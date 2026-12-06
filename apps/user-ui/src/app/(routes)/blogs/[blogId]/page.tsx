@@ -44,7 +44,7 @@ const BlogDetailPage = () => {
   // payload: the same server-side total under the same "not deleted" filter. Not
   // the number of rows loaded so far, or the heading would read "10 Comments" on
   // a post with three hundred until someone clicked Load more nine times.
-  const commentsTotal = commentPages?.pages[0]?.total ?? comments.length;
+  const commentsTotal = commentPages?.pages[0]?.total ?? blog?._count?.comments ?? comments.length;
   const { data: recentPosts } = useRecentPosts();
 
   const sellerId = blog?.author.id;
