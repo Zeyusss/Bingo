@@ -32,7 +32,19 @@ const chat = {
 // left. A mock that let the page clear the count on its own would accept a mark
 // that named the wrong messages, or none at all.
 const unseen = new Set<string>();
-const conversationsFor = () => [{ ...chat, unreadCount: unseen.size }];
+// Two conversations in the sidebar, so a case can open the second one: the
+// thread area only renders once the open thread is found in this list.
+const secondChat = {
+  conversationId: "c2",
+  unreadCount: 0,
+  lastMessage: "previous",
+  seller: { id: "s1", name: "Seller", isOnline: true, lastSeenAt: null },
+  user: { id: "u2", name: "Second Buyer", isOnline: true, lastSeenAt: null },
+};
+const conversationsFor = () => [
+  { ...chat, unreadCount: unseen.size },
+  { ...secondChat },
+];
 
 // Messages the server stored while the socket was down. Newest first, the way
 // the endpoint returns them.
@@ -110,12 +122,40 @@ const get = jest.fn(async (url: string) => {
     return { data: { conversations: conversationsFor() } };
   }
   const page = Number(/page=(\d+)/.exec(url)?.[1] ?? 1);
-  const slice = page === 1 ? [...missed, ...all.slice(0, 10)] : all.slice(10);
-  return { data: { messages: slice, hasMore: page === 1 } };
+  // A second thread, so a case can open one, page back on it, and open the
+  // other. Two pages, the way the endpoint serves a thread of twelve.
+  if (url.includes("/c2")) {
+    return {
+      data: { messages: page === 1 ? second.slice(0, 10) : second.slice(10), hasMore: page === 1 },
+    };
+  }
+  if (page === 1) return { data: { messages: [...missed, ...all.slice(0, 10)], hasMore: true } };
+  // Page two can be made to repeat a row page one already carried, which is
+  // what a page served twice - or a row a socket frame brought in first - looks
+  // like.
+  return {
+    data: {
+      messages: pageTwoOverlaps ? [all[9], ...all.slice(10)] : all.slice(10),
+      hasMore: false,
+    },
+  };
 });
 
+const second = Array.from({ length: 12 }, (_, index) => 12 - index).map((n) => ({
+  id: `b${n}`,
+  content: `thread two ${n}`,
+  senderType: n % 2 === 0 ? "user" : "seller",
+  senderId: n % 2 === 0 ? "u2" : "s1",
+  seen: true,
+  createdAt: `2026-12-06T08:${String(n).padStart(2, "0")}:00.000Z`,
+}));
+let pageTwoOverlaps = false;
+
+// Which thread is open. A thread switch is a rerender with this changed, the
+// same way clicking a conversation in the sidebar changes the query string.
+let openConversation = "c1";
 jest.mock("next/navigation", () => ({
-  useSearchParams: () => ({ get: () => "c1" }),
+  useSearchParams: () => ({ get: () => openConversation }),
   useRouter: () => ({ push: jest.fn() }),
 }));
 jest.mock("next/image", () => ({ __esModule: true, default: () => null }));
@@ -136,6 +176,11 @@ jest.mock("@tanstack/react-query", () => ({
     }, []);
     React.useEffect(() => {
       if (options?.enabled === false || !options?.queryFn) return;
+      // A thread already in the cache is not fetched again when it is reopened:
+      // the page's staleTime is two minutes, and a switch of thread is not an
+      // invalidation. A mock that refetched anyway would reset the pager on
+      // every switch and hide the defect these cases are about.
+      if (store.has(key)) return;
       let live = true;
       void Promise.resolve(options.queryFn()).then((value: any) => {
         if (!live) return;
@@ -166,11 +211,34 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({ __esModule: true, d
 jest.mock("apps/user-ui/src/utils/protected", () => ({ isProtected: {} }));
 jest.mock("apps/user-ui/src/shared/components/chats/chatinput", () => ({
   __esModule: true,
-  default: () => <div data-testid="chat-input" />,
+  // The real composer owns the draft and calls the page's handlers, so the mock
+  // does too: a bare div would let a send case pass without ever producing a
+  // draft to send or a click to send it with.
+  default: ({ message, setMessage, onSendMessage, onSendImage }: any) => (
+    <div data-testid="chat-input">
+      <input
+        aria-label="draft"
+        value={message}
+        onChange={(event) => setMessage(event.target.value)}
+      />
+      <button onClick={() => onSendMessage({ preventDefault() {} })}>send</button>
+      <button onClick={() => onSendImage?.("http://img.example/x.png")}>send-image</button>
+    </div>
+  ),
 }));
 jest.mock("apps/seller-ui/src/shared/components/chats/chatinput", () => ({
   __esModule: true,
-  default: () => <div data-testid="chat-input" />,
+  default: ({ message, setMessage, onSendMessage, onSendImage }: any) => (
+    <div data-testid="chat-input">
+      <input
+        aria-label="draft"
+        value={message}
+        onChange={(event) => setMessage(event.target.value)}
+      />
+      <button onClick={() => onSendMessage({ preventDefault() {} })}>send</button>
+      <button onClick={() => onSendImage?.("http://img.example/x.png")}>send-image</button>
+    </div>
+  ),
 }));
 
 import BuyerInbox from "../../apps/user-ui/src/app/(routes)/inbox/page";
@@ -216,6 +284,8 @@ beforeEach(() => {
   status.clear();
   missed = [];
   failMessagesRefetch = false;
+  openConversation = "c1";
+  pageTwoOverlaps = false;
   scrolls.length = 0;
   socket.readyState = WebSocket.CLOSED;
   socket.send = jest.fn();
@@ -584,4 +654,106 @@ describe("row 201, the other way round: the reload clears the badge on the messa
     expect(screen.getByText("message 15")).toBeTruthy();
     expect(scrolls).toContain(1000);
   });
+});
+
+// Found in review of this PR: page and hasMore were single states on the page
+// rather than per thread, and they were only reset inside the messages queryFn.
+// A thread already in the cache is not fetched when it is reopened, so its
+// queryFn never ran and the pager kept the previous thread's numbers.
+describe("paging belongs to the thread, not to the page", () => {
+  it("a thread reopened from the cache keeps its own page number and its own pager", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    openConversation = "c2";
+    const view = render(<SellerInbox />);
+    await settle();
+
+    // The second thread is fetched once, page one, and offers its pager.
+    expect(screen.getByText("thread two 12")).toBeTruthy();
+    expect(await screen.findByText("Load Previous Messages")).toBeTruthy();
+
+    // Open the first thread and page back on it. Page two is its last page, so
+    // its pager goes away.
+    openConversation = "c1";
+    view.rerender(<SellerInbox />);
+    await settle();
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+    expect(screen.getByText("message 1")).toBeTruthy();
+    expect(screen.queryByText("Load Previous Messages")).toBeNull();
+
+    // Back to the second thread, still in the cache: nothing resets the pager,
+    // because its queryFn does not run again. It has to come back with its own
+    // numbers - page one, more to load - rather than the first thread's, which
+    // would ask for page three of it (and show nothing) or hide the pager
+    // altogether and make a thread with history look finished.
+    openConversation = "c2";
+    view.rerender(<SellerInbox />);
+    await settle();
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+
+    expect(get).toHaveBeenCalledWith("/chatting/api/get-seller-messages/c2?page=2");
+    expect(get).not.toHaveBeenCalledWith("/chatting/api/get-seller-messages/c2?page=3");
+    expect(screen.getByText("thread two 1")).toBeTruthy();
+    expect(screen.getByText("thread two 2")).toBeTruthy();
+  });
+
+  it("an older page that repeats a row already on screen draws one bubble", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    pageTwoOverlaps = true;
+    render(<SellerInbox />);
+    await settle();
+    expect(screen.getAllByText("message 5")).toHaveLength(1);
+
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+
+    // Page two carried message 5 again. The socket path drops a frame whose id
+    // it already has; prepending a page has to do the same, or the thread shows
+    // the row twice.
+    expect(screen.getAllByText("message 5")).toHaveLength(1);
+    expect(screen.getByText("message 1")).toBeTruthy();
+  });
+});
+
+// The mark path already guards its ws.send, because the socket can leave OPEN
+// between the check and the call. The two sends that carry a message did not,
+// so a throw left the optimistic bubble on screen as if it had gone.
+describe("a send the socket refuses takes its bubble back", () => {
+  for (const [label, click, bubble] of [
+    ["message", "send", "hello there"],
+    ["image", "send-image", "http://img.example/x.png"],
+  ] as const) {
+    it(`${label}: says it was not sent and removes the bubble`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = true;
+      socket.send = jest.fn(() => {
+        throw new Error("socket closed");
+      });
+      render(<SellerInbox />);
+      await settle();
+
+      fireEvent.click(screen.getAllByText("Buyer")[0]);
+      await settle();
+
+      if (label === "message") {
+        fireEvent.change(screen.getByLabelText("draft"), { target: { value: "hello there" } });
+      }
+      fireEvent.click(screen.getByText(click));
+      await settle();
+
+      const shown =
+        label === "message"
+          ? screen.queryByText(bubble)
+          : document.querySelector(`img[src="${bubble}"]`);
+      expect(shown).toBeNull();
+      expect(screen.getByRole("alert").textContent).toBe(
+        label === "message"
+          ? "Chat is reconnecting. Your message was not sent. Try again when connected."
+          : "Chat is reconnecting. Your image was not sent. Try again when connected.",
+      );
+    });
+  }
 });
