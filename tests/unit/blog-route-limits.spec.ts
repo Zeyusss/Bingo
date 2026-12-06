@@ -47,5 +47,11 @@ it("rate-limits every authenticated blog route", () => {
 
 it("leaves the public reads unlimited", () => {
   const unguarded = routes.filter((route) => route.handlers.length === 1);
-  expect(unguarded.map((route) => route.path).sort()).toEqual(["/", "/:blogId"]);
+  // Row 377 adds a third public read: a page of comments on a published post,
+  // gated by the same visibility check the post read applies.
+  expect(unguarded.map((route) => route.path).sort()).toEqual([
+    "/",
+    "/:blogId",
+    "/:blogId/comments",
+  ]);
 });
