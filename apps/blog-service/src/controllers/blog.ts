@@ -656,6 +656,11 @@ export const getAllPublishedBlogs = async (
   }
 };
 
+// Row 377. One page of comments, the same shape the detail payload serves, so
+// the page that loads more and the page that arrives first agree on the fields.
+export const COMMENT_PAGE_SIZE = 10;
+export const MAX_COMMENT_PAGE_SIZE = 50;
+
 const blogDetailInclude = {
   // Row 375: the detail's meta line prints a count too, and its comment list is
   // not the whole set once it is paged, so the total rides with the row.
@@ -701,6 +706,10 @@ const blogDetailInclude = {
       },
     },
     orderBy: { createdAt: "desc" },
+    // Row 377: the first page only. The payload used to carry every comment on
+    // the post, which for a busy post is hundreds of rows on every page load,
+    // and there was no endpoint to ask for more because there was no endpoint.
+    take: COMMENT_PAGE_SIZE,
   },
 } satisfies Prisma.BlogInclude;
 
@@ -728,6 +737,90 @@ export const getMyBlogById = async (
     return res.json({
       success: true,
       data: formatBlogResponse(blog),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const commentPageSelect = {
+  id: true,
+  content: true,
+  createdAt: true,
+  user: {
+    select: {
+      id: true,
+      name: true,
+      isDeleted: true,
+      avatar: {
+        select: {
+          url: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.BlogCommentSelect;
+
+// The detail page used to receive every comment in one payload and had no way
+// to ask for another page, because there was no endpoint to ask. This serves
+// one page at a time under the same isDeleted:false filter the payload uses.
+export const getBlogComments = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const blogId = pathParam(req, "blogId");
+
+    if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
+      return res.status(400).json({ status: "error", message: "Invalid blogId format" });
+    }
+
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.max(
+      1,
+      Math.min(parseInt(req.query.limit as string) || COMMENT_PAGE_SIZE, MAX_COMMENT_PAGE_SIZE)
+    );
+
+    // The post has to be visible for its comments to be: same gate as the
+    // detail read, so comments on a post nobody may see are not served here.
+    const blog = await prisma.blog.findFirst({
+      where: {
+        id: blogId,
+        status: BlogStatus.Accepted,
+        isDeleted: false,
+        author: { isDeleted: false },
+      },
+      select: { id: true },
+    });
+    if (!blog) throw new NotFoundError("Blog not found.");
+
+    // One filter for the page, the total and the next-page flag. Three separate
+    // spellings of "not deleted" is how a total ends up counting comments the
+    // page will never show.
+    const where = { blogId, isDeleted: false };
+
+    const [rows, total] = await Promise.all([
+      prisma.blogComment.findMany({
+        where,
+        select: commentPageSelect,
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit + 1,
+      }),
+      prisma.blogComment.count({ where }),
+    ]);
+
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+
+    return res.json({
+      success: true,
+      data: maskDeletedAuthors(rows),
+      page,
+      limit,
+      hasMore,
+      total,
     });
   } catch (error) {
     return next(error);
