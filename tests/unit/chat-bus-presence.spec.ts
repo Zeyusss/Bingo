@@ -283,7 +283,10 @@ it("tells both sides a message was taken back, across replicas", async () => {
   res.status = jest.fn().mockReturnValue(res);
   res.json = jest.fn().mockReturnValue(res);
   await deleteMessage(
-    { params: { messageId: DELETED_MESSAGE_ID }, user: { id: "u1" } } as any,
+    // role: the delete guard picks the identity by the surface the request acts
+    // on, which isAuthenticated sets from the primary token. A request without
+    // one is not a request production can produce.
+    { params: { messageId: DELETED_MESSAGE_ID }, role: "user", user: { id: "u1" } } as any,
     res,
     jest.fn(),
   );
