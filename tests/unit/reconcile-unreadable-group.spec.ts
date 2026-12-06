@@ -1,3 +1,35 @@
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    users: { findFirst: jest.fn() },
+    notifications: { create: jest.fn(), findFirst: jest.fn() },
+  },
+}));
+jest.mock("@packages/libs/cron-lock", () => ({
+  acquireCronLock: jest.fn().mockResolvedValue(true),
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/utils/unsubscribe-token", () => ({
+  unsubscribeUrlFor: jest.fn().mockReturnValue("https://example.test/u"),
+}));
+jest.mock("@packages/libs/ratings/standing-reviews", () => ({
+  refreshRatingsForOrder: jest.fn(),
+}));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() } },
+}));
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  RESERVATION_MS: 15 * 60 * 1000,
+}));
+
 // Both reconciles read a grouped count and then write counters from it. A group
 // key the code cannot read used to be skipped, and a skipped key reads exactly
 // like "this row holds nothing" - so the counters were written from a map that
@@ -8,6 +40,7 @@ import {
 import {
   reconcileCouponUsage,
 } from "../../apps/order-service/src/utils/coupon-usage-reconcile";
+import { runReservedStockReconcile } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
 const OID = { $oid: "6712ab000000000000000001" };
 
@@ -67,4 +100,36 @@ it("coupons: a group key it cannot read stops the run instead of writing zero", 
   expect(prisma.discount_codes.updateMany).not.toHaveBeenCalled();
   expect(prisma.discount_codes.update).not.toHaveBeenCalled();
   expect(logger.error).toHaveBeenCalled();
+});
+
+it("stock: a stopped run alerts the admin, like the coupon side does", async () => {
+  // One unreadable group key stops every product's counter repair. A log line
+  // nobody reads is not enough for that.
+  const alert = jest.fn().mockResolvedValue(undefined);
+  const logger = quietLogger();
+  await runReservedStockReconcile({
+    prisma: {},
+    logger,
+    reconcile: jest.fn().mockResolvedValue({
+      checked: 3,
+      differing: 0,
+      fixed: 0,
+      wouldFix: 0,
+      unwritable: 0,
+      excessProducts: 0,
+      excessUnits: 0,
+      excessSamples: [],
+      lostReservations: 0,
+      lostUnits: 0,
+      lostReservationsLastDay: 0,
+      danglingRows: 0,
+      danglingUnits: 0,
+      stopped: "1 grouped rows carry a productId this code cannot read",
+    }),
+    alert,
+  } as any);
+  expect(alert).toHaveBeenCalledTimes(1);
+  // The first sentence names the new cause, so an operator does not go looking
+  // at reservedStock first.
+  expect(alert.mock.calls[0][0]).toMatch(/key could not be read/);
 });
