@@ -14,7 +14,7 @@ describe("backfill-legacy-defaults script", () => {
     // been redeemed hands its whole quota back. It is counted per row instead.
     expect(script).toContain('console.log("\\ndiscount_codes.usedCount");');
     expect(script).toContain('query: { couponCode: code }');
-    expect(script).toContain("HELD: usage above the limit, needs a decision");
+    expect(script).toContain("HELD: usage above the limit. Honest value is");
   });
 
   it("backfills orders.isDeleted only on rows with no deletedAt either", () => {
