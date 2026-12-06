@@ -106,8 +106,8 @@ export type ShutdownOptions = {
  *      keep-alive sockets and any long-lived WebSockets
  *   2. drain what is in flight, requests and job runs, bounded by drainMs
  *   3. flush the log producer, bounded
- *   4. exit 0 only if the drain finished; 1 if it timed out or a job was
- *      abandoned
+ *   4. exit 0 only if every step finished; 1 if the drain timed out, a job was
+ *      abandoned, the teardown or the log flush hit its bound, or either threw
  *
  * Before this existed a shared library's SIGTERM handler called process.exit(0)
  * the moment it ran: in-flight requests were reset, a running cron was cut
@@ -193,25 +193,38 @@ export const installGracefulShutdown = (options: ShutdownOptions): void => {
 
     // 3. Teardown and log flush, each bounded so a hung client cannot keep the
     //    process alive past its grace period.
+    let teardownFinished = true;
     if (options.onDrained) {
       try {
         const stopped = await withTimeout(Promise.resolve(options.onDrained()), LOG_FLUSH_MS);
-        if (!stopped) console.error(`[${service}] extra teardown did not finish within ${LOG_FLUSH_MS}ms`);
+        if (!stopped) {
+          teardownFinished = false;
+          console.error(`[${service}] extra teardown did not finish within ${LOG_FLUSH_MS}ms`);
+        }
       } catch (error) {
+        teardownFinished = false;
         console.error(`[${service}] extra teardown failed:`, error);
       }
     }
 
+    let flushFinished = true;
     try {
       const flushed = await withTimeout(flushLogs(), LOG_FLUSH_MS);
-      if (!flushed) console.error(`[${service}] the log producer did not flush within ${LOG_FLUSH_MS}ms`);
+      if (!flushed) {
+        flushFinished = false;
+        console.error(`[${service}] the log producer did not flush within ${LOG_FLUSH_MS}ms`);
+      }
     } catch (error) {
+      flushFinished = false;
       console.error(`[${service}] the log producer failed to flush:`, error);
     }
 
-    // 4. The exit code tells the truth: a drain that timed out, or a job we
-    //    walked away from, is not a clean exit.
-    const clean = serverClosed && abandoned.length === 0;
+    // 4. The exit code tells the truth. "Clean" is every step having finished:
+    //    a drain that timed out, a job walked away from, a teardown that hit its
+    //    bound (kafka-service's consumer.disconnect, logger-service's stop) or a
+    //    log flush that did not complete. A teardown that never ran is exactly
+    //    the kind of thing a 0 hides, and it is the step that commits a batch.
+    const clean = serverClosed && abandoned.length === 0 && teardownFinished && flushFinished;
     console.log(
       `[${service}] shutdown ${clean ? "complete" : "incomplete"} in ${Date.now() - started}ms (exit ${clean ? 0 : 1})`,
     );

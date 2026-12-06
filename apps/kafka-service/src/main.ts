@@ -17,64 +17,76 @@ type QueuedEvent = { event: any; topic: string; partition: number; offset: strin
 
 const eventQueue: QueuedEvent[] = [];
 
-let isProcessing = false;
-export const processQueue = async () => {
-  if (isProcessing || eventQueue.length === 0) return;
-  isProcessing = true;
+// The batch currently being written, if any. A drain joins it rather than
+// returning at once: a batch mid-write is exactly what a shutdown has to wait
+// for, and an early return there made onDrained's processQueue() a no-op in the
+// one case it exists for, while disconnect raced the commit.
+let inFlight: Promise<void> | null = null;
+
+const runBatch = async () => {
   const queued = [...eventQueue];
   eventQueue.length = 0;
   const events = queued.map((q) => q.event);
-  try {
-    for (const event of events) {
-      if (event.action === "shop_visit") {
-        try {
-          await updateShopAnalytics(event);
-        } catch (error) {
-          console.error("Error processing shop analytics:", error);
-        }
-      }
-      const validActions = [
-        "add_to_wishlist",
-        "add_to_cart",
-        "product_view",
-        "remove_from_cart",
-        "remove_from_wishlist",
-        "purchase",
-      ];
-      if (!event.action || !validActions.includes(event.action)) {
-        continue;
-      }
+  for (const event of events) {
+    if (event.action === "shop_visit") {
       try {
-        await updateUserAnalytics(event);
+        await updateShopAnalytics(event);
       } catch (error) {
-        console.error("Error processing event:", error);
+        console.error("Error processing shop analytics:", error);
       }
     }
-    // Acknowledge only after the batch ran: with auto-commit, a crash between
-    // push and process would lose the events silently.
-    const latestByPartition = new Map<string, { topic: string; partition: number; offset: bigint }>();
-    for (const q of queued) {
-      const key = `${q.topic}:${q.partition}`;
-      const offset = BigInt(q.offset);
-      const current = latestByPartition.get(key);
-      if (!current || offset > current.offset) latestByPartition.set(key, { topic: q.topic, partition: q.partition, offset });
+    const validActions = [
+      "add_to_wishlist",
+      "add_to_cart",
+      "product_view",
+      "remove_from_cart",
+      "remove_from_wishlist",
+      "purchase",
+    ];
+    if (!event.action || !validActions.includes(event.action)) {
+      continue;
     }
     try {
-      await consumer.commitOffsets(
-        [...latestByPartition.values()].map(({ topic, partition, offset }) => ({
-          topic,
-          partition,
-          offset: (offset + 1n).toString(),
-        })),
-      );
+      await updateUserAnalytics(event);
     } catch (error) {
-      // The events are processed; a failed commit only means they are
-      // delivered again, and the handlers tolerate repeats.
-      console.error("Error committing users-events offsets:", error);
+      console.error("Error processing event:", error);
     }
-  } finally {
-    isProcessing = false;
   }
+  // Acknowledge only after the batch ran: with auto-commit, a crash between
+  // push and process would lose the events silently.
+  const latestByPartition = new Map<string, { topic: string; partition: number; offset: bigint }>();
+  for (const q of queued) {
+    const key = `${q.topic}:${q.partition}`;
+    const offset = BigInt(q.offset);
+    const current = latestByPartition.get(key);
+    if (!current || offset > current.offset) latestByPartition.set(key, { topic: q.topic, partition: q.partition, offset });
+  }
+  try {
+    await consumer.commitOffsets(
+      [...latestByPartition.values()].map(({ topic, partition, offset }) => ({
+        topic,
+        partition,
+        offset: (offset + 1n).toString(),
+      })),
+    );
+  } catch (error) {
+    // The events are processed; a failed commit only means they are
+    // delivered again, and the handlers tolerate repeats.
+    console.error("Error committing users-events offsets:", error);
+  }
+};
+
+export const processQueue = async () => {
+  // Joining the in-flight batch is the whole point: the caller that must not
+  // race a write (the shutdown's onDrained) gets a promise that settles when
+  // the commit has run, and if it is still writing at the bound the shutdown
+  // reports it as abandoned instead of cutting it.
+  if (inFlight) return inFlight;
+  if (eventQueue.length === 0) return;
+  inFlight = runBatch().finally(() => {
+    inFlight = null;
+  });
+  return inFlight;
 };
 
 type UsersEventMessage = {
