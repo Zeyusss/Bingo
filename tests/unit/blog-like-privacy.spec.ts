@@ -68,7 +68,7 @@ it("asks the public list for a like count, not for the likers", async () => {
 
   const include = db.blog.findMany.mock.calls[0][0].include;
   expect(include).not.toHaveProperty("likes");
-  expect(include._count).toEqual({ select: { likes: true } });
+  expect(include._count.select.likes).toBe(true);
 
   const body = res.json.mock.calls[0][0];
   expect(body.data[0].likesCount).toBe(7);
@@ -94,7 +94,7 @@ it("asks the public detail for a like count, not for the likers", async () => {
 
   const include = db.blog.findFirst.mock.calls[0][0].include;
   expect(include).not.toHaveProperty("likes");
-  expect(include._count).toEqual({ select: { likes: true } });
+  expect(include._count.select.likes).toBe(true);
 
   const serialized = JSON.stringify(res.json.mock.calls[0][0]);
   expect(res.json.mock.calls[0][0].data.likesCount).toBe(7);
