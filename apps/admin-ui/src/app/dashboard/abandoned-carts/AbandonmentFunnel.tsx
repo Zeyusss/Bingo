@@ -37,14 +37,6 @@ interface AdminAbandonmentData {
   }[];
 }
 
-// A 2xx with a body that carries none of these (an older server, a proxy that
-// answers with `{}`) is neither the error state nor the loading state, so the
-// card below was skipped and every read after it threw - the whole dashboard
-// route with it. Defaults render zeros instead.
-const EMPTY_FUNNEL = { totalCheckoutsStarted: 0, totalCompleted: 0, totalAbandoned: 0, conversionRate: 0, abandonmentRate: 0 };
-const EMPTY_RECOVERY = { emailsSent: 0, pendingRecovery: 0 };
-const EMPTY_REVENUE = { earned: 0, lost: 0 };
-const EMPTY_LAST_7_DAYS = { conversionRate: 0, completed: 0, abandoned: 0 };
 
 export default function AbandonmentFunnel() {
   const { data, isLoading, error, refetch } = useQuery<AdminAbandonmentData>({
@@ -73,7 +65,11 @@ export default function AbandonmentFunnel() {
     );
   }
 
-  if (error || !data) {
+  // A 2xx that carries `success: false` is a failed request the transport did
+  // not fail: rendering it as zeros would put an all-zero funnel on screen that
+  // reads as real data, which is the same lie as a test that passes for the
+  // wrong reason.
+  if (error || !data || data.success === false) {
     return (
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-6">
         <div className="flex items-center justify-between mb-4">
@@ -100,11 +96,29 @@ export default function AbandonmentFunnel() {
   }
 
   // Everything below reads fields off the body, so read them through one
-  // normalized view: a missing section becomes zeros rather than a crash.
-  const funnel = data.funnel ?? EMPTY_FUNNEL;
-  const recovery = data.recovery ?? EMPTY_RECOVERY;
-  const revenue = data.revenue ?? EMPTY_REVENUE;
-  const last7Days = data.last7Days ?? EMPTY_LAST_7_DAYS;
+  // normalized view. Per field, not per section: a body that has the funnel but
+  // only some of its fields (or sends an explicit null) reached
+  // `.toLocaleString()` on undefined, which is the same crash one level down.
+  const funnel = {
+    totalCheckoutsStarted: data.funnel?.totalCheckoutsStarted ?? 0,
+    totalCompleted: data.funnel?.totalCompleted ?? 0,
+    totalAbandoned: data.funnel?.totalAbandoned ?? 0,
+    conversionRate: data.funnel?.conversionRate ?? 0,
+    abandonmentRate: data.funnel?.abandonmentRate ?? 0,
+  };
+  const recovery = {
+    emailsSent: data.recovery?.emailsSent ?? 0,
+    pendingRecovery: data.recovery?.pendingRecovery ?? 0,
+  };
+  const revenue = {
+    earned: data.revenue?.earned ?? 0,
+    lost: data.revenue?.lost ?? 0,
+  };
+  const last7Days = {
+    conversionRate: data.last7Days?.conversionRate ?? 0,
+    completed: data.last7Days?.completed ?? 0,
+    abandoned: data.last7Days?.abandoned ?? 0,
+  };
   const topAbandonedProducts = data.topAbandonedProducts ?? [];
 
   return (
