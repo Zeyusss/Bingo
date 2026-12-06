@@ -2,6 +2,7 @@ import axios from "axios";
 import { runRedirectToLogin } from "./redirect";
 import { toast as hotToast } from "react-hot-toast";
 import { canRetryMethod } from "@packages/utils/http/retry-policy";
+import { refreshRecoveryMessage, refreshWasRefused } from "@packages/utils/http/refresh-outcome";
 import { useStore } from "../store";
 
 // Pages fetch on the server too, where the toast library is not usable and threw, so the page returned 500.
@@ -369,8 +370,17 @@ axiosInstance.interceptors.response.use(
         // Release everyone parked behind this refresh before anything else, or
         // they wait for a refresh that will never come.
         onRefreshFailure(refreshError);
-        if (isProtectedRoute()) {
+        // Only a refusal ends the session. A 500, a timeout or a lost connection
+        // did not answer the question, so the buyer stays signed in and the
+        // request fails on its own (row 285).
+        if (refreshWasRefused(refreshError) && isProtectedRoute()) {
           handleLogout();
+        } else {
+          // Not a refusal, so the session stays. If the CSRF guard is what
+          // refused the refresh, say so with the one action that helps, rather
+          // than leaving every request to 401 in silence (row 285).
+          const recovery = refreshRecoveryMessage(refreshError);
+          if (recovery) toast.error(recovery, { id: "refresh-recovery", duration: 10000 });
         }
         // Reject with the ORIGINAL 401, not the refresh call's failure. The
         // refresh answers 400 when there is no refresh cookie, so a caller that
