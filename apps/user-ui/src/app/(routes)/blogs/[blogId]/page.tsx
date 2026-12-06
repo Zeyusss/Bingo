@@ -21,6 +21,7 @@ import { format } from "date-fns";
 import Link from "next/link";
 import { MessageCircle, Facebook, Twitter, Instagram, Linkedin, Copy, Check } from "lucide-react";
 import SafeHtml from "packages/ui/components/safe-html";
+import { pluralise } from "packages/utils/pluralise";
 
 
 const BlogDetailPage = () => {
@@ -302,7 +303,7 @@ const BlogDetailPage = () => {
                   <div className="h-4 w-px bg-gray-300"></div>
                   <div className="flex items-center gap-1 text-gray-500">
                     <MessageCircle className="w-4 h-4" />
-                    <span>{comments?.length || 0} comments</span>
+                    <span>{pluralise(comments?.length || 0, "comment")}</span>
                   </div>
                 </div>
               </div>
@@ -446,7 +447,7 @@ const BlogDetailPage = () => {
                 {/* Comments Section */}
                 <div className="mt-12 pt-8 border-t border-gray-200">
                   <h2 className="text-2xl font-bold text-gray-900 mb-6">
-                    {comments?.length || 0} Comments
+                    {pluralise(comments?.length || 0, "comment")}
                   </h2>
                   <div className="space-y-6">
                     {comments?.map((comment) => (

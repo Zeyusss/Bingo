@@ -1,4 +1,5 @@
 import { stripHtmlTags } from "packages/utils/html/strip-html-tags";
+import { pluralise } from "packages/utils/pluralise";
 import React, { useState, useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -181,7 +182,7 @@ const App = () => {
                   </span>
                   <div className="absolute bottom-8 right-0 bg-black text-white text-xs rounded px-3 py-2 opacity-0 group-hover/comment:opacity-100 transition duration-200 z-20 shadow-lg whitespace-nowrap">
                     {blog.commentsCount
-                      ? `${blog.commentsCount} comments`
+                      ? pluralise(blog.commentsCount, "comment")
                       : "Comments are empty"}
                   </div>
                 </div>
