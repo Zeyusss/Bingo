@@ -10,16 +10,19 @@
 // before a deploy instead of during one - and the boot guard is what cannot be
 // skipped. A unit test runs one table through both, so they cannot drift.
 //
-// It deliberately says nothing about CORS_ORIGINS: parseCorsOrigins already
-// rejects wildcards, non-URLs, capitals, paths and non-http protocols, and the
-// gateway refuses to start in production without the value. A weaker copy here
-// would only disagree with the real parser one day.
+// It carries one condition about CORS_ORIGINS and no more: with
+// COOKIE_SAME_SITE=none the gateway's Origin check is the only CSRF control left,
+// so the value it compares against has to be configured. It does not otherwise
+// judge CORS_ORIGINS - parseCorsOrigins already rejects wildcards, non-URLs,
+// capitals, paths and non-http protocols, and the gateway refuses to start in
+// production without the value. A weaker copy here would only disagree with the
+// real parser one day.
 //
 //     node scripts/check-deploy-env.js
 
 const VALID_SAME_SITE = ["lax", "strict", "none"];
 
-const sameSiteProblem = (sameSite, secure) => {
+const sameSiteProblem = (sameSite, secure, corsOrigins) => {
   const value = (sameSite ?? "").trim();
   if (!value) return null;
   if (!VALID_SAME_SITE.includes(value)) {
@@ -28,6 +31,9 @@ const sameSiteProblem = (sameSite, secure) => {
   if (value === "none" && !secure) {
     return "COOKIE_SAME_SITE=none needs Secure (NODE_ENV=production or COOKIE_SECURE=true); a browser rejects SameSite=None without it.";
   }
+  if (value === "none" && !(corsOrigins ?? "").trim()) {
+    return "COOKIE_SAME_SITE=none sends the auth cookie on cross-site requests, so the gateway's Origin check is the only CSRF control left, and CORS_ORIGINS is what that check compares against. Set CORS_ORIGINS, or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
+  }
   return null;
 };
 
@@ -35,7 +41,7 @@ const checkDeployEnv = (env = process.env) => {
   const sameSite = (env.COOKIE_SAME_SITE ?? "").trim();
   const nodeEnv = env.NODE_ENV || "development";
   const secure = env.COOKIE_SECURE === "true" || nodeEnv === "production";
-  const problem = sameSiteProblem(sameSite, secure);
+  const problem = sameSiteProblem(sameSite, secure, env.CORS_ORIGINS);
 
   return {
     problems: problem ? [problem] : [],
