@@ -64,6 +64,21 @@ function boundedExtras(
   return value as Record<string, unknown>;
 }
 
+// Is there anything on this line for the seller to make? The web storefront
+// sends { text }, but the field is free-form JSON and the mobile client is free
+// to name it something else, so the check is for a non-blank string anywhere in
+// it rather than for one key. A number, a boolean or an empty object is not
+// something to print.
+function hasPersonalizationContent(value: unknown, depth = 0): boolean {
+  if (depth > 4) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  if (value == null || typeof value !== "object") return false;
+  const entries = Array.isArray(value)
+    ? value
+    : Object.values(value as Record<string, unknown>);
+  return entries.some((entry) => hasPersonalizationContent(entry, depth + 1));
+}
+
 /** Replace client prices with DB prices; keep qty / options / personalization from request. */
 export async function resolveCartFromDb(
   cartInput: CartLineInput[],
@@ -178,21 +193,21 @@ export async function resolveCartFromDb(
     // A line whose product requires personalization and carries none is refused
     // here, not just on the storefront page: a retry, a stale tab or a script
     // goes around the page, and the order would land paid with nothing the seller
-    // can make. The text is what the page sends as personalizationData.text,
-    // trimmed, as the page checks it. A product that does not offer
-    // personalization (enabled off) gives the buyer nowhere to type, so the
-    // requirement only binds when it is on.
+    // can make. What is refused is a line with nothing to print, not a line whose
+    // field is spelled differently from the web page's: the web sends { text },
+    // and reading only that key would refuse a client that sends the same thing
+    // under another name. A product that does not offer personalization (enabled
+    // off) gives the buyer nowhere to type, so the requirement only binds when it
+    // is on.
     if (
       !opts.skipPersonalizationCheck &&
       product.personalizationEnabled &&
-      product.personalizationRequired
+      product.personalizationRequired &&
+      !hasPersonalizationContent(item.personalizationData)
     ) {
-      const text = (item.personalizationData as { text?: unknown } | null | undefined)?.text;
-      if (typeof text !== "string" || text.trim().length === 0) {
-        throw new ValidationError(
-          `${product.title} needs your personalization details before you can order it.`,
-        );
-      }
+      throw new ValidationError(
+        `${product.title} needs your personalization details before you can order it.`,
+      );
     }
 
     const price = unitPrice(product);

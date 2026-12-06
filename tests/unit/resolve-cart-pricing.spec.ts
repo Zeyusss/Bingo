@@ -148,13 +148,33 @@ describe("resolveCartFromDb", () => {
     it("refuses a line whose text is empty or blank", async () => {
       await expect(resolveCartFromDb(line({ text: "" }))).rejects.toThrow(/personalization details/);
       await expect(resolveCartFromDb(line({ text: "   " }))).rejects.toThrow(/personalization details/);
-      await expect(resolveCartFromDb(line({ instructions: "gift wrap" }))).rejects.toThrow(/personalization details/);
+    });
+
+    it("refuses a line whose only values are not text to print", async () => {
+      // A number, a flag or an empty object is not something the seller can
+      // make; only a string counts, and a blank one counts as nothing.
       await expect(resolveCartFromDb(line({ text: 5 }))).rejects.toThrow(/personalization details/);
+      await expect(resolveCartFromDb(line({ giftWrap: true }))).rejects.toThrow(/personalization details/);
+      await expect(resolveCartFromDb(line({}))).rejects.toThrow(/personalization details/);
     });
 
     it("takes a line that carries the text", async () => {
       const { cart } = await resolveCartFromDb(line({ text: "Happy birthday" }));
       expect(cart[0].personalizationData).toEqual({ text: "Happy birthday" });
+    });
+
+    it("takes the details under another name than the web page's", async () => {
+      // The field is free-form JSON. The web storefront sends { text }, and a
+      // mobile client sending { instructions } for the same product has given
+      // the seller something to print: reading only `text` was our bug, not a
+      // rule the buyer broke.
+      const { cart } = await resolveCartFromDb(line({ instructions: "gift wrap" }));
+      expect(cart[0].personalizationData).toEqual({ instructions: "gift wrap" });
+    });
+
+    it("finds the text when it is nested or beside other fields", async () => {
+      const nested = await resolveCartFromDb(line({ options: { engraving: "S + Z" }, giftWrap: true }));
+      expect(nested.cart[0].personalizationData).toEqual({ options: { engraving: "S + Z" }, giftWrap: true });
     });
 
     it("does not re-check a session that already exists", async () => {
