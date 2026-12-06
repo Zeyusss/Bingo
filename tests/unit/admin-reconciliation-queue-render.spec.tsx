@@ -1,0 +1,251 @@
+/**
+ * @jest-environment jsdom
+ */
+// The reconciliation queue screen, rendered.
+//
+// The five things an admin scanning twenty rows got wrong were all things the
+// screen said, so they are asserted on the rendered output rather than on the
+// source: the action's label, the order reference being a way to reach the order,
+// the default reason not filling a column, the payment method in words, and an
+// empty queue not drawn as a table with a pager.
+import React from "react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn(),
+    post: jest.fn(),
+    patch: jest.fn(),
+    delete: jest.fn(),
+  },
+}));
+
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+
+const http = axiosInstance as any;
+
+const row = (over: Record<string, any> = {}) => ({
+  id: "ord_01HZX9ABCDEFGH",
+  status: "paid",
+  total: 487,
+  paymentMethod: "card",
+  needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+  reconciliationReason: DEFAULT_RECONCILIATION_REASON,
+  createdAt: new Date().toISOString(),
+  user: { id: "u1", name: "Nour Hassan" },
+  shop: { id: "s1", name: "Cairo Bazaar" },
+  ...over,
+});
+
+const respondWith = (orders: any[], total = orders.length) =>
+  http.get.mockResolvedValue({
+    data: {
+      success: true,
+      orders,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / 20)),
+    },
+  });
+
+afterEach(() => {
+  cleanup();
+  jest.clearAllMocks();
+});
+
+describe("the reconciliation queue screen", () => {
+  it("labels the action as completing the order, not clearing it", async () => {
+    respondWith([row()]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(screen.getByText("Complete order")).toBeTruthy(),
+    );
+    // "Clear" read as dismiss or acknowledge on a control that completes an order.
+    expect(screen.queryByText("Clear")).toBeNull();
+  });
+
+  it("makes the order reference a way to reach the order", async () => {
+    respondWith([row()]);
+    render(<ReconciliationQueuePage />);
+
+    const link = await waitFor(() =>
+      screen.getByRole("link", { name: row().id.slice(-6) }),
+    );
+    expect(link.getAttribute("href")).toBe("/order/ord_01HZX9ABCDEFGH");
+  });
+
+  it("does not print the default reason on every row, and prints a row's own", async () => {
+    respondWith([
+      row(),
+      row({
+        id: "ord_01HZX9SECOND1",
+        reconciliationReason: "Buyer asked us to hold the units.",
+      }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Buyer asked us to hold the units."),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText(DEFAULT_RECONCILIATION_REASON)).toBeNull();
+    // The default explanation is still on the page, in the header copy.
+    expect(screen.getByText(/A payment landed on these orders/)).toBeTruthy();
+  });
+
+  it("prints the payment method in words", async () => {
+    respondWith([
+      row(),
+      row({ id: "ord_01HZX9CASH22", paymentMethod: "cash" }),
+      row({ id: "ord_01HZX9COD333", paymentMethod: "Cash on Delivery" }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Card")).toBeTruthy());
+    // Both spellings of cash, one label.
+    expect(screen.getAllByText("Cash on delivery")).toHaveLength(2);
+    expect(screen.queryByText("card")).toBeNull();
+    expect(screen.queryByText("cash")).toBeNull();
+    // A method that wraps makes its row taller than the one above it, and this is
+    // a queue a person scans down a column.
+    expect(screen.getAllByText("Cash on delivery")[0].className).toContain("whitespace-nowrap");
+  });
+
+  it("does not wrap the action label, and keeps the waiting column in one convention", async () => {
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+    respondWith([
+      row({ id: "ord_01HZX9RECENT", needsReconciliationAt: hoursAgo(7) }),
+      row({ id: "ord_01HZX9TWODAYS", needsReconciliationAt: hoursAgo(24 * 2 + 11) }),
+      row({ id: "ord_01HZX9OLDONE", needsReconciliationAt: hoursAgo(24 * 8) }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    const button = await waitFor(() => screen.getAllByRole("button", { name: /Complete order/ })[0]);
+    // The label wrapped onto two lines in every row at 1440, which made each row
+    // taller and read as "Complete / order".
+    expect(button.className).toContain("whitespace-nowrap");
+    // Outline by default, solid on hover and focus: twenty black buttons were the
+    // loudest thing on the page while the column it is sorted by was the quietest.
+    expect(button.className).toContain("border-gray-300");
+    expect(button.className).toContain("hover:bg-gray-900");
+
+    // One family, largest unit first, no division for the reader.
+    expect(screen.getByText("7 h")).toBeTruthy();
+    expect(screen.getByText("2 d 11 h")).toBeTruthy();
+    expect(screen.getByText("8 d")).toBeTruthy();
+    expect(screen.queryByText("7h")).toBeNull();
+    expect(screen.queryByText("8 days")).toBeNull();
+    // The oldest row is a shade darker; the seven-hour one is not.
+    expect(screen.getByText("8 d").className).toContain("text-gray-900");
+    expect(screen.getByText("7 h").className).toContain("text-gray-600");
+    // "5 d 20 h" wrapped and left a lone "h" on its own line at the column's
+    // width, and the digits have to line up down the column.
+    expect(screen.getByText("2 d 11 h").className).toContain("whitespace-nowrap");
+    expect(screen.getByText("2 d 11 h").className).toContain("tabular-nums");
+  });
+
+  it("makes the order reference usable: full id on hover, a copy control, and the order's date", async () => {
+    respondWith([row({ createdAt: "2026-12-02T10:00:00Z" })]);
+    render(<ReconciliationQueuePage />);
+
+    const link = await waitFor(() => screen.getByRole("link", { name: row().id.slice(-6) }));
+    expect(link.getAttribute("title")).toBe(row().id);
+    expect(
+      screen.getByRole("button", { name: `Copy the full order id (${row().id})` }),
+    ).toBeTruthy();
+    // So an admin on the phone can say "the order from 2 December, DEFGHI".
+    expect(screen.getByText("2 December")).toBeTruthy();
+  });
+
+  it("cuts a long shop name off with the whole of it on hover, rather than wrapping", async () => {
+    respondWith([row({ shop: { id: "s1", name: "The Very Long Named Cairo Bazaar And Lamp Studio" } })]);
+    render(<ReconciliationQueuePage />);
+
+    const shop = await waitFor(() =>
+      screen.getByText("The Very Long Named Cairo Bazaar And Lamp Studio"),
+    );
+    expect(shop.className).toContain("truncate");
+    expect(shop.getAttribute("title")).toBe("The Very Long Named Cairo Bazaar And Lamp Studio");
+  });
+
+  it("offers a close, not a completion, for a row whose money came back in full", async () => {
+    respondWith([
+      row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700 }),
+      row({ id: "ord_01HZX9CLEAN1" }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Close as refunded")).toBeTruthy());
+    // The refunded row cannot be completed, so the only completion on screen is
+    // the other row's, and the refunded one's action closes it as Cancelled.
+    expect(screen.getAllByRole("button", { name: /Complete order/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Close as refunded/ })).toHaveLength(1);
+  });
+
+  it("offers no close when only part of the money came back", async () => {
+    respondWith([row({ id: "ord_01HZX9PARTIAL", refundStatus: "pending", refundedMinor: 10000 })]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Refunded in part")).toBeTruthy());
+    // Neither action: a completion would deliver an order the buyer was paid for,
+    // and a close would say the whole order came back when it did not.
+    expect(screen.queryByRole("button", { name: /Close as refunded/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Complete order/ })).toBeNull();
+  });
+
+  it("offers no close for a refund whose amount the row does not record", async () => {
+    respondWith([row({ id: "ord_01HZX9NOREC", refundStatus: "refunded", refundedMinor: 0 })]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Refund on record")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Close as refunded/ })).toBeNull();
+  });
+
+  it("gives the buyer column the same one-line treatment, with a shorter fallback", async () => {
+    respondWith([
+      row({ id: "ord_01HZX9NOBUYER", user: null }),
+      row({ id: "ord_01HZX9BUYER2", user: { id: "u2", name: "Youssef Hany El-Sayed Ibrahim" } }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    const fallback = await waitFor(() => screen.getByText("No buyer"));
+    expect(fallback.className).toContain("truncate");
+    expect(screen.queryByText("No buyer recorded")).toBeNull();
+    const buyer = screen.getByText("Youssef Hany El-Sayed Ibrahim");
+    expect(buyer.className).toContain("truncate");
+    expect(buyer.getAttribute("title")).toBe("Youssef Hany El-Sayed Ibrahim");
+  });
+
+  it("copies the full id from the row and says so", async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    respondWith([row()]);
+    render(<ReconciliationQueuePage />);
+
+    const copy = await waitFor(() =>
+      screen.getByRole("button", { name: `Copy the full order id (${row().id})` }),
+    );
+    fireEvent.click(copy);
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(row().id));
+    await waitFor(() => expect(screen.getByText("Copied")).toBeTruthy());
+  });
+
+  it("draws an empty queue as a sentence, without a table or a pager", async () => {
+    respondWith([]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Nothing is waiting for a decision."),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/Page 1 of/)).toBeNull();
+    expect(screen.queryByText("Order")).toBeNull();
+  });
+});

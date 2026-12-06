@@ -1,0 +1,430 @@
+"use client";
+
+// The orders a person has to decide about.
+//
+// The reconciliation stamp is written when a payment lands on an order whose
+// stock the sweep had already released: the money is with the shop, the units
+// are back in the pool, and `claimableOrderWhere` refuses to complete the order
+// by design. Until this screen existed the only thing that said so was the one
+// notification written at stamp time, and an admin who missed it had no list, no
+// filter and no way to find the order again.
+//
+// This is a list with the action beside the row. The action is the route that
+// already exists - POST /order/api/admin-clear-reconciliation/:orderId - which
+// re-checks the units, refuses with a reason when they are still gone, and
+// completes the order in the same write that clears the stamp. Nothing here
+// decides anything: it shows the queue and sends the decision.
+
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { clampPage } from "@packages/utils/list-page";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+
+const PAGE_SIZE = 20;
+
+export type ReconciliationQueueRow = {
+  id: string;
+  status: string;
+  total: number;
+  paymentMethod?: string | null;
+  refundStatus?: string | null;
+  refundedMinor?: number | null;
+  needsReconciliationAt: string;
+  reconciliationReason?: string | null;
+  createdAt: string;
+  user?: { id: string; name: string } | null;
+  shop?: { id: string; name: string } | null;
+};
+
+const money = (value: number) =>
+  new Intl.NumberFormat("en-EG", { style: "currency", currency: "EGP" }).format(Number(value ?? 0));
+
+// What the money was paid with, in words. The column printed the stored value, so
+// a row read "card" beside "EGP 487.00" - one of those two is a database value and
+// the operator reading the row should not have to know which. "Cash on Delivery"
+// is what checkout writes, "cash" is the id the cart panel offers, and a hand edit
+// can say COD; all three are the same method.
+const methodLabel = (method?: string | null) => {
+  if (!method) return "-";
+  const lower = method.toLowerCase();
+  if (lower === "cash" || isCashOnDelivery(method)) return "Cash on delivery";
+  if (lower === "card" || lower === "stripe" || lower === "credit card") return "Card";
+  return method;
+};
+
+// Nearly every row carries the same sentence, so it belongs in the header copy and
+// not in a column of its own. A row shows its reason only when it says something
+// the header does not.
+const ownReason = (reason?: string | null) => {
+  const trimmed = (reason ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed === DEFAULT_RECONCILIATION_REASON ? "" : trimmed;
+};
+
+// How long the order has been waiting. The queue is oldest first, so this is the
+// number that says which row to look at next.
+// One family across the column, largest unit first, and the reader never has to
+// divide: "45 m", "7 h", "2 d 11 h", and "8 d" once the days are all that matter.
+// It used to mix "7 h" with "2 days".
+const waitingFor = (stamp: string) => {
+  const ms = Date.now() - new Date(stamp).getTime();
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${Math.max(1, minutes)} m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h`;
+  const days = Math.floor(hours / 24);
+  if (days >= 7) return `${days} d`;
+  const rest = hours - days * 24;
+  return rest === 0 ? `${days} d` : `${days} d ${rest} h`;
+};
+
+// How long a row has been waiting decides how loud it is: the queue is oldest
+// first, so the darker rows are the next ones to look at.
+const isOldest = (stamp: string) => Date.now() - new Date(stamp).getTime() >= 48 * 3_600_000;
+
+// The money, so the row offers what the clear route will actually do with it.
+// A hand refund in the payment provider writes no status here, so the route asks
+// the provider too; the screen only knows what the order itself records, and a
+// row that looks untouched here can still come back closed as refunded.
+const REFUND_STATES = ["pending", "manual", "manual_pending", "refunded"];
+const orderTotalMinor = (total?: number | null) => Math.round(Number(total ?? 0) * 100);
+const rowMoney = (row: ReconciliationQueueRow): "none" | "full" | "partial" | "onRecord" => {
+  const total = orderTotalMinor(row.total);
+  const refunded = Number(row.refundedMinor ?? 0);
+  const status = String(row.refundStatus ?? "");
+  if (refunded > 0) {
+    if (total > 0 && refunded < total) return "partial";
+    // No total to compare against: the route refuses rather than guess.
+    return total > 0 ? "full" : "onRecord";
+  }
+  if (REFUND_STATES.includes(status)) return "onRecord";
+  return "none";
+};
+
+// The date in the row, so an admin on the phone can say "the order from
+// 2 December, e0f001" and paste the id from the copy control.
+const orderDate = (stamp: string) => {
+  const date = new Date(stamp);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }).format(date);
+};
+
+const ReconciliationQueuePage = () => {
+  const [rows, setRows] = useState<ReconciliationQueueRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [clearing, setClearing] = useState("");
+  // A refused clear is not a failed read: the rows are on screen and still good,
+  // so it gets its own line instead of blanking the table.
+  const [clearError, setClearError] = useState("");
+  // Which row's id was just copied, so the control says so instead of nothing.
+  const [copied, setCopied] = useState("");
+
+  const load = useCallback(async (wantedPage: number) => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await axiosInstance.get(
+        `/order/api/admin-reconciliation-queue?page=${wantedPage}&limit=${PAGE_SIZE}`,
+        { requestOptions: { quiet: true } }
+      );
+      setRows(Array.isArray(res.data?.orders) ? res.data.orders : []);
+      setTotal(Number(res.data?.total ?? 0));
+      const pages = Math.max(1, Number(res.data?.totalPages ?? 1));
+      setTotalPages(pages);
+      clampPage(wantedPage, pages, setPage);
+    } catch (err: any) {
+      // A failed read must not read as "nothing needs a decision".
+      setRows([]);
+      setTotal(0);
+      setError(
+        err?.response?.data?.message ||
+          "The reconciliation queue could not be read. Try again before telling anyone it is clear."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(page);
+  }, [load, page]);
+
+  // The clear is the decision itself, so it asks for the reason the route
+  // records against the order. Cancelling the prompt cancels the clear.
+  const clear = async (row: ReconciliationQueueRow, kind: "complete" | "close" = "complete") => {
+    const reason = window.prompt(
+      kind === "close"
+        ? `Why is order ${row.id.slice(-6)} being closed as refunded?\n\nThe money has already gone back, so this closes the order as Cancelled instead of completing it. The reason is recorded on the order.`
+        : `Why is order ${row.id.slice(-6)} being completed?\n\nThis is recorded on the order and shown to whoever reads it next. The units are checked again before anything is completed.`
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      setClearError("A reason is required: the route records it against the order.");
+      return;
+    }
+    setClearing(row.id);
+    setClearError("");
+    setNotice("");
+    try {
+      const res = await axiosInstance.post(
+        `/order/api/admin-clear-reconciliation/${row.id}`,
+        { reason: reason.trim() },
+        { requestOptions: { quiet: true } }
+      );
+      setNotice(
+        res.data?.message ||
+          (kind === "close"
+            ? "The order was closed as refunded and the reconciliation stamp cleared."
+            : "Order completed and the reconciliation stamp cleared.")
+      );
+      await load(page);
+    } catch (err: any) {
+      // The 409s are the useful answers here - units still gone, the order moved
+      // on, no buyer recorded, no stamp left - so the route's own words are what
+      // the operator sees.
+      setClearError(
+        err?.response?.data?.message ||
+          (kind === "close"
+            ? "The order could not be closed. Nothing was changed; reload before trying again."
+            : "The order could not be completed. Nothing was changed; reload before trying again.")
+      );
+    } finally {
+      setClearing("");
+    }
+  };
+
+  // The id is what an admin needs to paste into another system; six characters is
+  // what they need to read off a screen.
+  const copyId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopied(id);
+      window.setTimeout(() => setCopied(""), 1500);
+    } catch {
+      setClearError("The order id could not be copied. Select it from the address bar after opening the order.");
+    }
+  };
+
+  return (
+    <div className="p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-900">Orders needing reconciliation</h1>
+          <p className="mt-1 text-sm text-gray-600 max-w-3xl">
+            A payment landed on these orders after their stock had been released, so they were
+            never completed and nothing automatic will touch them. Complete one when its units are
+            available again. There is no refund action on this screen: if the money has to go back,
+            refund it in the payment provider first. A row whose money has gone back in full can be
+            closed here as Cancelled, with the refund left on its record; a refund that came back in
+            part leaves the order open, because closing it would say the buyer got all of it back.
+          </p>
+        </div>
+        <button
+          onClick={() => void load(page)}
+          className="inline-flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+        >
+          <RefreshCw size={16} /> Refresh
+        </button>
+      </div>
+
+      {notice && (
+        <div className="mt-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
+          {notice}
+        </div>
+      )}
+      {clearError && (
+        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {clearError}
+        </div>
+      )}
+
+      {/* An empty queue is a sentence, not a seven-column table with a pager for
+          its single empty page. */}
+      {!loading && !error && rows.length === 0 ? (
+        <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
+          Nothing is waiting for a decision.
+        </div>
+      ) : (
+        <>
+          <div className="mt-6 overflow-x-auto rounded-xl border border-gray-200 bg-white">
+            <table className="min-w-full text-sm">
+              <thead className="bg-gray-50 text-left text-gray-600">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Order</th>
+                  <th className="px-4 py-3 font-medium">Buyer</th>
+                  <th className="px-4 py-3 font-medium">Shop</th>
+                  <th className="px-4 py-3 font-medium">Total</th>
+                  <th className="px-4 py-3 font-medium">Method</th>
+                  <th className="px-4 py-3 font-medium">Waiting</th>
+                  <th className="px-4 py-3 font-medium"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {loading && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-gray-500">
+                      Reading the queue...
+                    </td>
+                  </tr>
+                )}
+                {!loading && error && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-red-600">
+                      {error}
+                    </td>
+                  </tr>
+                )}
+                {!loading &&
+                  !error &&
+                  rows.map((row) => (
+                    <tr key={row.id}>
+                      <td className="px-4 py-3">
+                        {/* The order id is the way to see what happened to the money,
+                            and the 409s name the provider and the amount, so the order
+                            has to be one click away. The tail is what a person reads;
+                            the full id is on hover and one click away for pasting. */}
+                        <div className="flex items-center gap-2">
+                          <Link
+                            href={`/order/${row.id}`}
+                            title={row.id}
+                            className="font-mono text-xs text-blue-700 hover:underline"
+                          >
+                            {row.id.slice(-6)}
+                          </Link>
+                          <button
+                            onClick={() => void copyId(row.id)}
+                            title={`Copy the full order id (${row.id})`}
+                            aria-label={`Copy the full order id (${row.id})`}
+                            className="rounded border border-gray-200 p-0.5 text-gray-400 hover:border-gray-300 hover:text-gray-700"
+                          >
+                            <Copy size={12} />
+                          </button>
+                          {copied === row.id && (
+                            <span className="text-xs text-green-700">Copied</span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-xs text-gray-500">
+                          {orderDate(row.createdAt)}
+                        </div>
+                        {ownReason(row.reconciliationReason) && (
+                          <div className="mt-1 max-w-xs text-xs text-gray-500">
+                            {ownReason(row.reconciliationReason)}
+                          </div>
+                        )}
+                      </td>
+                      {/* Same treatment as the shop: one line, cut off, whole name on
+                          hover. "No buyer recorded" said the same thing as "No buyer"
+                          and wrapped doing it.
+                          Capped at 8rem, not 12rem: two 12rem columns took 384px of a
+                          1046px table and squeezed the reason column into five lines on
+                          the long-buyer-and-long-shop fixture, which is the realistic
+                          one. 8rem truncates the same values and the rows stay one line. */}
+                      <td
+                        className="max-w-[8rem] truncate px-4 py-3"
+                        title={row.user?.name ?? "No buyer"}
+                      >
+                        {row.user?.name ?? "No buyer"}
+                      </td>
+                      {/* A long shop name cuts off with the whole of it on hover:
+                          overflowing is worse, and wrapping makes the row taller. */}
+                      <td
+                        className="max-w-[8rem] truncate px-4 py-3"
+                        title={row.shop?.name ?? ""}
+                      >
+                        {row.shop?.name ?? "-"}
+                      </td>
+                      <td className="px-4 py-3">{money(row.total)}</td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        {methodLabel(row.paymentMethod)}
+                      </td>
+                      {/* One line per value, digits lined up down the column: "5 d
+                          20 h" wrapped and left a lone "h" on three rows when the
+                          column kept its old width. */}
+                      <td
+                        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums ${
+                          isOldest(row.needsReconciliationAt) ? "text-gray-900" : "text-gray-600"
+                        }`}
+                      >
+                        {waitingFor(row.needsReconciliationAt)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {rowMoney(row) === "full" ? (
+                          <button
+                            onClick={() => void clear(row, "close")}
+                            disabled={clearing === row.id}
+                            title="The money has already gone back in full, so this closes the order as Cancelled. Nothing is completed and no money is moved."
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+                          >
+                            <AlertTriangle size={14} />
+                            {clearing === row.id ? "Closing..." : "Close as refunded"}
+                          </button>
+                        ) : rowMoney(row) === "partial" ? (
+                          <span
+                            className="whitespace-nowrap text-xs text-gray-500"
+                            title="The money came back in part, so the order is still open: closing it would say the buyer got all of it back."
+                          >
+                            Refunded in part
+                          </span>
+                        ) : rowMoney(row) === "onRecord" ? (
+                          <span
+                            className="whitespace-nowrap text-xs text-gray-500"
+                            title="A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back."
+                          >
+                            Refund on record
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => void clear(row)}
+                            disabled={clearing === row.id}
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+                          >
+                            <AlertTriangle size={14} />
+                            {clearing === row.id ? "Completing..." : "Complete order"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
+            <span>
+              {total} order{total === 1 ? "" : "s"} waiting
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
+              >
+                <ChevronLeft size={16} /> Previous
+              </button>
+              <span>
+                Page {page} of {totalPages}
+              </span>
+              <button
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages}
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
+              >
+                Next <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+export default ReconciliationQueuePage;

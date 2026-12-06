@@ -32,7 +32,7 @@ import {
   stillOwed,
 } from "../../apps/order-service/src/utils/order-notify-filters";
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
-import { sellerDeliveryWhere } from "../../apps/order-service/src/utils/order-list-filters";
+import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
@@ -231,6 +231,29 @@ it('card delivery clock accepts null and absent delivery status as a paired unse
   expect(undeliveredCardWhere(0).AND).toEqual([
     { OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] },
   ]);
+});
+
+// The reconciliation queue's clause. The opposite of every other clause in this
+// file on purpose: `$ne: null` excludes a document that never carried the field,
+// which is exactly what "a stamp is waiting" means - an absent field is an
+// ordinary order. The assertion lives here because this is the file that would
+// catch it being "fixed" into an isSet arm, which would list every order.
+describe("the reconciliation queue filter", () => {
+  it("asks for orders that carry a stamp, and only live ones", () => {
+    expect(stampedOrderWhere()).toEqual({
+      isDeleted: false,
+      needsReconciliationAt: { not: null },
+    });
+  });
+
+  it("does not carry the unset() arms that would match an absent field", () => {
+    const where = stampedOrderWhere();
+    // An isSet: false arm, or a bare null, would match the orders that never
+    // carried a stamp - the exact inversion of what this queue is for.
+    expect(JSON.stringify(where)).not.toContain("isSet");
+    expect(where.needsReconciliationAt).not.toBeNull();
+});
+
 });
 
 describe("the case sweep's optional-column clauses", () => {

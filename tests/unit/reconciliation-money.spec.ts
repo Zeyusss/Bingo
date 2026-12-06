@@ -1,0 +1,89 @@
+// The money decides whether a stamped order may be completed, and what happens
+// when it cannot be: a close as Cancelled, or a refusal.
+//
+// A hand refund in the payment provider writes no status on the order, so the
+// clear route's claim still matched and the order completed with the buyer
+// already paid back. These are the answers that stop it, the one that lets the
+// completion through, and the line between a refund that came back in full and
+// one that came back in part.
+import { refundOutcome } from "../../apps/order-service/src/utils/reconciliation-money";
+
+const order = (over: Record<string, any> = {}) => ({
+  total: 300,
+  refundStatus: null,
+  refundedMinor: 0,
+  ...over,
+});
+
+describe("refundOutcome", () => {
+  it("closes an order whose record shows the whole total refunded", () => {
+    const outcome = refundOutcome(order({ refundedMinor: 30000 }), "none");
+
+    expect(outcome.kind).toBe("refunded_in_full");
+    if (outcome.kind !== "refunded_in_full") throw new Error("unreachable");
+    expect(outcome.refundedMinor).toBe(30000);
+    expect(outcome.totalMinor).toBe(30000);
+    // The note is what goes on the order, so it has to state the money.
+    expect(outcome.note).toMatch(/EGP 300\.00/);
+  });
+
+  it("closes it when the provider shows the refund the order does not know about", () => {
+    const outcome = refundOutcome(order(), "succeeded");
+
+    expect(outcome.kind).toBe("refunded_in_full");
+    if (outcome.kind !== "refunded_in_full") throw new Error("unreachable");
+    // The provider paid the order's whole share; the order's own field stays as
+    // it is and is only read here.
+    expect(outcome.refundedMinor).toBe(30000);
+    expect(outcome.completionRefusal).toMatch(/provider shows a refund/);
+  });
+
+  it("refuses a partial refund rather than closing the order", () => {
+    const outcome = refundOutcome(order({ refundedMinor: 10000 }), "none");
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("partial");
+    expect(outcome.completionRefusal).toMatch(/came back in part: EGP 100\.00 of EGP 300\.00/);
+  });
+
+  it("refuses a refund it cannot measure against a total", () => {
+    // Money recorded, no total to compare it against: full or partial cannot be
+    // said, so it is not closed.
+    const outcome = refundOutcome(order({ total: null, refundedMinor: 48700 }), "none");
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("unknown_amount");
+    // The provider saying "refunded" is not proof of the amount either when
+    // there is no total to compare it with.
+    expect(refundOutcome(order({ total: null }), "succeeded").kind).toBe("refused");
+    // An order with no total and nothing refunded is untouched, and completes.
+    expect(refundOutcome(order({ total: null }), "none").kind).toBe("none");
+  });
+
+  it("refuses for every state that means the money is going back", () => {
+    for (const refundStatus of ["pending", "manual", "manual_pending", "refunded"]) {
+      const outcome = refundOutcome(order({ refundStatus }), "none");
+      expect(outcome.kind).toBe("refused");
+      if (outcome.kind !== "refused") throw new Error("unreachable");
+      expect(outcome.reason).toBe("in_flight");
+      expect(outcome.completionRefusal).toMatch(/already in the refund path/);
+    }
+  });
+
+  it("refuses while a refund is in flight at the provider", () => {
+    const outcome = refundOutcome(order(), "inflight");
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.completionRefusal).toMatch(/in flight/);
+  });
+
+  it("lets the completion through when nothing has gone back", () => {
+    expect(refundOutcome(order({ refundStatus: null }), "none").kind).toBe("none");
+    // A provider that cannot be asked is not a refusal: the order's own record is
+    // what the caller has to go on.
+    expect(refundOutcome(order(), "unknown").kind).toBe("none");
+    // A status nobody recognises is not a refund either.
+    expect(refundOutcome(order({ refundStatus: "unattributed" }), "none").kind).toBe("none");
+  });
+});
