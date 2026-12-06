@@ -5,6 +5,7 @@ import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
+import { startHeartbeat } from "./heartbeat";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { registerLiveSender } from "./live-events";
 import { presenceRecipientKeys } from "./presence-recipients";
@@ -221,6 +222,11 @@ export async function createWebSocketServer(server: HttpServer) {
     const sessionInterval = setInterval(async () => {
       if (!(await sessionStillValid())) closeDeadSession("session expired or revoked");
     }, 60000);
+
+    // A connection that died without a close frame never fires "close", so
+    // presence kept saying online. The heartbeat terminates it, and terminate()
+    // runs the same "close" handler below that a clean close does.
+    const stopHeartbeat = startHeartbeat(ws);
 
     // One shape for "your message was not sent", so the client has a single
     // branch: it drops the bubble that is still optimistic and shows the
@@ -506,6 +512,7 @@ export async function createWebSocketServer(server: HttpServer) {
     });
 
     ws.on("close", async () => {
+      stopHeartbeat();
       clearInterval(ttlInterval);
       clearInterval(rateInterval);
       clearInterval(sessionInterval);
