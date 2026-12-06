@@ -1,0 +1,527 @@
+// What an order looks like to each audience (row 231).
+//
+// Three screens read an order and each used to get every column plus the whole
+// address row: the buyer's own page carried the reconciliation stamps, the
+// refund bookkeeping and the payment intent id. These specs assert the response
+// shape field by field, per audience, so a field added back to the spread fails
+// here instead of shipping.
+jest.mock("stripe", () => {
+  return class StripeMock {
+    webhooks = { constructEvent: jest.fn() };
+  };
+}, { virtual: true });
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), ttl: jest.fn() },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    address: { findUnique: jest.fn() },
+    discount_codes: { findUnique: jest.fn() },
+    products: { findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+  },
+}));
+
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: jest.fn(),
+  refundAlreadyIssued: jest.fn(),
+}));
+
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    warning: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  }),
+}));
+
+import prisma from "@packages/libs/prisma";
+import {
+  getOrderDetails,
+  getUserOrders,
+  getRecentOrders,
+  getSellerOrders,
+} from "../../apps/order-service/src/controllers/order";
+import {
+  orderDetailSelect,
+  orderListSelect,
+} from "../../apps/order-service/src/controllers/order/orders";
+
+const db = prisma as any;
+
+const ORDER_ID = "6512a1b2c3d4e5f60718293a";
+const BUYER_ID = "6512a1b2c3d4e5f60718293b";
+
+// A row with every column the schema has, not only the ones the projection
+// asks for: the response must be decided by the projection, not by what the
+// database happened to hand back.
+const fullOrderRow = () => ({
+  id: ORDER_ID,
+  shopId: "6512a1b2c3d4e5f60718293c",
+  userId: BUYER_ID,
+  products: ["6512a1b2c3d4e5f60718293d"],
+  total: 250,
+  status: "Paid",
+  sessionId: "cs_test_1",
+  paymentIntentId: "pi_1",
+  deliveryStatus: "Ordered",
+  address: "old free-text address",
+  paymentMethod: "Credit Card",
+  couponCode: "SAVE10",
+  discount: 10,
+  shippingFee: 25,
+  notes: "leave at the door",
+  shippingAddressId: "6512a1b2c3d4e5f60718293e",
+  shippingAddressSnapshot: {
+    name: "Zeyad",
+    phone: "+201068914750",
+    street: "1 Market St",
+    city: "Bilbeis",
+    country: "EG",
+    zip: "44621",
+    userId: BUYER_ID,
+    label: "home",
+    isDefault: true,
+  },
+  discountAmount: 10,
+  createdAt: new Date("2026-12-01T10:00:00Z"),
+  updatedAt: new Date("2026-12-01T11:00:00Z"),
+  isDeleted: false,
+  deletedAt: null,
+  refundStatus: "manual",
+  refundNote: "provider refused",
+  refundOwedMinor: 25000,
+  refundedMinor: 0,
+  refundAttempts: 4,
+  refundLastAttemptAt: new Date("2026-12-02T10:00:00Z"),
+  needsReconciliationAt: new Date("2026-12-02T09:00:00Z"),
+  reconciliationReason: "stock released",
+  reconciliationClearedAt: null,
+  reconciliationClearedBy: null,
+  reconciliationClearedReason: null,
+  items: [
+    {
+      id: "6512a1b2c3d4e5f60718293f",
+      orderId: ORDER_ID,
+      productId: "6512a1b2c3d4e5f60718293d",
+      quantity: 2,
+      price: 125,
+      selectedOptions: { size: "M" },
+      personalizationData: { text: "Happy birthday" },
+      variantKey: "size=M",
+      createdAt: new Date("2026-12-01T10:00:00Z"),
+    },
+  ],
+});
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const runDetail = async (role: "user" | "seller" | "admin") => {
+  const res = makeRes();
+  const next = jest.fn();
+  await getOrderDetails(
+    {
+      role,
+      user: { id: BUYER_ID },
+      seller: { id: "seller-1" },
+      params: { id: ORDER_ID },
+    } as any,
+    res,
+    next,
+  );
+  expect(next).not.toHaveBeenCalled();
+  return res.json.mock.calls[0][0].order;
+};
+
+const BUYER_KEYS = [
+  "couponCode",
+  "createdAt",
+  "deliveryStatus",
+  "discountAmount",
+  "id",
+  "items",
+  "paymentMethod",
+  "refundStatus",
+  "sessionId",
+  "shippingAddress",
+  "shippingAddressId",
+  "status",
+  "total",
+].sort();
+
+const STAFF_KEYS = BUYER_KEYS.filter((key) => key !== "sessionId" && key !== "shippingAddressId");
+
+const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.orders.findUnique.mockResolvedValue(fullOrderRow());
+  db.orders.findMany.mockResolvedValue([fullOrderRow()]);
+  db.shops.findUnique.mockResolvedValue({ id: "6512a1b2c3d4e5f60718293c" });
+  db.address.findUnique.mockResolvedValue({
+    id: "6512a1b2c3d4e5f60718293e",
+    userId: BUYER_ID,
+    label: "home",
+    name: "Zeyad",
+    phone: "+201068914750",
+    street: "1 Market St",
+    city: "Bilbeis",
+    state: "Sharqia",
+    zip: "44621",
+    country: "EG",
+    isDefault: true,
+    createdAt: new Date("2026-11-01T10:00:00Z"),
+  });
+  db.discount_codes.findUnique.mockResolvedValue({
+    public_name: "SAVE10",
+    discountType: "percentage",
+    discountValue: 10,
+    usedCount: 4,
+    maxUses: 100,
+    sellerId: "seller-1",
+  });
+  db.products.findMany.mockResolvedValue([
+    { id: "6512a1b2c3d4e5f60718293d", title: "Mug", images: [{ url: "mug.png" }], stock: 7 },
+  ]);
+});
+
+describe("the order a buyer gets", () => {
+  it("is exactly the fields the buyer's page renders", async () => {
+    const order = await runDetail("user");
+
+    expect(Object.keys(order).sort()).toEqual(BUYER_KEYS);
+  });
+
+  it("keeps the six address fields and nothing else from the address row", async () => {
+    const order = await runDetail("user");
+
+    expect(Object.keys(order.shippingAddress).sort()).toEqual(ADDRESS_KEYS);
+    expect(order.shippingAddress).toEqual({
+      name: "Zeyad",
+      phone: "+201068914750",
+      street: "1 Market St",
+      city: "Bilbeis",
+      country: "EG",
+      zip: "44621",
+    });
+  });
+
+  it("reads the address row with the same six fields, not the whole row", async () => {
+    await runDetail("user");
+
+    expect(db.address.findUnique).toHaveBeenCalledWith({
+      where: { id: "6512a1b2c3d4e5f60718293e" },
+      select: { name: true, phone: true, street: true, city: true, country: true, zip: true },
+    });
+  });
+
+  it("keeps only the fields of a line item the page uses", async () => {
+    const order = await runDetail("user");
+
+    expect(Object.keys(order.items[0]).sort()).toEqual(
+      ["price", "product", "productId", "quantity", "selectedOptions"].sort(),
+    );
+  });
+
+  it("narrows the address snapshot too when it is the only address there is", async () => {
+    db.address.findUnique.mockResolvedValue(null);
+
+    const order = await runDetail("user");
+
+    expect(Object.keys(order.shippingAddress).sort()).toEqual(ADDRESS_KEYS);
+  });
+
+  // The trap this row exists for: a field the row carries must not reach the
+  // page just because it is on the row.
+  it("never carries the reconciliation or refund bookkeeping", async () => {
+    const order = await runDetail("user");
+    const keys = Object.keys(order);
+
+    for (const internal of [
+      "needsReconciliationAt",
+      "reconciliationReason",
+      "refundNote",
+      "refundAttempts",
+      "refundOwedMinor",
+      "refundedMinor",
+      "paymentIntentId",
+      "shopId",
+      "userId",
+      "notes",
+      "address",
+      "updatedAt",
+      "isDeleted",
+      "shippingAddressSnapshot",
+      "products",
+    ]) {
+      expect(keys).not.toContain(internal);
+    }
+  });
+
+  it("keeps the three coupon fields the page renders and no more", async () => {
+    const order = await runDetail("user");
+
+    expect(Object.keys(order.couponCode).sort()).toEqual(
+      ["discountType", "discountValue", "public_name"],
+    );
+    expect(db.discount_codes.findUnique.mock.calls[0][0].select).toEqual({
+      public_name: true,
+      discountType: true,
+      discountValue: true,
+    });
+  });
+
+  it("asks the database only for what it will use", async () => {
+    await runDetail("user");
+
+    const select = db.orders.findUnique.mock.calls[0][0].select;
+    expect(select).not.toHaveProperty("user");
+    expect(select).not.toHaveProperty("refundNote");
+    expect(select).not.toHaveProperty("needsReconciliationAt");
+    expect(select.items.select).not.toHaveProperty("personalizationData");
+    // Read to decide the answer, so it is in the query and not in the response.
+    expect(select).toHaveProperty("shopId", true);
+    expect(select).toHaveProperty("userId", true);
+  });
+});
+
+describe("the order a seller gets", () => {
+  it("is the buyer's shape without the buyer's own references", async () => {
+    const order = await runDetail("seller");
+
+    expect(Object.keys(order).sort()).toEqual(STAFF_KEYS);
+  });
+
+  it("carries the personalisation the seller has to make", async () => {
+    const order = await runDetail("seller");
+
+    expect(order.items[0].personalizationData).toEqual({ text: "Happy birthday" });
+  });
+});
+
+describe("the order an admin gets", () => {
+  it("is the seller's shape without the personalisation", async () => {
+    const order = await runDetail("admin");
+
+    expect(Object.keys(order).sort()).toEqual(STAFF_KEYS);
+    expect(order.items[0]).not.toHaveProperty("personalizationData");
+  });
+});
+
+describe("the buyer's order list", () => {
+  const runList = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await getUserOrders({ user: { id: BUYER_ID }, query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  it("carries the checkout reference payment-success filters by", async () => {
+    const orders = await runList();
+
+    expect(db.orders.findMany.mock.calls[0][0].select).toHaveProperty("sessionId", true);
+    expect(orders[0].sessionId).toBe("cs_test_1");
+  });
+
+  it("does not read line items or the address for a list that renders neither", async () => {
+    await runList();
+
+    const select = db.orders.findMany.mock.calls[0][0].select;
+    expect(select).not.toHaveProperty("items");
+    expect(select).not.toHaveProperty("shippingAddressSnapshot");
+    expect(select).not.toHaveProperty("paymentIntentId");
+    expect(select).not.toHaveProperty("needsReconciliationAt");
+  });
+
+  // A row handed back wider than the select must still leave as the select,
+  // which is what fails if the handler goes back to spreading the whole row.
+  it("sends exactly the list fields even when the row is wider", async () => {
+    const orders = await runList();
+
+    expect(Object.keys(orders[0]).sort()).toEqual(
+      ["createdAt", "deliveryStatus", "discountAmount", "id", "paymentMethod", "refundStatus", "sessionId", "status", "total"].sort(),
+    );
+  });
+});
+
+describe("the projection itself", () => {
+  it("differs between audiences only where the audiences differ", () => {
+    const buyer = orderDetailSelect("buyer");
+    const seller = orderDetailSelect("seller");
+    const admin = orderDetailSelect("admin");
+
+    // The query is wider than either response (it carries the ids the access
+    // checks compare), so the difference is the buyer's own checkout reference.
+    expect(Object.keys(buyer).filter((key) => !(key in seller)).sort()).toEqual(["sessionId"]);
+    expect(Object.keys(seller).sort()).toEqual(Object.keys(admin).sort());
+  });
+
+  it("gives the list the same line fields and no line items", () => {
+    const list = orderListSelect();
+
+    for (const key of [
+      "id",
+      "status",
+      "deliveryStatus",
+      "total",
+      "discountAmount",
+      "createdAt",
+      "paymentMethod",
+      "refundStatus",
+      "sessionId",
+    ]) {
+      expect(list).toHaveProperty(key, true);
+    }
+    expect(list).not.toHaveProperty("items");
+    expect(list).not.toHaveProperty("userId");
+  });
+});
+
+const LINE_KEYS = [
+  "createdAt",
+  "deliveryStatus",
+  "discountAmount",
+  "id",
+  "paymentMethod",
+  "refundStatus",
+  "status",
+  "total",
+].sort();
+
+describe("the admin's recent orders", () => {
+  const runRecent = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...fullOrderRow(),
+        user: {
+          id: BUYER_ID,
+          name: "Zeyad",
+          email: "z@example.com",
+          phone: "+201068914750",
+          role: "user",
+          password: "hash",
+        },
+      },
+    ]);
+    await getRecentOrders({} as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  it("carries the admin line fields, the buyer and one line item", async () => {
+    const orders = await runRecent();
+
+    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "items", "user"].sort());
+    // The buyer is picked too: the only field on the row not narrowed was the
+    // one attached to it, and widening that select would have reached every
+    // seller's list with nothing to catch it.
+    expect(Object.keys(orders[0].user).sort()).toEqual(["email", "id", "name"]);
+    expect(db.orders.findMany.mock.calls[0][0].select.user.select).toEqual({
+      id: true,
+      name: true,
+      email: true,
+    });
+    expect(Object.keys(orders[0].items[0]).sort()).toEqual(
+      ["price", "product", "productId", "quantity", "selectedOptions"].sort(),
+    );
+  });
+
+  it("reads a projection rather than the whole row", async () => {
+    await runRecent();
+
+    const args = db.orders.findMany.mock.calls[0][0];
+    expect(args).not.toHaveProperty("include");
+    expect(args.select).not.toHaveProperty("refundNote");
+    expect(args.select).not.toHaveProperty("needsReconciliationAt");
+    expect(args.select).not.toHaveProperty("paymentIntentId");
+    expect(args.select).not.toHaveProperty("shippingAddressSnapshot");
+  });
+});
+
+describe("the seller's order list", () => {
+  const runSeller = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...fullOrderRow(),
+        user: {
+          id: BUYER_ID,
+          name: "Zeyad",
+          email: "z@example.com",
+          phone: "+201068914750",
+          role: "user",
+          password: "hash",
+          avatar: { url: "avatar.png", public_id: "abc" },
+        },
+      },
+    ]);
+    db.orders.count.mockResolvedValue(1);
+    await getSellerOrders({ seller: { id: "seller-1" }, query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  it("carries the seller line fields, the buyer and the personalisation", async () => {
+    const orders = await runSeller();
+
+    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "items", "user"].sort());
+    expect(Object.keys(orders[0].user).sort()).toEqual(["avatar", "email", "id", "name"]);
+    expect(Object.keys(orders[0].user.avatar)).toEqual(["url"]);
+    expect(orders[0].user.avatar.url).toBe("avatar.png");
+    expect(Object.keys(orders[0].items[0]).sort()).toEqual(
+      ["personalizationData", "price", "productId", "quantity", "selectedOptions"].sort(),
+    );
+  });
+
+  // The defect the reviewer found next door: the rows used to go back as they
+  // came, so a seller's list carried the whole order row.
+  it("does not hand the seller the reconciliation or refund bookkeeping", async () => {
+    const orders = await runSeller();
+
+    for (const internal of [
+      "needsReconciliationAt",
+      "reconciliationReason",
+      "refundNote",
+      "refundAttempts",
+      "refundOwedMinor",
+      "refundedMinor",
+      "paymentIntentId",
+      "shopId",
+      "userId",
+      "notes",
+      "shippingAddressSnapshot",
+    ]) {
+      expect(Object.keys(orders[0])).not.toContain(internal);
+    }
+  });
+
+  it("reads a projection rather than the whole row", async () => {
+    await runSeller();
+
+    const args = db.orders.findMany.mock.calls[0][0];
+    expect(args).not.toHaveProperty("include");
+    expect(args.select).not.toHaveProperty("refundNote");
+    expect(args.select).not.toHaveProperty("needsReconciliationAt");
+  });
+});

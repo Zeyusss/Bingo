@@ -1779,29 +1779,15 @@ export const getSellerOrders = async (
     const [orders, total] = await Promise.all([
       prisma.orders.findMany({
         where: whereClause,
-        include: {
-          user: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              avatar: {
-                select: {
-                  url: true
-                }
-              },
-            },
-          },
-          items: {
-            select: {
-              id: true,
-              productId: true,
-              quantity: true,
-              price: true,
-              selectedOptions: true,
-              personalizationData: true,
-            },
-          },
+        // The rows used to go back exactly as they came, so a seller's order
+        // list carried the whole order row: the reconciliation stamps, the
+        // refund bookkeeping, the payment intent id, the internal notes and the
+        // full shipping address snapshot. Same projection as the seller's order
+        // page, plus the buyer they need to recognise the order by.
+        select: {
+          ...orderLineView("seller"),
+          user: { select: orderBuyerSelect(true) },
+          items: { select: orderItemView("seller") },
         },
         orderBy,
         skip,
@@ -1818,7 +1804,11 @@ export const getSellerOrders = async (
 
     res.status(200).json({
       success: true,
-      orders,
+      orders: orders.map((order: any) => ({
+        ...pickFields(order, orderLineView("seller")),
+        user: pickBuyer(order.user, true),
+        items: order.items.map((item: any) => pickFields(item, orderItemView("seller"))),
+      })),
       pagination: {
         page,
         limit,
@@ -1834,6 +1824,115 @@ export const getSellerOrders = async (
 };
 
 // get order details
+// ---- What an order looks like to each audience (row 231) ----
+//
+// Three screens read an order - the buyer's order page, the seller's and the
+// admin's - and each of them used to get every column of the row plus the whole
+// address row. So a buyer's own page carried the reconciliation stamps, the
+// refund attempts and the payment intent id, and an address row went out with
+// its owner's user id and label on it. One definition here, chosen by the
+// audience that is asking, so the three cannot drift apart again.
+const ORDER_LINE_VIEW = {
+  id: true,
+  status: true,
+  deliveryStatus: true,
+  total: true,
+  discountAmount: true,
+  createdAt: true,
+  paymentMethod: true,
+  refundStatus: true,
+} as const;
+
+// The buyer's own checkout reference: payment-success filters the list by it to
+// find the order the buyer just placed.
+const ORDER_SESSION_VIEW = { sessionId: true } as const;
+
+// The six fields the three order pages render. The address row also carries its
+// owner's user id, a label and a default flag; none of that belongs in an order.
+const ORDER_ADDRESS_VIEW = {
+  name: true,
+  phone: true,
+  street: true,
+  city: true,
+  country: true,
+  zip: true,
+} as const;
+
+// The three coupon fields the order pages render. The row also carries its
+// usedCount, its maxUses and the seller who made it.
+const ORDER_COUPON_VIEW = {
+  public_name: true,
+  discountType: true,
+  discountValue: true,
+} as const;
+
+const ORDER_ITEM_VIEW = {
+  productId: true,
+  quantity: true,
+  price: true,
+  selectedOptions: true,
+} as const;
+
+// Read to decide the answer, never sent: the two ids the access checks compare,
+// and the two fields the handler resolves into the address and the coupon.
+const ORDER_INTERNAL_FIELDS = {
+  shopId: true,
+  userId: true,
+  shippingAddressId: true,
+  couponCode: true,
+  shippingAddressSnapshot: true,
+} as const;
+
+export type OrderAudience = "buyer" | "seller" | "admin";
+
+/** The columns an order page may see. `shippingAddressId` is the buyer's own. */
+export const orderLineView = (audience: OrderAudience): Record<string, true> => ({
+  ...ORDER_LINE_VIEW,
+  ...(audience === "buyer" ? { ...ORDER_SESSION_VIEW, shippingAddressId: true } : {}),
+});
+
+/** The line-item fields, and the personalisation only the seller has to make. */
+export const orderItemView = (audience: OrderAudience): Record<string, true> =>
+  audience === "seller"
+    ? { ...ORDER_ITEM_VIEW, personalizationData: true }
+    : { ...ORDER_ITEM_VIEW };
+
+/** The query for one order: what the page sees, plus what the handler needs. */
+export const orderDetailSelect = (audience: OrderAudience) => ({
+  ...orderLineView(audience),
+  ...ORDER_INTERNAL_FIELDS,
+  // One definition of the item fields for the query and the response, so the
+  // two cannot drift: the seller's screens show the personalisation, the
+  // buyer's and the admin's do not.
+  items: { select: orderItemView(audience) },
+});
+
+/** The list query: one row per order, no line items and no address. */
+export const orderListSelect = () => ({
+  ...ORDER_LINE_VIEW,
+  ...ORDER_SESSION_VIEW,
+});
+
+// The buyer attached to an order on a staff list. Same rule one level down: the
+// select is built from this, and the response is picked through it, so widening
+// the select by a field cannot put it on every seller's list.
+const ORDER_BUYER_VIEW = { id: true, name: true, email: true } as const;
+
+export const orderBuyerSelect = (withAvatar: boolean): Record<string, any> =>
+  withAvatar ? { ...ORDER_BUYER_VIEW, avatar: { select: { url: true } } } : { ...ORDER_BUYER_VIEW };
+
+export const pickBuyer = (buyer: any, withAvatar: boolean) => {
+  if (!buyer) return null;
+  const picked = pickFields(buyer, ORDER_BUYER_VIEW);
+  return withAvatar ? { ...picked, avatar: buyer.avatar ? { url: buyer.avatar.url } : null } : picked;
+};
+
+/** Keeps only the listed fields, so a wider query cannot widen the response. */
+export const pickFields = (row: any, fields: Record<string, true>) =>
+  Object.fromEntries(Object.keys(fields).map((key) => [key, row?.[key]]));
+
+export const pickAddress = (address: any) => (address ? pickFields(address, ORDER_ADDRESS_VIEW) : null);
+
 export const getOrderDetails = async (
   req: any,
   res: Response,
@@ -1849,12 +1948,12 @@ export const getOrderDetails = async (
       return next(new NotFoundError("Invalid order ID format. Expected MongoDB ObjectId (24 characters)."));
     }
     
+    const audience: OrderAudience =
+      req.role === "seller" ? "seller" : req.role === "admin" ? "admin" : "buyer";
+
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
-      include: {
-        user: { select: { id: true, name: true, email: true, avatar: true } },
-        items: true,
-      },
+      select: orderDetailSelect(audience),
     });
     if (!order) {
       return next(new NotFoundError("Order not found with this id!"));
@@ -1878,7 +1977,10 @@ export const getOrderDetails = async (
 
     const [shippingAddress, coupon] = await Promise.all([
       order.shippingAddressId
-        ? prisma.address.findUnique({ where: { id: order.shippingAddressId } })
+        ? prisma.address.findUnique({
+            where: { id: order.shippingAddressId },
+            select: ORDER_ADDRESS_VIEW,
+          })
         : Promise.resolve(null),
       order.couponCode
         ? prisma.discount_codes.findUnique({
@@ -1887,13 +1989,15 @@ export const getOrderDetails = async (
             // used to go out with the order, so a buyer's own order page
             // carried the code's usedCount and maxUses (how many times it has
             // been used and how many are allowed) and the seller's id.
-            select: { public_name: true, discountType: true, discountValue: true },
+            select: ORDER_COUPON_VIEW,
           })
         : Promise.resolve(null),
     ]);
 
+    // The snapshot is a Json blob written at checkout: it is narrowed the same
+    // way the address row is, so the fallback cannot carry more than the row.
     const finalShippingAddress =
-      shippingAddress || order.shippingAddressSnapshot;
+      pickAddress(shippingAddress) || pickAddress(order.shippingAddressSnapshot);
 
     const productIds = order.items.map((item: any) => item.productId);
     const products =
@@ -1905,18 +2009,20 @@ export const getOrderDetails = async (
         : [];
     const productMap = new Map(products.map((p: any) => [p.id, p]));
     const items = order.items.map((item: any) => ({
-      ...item,
-      selectedOptions: item.selectedOptions,
+      ...pickFields(item, orderItemView(audience)),
       product: productMap.get(item.productId) || null,
     }));
 
+    // Built from the audience's fields rather than spread from the row: the
+    // query above is wider than the response on purpose, and a spread would put
+    // the shop id, the buyer's user id and the snapshot back on the page.
     res.status(200).json({
       success: true,
       order: {
-        ...order,
+        ...pickFields(order, orderLineView(audience)),
         items,
         shippingAddress: finalShippingAddress,
-        couponCode: coupon,
+        couponCode: coupon ? pickFields(coupon, ORDER_COUPON_VIEW) : null,
       },
     });
   } catch (error) {
@@ -2564,6 +2670,11 @@ export const getUserOrders = async (
     // ?page= and ?limit= (up to 200).
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 200));
+    // What the order list and the profile summary render, and nothing else: the
+    // row used to go out whole, which put the reconciliation stamps, the refund
+    // bookkeeping and the payment intent id in the buyer's browser. No list
+    // screen renders line items or the address, so neither is read here; the
+    // order page fetches both for the one order it shows.
     const orders = await prisma.orders.findMany({
       where: {
         userId: req.user.id,
@@ -2571,9 +2682,7 @@ export const getUserOrders = async (
         // not see them in their order history.
         isDeleted: false,
       },
-      include: {
-        items: true,
-      },
+      select: orderListSelect(),
       orderBy: {
         createdAt: "desc",
       },
@@ -2583,10 +2692,9 @@ export const getUserOrders = async (
 
     res.status(200).json({
       success: true,
-      orders: orders.map((order) => ({
-        ...order,
-        shippingAddress: order.shippingAddressSnapshot,
-      })),
+      // Picked rather than passed through: the query is already narrow, and the
+      // response should be decided by the projection even if the row is wider.
+      orders: orders.map((order: any) => pickFields(order, orderListSelect())),
     });
   } catch (error) {
     return next(error);
@@ -2604,19 +2712,14 @@ export const getRecentOrders = async (
       where: { isDeleted: false },
       orderBy: { createdAt: "desc" },
       take: 10,
-      include: {
-        user: {
-          select: { id: true, name: true, email: true },
-        },
-        items: {
-          take: 1, 
-          select: {
-            id: true,
-            productId: true,
-            quantity: true,
-            price: true,
-          },
-        },
+      // A projection, not the whole row: this used to `include`, which brought
+      // every column back and then spread them into the response, so the admin
+      // dashboard's recent orders carried the reconciliation stamps, the refund
+      // bookkeeping and the payment intent id.
+      select: {
+        ...orderLineView("admin"),
+        user: { select: orderBuyerSelect(false) },
+        items: { take: 1, select: orderItemView("admin") },
       },
     });
 
@@ -2632,11 +2735,13 @@ export const getRecentOrders = async (
 
     const productMap = new Map(products.map((p) => [p.id, p]));
 
-    const ordersWithProducts = orders.map((order) => ({
-      ...order,
-      items: order.items.map((item, index) =>
-        index === 0 ? { ...item, product: productMap.get(item.productId) ?? null } : item
-      ),
+    const ordersWithProducts = orders.map((order: any) => ({
+      ...pickFields(order, orderLineView("admin")),
+      user: pickBuyer(order.user, false),
+      items: order.items.map((item: any, index: number) => {
+        const view = pickFields(item, orderItemView("admin"));
+        return index === 0 ? { ...view, product: productMap.get(item.productId) ?? null } : view;
+      }),
     }));
 
     res.json({ success: true, orders: ordersWithProducts });
