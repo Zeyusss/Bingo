@@ -223,7 +223,16 @@ Back to Cart
       await axiosInstance.post("/order/api/confirm-cod-order", { sessionId });
       router.push(`/payment-success?sessionId=${sessionId}&method=cod`);
     } catch (err: any) {
-      setCodError(err?.response?.data?.message || "Could not place the order. Please try again.");
+      const refusal = err?.response?.data;
+      // The session went away between the verify call and this click. Nothing was
+      // charged and there is nothing left to pay, so this is the same closed
+      // checkout the other two call sites already show - not an inline error
+      // under a button that can no longer work.
+      if (refusal?.code === "checkout_session_gone") {
+        setCheckoutGone(refusal?.message || CHECKOUT_GONE_FALLBACK);
+        return;
+      }
+      setCodError(refusal?.message || "Could not place the order. Please try again.");
     } finally {
       setPlacingOrder(false);
     }

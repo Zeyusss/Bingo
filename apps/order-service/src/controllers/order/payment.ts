@@ -95,10 +95,10 @@ const slideCheckoutWindow = async (
 // page keys on the code, not the words, so every one of these has to carry it:
 // a missing session, one past its cap, and one that vanished mid-request are the
 // same thing to the buyer and get the same answer.
-const SESSION_GONE_MESSAGE =
+export const SESSION_GONE_MESSAGE =
   "This checkout is no longer open, so nothing has been charged. Please start again from your cart.";
 
-const sendSessionGone = (res: Response) =>
+export const sendSessionGone = (res: Response) =>
   res.status(404).json({
     status: "error",
     message: SESSION_GONE_MESSAGE,

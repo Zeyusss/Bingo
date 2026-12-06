@@ -184,6 +184,20 @@ describe("confirmCashOnDelivery", () => {
     expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
   });
 
+  it("answers a vanished session with the closed-checkout code the page keys on", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    const body = res.json.mock.calls[0][0];
+    // Without this code the page fell through to its inline red error and left
+    // the buyer on a pay button for a checkout that no longer exists.
+    expect(body.code).toBe("checkout_session_gone");
+    expect(body.message).toMatch(/no longer open/);
+    expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+  });
+
   it("rejects a session that belongs to someone else", async () => {
     const { res } = await call(makeReq({ sessionId: "session-1" }, { id: "user-2" }));
 
