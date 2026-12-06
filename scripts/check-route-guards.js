@@ -120,14 +120,10 @@ const ALLOWED = [
 // entry is an excuse with an expiry built in: once the route carries the guard,
 // this check fails until the entry is deleted, so it cannot quietly become
 // permanent.
-const EXCUSED = [
-  {
-    method: "GET",
-    path: "/admin/api/get-all",
-    guard: "admin",
-    reason: "second audit B1: site_config with no guard at all; the fix adds isAdmin",
-  },
-];
+//
+// Empty since #484: GET /admin/api/get-all was its only entry, and it carries
+// isAuthenticated and isAdmin now, so the route answers to its real guard.
+const EXCUSED = [];
 
 // ---------------------------------------------------------------------------
 // Reading the route files
