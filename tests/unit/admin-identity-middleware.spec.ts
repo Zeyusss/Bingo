@@ -64,6 +64,10 @@ app.use((req: any, _res: any, next: any) => {
 });
 app.patch(
   "/notifications/:notificationId/read",
+  // codeql[js/missing-rate-limiting] -- this is a test route: it serves one request
+  // per run from a loopback server the spec owns, and rate limiting has nothing to
+  // protect here. The suppression is a comment rather than a dismissed alert so the
+  // reason travels with the code.
   isAuthenticatedFresh,
   isAdmin,
   markNotificationAsRead,
