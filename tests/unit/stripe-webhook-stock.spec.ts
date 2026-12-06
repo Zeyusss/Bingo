@@ -131,7 +131,13 @@ describe("payment_intent.succeeded webhook", () => {
 
     expect(db.$transaction).toHaveBeenCalledTimes(1);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", status: { in: ["pending_payment", "abandoned"] } },
+      where: {
+        id: "order-1",
+        status: { in: ["pending_payment", "abandoned"] },
+        AND: [
+          { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
+        ],
+      },
       // The method is written here too: checkout leaves it empty and this is
       // the first place that knows how the buyer paid.
       data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "Credit Card" },

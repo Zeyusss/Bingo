@@ -10,6 +10,7 @@ import { commitReservation, releaseReservation } from "../../utils/stock-reserva
 import { couponUsedCountIsAbsent } from "../../utils/coupon-data";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { refundRecord } from "../../utils/order-refund-record";
+import { claimableOrderWhere } from "../../utils/order-claim-filters";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -366,7 +367,9 @@ export const completeOrders = async (
         // Only an order that is still waiting for payment can be claimed, so a
         // repeated webhook or a double click does not take stock twice.
         const claim = await tx.orders.updateMany({
-          where: { id: order.id, status: { in: claimFromStatuses } },
+          // A stamped order is waiting for a person, not for a completion - see
+          // claimableOrderWhere for why the stamp's column needs unset().
+          where: claimableOrderWhere(order.id, claimFromStatuses),
           data: orderUpdate as Prisma.ordersUpdateManyMutationInput,
         });
         if (claim.count === 0) {
