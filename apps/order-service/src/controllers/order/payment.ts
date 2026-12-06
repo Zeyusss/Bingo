@@ -1458,10 +1458,11 @@ export const verifyingPaymentSession = async (
     }
 
     const session = JSON.parse(sessionData);
-    if (session.userId !== userId) {
-      return sendApiError(res, 403, "Forbidden");
-    }
-    if (!userId) {
+    // The `!userId` arm is for the compiler, not for the buyer: a caller with no
+    // user id already returned above, so it cannot be true here. It narrows the
+    // type for the two calls below and is why nothing below needs a non-null
+    // assertion - do not pull it back out into a separate branch.
+    if (!userId || session.userId !== userId) {
       return sendApiError(res, 403, "Forbidden");
     }
 
