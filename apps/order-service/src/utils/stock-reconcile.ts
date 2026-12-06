@@ -178,10 +178,41 @@ export const reconcileReservedStock = async ({
     _sum: { quantity: true },
   });
   const heldByProduct = new Map<string, number>();
+  const unreadable: unknown[] = [];
   for (const group of grouped ?? []) {
-    if (typeof group?.productId === 'string') {
-      heldByProduct.set(group.productId, Number(group._sum?.quantity ?? 0));
+    const productId = group?.productId;
+    if (typeof productId !== 'string') {
+      // A key this code cannot read used to be skipped, which reads as "this
+      // product holds nothing" - and every counter below is then computed from a
+      // map missing rows the job never saw. Abort: a reconcile that cannot read
+      // the rows must neither report nor fix.
+      unreadable.push(productId);
+      continue;
     }
+    heldByProduct.set(productId, Number(group._sum?.quantity ?? 0));
+  }
+  if (unreadable.length > 0) {
+    const stopped =
+      `${unreadable.length} grouped rows carry a productId this code cannot read ` +
+      `(first: ${JSON.stringify(unreadable[0])}); refusing to reconcile rather than ` +
+      `count them as no held rows`;
+    logger.error(`Reserved stock reconcile: ${stopped}.`);
+    return {
+      checked: products.length,
+      differing: 0,
+      fixed: 0,
+      wouldFix: 0,
+      unwritable: 0,
+      excessProducts: 0,
+      excessUnits: 0,
+      excessSamples: [],
+      lostReservations: 0,
+      lostUnits: 0,
+      lostReservationsLastDay: 0,
+      danglingRows: 0,
+      danglingUnits: 0,
+      stopped,
+    };
   }
   const known = new Set(products.map((product: any) => product.id));
 

@@ -127,10 +127,34 @@ export const reconcileCouponUsage = async ({
     _count: { _all: true },
   });
   const rowsByCoupon = new Map<string, number>();
+  const unreadable: unknown[] = [];
   for (const group of grouped ?? []) {
-    if (typeof group?.couponId === 'string') {
-      rowsByCoupon.set(group.couponId, Number(group._count?._all ?? 0));
+    const couponId = group?.couponId;
+    if (typeof couponId !== 'string') {
+      // A key this code cannot read used to be skipped, which reads as "this
+      // coupon has no redemptions" - and usedCount would then be written from a
+      // map missing rows the job never saw. Abort: a reconcile that cannot read
+      // the rows must neither report nor fix.
+      unreadable.push(couponId);
+      continue;
     }
+    rowsByCoupon.set(couponId, Number(group._count?._all ?? 0));
+  }
+  if (unreadable.length > 0) {
+    const stopped =
+      `${unreadable.length} grouped rows carry a couponId this code cannot read ` +
+      `(first: ${JSON.stringify(unreadable[0])}); refusing to reconcile rather than ` +
+      `count them as no redemptions`;
+    logger.error(`Coupon usage reconcile: ${stopped}.`);
+    return {
+      checked: coupons.length,
+      differing: 0,
+      fixed: 0,
+      wouldFix: 0,
+      unwritable: 0,
+      danglingRows: 0,
+      stopped,
+    };
   }
   const known = new Set(coupons.map((coupon: any) => coupon.id));
 

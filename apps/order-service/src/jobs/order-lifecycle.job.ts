@@ -1499,14 +1499,53 @@ export const reconcileCouponUsageJob = scheduleJob('order-reconcile-coupon-usage
 //     --external:@prisma/client \
 //     --outfile=node_modules/.cache/stock-reconcile.cjs
 //   DATABASE_URL='mongodb://...' node node_modules/.cache/stock-reconcile.cjs
+export const STOCK_RECONCILE_ALERT_TITLE = 'Reserved stock reconcile stopped without writing';
+
+// The coupon side alerts on a stop and the stock side only logged. That was
+// defensible while a stop meant "the ceiling was hit and the backlog is being
+// worked off"; now one group key the job cannot read stops every product's
+// counter repair, and the only trace was a log line nobody reads. Same shape as
+// the coupon alert, once an hour while it keeps stopping.
+export const alertStockReconcileStopped = async (message: string) => {
+  try {
+    const adminUser = await prisma.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    const alreadyTold = await prisma.notifications.findFirst({
+      where: {
+        receiverId: adminUser.id,
+        title: STOCK_RECONCILE_ALERT_TITLE,
+        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (alreadyTold) return;
+    await prisma.notifications.create({
+      data: {
+        title: STOCK_RECONCILE_ALERT_TITLE,
+        message,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/cron-jobs`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(`[order-lifecycle] Could not alert the admin about the reserved stock reconcile: ${notifyError}`);
+  }
+};
+
 export const runReservedStockReconcile = async ({
   prisma: client,
   logger: log,
   reconcile = reconcileReservedStock,
+  alert = alertStockReconcileStopped,
 }: {
   prisma: any;
   logger: any;
   reconcile?: typeof reconcileReservedStock;
+  alert?: (message: string) => Promise<void>;
 }) => {
   const result = await reconcile({ prisma: client, logger: log, apply: true });
   if (result.stopped) {
@@ -1517,13 +1556,21 @@ export const runReservedStockReconcile = async ({
         `[order-lifecycle] Reserved stock reconcile raised ${result.fixed} of the ${result.differing} counters that were short; the rest wait for the next run (${result.stopped}).`,
       );
     } else {
-      // Nothing could be written: either every differing product has no
-      // reservedStock on its row, or the counters changed under the run. Both
-      // are visible on the admin job dashboard, and the message names the fix,
-      // so this is a log line rather than a notification.
-      log.error(
-        `[order-lifecycle] Reserved stock reconcile stopped without writing: ${result.stopped}. ${result.unwritable > 0 ? 'Products with no reservedStock need scripts/backfill-product-counters.mjs. ' : ''}Their counters stay short of their held rows until a run completes.`,
-      );
+      // Nothing could be written. The first sentence names every cause there
+      // is, because an operator reading it goes looking: a grouped row whose key
+      // could not be read (the whole run stops), every differing product having
+      // no reservedStock on its row, or the counters changing under the run.
+      // The counters stay short until a run completes, so this is a notification
+      // as well as a log line - one bad group key otherwise stops every
+      // product's repair with nothing but a log to show for it.
+      const message =
+        `[order-lifecycle] Reserved stock reconcile stopped without writing: ${result.stopped}. ` +
+        `Causes, in order: a grouped row whose key could not be read (the whole run stops until that data is fixed), ` +
+        `every differing product having no reservedStock on its row${result.unwritable > 0 ? ' (run scripts/backfill-product-counters.mjs)' : ''}, ` +
+        `or the counters changing under the run. ` +
+        `Their counters stay short of their held rows until a run completes.`;
+      log.error(message);
+      await alert(message);
     }
   }
   return result;
