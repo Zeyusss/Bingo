@@ -20,6 +20,13 @@ import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { decideCase, setFundsFrozen } from "../utils/case-decision";
 import { escalateReconciliation } from "../utils/reconciliation-queue";
+import {
+  HELP_NOTIFY_RETRY_AFTER_MS,
+  claimableHelpRequestWhere,
+  helpRequestLeaseUntil,
+  unnotifiedHelpRequestWhere,
+  notifySellerOfHelpRequest,
+} from "../utils/help-request-notify";
 import { unset } from "@packages/libs/mongo/unset";
 
 const logger = createLogger("order-service");
@@ -335,6 +342,117 @@ export const reconciliationSweepJob = scheduleJob("reconciliation-sweep", "0 * *
   } catch (error) {
     logger.error(`[reconciliation-sweep] Sweep failed: ${error}`);
     await recordJobRun("reconciliation_sweep", {
+      status: "Failed",
+      startedAt,
+      durationMs: Date.now() - started,
+      error: String(error),
+    });
+  }
+});
+
+
+// 4. A help request the seller was never told about is retried.
+//
+// The notice and the stamp are one transaction, so a failed notification leaves
+// sellerNotifiedAt empty rather than claiming a notice that never went out. That
+// is honest, but nothing acted on it: a seller who was never told was never told.
+// This sweep is the actor. It only picks up requests older than
+// HELP_NOTIFY_RETRY_AFTER_MS, so it never races the create request's own attempt.
+export const HELP_NOTIFY_BATCH = 25;
+
+export async function retryHelpRequestNotifications(now: Date = new Date()) {
+  const due = await prisma.help_requests.findMany({
+    where: unnotifiedHelpRequestWhere(now),
+    orderBy: { createdAt: "asc" },
+    take: HELP_NOTIFY_BATCH,
+    select: {
+      id: true,
+      orderId: true,
+      shopId: true,
+      type: true,
+      message: true,
+      userId: true,
+    },
+  });
+
+  const notified: string[] = [];
+  const noSeller: string[] = [];
+  const failed: string[] = [];
+  const skipped: string[] = [];
+  for (const request of due as any[]) {
+    // Claim before notifying. Two sweeps reading the same unstamped request is
+    // normal - the cron lock fails open - and only the one that moves the lease
+    // wins, so the seller is told once.
+    const lease = helpRequestLeaseUntil(now);
+    try {
+      const claimed = await prisma.help_requests.updateMany({
+        where: claimableHelpRequestWhere(request.id, now),
+        data: { sellerNotifyLeaseUntil: lease },
+      });
+      if (claimed.count === 0) {
+        skipped.push(request.id);
+        continue;
+      }
+    } catch (error: any) {
+      failed.push(request.id);
+      logger.warning(
+        `[help-notify-sweep] could not claim help request ${request.id}: ${error?.message || error}`,
+      );
+      continue;
+    }
+
+    try {
+      const stamped = await notifySellerOfHelpRequest(prisma, {
+        helpRequestId: request.id,
+        orderId: request.orderId,
+        shopId: request.shopId,
+        type: request.type,
+        text: request.message,
+        userId: request.userId,
+      });
+      if (stamped) notified.push(request.id);
+      else noSeller.push(request.id);
+    } catch (error: any) {
+      failed.push(request.id);
+      // Hand the claim back, conditioned on the lease this run set: a release
+      // that matched on the id alone would clear a lease another sweep had
+      // taken in the meantime and let a third one in. Left unstamped on
+      // purpose, so the next sweep tries again.
+      try {
+        await prisma.help_requests.updateMany({
+          where: { id: request.id, sellerNotifyLeaseUntil: lease },
+          data: { sellerNotifyLeaseUntil: null },
+        });
+      } catch (releaseError: any) {
+        logger.warning(
+          `[help-notify-sweep] could not release the claim on help request ${request.id}: ${releaseError?.message || releaseError}`,
+        );
+      }
+      logger.warning(
+        `[help-notify-sweep] could not tell the seller about help request ${request.id}: ${error?.message || error}`,
+      );
+    }
+  }
+  return { notified, noSeller, failed, skipped, ageMs: HELP_NOTIFY_RETRY_AFTER_MS };
+}
+
+export const helpNotifySweepJob = scheduleJob("help-notify-sweep", "*/10 * * * *", async () => {
+  if (!(await acquireCronLock("help-notify-sweep", LOCK_MS))) return;
+  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  try {
+    const result = await retryHelpRequestNotifications();
+    if (result.notified.length || result.failed.length) {
+      logger.info(`[help-notify-sweep] ${JSON.stringify(result)} in ${Date.now() - started}ms`);
+    }
+    await recordJobRun("help_notify_sweep", {
+      status: "Success",
+      startedAt,
+      durationMs: Date.now() - started,
+      details: result,
+    });
+  } catch (error) {
+    await recordJobRun("help_notify_sweep", {
       status: "Failed",
       startedAt,
       durationMs: Date.now() - started,
