@@ -39,6 +39,29 @@ import { ValidationError } from "@packages/error-handler";
 
 const db = prisma as any;
 
+// Every reserve write carries this arm: a product the purge is deleting must not
+// take a hold, because its document can be removed before the release runs.
+const notPurged = {
+  OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
+};
+
+// Mongo's answer to the filter above, for the documents these tests hand in.
+// `{ not: true }` needs the field to be there - that is why the isSet arm exists
+// - so an absent isDeleted matches through `isSet: false` only.
+const matchesWhere = (where: any, doc: any): boolean => {
+  if (where.id !== doc.id) return false;
+  if (where.stock?.gte != null && !(doc.stock >= where.stock.gte)) return false;
+  if (Array.isArray(where.OR)) {
+    const ok = where.OR.some((arm: any) => {
+      if (arm.isDeleted?.not === true) return "isDeleted" in doc && doc.isDeleted !== true;
+      if (arm.isDeleted?.isSet === false) return !("isDeleted" in doc);
+      return false;
+    });
+    if (!ok) return false;
+  }
+  return true;
+};
+
 // A transaction handle that talks to the same mocked collections.
 const tx = () => ({
   products: db.products,
@@ -75,11 +98,11 @@ describe("reserveCartStock", () => {
     );
 
     expect(db.products.updateMany).toHaveBeenNthCalledWith(1, {
-      where: { id: "product-1", stock: { gte: 2 } },
+      where: { id: "product-1", stock: { gte: 2 }, ...notPurged },
       data: { stock: { decrement: 2 }, reservedStock: { increment: 2 } },
     });
     expect(db.products.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "product-2", stock: { gte: 1 } },
+      where: { id: "product-2", stock: { gte: 1 }, ...notPurged },
       data: { stock: { decrement: 1 }, reservedStock: { increment: 1 } },
     });
     expect(t.stock_reservations.create).toHaveBeenCalledWith({
@@ -191,7 +214,7 @@ describe("reserveCartStock", () => {
     });
     expect(db.products.updateMany).toHaveBeenCalledTimes(1);
     expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", stock: { gte: 5 } },
+      where: { id: "product-1", stock: { gte: 5 }, ...notPurged },
       data: { stock: { decrement: 5 }, reservedStock: { increment: 5 } },
     });
   });
@@ -212,7 +235,7 @@ describe("reserveCartStock", () => {
     ).rejects.toBeInstanceOf(ValidationError);
     // The check is against what the session takes, not against each line.
     expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", stock: { gte: 12 } },
+      where: { id: "product-1", stock: { gte: 12 }, ...notPurged },
       data: { stock: { decrement: 12 }, reservedStock: { increment: 12 } },
     });
   });
@@ -226,6 +249,33 @@ describe("reserveCartStock", () => {
     ).rejects.toBeInstanceOf(ValidationError);
     // The insert came first; the throw is what takes it back.
     expect(t.stock_reservations.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a line whose product the purge has marked deleted", async () => {
+    // The purge marks a product deleted, then reads its reservation rows, then
+    // deletes the document. A hold written after that read lands on a product
+    // that is already going: the order is created, the buyer pays, and the
+    // release has no product to give the units back to.
+    const products = [{ id: "product-1", stock: 10, isDeleted: true }];
+    db.products.updateMany.mockImplementation(async ({ where }: any) => ({
+      count: products.filter((doc) => matchesWhere(where, doc)).length,
+    }));
+
+    await expect(
+      reserveCartStock(tx(), [{ id: "product-1", quantity: 2 }], "session-1"),
+    ).rejects.toBeInstanceOf(ValidationError);
+  });
+
+  it("still holds a product whose isDeleted was never written", async () => {
+    // Optional column: a product created before the field existed is not
+    // deleted, and `{ not: true }` alone would match nothing for it.
+    const products = [{ id: "product-1", stock: 10 }];
+    db.products.updateMany.mockImplementation(async ({ where }: any) => ({
+      count: products.filter((doc) => matchesWhere(where, doc)).length,
+    }));
+
+    await reserveCartStock(tx(), [{ id: "product-1", quantity: 2 }], "session-1");
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
   });
 });
 
