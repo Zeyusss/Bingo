@@ -177,9 +177,27 @@ import BuyerInbox from "../../apps/user-ui/src/app/(routes)/inbox/page";
 import SellerInbox from "../../apps/seller-ui/src/app/(routes)/dashboard/inbox/page";
 
 // jsdom has no layout: the pages scroll the thread into view, which is real
-// behaviour and not what these cases are about.
+// behaviour and not what these cases are about - except where a case is about
+// the scroll itself. The thread writes its container's scrollTop to its
+// scrollHeight, so those are pinned to a known height and every write is kept.
+const scrolls: number[] = [];
 beforeAll(() => {
   (Element.prototype as any).scrollIntoView = jest.fn();
+  Object.defineProperty(Element.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 1000,
+  });
+  Object.defineProperty(Element.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 100,
+  });
+  Object.defineProperty(Element.prototype, "scrollTop", {
+    configurable: true,
+    get: () => 0,
+    set(value: number) {
+      scrolls.push(value);
+    },
+  });
 });
 
 // A refetch is a promise chain of its own (invalidate, then the page's handler
@@ -198,6 +216,7 @@ beforeEach(() => {
   status.clear();
   missed = [];
   failMessagesRefetch = false;
+  scrolls.length = 0;
   socket.readyState = WebSocket.CLOSED;
   socket.send = jest.fn();
   context.wsReady = false;
@@ -528,4 +547,21 @@ describe("row 201, the other way round: the reload clears the badge on the messa
       ).toBeNull();
     });
   }
+
+  it("seller brings the reloaded message into view, so the reader does not have to hunt for it", async () => {
+    await pagedBackWithAMissedMessage("seller", SellerInbox);
+
+    fireEvent.click(screen.getByText("Reload to see them"));
+    await settle();
+    // The page scrolls on the next frame, with a 50ms delay of its own.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    // The reload replaced the thread with page one, whose newest message is the
+    // one the strip promised; the page takes the reader to it rather than
+    // leaving them at the top of a list that no longer explains itself.
+    expect(screen.getByText("message 15")).toBeTruthy();
+    expect(scrolls).toContain(1000);
+  });
 });
