@@ -35,13 +35,16 @@ beforeEach(() => {
     })
     .mockResolvedValue({ ratings: 4.5 });
   db.products.count.mockResolvedValue(5);
+  db.orders.count.mockResolvedValue(1);
+  // The rows behind the revenue card. The conversion numerator is counted from
+  // these, not from a second query, so the two figures cannot disagree.
   db.orders.findMany.mockResolvedValue([{ total: 1000 }]);
   db.shopAnalytics.findUnique.mockResolvedValue({ totalVisitors: 2 });
 });
 
 it("shows a rate above 100% instead of clamping it to a perfect score", async () => {
-  // Three paid orders, two unique signed-in visitors: 150%.
-  db.orders.count.mockResolvedValueOnce(1).mockResolvedValueOnce(3);
+  // Three paid orders worth money, two unique signed-in visitors: 150%.
+  db.orders.findMany.mockResolvedValue([{ total: 500 }, { total: 500 }, { total: 500 }]);
 
   const stats = await fetchShopStats("seller-1");
 
@@ -50,10 +53,46 @@ it("shows a rate above 100% instead of clamping it to a perfect score", async ()
 });
 
 it("still rounds the ordinary case", async () => {
-  db.orders.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+  db.orders.findMany.mockResolvedValue([{ total: 300 }]);
 
   const stats = await fetchShopStats("seller-1");
 
   // One order over two visitors is 50%.
   expect(stats.conversionRate).toBe(50);
+});
+
+// Row 452. A refunded order keeps the status Paid, so counting every Paid row
+// counted money that had gone back: 150% where the revenue card beside it showed
+// two sales.
+it("counts an order only when it is worth money on the revenue card", async () => {
+  db.orders.findMany.mockResolvedValue([
+    { total: 300, refundedMinor: 0, refundStatus: null, refundUnattributedAt: null },
+    { total: 300, refundedMinor: 30000, refundStatus: "refunded", refundUnattributedAt: null },
+    { total: 300, refundedMinor: 0, refundStatus: null, refundUnattributedAt: null },
+  ]);
+
+  const stats = await fetchShopStats("seller-1");
+
+  // Two sales over two visitors: 100, not the 150 the raw Paid count gave.
+  expect(stats.conversionRate).toBe(100);
+});
+
+it("still counts a partly refunded order, which kept money", async () => {
+  db.orders.findMany.mockResolvedValue([
+    { total: 300, refundedMinor: 10000, refundStatus: "refunded", refundUnattributedAt: null },
+  ]);
+
+  const stats = await fetchShopStats("seller-1");
+
+  expect(stats.conversionRate).toBe(50);
+});
+
+it("drops an order whose refund cannot be attributed", async () => {
+  db.orders.findMany.mockResolvedValue([
+    { total: 300, refundedMinor: null, refundStatus: "refunded", refundUnattributedAt: new Date() },
+  ]);
+
+  const stats = await fetchShopStats("seller-1");
+
+  expect(stats.conversionRate).toBe(0);
 });

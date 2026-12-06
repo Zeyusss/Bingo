@@ -239,7 +239,6 @@ export async function fetchShopStats(sellerId: string) {
     ordersToday,
     revenueRows,
     totalVisitors,
-    totalOrders,
   ] = await Promise.all([
     prisma.products.count({
       where: withProductNotDeleted({ shopId: shop.id, }),
@@ -290,13 +289,15 @@ export async function fetchShopStats(sellerId: string) {
       where: { shopId: shop.id },
       select: { totalVisitors: true },
     }),
-    prisma.orders.count({
-      where: {
-        shopId: shop.id,
-        ...saleOrderWhere(),
-      },
-    }),
   ]);
+
+  // An order counts as a sale exactly when it is worth money on the revenue card
+  // beside it. Fully refunded drops out, and so does a refund with nothing
+  // attributed to it; a partly refunded order still counts, because it kept
+  // something. Counting every Paid row made the numerator disagree with the
+  // revenue next to it, and with the clamp gone that disagreement prints as an
+  // overstated rate rather than hiding in a capped score.
+  const totalOrders = revenueRows.filter((order) => netRevenueOf(order) > 0).length;
 
   // Paid orders over unique signed-in visitors, and no clamp.
   //
