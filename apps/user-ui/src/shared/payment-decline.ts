@@ -55,11 +55,10 @@ export const paymentDeclineOf = (order: DeclinedOrder): PaymentDecline => {
   if (order.status !== "pending_payment") return null;
   const attempts = Number(order.paymentFailureCount ?? 0);
   if (!attempts) return null;
+  // A failed attempt is what earns the line, not the reason for it. A buyer who
+  // tried to pay and failed has to be told even when Stripe recorded no reason;
+  // the reason is the bonus, not the condition for being told.
   const reason = declineReason(order.lastPaymentError);
-  // Nothing recorded at all is not the same as an attempt with no reason: the
-  // first is an order we cannot explain, the second is Stripe saying the bank
-  // gave none. Only the second gets a line.
-  if (!reason && !isNoReasonGiven(order.lastPaymentError)) return null;
   const times = attempts > 1 ? ` ${attempts} times` : "";
   const line = reason
     ? `Your card payment did not go through${times}. ${reason}`

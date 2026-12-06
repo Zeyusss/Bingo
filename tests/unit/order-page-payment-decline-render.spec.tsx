@@ -71,6 +71,23 @@ it("tells the buyer the card was declined and how to try again", async () => {
   expect(screen.getByText("try the payment again")).toBeTruthy();
 });
 
+it("still tells the buyer when the attempt recorded no reason", async () => {
+  // The worst case: the payment failed and Stripe gave nothing to quote. Hiding
+  // the block here would leave a buyer with a dead order and no explanation.
+  getMock.mockResolvedValue({
+    data: { order: { ...declinedOrder, lastPaymentError: "no reason given", paymentFailureCount: 1 } },
+  });
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText("Your card payment did not go through, and no reason was given."),
+    ).toBeTruthy(),
+  );
+  expect(screen.getByText(/No payment has gone through for this order/)).toBeTruthy();
+});
+
 it("prints a human status and does not say Paid while the order waits", async () => {
   getMock.mockResolvedValue({ data: { order: declinedOrder } });
 

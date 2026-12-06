@@ -75,9 +75,15 @@ describe("paymentDeclineOf", () => {
     expect(paymentDeclineOf({ ...declined, paymentFailureCount: null })).toBe(null);
   });
 
-  it("says nothing when the reason is missing, rather than a line with no cause", () => {
-    expect(paymentDeclineOf({ ...declined, lastPaymentError: null })).toBe(null);
-    expect(paymentDeclineOf({ ...declined, lastPaymentError: "" })).toBe(null);
+  it("still speaks when the attempt has no reason to quote", () => {
+    // The failed attempt is the condition, not the reason: a buyer who tried to
+    // pay and failed is told even when Stripe recorded nothing.
+    expect(paymentDeclineOf({ ...declined, lastPaymentError: null })?.line).toBe(
+      "Your card payment did not go through, and no reason was given.",
+    );
+    expect(paymentDeclineOf({ ...declined, lastPaymentError: "" })?.line).toBe(
+      "Your card payment did not go through, and no reason was given.",
+    );
   });
 
   it("gives an attempt with no reason its own sentence, not a fragment", () => {
