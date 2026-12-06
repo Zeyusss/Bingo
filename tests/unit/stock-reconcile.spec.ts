@@ -1,0 +1,230 @@
+// The reserved stock reconcile keeps products.reservedStock in step with the
+// held reservation rows. These tests run it against an in-memory store shaped the
+// way Prisma actually answers: `groupBy` returning `productId` as a string with
+// `_sum.quantity`, and `updateMany` returning `{ count }`. A raw aggregate or a
+// raw update would fail here rather than pass on a mock that agrees with it.
+import {
+  reconcileReservedStock,
+  MAX_STOCK_FIXES_PER_RUN,
+} from "../../apps/order-service/src/utils/stock-reconcile";
+
+type Product = { id: string; title: string; reservedStock?: number | null };
+
+const makePrisma = (
+  products: Product[],
+  heldByProduct: Record<string, number>,
+  { counterAbsent = false }: { counterAbsent?: boolean | string[] } = {},
+) => {
+  const writes: any[] = [];
+  const prisma = {
+    stock_reservations: {
+      groupBy: jest.fn(async () =>
+        Object.entries(heldByProduct).map(([productId, quantity]) => ({
+          productId,
+          _sum: { quantity },
+        })),
+      ),
+    },
+    products: {
+      findMany: jest.fn(async () => products),
+      updateMany: jest.fn(async (args: any) => {
+        writes.push(args);
+        const target = products.find((product) => product.id === args.where.id);
+        if (!target) return { count: 0 };
+        // The write is conditional on the value that was read.
+        if (target.reservedStock !== args.where.reservedStock) return { count: 0 };
+        if (args.data.stock !== undefined) {
+          throw new Error("the reconcile must never move available stock");
+        }
+        target.reservedStock =
+          (target.reservedStock ?? 0) + (args.data.reservedStock?.increment ?? 0);
+        return { count: 1 };
+      }),
+    },
+    $runCommandRaw: jest.fn(async (command: any) => {
+      if (command?.count === "products") {
+        const id = command?.query?._id?.$oid;
+        const absent = Array.isArray(counterAbsent)
+          ? counterAbsent.includes(id)
+          : Boolean(counterAbsent);
+        return { n: absent ? 1 : 0 };
+      }
+      throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
+    }),
+  };
+  return { prisma, writes };
+};
+
+const makeLogger = () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() });
+
+describe("reconcileReservedStock", () => {
+  it("reports a product whose counter is short of its held rows, and writes nothing on a dry run", async () => {
+    const { prisma, writes } = makePrisma(
+      [{ id: "p1", title: "Lamp", reservedStock: 2 }],
+      { p1: 5 },
+    );
+    const logger = makeLogger();
+
+    const result = await reconcileReservedStock({ prisma, logger, apply: false });
+
+    expect(result).toMatchObject({
+      checked: 1,
+      differing: 1,
+      fixed: 0,
+      wouldFix: 1,
+      excessProducts: 0,
+      danglingRows: 0,
+    });
+    expect(writes).toHaveLength(0);
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("stores 2, held rows say 5 (+3)"),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("Reserved stock reconcile: checked 1 product, 1 short of their held rows, 1 would be fixed"),
+    );
+  });
+
+  it("raises the counter by the shortfall, conditional on the value it read", async () => {
+    const products: Product[] = [{ id: "p1", title: "Lamp", reservedStock: 2 }];
+    const { prisma, writes } = makePrisma(products, { p1: 5 });
+
+    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(result.fixed).toBe(1);
+    expect(writes).toEqual([
+      { where: { id: "p1", reservedStock: 2 }, data: { reservedStock: { increment: 3 } } },
+    ]);
+    expect(products[0].reservedStock).toBe(5);
+  });
+
+  it("never moves available stock, however short the counter is", async () => {
+    const { prisma, writes } = makePrisma([{ id: "p1", title: "Lamp", reservedStock: 0 }], {
+      p1: 4,
+    });
+
+    await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(writes).toHaveLength(1);
+    // The mock throws if any write touches stock, so reaching here proves it did not.
+    expect(writes[0].data).toEqual({ reservedStock: { increment: 4 } });
+  });
+
+  it("leaves a product that changed while the run was working for the next run", async () => {
+    const products: Product[] = [{ id: "p1", title: "Lamp", reservedStock: 2 }];
+    const { prisma } = makePrisma(products, { p1: 5 });
+    // A reserve lands between the read and the write: the conditional filter misses.
+    prisma.products.updateMany.mockImplementationOnce(async () => ({ count: 0 }));
+
+    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(result.fixed).toBe(0);
+    expect(result.differing).toBe(1);
+    expect(products[0].reservedStock).toBe(2);
+  });
+
+  it("reports a counter above its held rows and never writes it, because a pre-table session holds units with no row", async () => {
+    const { prisma, writes } = makePrisma(
+      [{ id: "p1", title: "Lamp", reservedStock: 7 }],
+      { p1: 2 },
+    );
+    const logger = makeLogger();
+
+    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({
+      differing: 0,
+      fixed: 0,
+      excessProducts: 1,
+      excessUnits: 5,
+    });
+    expect(writes).toHaveLength(0);
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("1 product holds more than their rows (5 units, left alone"),
+    );
+  });
+
+  it("reports held rows pointing at a product that no longer exists and leaves them alone", async () => {
+    const { prisma, writes } = makePrisma([], { gone: 3 });
+    const logger = makeLogger();
+
+    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ danglingRows: 1, danglingUnits: 3, differing: 0 });
+    expect(writes).toHaveLength(0);
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("3 held units point at product gone, which no longer exists"),
+    );
+  });
+
+  it("counts a product with no reservedStock as unwritable and names the script that repairs it", async () => {
+    const { prisma, writes } = makePrisma([{ id: "p1", title: "Lamp" }], { p1: 4 }, {
+      counterAbsent: true,
+    });
+    const logger = makeLogger();
+
+    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ differing: 1, fixed: 0, unwritable: 1 });
+    expect(writes).toHaveLength(0);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Run scripts/backfill-product-counters.mjs"),
+    );
+    expect(result.stopped).toContain("the rest cannot be written by this job");
+  });
+
+  it("rewrites a slice when the backlog is past the ceiling, and says how many wait", async () => {
+    const products: Product[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `p${index}`,
+      title: `Product ${index}`,
+      reservedStock: 0,
+    }));
+    const held: Record<string, number> = {};
+    for (const product of products) held[product.id] = 2;
+    const { prisma, writes } = makePrisma(products, held);
+
+    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(MAX_STOCK_FIXES_PER_RUN).toBe(50);
+    expect(writes).toHaveLength(50);
+    expect(result.fixed).toBe(50);
+    expect(result.stopped).toContain("60 products are short of their held rows, more than the 50 a run may rewrite");
+    expect(result.stopped).toContain("the rest wait for the next");
+  });
+
+  it("changes nothing on a second run", async () => {
+    const products: Product[] = [{ id: "p1", title: "Lamp", reservedStock: 1 }];
+    const { prisma } = makePrisma(products, { p1: 4 });
+
+    const first = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+    const second = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(first.fixed).toBe(1);
+    expect(second).toMatchObject({ differing: 0, fixed: 0 });
+    expect(second.stopped).toBeUndefined();
+    expect(products[0].reservedStock).toBe(4);
+  });
+
+  it("leaves a product with no held rows and a zero counter alone", async () => {
+    const { prisma, writes } = makePrisma([{ id: "p1", title: "Lamp", reservedStock: 0 }], {});
+
+    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(result).toMatchObject({ checked: 1, differing: 0, excessProducts: 0, fixed: 0 });
+    expect(writes).toHaveLength(0);
+  });
+
+  it("does not believe a held count beyond the plausible ceiling", async () => {
+    const { prisma, writes } = makePrisma([{ id: "p1", title: "Lamp", reservedStock: 0 }], {
+      p1: 100001,
+    });
+    const logger = makeLogger();
+
+    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ differing: 0, fixed: 0 });
+    expect(writes).toHaveLength(0);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("100001 held units, which is not believable"),
+    );
+  });
+});

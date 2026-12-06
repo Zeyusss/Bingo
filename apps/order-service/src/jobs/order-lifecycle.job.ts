@@ -10,6 +10,7 @@ import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
 import { unset } from "@packages/libs/mongo/unset";
 import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
+import { reconcileReservedStock } from '../utils/stock-reconcile';
 import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-claim';
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { orderTotalMinor } from '../utils/order-refund-record';
@@ -1235,6 +1236,57 @@ export const reconcileCouponUsageJob = cron.schedule('23 * * * *', trackedRun('o
     return { skipped: true as const };
   }
   const result = await runCouponUsageReconcile({ prisma, logger });
+  return { details: { ...result } };
+}));
+
+// Reserved stock has the same shape of problem as the coupon counter, in the
+// money path: products.reservedStock can end up short of the held reservation
+// rows, and every commit or release that then looks for those units takes the
+// line from available stock instead. The sale completes and the two stay out of
+// step, so the shortfall only grew. This recounts them hourly, raises a counter
+// that is short, and reports - never writes - a counter that is above its rows,
+// because a checkout session from before the reservation table holds units with
+// no row at all. The same code has an operator entry with a dry run:
+//   npx esbuild apps/order-service/src/jobs/stock-reconcile.cli.ts \
+//     --bundle --platform=node --format=cjs --target=node20 \
+//     --external:@prisma/client \
+//     --outfile=node_modules/.cache/stock-reconcile.cjs
+//   DATABASE_URL='mongodb://...' node node_modules/.cache/stock-reconcile.cjs
+export const runReservedStockReconcile = async ({
+  prisma: client,
+  logger: log,
+  reconcile = reconcileReservedStock,
+}: {
+  prisma: any;
+  logger: any;
+  reconcile?: typeof reconcileReservedStock;
+}) => {
+  const result = await reconcile({ prisma: client, logger: log, apply: true });
+  if (result.stopped) {
+    if (result.fixed > 0) {
+      // A run that writes its slice and leaves the rest is working the backlog
+      // off, not stuck.
+      log.warning(
+        `[order-lifecycle] Reserved stock reconcile raised ${result.fixed} of the ${result.differing} counters that were short; the rest wait for the next run (${result.stopped}).`,
+      );
+    } else {
+      // Nothing could be written: either every differing product has no
+      // reservedStock on its row, or the counters changed under the run. Both
+      // are visible on the admin job dashboard, and the message names the fix,
+      // so this is a log line rather than a notification.
+      log.error(
+        `[order-lifecycle] Reserved stock reconcile stopped without writing: ${result.stopped}. ${result.unwritable > 0 ? 'Products with no reservedStock need scripts/backfill-product-counters.mjs. ' : ''}Their counters stay short of their held rows until a run completes.`,
+      );
+    }
+  }
+  return result;
+};
+
+export const reconcileReservedStockJob = cron.schedule('41 * * * *', trackedRun('order_reconcile_reserved_stock', async () => {
+  if (!(await acquireCronLock('order-reconcile-reserved-stock', 50 * 60 * 1000))) {
+    return { skipped: true as const };
+  }
+  const result = await runReservedStockReconcile({ prisma, logger });
   return { details: { ...result } };
 }));
 
