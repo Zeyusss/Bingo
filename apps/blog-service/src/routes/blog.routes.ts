@@ -30,7 +30,10 @@ import {
 
 import { isSeller, isAdmin, isUser } from "@packages/middleware/authorizeRoles";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
-import { blogAuthenticatedRateLimiter } from "../middleware/rateLimiter";
+import {
+  blogAuthenticatedRateLimiter,
+  blogPublicRateLimiter,
+} from "../middleware/rateLimiter";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import { requireCsrf } from "@packages/middleware/csrf";
 
@@ -104,7 +107,9 @@ router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSe
 
 // public should be at the end i dont know why :)
 // Row 377: a page of comments at a time. Public, like the post it belongs to,
-// and gated by the same "is this post visible" check.
-router.get("/:blogId/comments", getBlogComments);
+// gated by the same "is this post visible" check, and the only public read here
+// that carries a limiter - a caller chooses the page, so the cost follows the
+// request rather than the row.
+router.get("/:blogId/comments", blogPublicRateLimiter, getBlogComments);
 router.get("/:blogId", getBlogById);
 export default router;
