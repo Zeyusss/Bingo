@@ -228,8 +228,27 @@ it("says the checkout has closed when the retry finds the session gone", async (
   expect(screen.queryByText("Payment Failed")).toBeNull();
 });
 
-it("falls back to its own sentence when the server gave none", async () => {
-  postMock.mockRejectedValue({ response: { status: 500, data: {} } });
+// A 5xx is not a refusal and it has no sentence of its own: the error middleware
+// answers "Internal Server Error", which is not something to print at a buyer.
+// Nothing was charged, so the page says that and offers the retry.
+it("says nothing was charged and offers a retry when the server fails", async () => {
+  postMock.mockRejectedValue({
+    response: { status: 500, data: { status: "error", message: "Internal Server Error" } },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/could not start the card payment just now/)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/Internal Server Error/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+});
+
+// A 4xx that carries no message is still a refusal, so it keeps the page's own
+// sentence and is not given a retry.
+it("falls back to its own sentence when a refusal carries no message", async () => {
+  postMock.mockRejectedValue({ response: { status: 400, data: {} } });
 
   render(<CheckoutPage />);
 
@@ -238,6 +257,7 @@ it("falls back to its own sentence when the server gave none", async () => {
       screen.getByText(/Card payment is not available for this order right now/),
     ).toBeTruthy(),
   );
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
 // The server could not hold the checkout open. Nothing was charged and the

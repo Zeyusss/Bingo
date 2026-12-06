@@ -109,3 +109,52 @@ describe("row 238 - a session the page cannot render", () => {
     expect(screen.queryByText("Payment Failed")).toBeNull();
   });
 });
+
+describe("row 239 - a 5xx is not a failed payment", () => {
+  it("says it could not load the checkout, and retries the same request", async () => {
+    getMock.mockRejectedValueOnce({
+      response: { status: 500, data: { status: "error", message: "Internal Server Error" } },
+    });
+
+    render(<CheckoutPage />);
+
+    await waitFor(() => expect(screen.getByText("We could not load this checkout")).toBeTruthy());
+    expect(screen.getByText(/Nothing has been charged/)).toBeTruthy();
+    expect(screen.queryByText("Payment Failed")).toBeNull();
+    // The server's own words are the middleware's, not a sentence for a buyer.
+    expect(screen.queryByText(/Internal Server Error/)).toBeNull();
+
+    // The retry has to actually work: the same verify request, and then the
+    // intent, land the buyer on the card form.
+    getMock.mockResolvedValueOnce(sessionBody);
+    postMock.mockResolvedValueOnce({ data: { clientSecret: "cs_1" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.getByText("card form")).toBeTruthy());
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(postMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not print the server's error text when the intent call answers 5xx, and offers the retry", async () => {
+    getMock.mockResolvedValueOnce(sessionBody);
+    postMock.mockRejectedValueOnce({
+      response: { status: 500, data: { status: "error", message: "Internal Server Error" } },
+    });
+
+    render(<CheckoutPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/could not start the card payment just now/)).toBeTruthy(),
+    );
+    expect(screen.queryByText(/Internal Server Error/)).toBeNull();
+    expect(screen.queryByText("Payment Failed")).toBeNull();
+
+    // The retry re-runs both calls for the same session and the card form appears.
+    getMock.mockResolvedValueOnce(sessionBody);
+    postMock.mockResolvedValueOnce({ data: { clientSecret: "cs_1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.getByText("card form")).toBeTruthy());
+  });
+});
