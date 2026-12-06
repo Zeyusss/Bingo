@@ -67,11 +67,14 @@ it("clamps only when loaded data says the page is past the end", () => {
   expect(pageToClamp(2, 0)).toBeNull();
 });
 
-// The helper being right is not enough: every screen has to call it with the
-// fetched total and never with the empty fallback, because the fallback says
-// totalPages 1 during a page change and would cancel it. This repo has no DOM
-// renderer, so the wiring is asserted at the source and the behaviour is carried
-// by the clampPage tests above and the QueryObserver sequence.
+// A source check, and named as one. It answers a narrow question - does each
+// admin list file mention the clamp at all, and does any of them pass its own
+// fallback object into it - because the fallback says totalPages 1 during a page
+// change and would cancel the change. It cannot tell you the result is used: a
+// screen that calls the helper and drops what it returns passes this. That is
+// what tests/unit/admin-list-clamp-render.spec.tsx is for; it renders the orders,
+// notifications, refunds and cron-jobs screens in jsdom and asserts the page and
+// rows on screen. Screens without a render test get nothing more than this.
 const SCREENS = [
   "dashboard/orders/page.tsx",
   "dashboard/payments/page.tsx",
@@ -84,7 +87,7 @@ const SCREENS = [
   "dashboard/abandoned-carts/page.tsx",
 ];
 
-it("wires the clamp into every admin list, on fetched totals only", () => {
+it("mentions the clamp in every admin list file, never against its own fallback", () => {
   for (const screen of SCREENS) {
     const source = readFileSync(join(__dirname, "../../apps/admin-ui/src/app", screen), "utf8");
     const usesClamp = /clampPage\(|pageToClamp\(/.test(source);
