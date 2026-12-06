@@ -55,6 +55,13 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
   const [quantity, setQuantity] = useState(1);
 
   const [personalizationText, setPersonalizationText] = useState("");
+  // One definition, the same one the cards and the order service use: the
+  // requirement only binds when the product offers personalization at all, so a
+  // stale required flag on a product with the input switched off cannot block the
+  // buyer. Read this alone, not personalizationRequired.
+  const personalizationRequired = Boolean(
+    productDetails?.personalizationEnabled && productDetails?.personalizationRequired
+  );
 
   const [recommendedProducts, setRecommendedProducts] = useState([]);
 
@@ -463,7 +470,7 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
                     Your Personalization Details
-                    {productDetails.personalizationRequired && <span className="text-red-500 ml-1">*</span>}
+                    {personalizationRequired && <span className="text-red-500 ml-1">*</span>}
                   </label>
                   <textarea
                     value={personalizationText}
@@ -472,7 +479,7 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                     className="w-full p-3 border border-gray-300 rounded-md focus:ring-orange-500 focus:border-orange-500"
                     placeholder="Enter your personalization details here..."
                   />
-                  {productDetails.personalizationRequired && !personalizationText.trim() && (
+                  {personalizationRequired && !personalizationText.trim() && (
                     <p className="text-red-500 text-sm mt-1">Personalization is required for this product</p>
                   )}
                 </div>
@@ -484,7 +491,7 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
               <div className="flex space-x-3">
                 <button
                   onClick={() => {
-                    if (productDetails?.personalizationRequired && !personalizationText.trim()) {
+                    if (personalizationRequired && !personalizationText.trim()) {
                       alert('Please provide personalization details before adding to cart.');
                       return;
                     }
@@ -508,7 +515,7 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                       deviceInfo
                     )
                   }}
-                  disabled={productDetails?.stock === 0 || (productDetails?.personalizationRequired && !personalizationText.trim())}
+                  disabled={productDetails?.stock === 0 || (personalizationRequired && !personalizationText.trim())}
                   className="flex-1 bg-orange-500 hover:bg-orange-600 text-white font-medium py-3 px-6 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center space-x-2"
                 >
                   <CartBagIcon />
