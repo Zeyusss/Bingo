@@ -15,7 +15,8 @@
     "seller-ui": "npx nx run-many --target=dev --all --projects=seller-ui",
     "admin-ui": "npx nx run-many --target=dev --all --projects=admin-ui",
     "test:unit": "jest -c jest.unit.config.js",
-    "backfill:sale-price": "node scripts/backfill-sale-price.js"
+    "backfill:sale-price": "node scripts/backfill-sale-price.js",
+    "test:integration": "jest -c jest.integration.config.js"
   },
   "private": true,
   "dependencies": {

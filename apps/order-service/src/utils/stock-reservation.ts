@@ -333,18 +333,16 @@ export async function commitReservation(
  * reservations existed) are skipped and logged, never driven negative.
  */
 /**
- * Raised inside the release transaction to roll the row's claim back.
+ * A release whose claim could not move the counter.
  *
- * Not a failure to log and move on: it means the counter could not cover the
- * row, and the row has to stay held so the discrepancy keeps an owner.
+ * Thrown inside the transaction so the claim rolls back with it, and turned into
+ * the counter-short outcome outside. Not a failure to log and move on: it means
+ * the counter is there and cannot cover the row, so the row has to stay held and
+ * the discrepancy keeps an owner.
  */
-class ReservationCounterShort extends Error {
-  constructor(
-    readonly rowId: string,
-    readonly productId: string,
-    readonly quantity: number,
-  ) {
-    super(`reservedStock does not cover reservation row ${rowId}`);
+class CounterMiss extends Error {
+  constructor(readonly rowId: string) {
+    super(`reservation row ${rowId} could not move its counter`);
   }
 }
 
@@ -359,6 +357,13 @@ const RELEASE_ATTEMPTS = 3;
 
 type ReleaseOutcome =
   | { outcome: "released" }
+  // The product is gone: nothing can be given back, and the row must stop
+  // holding units that no longer exist.
+  | { outcome: "released-dangling" }
+  // The counter is absent (a product written before the field existed, or one a
+  // raw write nulled). The units go back to stock and the counter stays absent,
+  // which reads as zero once the row is released.
+  | { outcome: "released-absent-counter" }
   | { outcome: "counter-short" }
   | { outcome: "failed"; error: unknown };
 
@@ -372,6 +377,132 @@ type ReleaseOutcome =
  * "reservedStock does not cover it", which sends an operator to the reconcile
  * for something a retry fixes.
  */
+/**
+ * The give-back, as one conditional write.
+ *
+ * Three states reach a release that could not move the counter with a plain
+ * conditional update, and this write handles all three atomically:
+ *
+ * - the counter is absent (a product written before the field existed, or one
+ *   whose counter a raw write nulled): the filter matches on `reservedStock:
+ *   null` - in a query that means absent or explicit null - the units go back to
+ *   stock, and `$$REMOVE` leaves the counter absent, which reads as zero once the
+ *   row holds nothing;
+ * - the counter is there and covers the row: it is decremented in the same write;
+ * - the counter is there and short: nothing matches, `n` comes back 0, and the row
+ *   stays held for the reconcile, which is the case that repairs short counters.
+ *
+ * `$type` rather than `$exists` (a query operator, rejected in a pipeline), and
+ * `$in: [..., ["missing", "null"]]` rather than `$type` alone: `$type` reports an
+ * explicit null as present, and `$subtract: [null, 2]` would then put the counter
+ * back to null while the stock went up - units given back and the counter
+ * corrupted in a new way. Nothing stops a raw write setting a null counter, so
+ * that state is reachable.
+ *
+ * `updatedAt` is set here because Prisma applies `@updatedAt` client-side: a raw
+ * write leaves it stale otherwise, and this product would be the only one in the
+ * codebase whose counter moved without its timestamp moving.
+ *
+ * The asymmetry between the two fields is deliberate and worth knowing: this
+ * pipeline treats an absent counter as zero but assumes `stock` is a number, so
+ * `$add` against a missing or null stock writes null, and the product then never
+ * matches `stock: { gte }` again - unsellable rather than oversold. `stock` is
+ * required (`prisma/schema.prisma`), so that is only reachable through the same
+ * raw-write anomaly this write exists to survive, which is why the asymmetry is
+ * written down here rather than guarded.
+ *
+ * The divergence from the reconcile is deliberate and stays written down: this
+ * write treats an absent counter as zero and gives the units back, because it has
+ * one row in hand and must finish it; the reconcile reports the same product as
+ * unwritable and writes nothing, because it has no basis to invent a counter.
+ * Different questions, different answers, so neither is mistaken for an oversight.
+ *
+ * Treating the two absent states in the same write also closes a window an
+ * earlier version of this change carried: reading "is the counter absent" and
+ * then writing were two steps, and a counter created between them - the reconcile
+ * raising it, or a backfill run on the product while a release was in flight -
+ * left the units back in stock and still counted as reserved, an excess the
+ * reconcile never lowers. The filter and the write are now one document write, so
+ * a counter that appears mid-release is decremented by it like any other.
+ */
+const giveBackStock = async (
+  tx: any,
+  row: { id: string; productId: string; quantity: number },
+): Promise<number> => {
+  const res = await tx.$runCommandRaw({
+    update: "products",
+    updates: [
+      {
+        q: {
+          _id: { $oid: row.productId },
+          $or: [{ reservedStock: null }, { reservedStock: { $gte: row.quantity } }],
+        },
+        u: [
+          {
+            $set: {
+              stock: { $add: ["$stock", row.quantity] },
+              reservedStock: {
+                $cond: [
+                  { $in: [{ $type: "$reservedStock" }, ["missing", "null"]] },
+                  "$$REMOVE",
+                  { $subtract: ["$reservedStock", row.quantity] },
+                ],
+              },
+              updatedAt: "$$NOW",
+            },
+          },
+        ],
+        multi: false,
+        upsert: false,
+      },
+    ],
+  });
+
+  // A rejected pipeline does not throw: the command answers ok: 1 with n: 0 and
+  // the reason in writeErrors, which is indistinguishable from a legitimate
+  // "nothing to release" and reports success. Inside a transaction the error
+  // aborts the transaction instead and this check never fires; it fires when the
+  // write autocommits, which is exactly what a driver that stopped attaching the
+  // session to the transaction would give us - the failure the rollback spec
+  // guards. Either way a pipeline that was refused must never read as a release.
+  const writeErrors = Array.isArray(res?.writeErrors) ? res.writeErrors : [];
+  if (writeErrors.length > 0) {
+    throw new Error(`products update was rejected: ${JSON.stringify(writeErrors[0])}`);
+  }
+  // No count is not a successful write: the row stays held and the caller is told.
+  if (typeof res?.n !== "number") {
+    throw new Error("products update returned no matched count");
+  }
+  return res.n;
+};
+
+/**
+ * Is this product's `reservedStock` field absent rather than zero?
+ *
+ * Prisma answers the schema default for an absent field - 0, with the property
+ * present - so the row cannot tell the two apart, and a where-clause on
+ * `reservedStock: null` is rejected for a required Int. This is the same raw
+ * command the reconcile uses for the same question.
+ *
+ * It is a log line and nothing else: which state the release handled was decided
+ * by giveBackStock's filter, and a wrong answer here only mislabels a message. A
+ * failed lookup answers "not absent", which logs the plainer line.
+ */
+const counterIsAbsent = async (tx: any, productId: string): Promise<boolean> => {
+  try {
+    const res = await tx.$runCommandRaw({
+      find: "products",
+      filter: { _id: { $oid: productId }, reservedStock: null },
+      projection: { _id: 1 },
+      batchSize: 1,
+    });
+    const batch = res?.cursor?.firstBatch ?? res?.cursor?.nextBatch ?? [];
+    return batch.length > 0;
+  } catch {
+    return false;
+  }
+};
+
 const releaseHeldRow = async (row: {
   id: string;
   productId: string;
@@ -379,47 +510,54 @@ const releaseHeldRow = async (row: {
 }): Promise<ReleaseOutcome> => {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      // The row's transition and the counter move are one write. Claiming the
+      // The row's transition and the give-back are one transaction. Claiming the
       // row and then failing to give the units back left the row saying released
-      // while the counter still held them, and nothing would ever find that
-      // stock again: the row is what makes the release happen once.
-      await prisma.$transaction(async (tx) => {
+      // while the counter still held them, and nothing would ever find that stock
+      // again: the row is what makes the release happen once. Keeping the
+      // give-back inside this transaction also keeps it inside the retry below,
+      // so a write conflict on the product is retried rather than reported as a
+      // counter that cannot cover the row.
+      const outcome = await prisma.$transaction(async (tx) => {
         // Whoever wins this transition owns the release; a second release for
         // the same session finds nothing to claim and touches no stock.
         const claimed = await tx.stock_reservations.updateMany({
           where: { id: row.id, state: "held" },
           data: { state: "released" },
         });
-        if (claimed.count !== 1) return;
+        if (claimed.count !== 1) return "released" as const;
 
-        const released = await tx.products.updateMany({
-          where: { id: row.productId, reservedStock: { gte: row.quantity } },
-          data: {
-            stock: { increment: row.quantity },
-            reservedStock: { decrement: row.quantity },
-          },
-        });
-        if (released.count === 0) {
-          // Roll the claim back: the row is the only record that these units are
-          // still counted as reserved, and marking it released leaves them in
-          // reservedStock with nothing behind them - an excess, which the
-          // reconcile deliberately never lowers. Held, the shortfall is exactly
-          // what that reconcile repairs, and the next release run completes. The
-          // cost is that a release can sit stuck for up to one reconcile
-          // interval.
-          throw new ReservationCounterShort(
-            row.id,
-            row.productId,
-            row.quantity,
-          );
+        const matched = await giveBackStock(tx, row);
+        if (matched === 0) {
+          const product = await tx.products.findUnique({
+            where: { id: row.productId },
+            select: { id: true },
+          });
+          if (product) {
+            // Present and short: the reconcile's case, so the row has to keep
+            // holding. Throwing aborts the transaction, which rolls the claim
+            // back with the write - the row is never released without its units
+            // moving. A compensating update would be a second write in a window
+            // of its own.
+            throw new CounterMiss(row.id);
+          }
+          // Gone: there is nothing to give the units back to, and a row holding
+          // units that no longer exist keeps its order in the abandonment sweep
+          // for ever.
+          return "released-dangling" as const;
         }
+
+        // The write moved. Which of the two states it was in only shapes the log
+        // line, and the answer cannot come back from the update itself.
+        return (await counterIsAbsent(tx, row.productId))
+          ? ("released-absent-counter" as const)
+          : ("released" as const);
       });
-      return { outcome: "released" };
+      return { outcome } as ReleaseOutcome;
     } catch (error) {
-      // A counter that genuinely cannot cover the row is not a race: retrying it
-      // would move nothing, and it must stay the case the reconcile is told
-      // about rather than being logged as one.
-      if (error instanceof ReservationCounterShort) {
+      if (error instanceof CounterMiss) {
+        // The counter is there and short. Total by construction: every await in
+        // this function is inside this try, and nine of the ten callers
+        // bare-await the release, so nothing may reject out of it.
         return { outcome: "counter-short" };
       }
       if (isWriteConflict(error) && attempt < RELEASE_ATTEMPTS) {
@@ -481,6 +619,20 @@ export async function releaseReservation(details: {
         const result = await releaseHeldRow(row);
         if (result.outcome === "released") {
           releasedRows += 1;
+          continue;
+        }
+        if (
+          result.outcome === "released-dangling" ||
+          result.outcome === "released-absent-counter"
+        ) {
+          releasedRows += 1;
+          // Both are repairs of a data anomaly, so they are counted as released
+          // and named here: the row held nothing that could still be given back.
+          logger.warning(
+            result.outcome === "released-dangling"
+              ? `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) released with no stock write: the product no longer exists (${reason}).`
+              : `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) released: the product has no reservedStock counter, so the ${row.quantity} unit(s) went back to stock and the counter stays absent (${reason}).`,
+          );
           continue;
         }
         stuckRows += 1;
