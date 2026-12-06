@@ -3,17 +3,27 @@
 // registered without its guard looks exactly like one registered with it until
 // someone reads that line.
 //
-// The rules and the allowlist live in scripts/check-route-guards.js, which runs
-// from the CLI as well; this spec is what makes CI enforce them.
+// The rules live in scripts/check-route-guards.js, which runs from the CLI as
+// well; this spec is what makes CI enforce them. The fixture roots under
+// fixtures/route-guards are the proof that each rule bites: every one of them is
+// a tree the checker must refuse, so a rule that stops firing fails here instead
+// of quietly reporting "ok" on the real tree.
+import path from "path";
 import {
   checkRouteGuards,
   checkNotFoundHandlers,
   ALLOWED,
-  EXCUSED,
+  MOUNT,
 } from "../../scripts/check-route-guards";
+
+const FIXTURES = path.join(__dirname, "fixtures/route-guards");
+const fixture = (name: string) => path.join(FIXTURES, name);
 
 const explain = (violations: { route?: any; file?: string; message: string }[]) =>
   violations.map((v) => `${v.route?.file ?? v.file}:${v.route?.line ?? ""} ${v.message}`).join("\n");
+
+const fixtureViolations = (name: string) => checkRouteGuards(fixture(name)).violations;
+const fixtureRules = (name: string) => fixtureViolations(name).map((v) => v.rule);
 
 describe("route guards", () => {
   it("gives every handler the guard its path and method imply", () => {
@@ -42,9 +52,10 @@ describe("route guards", () => {
     const { violations } = checkRouteGuards();
     const dead = violations.filter((v) => v.rule === "dead-allowance");
     expect(explain(dead)).toBe("");
-    // Each entry carries the reason it is safe, and an excused route carries the
-    // fix it is waiting for; neither list may grow an entry without one.
-    for (const entry of [...ALLOWED, ...EXCUSED]) {
+    // Each entry carries the reason it is safe. An entry whose reason names a
+    // guard says so in `guard`, so the entry stops covering the route the moment
+    // that guard is gone.
+    for (const entry of ALLOWED) {
       const reason = (entry as { reason?: string }).reason;
       expect(typeof reason).toBe("string");
       expect(reason!.trim().length).toBeGreaterThan(0);
@@ -53,5 +64,68 @@ describe("route guards", () => {
 
   it("answers an unknown path with JSON in every service", () => {
     expect(explain(checkNotFoundHandlers())).toBe("");
+  });
+});
+
+describe("every route file is read", () => {
+  it("fails on a route file nobody mounted", () => {
+    expect(fixtureRules("unmounted-file")).toContain("unmounted-route-file");
+  });
+
+  it("fails on a route registered on the app with no APP_LEVEL entry", () => {
+    expect(fixtureRules("app-route")).toContain("unregistered-app-route");
+  });
+
+  it("fails on router.route() chains and non-literal paths instead of skipping them", () => {
+    expect(fixtureRules("route-chain")).toContain("unsupported-construct");
+    expect(fixtureRules("non-literal-path")).toContain("unsupported-construct");
+  });
+});
+
+describe("every route carries its guard", () => {
+  it("fails on a write with no identity guard", () => {
+    expect(fixtureRules("unguarded-write")).toContain("unguarded-route");
+  });
+
+  it("fails on a read with no identity guard and no allowlist entry", () => {
+    // A read leaks as surely as a write; the storefront reads are public because
+    // each one says so, not because it is a GET.
+    expect(fixtureRules("unguarded-read")).toContain("unguarded-route");
+  });
+
+  it("fails on a route on a role mount without the role", () => {
+    expect(fixtureRules("mount-guard")).toContain("mount-guard");
+  });
+
+  it("fails when an allowlist entry's own guard is missing from the route", () => {
+    expect(fixtureRules("allowance-guard")).toContain("missing-allowance-guard");
+  });
+
+  it("applies a router.use base guard only to the routes registered after it", () => {
+    const violations = fixtureViolations("base-guard-order");
+    const flagged = violations.map((v) => `${v.route.path}`);
+
+    // Registered above the base guard, so Express runs it with no role check.
+    expect(flagged).toContain("/admin/api/early");
+    expect(flagged).not.toContain("/admin/api/late");
+  });
+});
+
+describe("the 404 handler runs last", () => {
+  it("fails when a service mounts it before its routers", () => {
+    const violations = checkNotFoundHandlers(fixture("not-found-order"));
+
+    expect(explain(violations)).toContain("admin-service mounts notFoundHandler before its routers");
+    // The seven services that mount it in the right place are not flagged.
+    expect(violations.map((v) => v.file)).toEqual(["apps/admin-service/src/main.ts"]);
+  });
+});
+
+describe("the mount table", () => {
+  it("names a file for every route file on disk", () => {
+    // The fixture above is what proves the check fires; this is the real table.
+    const { violations } = checkRouteGuards();
+    expect(violations.filter((v) => v.rule === "unmounted-route-file")).toEqual([]);
+    expect(Object.keys(MOUNT).length).toBeGreaterThanOrEqual(13);
   });
 });
