@@ -14,9 +14,16 @@ import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 //
 // Do not remove that skip to "complete" the limiter. A forged signature still
 // reaches constructEvent, which rejects it with 400 before any database access
-// (orders.ts:141-148), so a bogus delivery costs an HMAC and nothing else. The
-// volume bound for this path sits one layer out, in the gateway's per-IP limiter
-// on /order/api/create-order (#515).
+// (orders.ts:141-148), so a bogus delivery costs an HMAC and a buffered body and
+// nothing else.
+//
+// Until the gateway's per-IP limiter on /order/api/create-order lands (#515), this
+// is the only limiter on the path, and it leaves a flood that sets any
+// stripe-signature value uncounted. That is the trade: a 429 on a Stripe retry can
+// get the endpoint disabled, and an endpoint Stripe disables takes ordering down.
+// Once #515 is in, the gateway is the volume backstop - per IP, header-blind, at a
+// ceiling far above any rate one merchant's account produces - and this stays the
+// control on the unsigned path.
 //
 // What this counts is the unsigned path - anything arriving without a
 // stripe-signature header - per address. That is also what CodeQL's
