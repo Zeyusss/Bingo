@@ -30,13 +30,19 @@ export const notDeletedOptional = {
   OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
 };
 
-// Adds the not-deleted clause to a products where. The clause goes into the
-// where's AND list, so it cannot collide with an OR the where already has, and
-// the where's own keys stay at the top level. An existing AND (array or single
-// object) is kept. An undefined where is fine; Prisma rejects an undefined
-// element in an AND array, so none is ever put there.
-export const withProductNotDeleted = (where?: Record<string, any>) => {
+// Adds the not-deleted clause to a where, for any model whose isDeleted is
+// optional - products and shops both are. The clause goes into the where's AND
+// list, so it cannot collide with an OR the where already has, and the where's
+// own keys stay at the top level. An existing AND (array or single object) is
+// kept. An undefined where is fine; Prisma rejects an undefined element in an
+// AND array, so none is ever put there.
+export const withNotDeleted = (where?: Record<string, any>) => {
   const { AND, ...rest } = where ?? {};
   const existing = AND === undefined ? [] : Array.isArray(AND) ? AND : [AND];
   return { ...rest, AND: [notDeletedOptional, ...existing] };
 };
+
+// The products name for the same function: the product readers were written
+// against it before the shop readers needed the clause too. One implementation,
+// so the two cannot drift.
+export const withProductNotDeleted = withNotDeleted;
