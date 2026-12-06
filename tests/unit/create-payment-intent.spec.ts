@@ -89,7 +89,7 @@ import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
 import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
 import { logger } from "../../apps/order-service/src/controllers/order/shared";
-import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
 
 const mockedRedis = redis as any;
@@ -768,6 +768,96 @@ describe("createPaymentIntent", () => {
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
 
+  // Row 15's ledger half. The fee on the intent is also written onto the order,
+  // so income is read from a number, not rebuilt from a rate. These prove the
+  // payload handed to Prisma; the spec mocks it.
+  it("records on the order the same fee it puts on the intent", async () => {
+    const { res } = await call(validBody);
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(create.application_fee_amount).toBe(2000);
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", status: "pending_payment" },
+      data: { platformFeeMinor: create.application_fee_amount },
+    });
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  it("does not fail the checkout when the fee cannot be recorded", async () => {
+    // The intent already carries the fee, so the record is not worth a failed
+    // payment. Only the fee write fails: the intent stamp (which runs first and
+    // is not allowed to fail silently) still succeeds.
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if ("platformFeeMinor" in (args?.data ?? {})) throw new Error("mongo is down");
+      return { count: 1 };
+    });
+
+    db.orders.findMany.mockResolvedValue([{ id: "order-1" }]);
+    const logged = jest.spyOn(logger, "error");
+
+    const { res, next } = await call(validBody);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    // Recoverable from Stripe only if the log names both rows.
+    const said = logged.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(said).toContain("order-1");
+    expect(said).toContain("pi_");
+    expect(said).toContain("session-1");
+    logged.mockRestore();
+  });
+
+  it("records the fee the reused intent holds, not the one the rate computes", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    // The intent keeps its own fee when its amount is unchanged: 1500 here,
+    // where the rate would say 2000. Stripe charges 1500, so the order says 1500.
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 20000,
+      application_fee_amount: 1500,
+      client_secret: "secret_existing",
+    });
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", status: "pending_payment" },
+      data: { platformFeeMinor: 1500 },
+    });
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { platformFeeMinor: 2000 } }),
+    );
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_existing" });
+  });
+
+  it("records the new fee when the reused intent's amount changed and it was updated", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 15000,
+      application_fee_amount: 1500,
+      client_secret: "secret_existing",
+    });
+
+    await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.update).toHaveBeenCalledWith(
+      "pi_existing",
+      { amount: 20000, application_fee_amount: 2000 },
+    );
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", status: "pending_payment" },
+      data: { platformFeeMinor: 2000 },
+    });
+  });
+
   it("asks for a session id", async () => {
     const { res } = await call({ amount: 200, sellerStripeAccountId: "acct_1" });
 
@@ -827,6 +917,22 @@ describe("createPaymentIntent", () => {
 
   it("answers 409 when prices changed since the session started", async () => {
     (revalidateSessionTotal as jest.Mock).mockRejectedValueOnce(new PriceChangedError());
+
+    const { res, next } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when the seller made personalization required after the session started", async () => {
+    // Row 314 follow-up: the last step refuses too, so a field turned on between
+    // the session being created and the buyer paying cannot be paid around.
+    (revalidateSessionTotal as jest.Mock).mockRejectedValueOnce(
+      new PersonalizationRequiredAtConfirmError(
+        "Mug needs your personalization details before you can order it. Add them and check out again.",
+      ),
+    );
 
     const { res, next } = await call(validBody);
 

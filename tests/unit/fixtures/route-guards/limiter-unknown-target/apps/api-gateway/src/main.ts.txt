@@ -1,0 +1,9 @@
+// The proxy target is a variable, so neither spelling the checker reads
+// (`services.x`, `process.env.X_SERVICE_URL`) is present. The entry cannot be
+// proved either way, so the checker has to fail rather than credit it quietly:
+// an unreadable target is exactly the case this rule exists to catch.
+const orderUrl = process.env.ORDER_URL;
+app.use("/order", apiLimiter, proxy(orderUrl, makeProxyOptions("/order")));
+
+app.use(notFoundHandler);
+app.use(errorMiddleware);

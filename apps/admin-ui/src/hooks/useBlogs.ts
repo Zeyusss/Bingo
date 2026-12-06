@@ -1,8 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import axios from "axios";
+import axiosInstance from "../utils/axiosInstance";
 import { toast } from "react-hot-toast";
 
-const API_URL = `${process.env.NEXT_PUBLIC_SERVER_URI}/blogs`;
+// Row 299: these calls go through the shared instance, not bare axios. The
+// blog service now checks the double-submit token on every write, and the token
+// is attached by the instance's request interceptor - a bare axios call would
+// reach the service with the admin cookie and no header, and be refused.
+const API_URL = "/blogs";
 
 
 interface Blog {
@@ -53,7 +57,7 @@ interface CommentReport {
 
 const fetchAllBlogs = async (status?: string): Promise<Blog[]> => {
 
-  const { data } = await axios.get(`${API_URL}/admin/all`, {
+  const { data } = await axiosInstance.get(`${API_URL}/admin/all`, {
     params: { status },
     withCredentials: true,
   });
@@ -70,7 +74,7 @@ export const useAllBlogs = (status?: string) => {
 
 const publishBlog = async (blogId: string) => {
 
-  const { data } = await axios.put(
+  const { data } = await axiosInstance.put(
     `${API_URL}/admin/${blogId}/publish`,
     {},
     { withCredentials: true }
@@ -94,7 +98,7 @@ export const usePublishBlog = () => {
 
 const rejectBlog = async (blogId: string) => {
 
-  const { data } = await axios.put(
+  const { data } = await axiosInstance.put(
     `${API_URL}/admin/${blogId}/reject`,
     {},
     { withCredentials: true }
@@ -118,7 +122,7 @@ export const useRejectBlog = () => {
 
 
 const deleteBlog = async (blogId: string) => {
-  const { data } = await axios.delete(`${API_URL}/admin/${blogId}`, {
+  const { data } = await axiosInstance.delete(`${API_URL}/admin/${blogId}`, {
     withCredentials: true,
   });
   return data;
@@ -139,7 +143,7 @@ export const useDeleteBlog = () => {
 };
 
 const fetchCommentReports = async (status?: string): Promise<CommentReport[]> => {
-  const { data } = await axios.get(`${API_URL}/admin/reports`, {
+  const { data } = await axiosInstance.get(`${API_URL}/admin/reports`, {
     params: { status },
     withCredentials: true,
   });
@@ -155,7 +159,7 @@ export const useCommentReports = (status?: string) => {
 
 
 const reviewCommentReport = async (reportId: string, action: "REVIEWED" | "DISMISSED", deleteComment?: boolean) => {
-  const { data } = await axios.put(
+  const { data } = await axiosInstance.put(
     `${API_URL}/admin/reports/${reportId}/review`,
     { action, deleteComment },
     { withCredentials: true }

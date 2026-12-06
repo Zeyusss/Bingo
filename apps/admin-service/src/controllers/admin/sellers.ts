@@ -2,7 +2,7 @@ import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { retireSeller } from "./seller-retirement";
-import { ValidationError } from "@packages/error-handler";
+import { ConflictError, ValidationError } from "@packages/error-handler";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { pathParam } from "@packages/middleware/params";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
@@ -22,7 +22,10 @@ export const getAllSellers = async (
 ) => {
   try {
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+    const limit = Math.min(
+      100,
+      Math.max(1, parseInt(req.query.limit as string) || 20),
+    );
     const skip = (page - 1) * limit;
     const showDeleted = req.query.showDeleted === "true";
     // `isDeleted: false` is an equality, so a seller row written before the
@@ -92,37 +95,74 @@ export const blockSeller = async (
     if (!seller) {
       return next(new ValidationError("Seller not found"));
     }
-    const updatedSeller: any = await prisma.sellers.update({
-      // The row the table prints, not the row minus its password: a column
-      // added to `sellers` later must not arrive here by default, and the
-      // verification documents on that model never do.
-      select: sellerView("adminMutation"),
-      where: { id: sellerId },
-      data: {
-        isBlocked: !seller.isBlocked,
-        blockedAt: !seller.isBlocked ? new Date() : null,
-        // A blocked seller must not keep showing a verified badge: the badge
-        // is the promise we made to buyers. Unblocking does not hand it back -
-        // an admin approves them again through the verification review.
-        //
-        // isVerified and verificationStatus are two words for one fact, so they
-        // move together here: an Approved seller goes back to Pending, the state
-        // that says "waiting for an admin to approve again". Left at Approved,
-        // the verification stats and the status filter counted a seller who
-        // cannot sell, and after an unblock the seller's own page showed
-        // "Approved" with no badge. Any other status is left as it is: a
-        // Rejected or Pending seller was never verified, so there is nothing
-        // to move. Row 319.
-        ...(seller.isBlocked
-          ? {}
-          : {
-              isVerified: false,
-              ...(seller.verificationStatus === "Approved"
-                ? { verificationStatus: "Pending" as const }
-                : {}),
-            }),
-      },
-    });
+    // The write is conditional on the state this handler read (row 360). The
+    // block flag and the verification pair are derived from `seller`, so a
+    // verification review or another admin landing between the read and this
+    // write would otherwise be overwritten by a decision taken on the old row:
+    // approve a blocked seller in that window and the block would write
+    // isVerified false with verificationStatus Approved, a pair the rest of the
+    // app reads as "verified but no badge". Matching the two fields we derive
+    // from turns that into a miss, and a miss is refused below rather than
+    // written. A transaction was the other option and it would have worked: a
+    // read-then-write inside one takes a snapshot, and a concurrent commit to the
+    // same document aborts it with a write conflict. The conditional write is the
+    // better tool here - one filter instead of a retry loop, a failure the admin
+    // can act on, and nothing paid when nothing raced - not a workaround for a
+    // transaction that could not do the job.
+    //
+    // The guard cannot be weakened by an undefined value: Prisma drops an
+    // undefined key from a `where`, and both fields are required with defaults in
+    // the schema, so no row can be missing either one.
+    let updatedSeller: any;
+    try {
+      updatedSeller = await prisma.sellers.update({
+        // The row the table prints, not the row minus its password: a column
+        // added to `sellers` later must not arrive here by default, and the
+        // verification documents on that model never do.
+        select: sellerView("adminMutation"),
+        where: {
+          id: sellerId,
+          isBlocked: seller.isBlocked,
+          verificationStatus: seller.verificationStatus,
+        },
+        data: {
+          isBlocked: !seller.isBlocked,
+          blockedAt: !seller.isBlocked ? new Date() : null,
+          // A blocked seller must not keep showing a verified badge: the badge
+          // is the promise we made to buyers. Unblocking does not hand it back -
+          // an admin approves them again through the verification review.
+          //
+          // isVerified and verificationStatus are two words for one fact, so they
+          // move together here: an Approved seller goes back to Pending, the state
+          // that says "waiting for an admin to approve again". Left at Approved,
+          // the verification stats and the status filter counted a seller who
+          // cannot sell, and after an unblock the seller's own page showed
+          // "Approved" with no badge. Any other status is left as it is: a
+          // Rejected or Pending seller was never verified, so there is nothing
+          // to move. Row 319.
+          ...(seller.isBlocked
+            ? {}
+            : {
+                isVerified: false,
+                ...(seller.verificationStatus === "Approved"
+                  ? { verificationStatus: "Pending" as const }
+                  : {}),
+              }),
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        // The row moved under us, or was removed. Refusing is the honest
+        // answer: the admin is looking at a seller that is no longer in the
+        // state their click was made against.
+        return next(
+          new ConflictError(
+            "This seller changed while the request was in flight. Reload and try again.",
+          ),
+        );
+      }
+      throw error;
+    }
     await auditAdminAction(
       req,
       updatedSeller.isBlocked ? "seller.block" : "seller.unblock",
@@ -222,13 +262,11 @@ export const updateSeller = async (
       label: seller.email,
     });
 
-    res
-      .status(200)
-      .json({
-        success: true,
-        message: "Seller updated successfully",
-        seller: pickFields(seller, sellerView("adminMutation")),
-      });
+    res.status(200).json({
+      success: true,
+      message: "Seller updated successfully",
+      seller: pickFields(seller, sellerView("adminMutation")),
+    });
   } catch (error) {
     return next(error);
   }
@@ -279,13 +317,11 @@ export const demoteSellerToUser = async (
       id: sellerId,
       label: seller.email,
     });
-    res
-      .status(200)
-      .json({
-        success: true,
-        message: "Seller demoted to user",
-        user: pickFields(user, userView("adminMutation")),
-      });
+    res.status(200).json({
+      success: true,
+      message: "Seller demoted to user",
+      user: pickFields(user, userView("adminMutation")),
+    });
   } catch (error) {
     return next(error);
   }

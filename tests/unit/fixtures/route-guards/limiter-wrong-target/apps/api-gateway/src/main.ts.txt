@@ -1,0 +1,7 @@
+// The mount that reaches this route carries a limiter, but it proxies to
+// product-service: the limiter counts a request that is then answered by a
+// service where this route does not exist.
+app.use("/order", apiLimiter, proxy(services.product, makeProxyOptions("/order")));
+
+app.use(notFoundHandler);
+app.use(errorMiddleware);

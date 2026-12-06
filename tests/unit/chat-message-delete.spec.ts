@@ -31,6 +31,15 @@ jest.mock("@packages/libs/redis/message.redis", () => ({
   getUnseenCount: jest.fn(),
 }));
 
+// Row 382: the frame leaves through the live bus, not through a sender this
+// process registered. Mocked at that boundary so this spec is about what the
+// controller hands the bus; chat-bus-presence.spec.ts is the one that proves a
+// socket on another replica receives it.
+jest.mock("../../apps/chatting-service/src/live-bus", () => ({
+  publishLive: jest.fn(),
+  deliverLocal: jest.fn(),
+}));
+
 jest.mock("@packages/error-handler", () => ({
   AuthError: class AuthError extends Error {},
   ForbiddenError: class ForbiddenError extends Error {},
@@ -43,7 +52,7 @@ import {
   clearSeenMessages,
   unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
-import { registerLiveSender } from "../../apps/chatting-service/src/live-events";
+import { deliverLocal, publishLive } from "../../apps/chatting-service/src/live-bus";
 import { deleteMessage } from "../../apps/chatting-service/src/controllers/chatting";
 
 const db = prisma as any;
@@ -192,27 +201,71 @@ describe("deleteMessage", () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
-  it("tells both people's open sockets to drop the message", async () => {
-    const sent: { key: string; payload: any }[] = [];
-    registerLiveSender((key, payload) => sent.push({ key, payload: JSON.parse(payload) }));
+  it("publishes the deletion on the live bus, so a socket on another replica hears it", async () => {
+    (publishLive as jest.Mock).mockResolvedValue(true);
     db.message.findUnique.mockResolvedValue({
       id: messageId,
       conversationId: "conv-1",
       senderId: "user-1",
       senderType: "user",
-      conversationId: "conv-1",
       createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
 
     await deleteMessage({ params: { messageId }, user: { id: "user-1" } } as any, makeRes(), jest.fn());
 
-    const keys = sent.map((s) => s.key);
-    expect(keys).toEqual(expect.arrayContaining(["user_user-1", "seller_seller-1"]));
-    expect(sent[0].payload).toEqual({
+    // Both identities of both participants: the same account can be a buyer and
+    // a seller, and the socket may be registered under either key.
+    const [keys, payload] = (publishLive as jest.Mock).mock.calls[0];
+    expect(keys).toEqual(expect.arrayContaining(["user_user-1", "seller_user-1", "user_seller-1", "seller_seller-1"]));
+    expect(JSON.parse(payload)).toEqual({
       type: "MESSAGE_DELETED",
       payload: { conversationId: "conv-1", messageId },
     });
+    // The bus reaches this process too, through its own subscription, so a local
+    // send as well would deliver the frame twice.
+    expect(deliverLocal).not.toHaveBeenCalled();
+  });
+
+  it("falls back to this process's own sockets when the bus is not active", async () => {
+    (publishLive as jest.Mock).mockResolvedValue(false);
+    db.message.findUnique.mockResolvedValue({
+      id: messageId,
+      conversationId: "conv-1",
+      senderId: "user-1",
+      senderType: "user",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
+      deletedAt: null,
+    });
+
+    await deleteMessage({ params: { messageId }, user: { id: "user-1" } } as any, makeRes(), jest.fn());
+
+    // A single replica, or Redis down: nobody will bring the frame back, so the
+    // sockets this process holds have to be written to directly.
+    const [keys, payload] = (deliverLocal as jest.Mock).mock.calls[0];
+    expect(keys).toEqual(expect.arrayContaining(["user_user-1", "seller_seller-1"]));
+    expect(JSON.parse(payload)).toEqual({
+      type: "MESSAGE_DELETED",
+      payload: { conversationId: "conv-1", messageId },
+    });
+  });
+
+  it("still answers 200 when the publish itself fails", async () => {
+    (publishLive as jest.Mock).mockRejectedValue(new Error("redis down"));
+    db.message.findUnique.mockResolvedValue({
+      id: messageId,
+      conversationId: "conv-1",
+      senderId: "user-1",
+      senderType: "user",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
+      deletedAt: null,
+    });
+    const res = makeRes();
+
+    await deleteMessage({ params: { messageId }, user: { id: "user-1" } } as any, res, jest.fn());
+
+    // The row is already updated; a live frame is best effort.
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 
   it("still answers 200 when the push fails", async () => {
