@@ -23,6 +23,14 @@ import { unset } from "@packages/libs/mongo/unset";
 // the order, so it is never closed as a replaced checkout.
 const LIVE_INTENT_STATUSES = new Set(["succeeded", "processing", "requires_capture"]);
 
+// The platform's cut of a card payment. One named rate instead of a literal
+// buried in the fee arithmetic, so the number that prices every card order can
+// be read and changed in one place. What is still missing is the ledger: the
+// fee is written only into the Stripe intent, so platform income can only be
+// reconstructed from Stripe, and an order does not carry the fee that was taken
+// on it (the other half of row 15).
+const PLATFORM_FEE_RATE = 0.1;
+
 // create payment intent
 // A slow address form or a 3-D Secure detour must not expire a live checkout:
 // every read slides the hold forward, up to the cap.
@@ -298,7 +306,7 @@ export const createPaymentIntent = async (
     }
 
     const customerAmount = Math.round(expectedTotal * 100);
-    const platformFee = Math.floor(customerAmount * 0.1);
+    const platformFee = Math.floor(customerAmount * PLATFORM_FEE_RATE);
 
     // Remounts, double clicks and retries must not mint a second chargeable
     // intent for the same checkout. Reuse the intent the session already
