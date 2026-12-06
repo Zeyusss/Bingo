@@ -104,6 +104,28 @@ export const runProductCleanup = async (
                       })
                   ).map((product: { id: string }) => product.id);
 
+        // A product a session is still holding units of is not purged this run.
+        // The row is the only record that those units are reserved, and the
+        // purge cannot tell a live hold from a dead one: a restore clears
+        // isDeleted inside the deletion window (the admin restore and the
+        // seller reinstatement both do it), so a product that looked gone can
+        // come back after its rows were removed, and its reservedStock then
+        // counts units nothing holds. An excess is never lowered, so those
+        // units would be unsellable for good. Waiting one run costs nothing -
+        // the product is already invisible and past its window - and the next
+        // run purges it once the hold is released or committed.
+        const holdingRows =
+            stillDoomed.length === 0
+                ? []
+                : await db.stock_reservations.findMany({
+                      where: { productId: { in: stillDoomed }, state: "held" },
+                      select: { productId: true },
+                  });
+        const heldProductIds = new Set<string>(
+            holdingRows.map((row: { productId: string }) => row.productId),
+        );
+        const purgeable = stillDoomed.filter((id: string) => !heldProductIds.has(id));
+
         // The dependent rows are removed explicitly, in the same run, instead
         // of trusting Prisma to emulate the schema's cascade inside a
         // deleteMany on MongoDB. Left behind, they point at a product that no
@@ -112,50 +134,65 @@ export const runProductCleanup = async (
         if (stillDoomed.length > 0) {
             await db.cart_items.deleteMany({ where: { productId: { in: stillDoomed } } });
             await db.wishlist_items.deleteMany({ where: { productId: { in: stillDoomed } } });
-            // Reviews, analytics and stock reservations are not relations on
-            // the product, so nothing cascades: left behind, a review stays
-            // readable on the page of a product that no longer exists.
+            // Reviews and analytics are not relations on the product either,
+            // so nothing cascades: left behind, a review stays readable on the
+            // page of a product that no longer exists.
             await db.productReviews.deleteMany({ where: { productsId: { in: stillDoomed } } });
             await db.productAnalytics.deleteMany({ where: { productId: { in: stillDoomed } } });
-            // A "transferred" row is a marker, not a hold: it is often the only
-            // row left for its session, and deleting it makes a session that
-            // still holds units through another tab look untracked again. Those
-            // rows are left in place even for a hard-deleted product.
-            await db.stock_reservations.deleteMany({
-                where: { productId: { in: stillDoomed }, state: { not: "transferred" } },
-            });
         }
 
         const result = await db.products.deleteMany({
-            where: { ...doomed, id: { in: stillDoomed } },
+            where: { ...doomed, id: { in: purgeable } },
         });
         // Images go after the products: a product that failed to delete keeps
         // its pictures. A revived product (count below the list) is looked up so
         // only products that are really gone lose their images.
         let images = { rows: 0, files: 0, failed: 0 };
         try {
-            let purged = stillDoomed;
-            if (result.count !== stillDoomed.length) {
+            let purged = purgeable;
+            if (result.count !== purgeable.length) {
                 const left = new Set<string>(
                     (
                         await db.products.findMany({
-                            where: { id: { in: stillDoomed } },
+                            where: { id: { in: purgeable } },
                             select: { id: true },
                         })
                     ).map((product: { id: string }) => product.id),
                 );
-                purged = stillDoomed.filter((id: string) => !left.has(id));
+                purged = purgeable.filter((id: string) => !left.has(id));
+            }
+            // The reservation rows of the products that are really gone, after
+            // they are gone: a row is removed only once its product is absent,
+            // never before, so no row is destroyed for a product that can still
+            // be restored. Only terminal states - a released or committed row
+            // holds nothing, so removing it cannot move a counter - and a
+            // "transferred" row is a marker, not a hold: it is often the only
+            // row left for its session, and deleting it makes a session that
+            // still holds units through another tab look untracked again. A
+            // held row never reaches here, because its product was not purged.
+            if (purged.length > 0) {
+                await db.stock_reservations.deleteMany({
+                    where: { productId: { in: purged }, state: { in: ["released", "committed"] } },
+                });
             }
             images = await cleanupPurgedProductImages(db, purged, deleteImageFile);
         } catch (error: any) {
-            // Best effort: the products are already gone and the job succeeded.
-            console.log("Product image cleanup failed:", error);
+            // Best effort: the products are already gone and the job
+            // succeeded, so neither the leftover rows nor the leftover images
+            // are worth failing the run for.
+            console.log("Product cleanup of rows and images failed:", error);
         }
         await record("product_deletion_cleanup", {
             status: "Success",
             startedAt: new Date(started).toISOString(),
             durationMs: Date.now() - started,
-            details: { deleted: result.count, imageRows: images.rows, imageFiles: images.files, imageFilesFailed: images.failed },
+            details: {
+                deleted: result.count,
+                deferredForHolds: heldProductIds.size,
+                imageRows: images.rows,
+                imageFiles: images.files,
+                imageFilesFailed: images.failed,
+            },
         });
     } catch (error: any) {
         console.log(error);
