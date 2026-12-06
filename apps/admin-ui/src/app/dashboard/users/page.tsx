@@ -1175,14 +1175,17 @@ const UsersPage = () => {
               </div>
             </div>
             <div className="mb-2">
-              <b>Orders:</b> {viewDetails.data.orders.length}
+              <b>Paid Orders:</b>{" "}
+              {viewDetails.data.ordersSummary?.paidOrders ??
+                viewDetails.data.orders.length}
               <br />
               <b>Total Spent:</b>{" "}
               {formatEgp(
-                viewDetails.data.orders.reduce(
-                  (sum: number, o: any) => sum + (o.total || 0),
-                  0,
-                ),
+                viewDetails.data.ordersSummary?.paidTotal ??
+                  viewDetails.data.orders.reduce(
+                    (sum: number, o: any) => sum + (o.total || 0),
+                    0,
+                  ),
               )}
             </div>
             <div>

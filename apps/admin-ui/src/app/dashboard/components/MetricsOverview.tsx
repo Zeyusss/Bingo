@@ -71,9 +71,9 @@ export const MetricsOverview: React.FC = () => {
       },
     },
     {
-      title: "Orders Today",
+      title: "Paid orders today",
       value: stats?.ordersToday || 0,
-      description: "Orders processed",
+      description: "Orders that took money",
       icon: <ShoppingCart className="h-5 w-5" />,
       trend: {
         value: -2.1,

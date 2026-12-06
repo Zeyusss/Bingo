@@ -6,6 +6,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { visibleShopIds } from "../../utils/shop-visibility";
 import { topShopWhere } from "../../utils/shop-visibility-filters";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { saleOrderWhere } from "@packages/utils/order-status";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // top shops
@@ -25,7 +26,7 @@ export const topShops = async (
         shopId: { not: undefined },
         // Only money that actually arrived counts; the lowercase values this
         // list used to carry are never written to an order.
-        status: { in: ["Paid"] },
+        ...saleOrderWhere(),
       },
     });
     const topShopIds = salesAgg.map((s) => s.shopId as string);
@@ -202,9 +203,7 @@ export const getTrendingProducts = async (
         createdAt: {
           gte: startOfWeek,
         },
-        order: {
-          status: { in: ["Paid"] },
-        },
+        order: saleOrderWhere(),
       },
       include: {
         order: {
