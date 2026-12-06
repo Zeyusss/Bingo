@@ -1,5 +1,5 @@
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 
 /**
  * Failed attempts allowed per IP, per route, per 15 minutes (auth-service direct

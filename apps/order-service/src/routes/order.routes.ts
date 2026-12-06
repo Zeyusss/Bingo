@@ -39,7 +39,7 @@ import {
   clearReconciliation,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
   ADMIN_CASE_LIMIT,

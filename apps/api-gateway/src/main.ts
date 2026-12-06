@@ -5,7 +5,7 @@ import { originBackstop } from "@packages/middleware/origin-backstop";
 import cors from "cors";
 import proxy from "express-http-proxy";
 import morgan from "morgan";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { normalizeRoutePath } from "./normalize-path";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";

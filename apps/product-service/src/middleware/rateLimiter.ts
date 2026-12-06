@@ -1,5 +1,5 @@
 import { Request, Response } from "express";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 
 // Row 140. These limiters were a hand-rolled Map in this process, keyed
