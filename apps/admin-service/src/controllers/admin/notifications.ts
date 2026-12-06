@@ -97,21 +97,32 @@ export const markNotificationAsRead = async (
     if (!/^[0-9a-fA-F]{24}$/.test(notificationId)) {
       return next(new ValidationError("Invalid notification ID format"));
     }
-    const adminId = req.user?.id;
-    const existing = await prisma.notifications.findUnique({
-      where: { id: notificationId },
+    // The same rows the list shows: every admin's notifications. This used to
+    // compare against `req.user.id`, so a row another admin's action put on the
+    // operator's list answered 403 when they clicked it - while "mark all read"
+    // (which clears the whole admin set) and the delete both accepted it.
+    //
+    // 404, not 403, when nothing matched: a row that is not there and a row the
+    // operator may not touch are the same answer here, because both mean "this
+    // is not one of your notifications" and the admin UI has just shown them a
+    // list of their own.
+    const adminUsers = await prisma.users.findMany({
+      where: { role: "admin" },
+      select: { id: true },
     });
-    if (!existing) {
-      return next(new ValidationError("Notification not found"));
-    }
-    if (existing.receiverId !== adminId) {
-      return res
-        .status(403)
-        .json({ success: false, message: "Access denied" });
-    }
-    const notification = await prisma.notifications.update({
-      where: { id: notificationId },
+    const adminIds = adminUsers.map((admin) => admin.id);
+
+    // One conditional write, so a row deleted between a read and this line
+    // cannot be resurrected into "marked read".
+    const marked = await prisma.notifications.updateMany({
+      where: { id: notificationId, receiverId: { in: adminIds } },
       data: { status: "Read" },
+    });
+    if (marked.count === 0) {
+      return next(new NotFoundError("Notification not found"));
+    }
+    const notification = await prisma.notifications.findUnique({
+      where: { id: notificationId },
     });
     res
       .status(200)
