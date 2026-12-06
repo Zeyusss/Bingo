@@ -12,6 +12,7 @@
 // on an admin route - with cookies alone the admin cookie is first in the
 // candidate list and is primary.
 import express from "express";
+import rateLimit from "express-rate-limit";
 import * as jwt from "jsonwebtoken";
 import { once } from "events";
 
@@ -62,12 +63,14 @@ app.use((req: any, _res: any, next: any) => {
   );
   next();
 });
+// The route is an authenticated handler, so it gets a limiter the way the real
+// ones do: an app that serves authorization without rate limiting is exactly what
+// the scanner should complain about, and a suppressed alert would hide the next
+// spec that mounts one. The spec sends a handful of requests from a loopback
+// server, so the allowance is never approached.
 app.patch(
   "/notifications/:notificationId/read",
-  // codeql[js/missing-rate-limiting] -- this is a test route: it serves one request
-  // per run from a loopback server the spec owns, and rate limiting has nothing to
-  // protect here. The suppression is a comment rather than a dismissed alert so the
-  // reason travels with the code.
+  rateLimit({ windowMs: 60_000, max: 1000, standardHeaders: false, legacyHeaders: false }),
   isAuthenticatedFresh,
   isAdmin,
   markNotificationAsRead,
