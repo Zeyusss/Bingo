@@ -36,6 +36,10 @@ app.use(
     credentials:true,
   })
 )
+// Deliberately before checkInternalToken: this is the Stripe webhook, authenticated
+// by createOrder with stripe-signature over the raw body, not a service token.
+// The gateway injects its internal token when proxying here, but Stripe itself
+// cannot supply it. Keep the raw parser before express.json for signature checks.
 app.post("/api/create-order", bodyParser.raw({type:"application/json"}), (req,res,next)=>{
   (req as any).rawBody = req.body;
   next();
