@@ -60,3 +60,30 @@ it("the detail read asks for the same field", async () => {
   expect(db.blog.findFirst.mock.calls[0][0].include.author.select).toEqual(authorSelect);
   expect(res.json.mock.calls[0][0].data.author.isBlocked).toBe(true);
 });
+
+// Row 368: the user-ui type promised an author `email` that no public read
+// returns, so every component was written against a payload that never arrives.
+// The type is what stops it coming back, but the type only stays honest while
+// both selects keep asking for the same four keys - they are two separate
+// objects feeding one type, so a field added to one leaves the other to drift.
+// This pins the key set on each read rather than on whichever one a test
+// happened to touch.
+it("neither public read asks the database for the author's email", async () => {
+  db.blog.findMany.mockResolvedValue([blogRow]);
+  db.blog.findFirst.mockResolvedValue(blogRow);
+  const listRes = makeRes();
+  const detailRes = makeRes();
+
+  await getAllPublishedBlogs({ query: {} } as any, listRes, jest.fn());
+  await getBlogById({ params: { blogId } } as any, detailRes, jest.fn());
+
+  const selects = [
+    db.blog.findMany.mock.calls[0][0].include.author.select,
+    db.blog.findFirst.mock.calls[0][0].include.author.select,
+  ];
+
+  for (const select of selects) {
+    expect(Object.keys(select).sort()).toEqual(["id", "isBlocked", "name", "shop"]);
+    expect(select).not.toHaveProperty("email");
+  }
+});
