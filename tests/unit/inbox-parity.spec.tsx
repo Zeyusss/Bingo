@@ -1000,3 +1000,196 @@ describe("row 301: a browser reconnect does not replace a thread the reader page
     expect(get.mock.calls.length).toBeGreaterThan(fetchesBefore);
   });
 });
+
+// Row 306: "Load Previous Messages" scrolled the thread to the bottom, so the
+// page the reader had just asked for landed above the viewport and the click
+// read as a no-op until they scrolled up. The effect that scrolled ran on every
+// change to `messages`, and paging back is a change to `messages`.
+//
+// jsdom has no layout, so the thread's box is given one here: a row is 100px,
+// the window is 100px, and scrollTop is a number this file can read. The height
+// comes from the rows actually on screen, so a page prepended above the reader
+// makes the box taller the way a real one does.
+describe("row 306: paging back does not move the list under the reader", () => {
+  const giveTheThreadALayout = () => {
+    const container = screen
+      .getByText("Load Previous Messages")
+      .closest(".overflow-y-auto") as HTMLElement;
+    let scrollTop = 0;
+    Object.defineProperty(container, "scrollHeight", {
+      configurable: true,
+      get: () => container.querySelectorAll("[data-message-id]").length * 100,
+    });
+    Object.defineProperty(container, "clientHeight", {
+      configurable: true,
+      get: () => 100,
+    });
+    Object.defineProperty(container, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    // Each row sits 100px below the one before it, which is the offset the page
+    // reads to hold the reader's row in place.
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute?.("data-message-id")) return 0;
+        const box = this.closest(".overflow-y-auto");
+        if (!box) return 0;
+        const rows = Array.from(box.querySelectorAll("[data-message-id]"));
+        return Math.max(0, rows.indexOf(this)) * 100;
+      },
+    });
+    return container;
+  };
+
+  const appendAMessage = (id: string, content: string) => {
+    const key = keyOf(["messages", "c1"]);
+    setData(key, [
+      ...(store.get(key) ?? []),
+      {
+        id,
+        content,
+        senderType: "seller",
+        senderId: "s1",
+        seen: true,
+        createdAt: "2026-12-06T09:30:00.000Z",
+      },
+    ]);
+  };
+
+  it("keeps the row the reader was looking at in place instead of jumping to the end", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    const container = giveTheThreadALayout();
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(10);
+
+    // The reader is at the top, which is where the pager is - they had to scroll
+    // up to reach the button they just pressed.
+    fireEvent.scroll(container);
+    expect(container.scrollTop).toBe(0);
+
+    fireEvent.click(screen.getByText("Load Previous Messages"));
+    await settle();
+
+    expect(screen.getByText("message 4")).toBeTruthy();
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(14);
+    // Four older rows, 400px, added above the reader: the row they were looking
+    // at stays under their eyes, which is scrollTop moving by exactly that.
+    expect(container.scrollTop).toBe(400);
+    // And not at the end, which is what the old effect did: 1400 - 100.
+    expect(container.scrollTop).not.toBe(container.scrollHeight - container.clientHeight);
+  });
+
+  it("moves the reader by the rows inserted above, not by a message that arrived in the same update", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    const container = giveTheThreadALayout();
+    fireEvent.scroll(container);
+    expect(container.scrollTop).toBe(0);
+
+    // An older page and a new message land together, which is what happens when
+    // a socket frame arrives while the older page is in flight. Measuring the
+    // list's height would count both and move the reader one row too far; the
+    // row they were looking at moved by the four rows inserted above it, 400px.
+    const key = keyOf(["messages", "c1"]);
+    const current = store.get(key) ?? [];
+    const older = ["m1", "m2", "m3", "m4"].map((id) => ({
+      id,
+      content: `message ${id.slice(1)}`,
+      senderType: "seller",
+      senderId: "s1",
+      seen: true,
+      createdAt: "2026-12-06T08:00:00.000Z",
+    }));
+    await act(async () => {
+      setData(key, [
+        ...older,
+        ...current,
+        {
+          id: "m15",
+          content: "a message that lands",
+          senderType: "seller",
+          senderId: "s1",
+          seen: true,
+          createdAt: "2026-12-06T09:30:00.000Z",
+        },
+      ]);
+    });
+    await settle();
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(15);
+    expect(container.scrollTop).toBe(400);
+  });
+
+  it("follows an arriving message only when the reader is already at the bottom", async () => {
+    // The page's own scroll is a requestAnimationFrame and then a timeout, so the
+    // timer queue is drained before anything is measured: an opening scroll that
+    // has not run yet would be read as this case's scroll.
+    const flushTimers = async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    };
+
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+    await flushTimers();
+
+    const container = giveTheThreadALayout();
+    fireEvent.scroll(container);
+    fireEvent.click(screen.getByText("Load Previous Messages"));
+    await settle();
+    await flushTimers();
+    const held = container.scrollTop;
+    expect(held).toBe(400);
+
+    const scrollIntoView = (Element.prototype as any).scrollIntoView as jest.Mock;
+    scrollIntoView.mockClear();
+
+    // A message lands while they are reading history. It must not pull them to
+    // the end: the same loss as the pager, from the other direction.
+    jest.useFakeTimers();
+    await act(async () => {
+      appendAMessage("m15", "a message that lands");
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(80);
+    });
+    jest.useRealTimers();
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(15);
+    expect(container.scrollTop).toBe(held);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // The reader goes back to the newest message. From here an arriving message
+    // should follow, or the thread would look dead.
+    container.scrollTop = container.scrollHeight - container.clientHeight;
+    fireEvent.scroll(container);
+
+    jest.useFakeTimers();
+    await act(async () => {
+      appendAMessage("m16", "another one");
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(80);
+    });
+    jest.useRealTimers();
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(16);
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+});
