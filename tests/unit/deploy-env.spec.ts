@@ -84,6 +84,7 @@ it("refuses a deploy with no REFRESH_TOKEN_SECRET, naming the services that refu
   expect(problem).toContain("REFRESH_TOKEN_SECRET");
   expect(problem).toContain("auth-service");
   expect(problem).toContain("blog-service");
+  expect(problem).toContain("seller-service");
 });
 
 it("takes a whitespace-only secret as missing, the same way requireEnv does", () => {

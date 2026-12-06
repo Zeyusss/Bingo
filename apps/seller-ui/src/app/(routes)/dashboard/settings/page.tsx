@@ -1,7 +1,7 @@
 "use client";
 import React, { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import axios from "axios";
+import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toast } from "react-hot-toast";
 
 
@@ -223,12 +223,11 @@ const SettingsPage: React.FC = () => {
 
   const deleteShopMutation = useMutation({
     mutationFn: async (deletionDate: string) => {
-      const baseUrl = process.env.NEXT_PUBLIC_SERVER_URL;
-      const apiUrl = `${baseUrl}/seller/api/delete`;
-      
-      const response = await axios.delete(apiUrl, {
+      // Row 299: through the shared instance, whose request interceptor carries the
+      // seller's CSRF token. A bare axios call would reach the service with the
+      // cookie and no header, and be refused.
+      const response = await axiosInstance.delete("/seller/api/delete", {
         data: { deletionDate },
-        withCredentials: true,
       });
       
       return response.data;
@@ -246,12 +245,7 @@ const SettingsPage: React.FC = () => {
 
   const restoreShopMutation = useMutation({
     mutationFn: async () => {
-      const baseUrl = process.env.NEXT_PUBLIC_SERVER_URL;
-      const apiUrl = `${baseUrl}/seller/api/restore`;
-      
-      const response = await axios.put(apiUrl, {}, {
-        withCredentials: true,
-      });
+      const response = await axiosInstance.put("/seller/api/restore", {});
       
       return response.data;
     },

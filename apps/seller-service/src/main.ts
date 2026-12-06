@@ -2,7 +2,15 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
+// Row 299: REFRESH_TOKEN_SECRET is what the CSRF check verifies with, so a
+// service without it would refuse every write it guards. Missing is a boot
+// failure that names the variable, not a runtime 403 nobody can explain.
+requireEnv(
+  "DATABASE_URL",
+  "ACCESS_TOKEN_SECRET",
+  "REFRESH_TOKEN_SECRET",
+  "INTERNAL_SERVICE_TOKEN",
+);
 
 import { errorMiddleware } from "@packages/error-handler/error-middleware";
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
@@ -25,7 +33,9 @@ const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 app.use(
   cors({
     origin: corsOrigins,
-    allowedHeaders: ["Content-Type", "Authorization"],
+    // Row 299: the CSRF header the UIs send on every write. Without it in the
+    // allowlist the preflight drops the request before the service sees it.
+    allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token"],
     credentials: true,
   })
 );

@@ -46,17 +46,34 @@ import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 
 import { auditRoute } from "@packages/libs/audit/audit-log";
+import { requireCsrf } from "@packages/middleware/csrf";
 
 const router: Router = express.Router();
 
+// Row 299: the double-submit token auth-service has carried since row 297, scoped
+// to the role each route already guards. The names are the ones
+// scripts/check-route-guards.js reads, so a route added without one fails there
+// instead of shipping the gap. The buyer routes on this mount (follow, review,
+// visit count) take userCsrf, because the actor is a customer, not the shop.
+const userCsrf = requireCsrf(["user"]);
+const sellerCsrf = requireCsrf(["seller"]);
+
+// Do not widen one of these to requireCsrf(["user", "seller"]) to stop a route
+// refusing. requireCsrf accepts a token for any of the roles it is given, so the
+// widening silently deletes the role binding this series is about: the route still
+// looks guarded, and scripts/check-route-guards.js still passes it, because the
+// check is that a scoped check is present, not that its scope matches the actor.
+// A route that refuses here is carrying the wrong role's check - fix the role, not
+// the wrapper.
+
 // debug endpoint removed in cleanup
 
-router.delete("/delete", isAuthenticatedFresh, isSeller, auditRoute("shop.delete", "shop"), deleteShop);
-router.put("/restore", isAuthenticatedFresh, isSeller, auditRoute("shop.restore", "shop"), restoreShop);
-router.post("/upload-image", isAuthenticated, isSeller, uploadImage);
-router.put("/update-image", isAuthenticatedFresh, isSeller, auditRoute("shop.image_update", "shop"), updateProfilePictures);
-router.put("/edit-profile", isAuthenticatedFresh, isSeller, auditRoute("seller.profile_update", "seller"), editSellerProfile);
-router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, auditRoute("shop.slug_update", "shop"), updateShopSlug);
+router.delete("/delete", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.delete", "shop"), deleteShop);
+router.put("/restore", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.restore", "shop"), restoreShop);
+router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, uploadImage);
+router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), updateProfilePictures);
+router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), editSellerProfile);
+router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), updateShopSlug);
 router.get("/get-seller/:id", getSellerInfo);
 router.get("/get-seller-products/:id", getSellerProducts);
 router.get("/get-seller-events/:id", getSellerEvents);
@@ -76,37 +93,41 @@ router.patch(
   "/notifications/mark-all-read",
   isAuthenticated,
   isSeller,
+  sellerCsrf,
   markAllSellerNotificationsAsRead,
 );
 router.delete(
   "/notifications/bulk-delete-read",
   isAuthenticated,
   isSeller,
+  sellerCsrf,
   bulkDeleteReadNotifications,
 );
 router.patch(
   "/notifications/:notificationId/read",
   isAuthenticated,
   isSeller,
+  sellerCsrf,
   markSellerNotificationAsRead,
 );
 router.delete(
   "/notifications/:notificationId",
   isAuthenticated,
   isSeller,
+  sellerCsrf,
   deleteSellerNotification,
 );
-router.post("/create-event/:id", isAuthenticated, isSeller, auditRoute("event.create", "event", { bodyKey: "product" }), createEvent);
-router.put("/update-event/:id", isAuthenticated, isSeller, auditRoute("event.update", "event", { idParam: "id" }), updateEvent);
-router.delete("/remove-event/:id", isAuthenticated, isSeller, auditRoute("event.delete", "event", { idParam: "id" }), removeEvent);
-router.post("/follow-shop", isAuthenticated, hasUserAccount, followShop);
-router.post("/unfollow-shop", isAuthenticated, hasUserAccount, unfollowShop);
+router.post("/create-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.create", "event", { bodyKey: "product" }), createEvent);
+router.put("/update-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.update", "event", { idParam: "id" }), updateEvent);
+router.delete("/remove-event/:id", isAuthenticated, isSeller, sellerCsrf, auditRoute("event.delete", "event", { idParam: "id" }), removeEvent);
+router.post("/follow-shop", isAuthenticated, hasUserAccount, userCsrf, followShop);
+router.post("/unfollow-shop", isAuthenticated, hasUserAccount, userCsrf, unfollowShop);
 router.get("/is-following/:id", isAuthenticated, hasUserAccount, isFollowing);
-router.post("/create-review", isAuthenticated, hasUserAccount, createShopReview);
+router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, createShopReview);
 router.get("/get-reviews/:id", getShopReviews);
-router.delete("/delete-review", isAuthenticated, hasUserAccount, deleteShopReview);
+router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, deleteShopReview);
 // A seller reports a review; an admin decides. Reporting never hides it.
-router.post("/report-review", isAuthenticated, isSeller, reportReview);
+router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, reportReview);
 router.get("/get-user-review/:id", isAuthenticated, hasUserAccount, getUserReview);
 router.get("/analytics", isAuthenticated, isSeller, getShopAnalytics);
 
@@ -151,6 +172,7 @@ router.post(
   "/track-visitor",
   isAuthenticated,
   hasUserAccount,
+  userCsrf,
   trackShopVisitor,
 );
 
@@ -165,18 +187,21 @@ router.post(
   "/verification/upload-document",
   isAuthenticatedFresh,
   isSeller,
+  sellerCsrf,
   uploadVerificationDocument,
 );
 router.post(
   "/verification/accept-terms",
   isAuthenticatedFresh,
   isSeller,
+  sellerCsrf,
   acceptTerms,
 );
 router.post(
   "/verification/submit",
   isAuthenticatedFresh,
   isSeller,
+  sellerCsrf,
   submitVerification,
 );
 router.get(
