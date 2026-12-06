@@ -16,7 +16,11 @@ const makePrisma = (
     usedCount?: number;
   } = {},
 ) => {
-  const store = { redemptions: [...redemptions], claims: [...claims] };
+  const store = {
+    redemptions: [...redemptions],
+    claims: [...claims],
+    usages: [] as Array<{ couponId: string; userId: string; count: number }>,
+  };
   let next = store.claims.length + 1;
   const matches = (row: any, where: any) => {
     if (where.couponId && row.couponId !== where.couponId) return false;
@@ -54,6 +58,37 @@ const makePrisma = (
         store.claims.length = 0;
         store.claims.push(...keep);
         return { count: removed };
+      }),
+      findUnique: jest.fn(async ({ where }: any) =>
+        store.claims.find((row) => row.sessionId === where.sessionId) ?? null),
+      findMany: jest.fn(async ({ where }: any) =>
+        store.claims.filter((row) => matches(row, where))),
+    },
+    // The allowance document: one row per coupon and buyer, moved by conditional
+    // updates the way Mongo applies them, and created at most once.
+    coupon_user_usage: {
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = store.usages.find(
+          (usage) => usage.couponId === where.couponId && usage.userId === where.userId,
+        );
+        if (!row) return { count: 0 };
+        if (where.count?.lt != null && !(row.count < where.count.lt)) return { count: 0 };
+        if (where.count?.gt != null && !(row.count > where.count.gt)) return { count: 0 };
+        if (data.count?.increment) row.count += data.count.increment;
+        if (data.count?.decrement) row.count -= data.count.decrement;
+        return { count: 1 };
+      }),
+      create: jest.fn(async ({ data }: any) => {
+        const taken = store.usages.some(
+          (usage) => usage.couponId === data.couponId && usage.userId === data.userId,
+        );
+        if (taken) {
+          const error: any = new Error("Unique constraint failed");
+          error.code = "P2002";
+          throw error;
+        }
+        store.usages.push({ couponId: data.couponId, userId: data.userId, count: data.count });
+        return data;
       }),
     },
     discount_codes: { usedCount },
@@ -252,5 +287,119 @@ describe("release paths", () => {
 
     expect(removed).toBe(1);
     expect(store.claims.map((claim) => claim.id)).toEqual(["new"]);
+  });
+});
+
+describe("the buyer's allowance", () => {
+  it("creates it on a buyer's first use, so a brand-new buyer can still claim", async () => {
+    const { prisma, store } = makePrisma();
+
+    const claim = await claimCouponForCheckout({ ...base, prisma, perUserLimit: 1 });
+
+    expect(claim.ok).toBe(true);
+    expect(store.usages).toEqual([{ couponId: "c1", userId: "u1", count: 1 }]);
+  });
+
+  it("lets only one of two checkouts that start together take the last use", async () => {
+    const { prisma, store } = makePrisma();
+    const realCreate = prisma.coupon_user_usage.create;
+    let reachedInsert = () => {};
+    const atInsert = new Promise<void>((resolve) => {
+      reachedInsert = resolve;
+    });
+    let releaseFirst = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let first = true;
+    prisma.coupon_user_usage.create = jest.fn(async (args: any) => {
+      if (first) {
+        first = false;
+        // The first checkout parks here, between its count and its insert,
+        // which is exactly the window the row was reproduced in.
+        reachedInsert();
+        await held;
+      }
+      return realCreate(args);
+    });
+
+    const firstClaim = claimCouponForCheckout({ ...base, sessionId: "s1", prisma, perUserLimit: 1 });
+    await atInsert;
+    const secondClaim = await claimCouponForCheckout({
+      ...base,
+      sessionId: "s2",
+      prisma,
+      perUserLimit: 1,
+    });
+    releaseFirst();
+    const firstResult = await firstClaim;
+
+    const accepted = [firstResult, secondClaim].filter((claim) => claim.ok);
+    const refused = [firstResult, secondClaim].filter((claim) => !claim.ok);
+    expect(accepted).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatchObject({ reason: "per-user" });
+    expect(store.usages[0].count).toBe(1);
+    expect(store.claims).toHaveLength(1);
+  });
+
+  it("seeds the allowance from what a buyer used before it existed", async () => {
+    const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
+
+    const claim = await claimCouponForCheckout({ ...base, prisma, perUserLimit: 2 });
+    const second = await claimCouponForCheckout({
+      ...base,
+      sessionId: "s2",
+      prisma,
+      perUserLimit: 2,
+    });
+
+    expect(claim.ok).toBe(true);
+    expect(second.ok).toBe(false);
+    expect(store.usages[0].count).toBe(2);
+  });
+
+  it("keeps the use when the money arrives, and gives it back when the session ends", async () => {
+    const paid = makePrisma();
+    await claimCouponForCheckout({ ...base, prisma: paid.prisma, perUserLimit: 1 });
+    await convertCouponClaim({ prisma: paid.prisma, sessionId: "s1" });
+
+    // Paid: the use is spent, so a second checkout is still refused.
+    expect(paid.store.usages[0].count).toBe(1);
+    const afterPayment = await claimCouponForCheckout({
+      ...base,
+      sessionId: "s2",
+      prisma: paid.prisma,
+      perUserLimit: 1,
+    });
+    expect(afterPayment.ok).toBe(false);
+
+    // Cancelled: the use comes back with the claim, so the buyer can try again.
+    const cancelled = makePrisma();
+    await claimCouponForCheckout({ ...base, prisma: cancelled.prisma, perUserLimit: 1 });
+    await releaseCouponClaim({ prisma: cancelled.prisma, sessionId: "s1" });
+
+    const afterRelease = await claimCouponForCheckout({
+      ...base,
+      sessionId: "s2",
+      prisma: cancelled.prisma,
+      perUserLimit: 1,
+    });
+    expect(afterRelease.ok).toBe(true);
+    expect(cancelled.store.usages[0].count).toBe(1);
+  });
+
+  it("gives the use back when a stale claim is swept", async () => {
+    const stale = new Date(Date.now() - 1000);
+    const { prisma, store } = makePrisma({
+      claims: [{ id: "old", couponId: "c1", userId: "u1", sessionId: "s-old", expiresAt: stale }],
+    });
+    store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
+
+    await sweepExpiredCouponClaims({ prisma });
+
+    expect(store.usages[0].count).toBe(0);
+    const claim = await claimCouponForCheckout({ ...base, prisma, perUserLimit: 1 });
+    expect(claim.ok).toBe(true);
   });
 });

@@ -233,6 +233,26 @@ model coupon_redemptions {
   createdAt DateTime @default(now())
 }
 
+// How many uses of one coupon a buyer has spent or is holding right now.
+//
+// The per-user limit used to be a count followed by an insert, and two
+// checkouts that start together both pass it: neither can see the other's
+// uncommitted row, so both take the discount. A count is not a guarantee. This
+// row is: the limit is enforced by a conditional increment on one document,
+// which Mongo applies atomically, and the unique key makes a buyer's first use
+// a single row that two requests cannot both create.
+model coupon_user_usage {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  couponId  String   @db.ObjectId
+  userId    String   @db.ObjectId
+  // Uses spent (redemptions) plus uses held by a checkout in progress.
+  count     Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([couponId, userId])
+}
+
 // A use of a coupon that a checkout in progress is holding. The per-user limit
 // used to be checked against redemptions, which are only written once the money
 // arrives, so several sessions could pass the same check together and every one

@@ -158,9 +158,15 @@ describe("createPaymentSession", () => {
     };
     (db as any).coupon_claims = {
       count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
     };
     (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    // The buyer has no allowance document yet, so the use has to create it.
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
 
     const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
 
@@ -171,9 +177,14 @@ describe("createPaymentSession", () => {
         create: expect.objectContaining({ couponId: "code-1", userId: "user-1" }),
       }),
     );
+    // The use is taken against the buyer's allowance document, not counted.
+    expect((db as any).coupon_user_usage.create).toHaveBeenCalledWith({
+      data: { couponId: "code-1", userId: "user-1", count: 1 },
+    });
     delete (db as any).discount_codes;
     delete (db as any).coupon_claims;
     delete (db as any).coupon_redemptions;
+    delete (db as any).coupon_user_usage;
   });
 
   it("holds no use when the coupon takes nothing off", async () => {
