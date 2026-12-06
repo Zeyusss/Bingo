@@ -57,7 +57,13 @@ const PageContent = () => {
     if (minRating > 0) params.set("minRating", minRating.toString());
     if (sortBy !== "newest") params.set("sortBy", sortBy);
     params.set("page", page.toString());
-    router.replace(`/shops?${decodeURIComponent(params.toString())}`);
+    // Row 287: the same no-op guard the four listing routes carry. This page has
+    // no writer that re-arms its own effect - its dependencies only change when
+    // the buyer changes them - so no loop was seen here; the guard is here
+    // because a write that reproduces the URL already on screen is never wanted.
+    const next = decodeURIComponent(params.toString());
+    if (next === searchParams.toString()) return;
+    router.replace(`/shops?${next}`);
   };
 
   const fetchFilteredShops = async () => {

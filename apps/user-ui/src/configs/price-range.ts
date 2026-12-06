@@ -15,3 +15,16 @@ export const resolvePriceCeiling = (max?: number | null): number => {
   }
   return PRICE_SLIDER_MAX;
 };
+
+// What the price ceiling should leave the range as.
+//
+// The listing pages write their filters into the URL from an effect that depends
+// on the price range's identity, so a writer that hands back an equal-but-new
+// array arms that effect for nothing. Row 287: on a bare /offers visit that was
+// one of the two writers feeding a router.replace loop. An unchanged ceiling now
+// hands back the array it was given.
+export const rangeForCeiling = (range: number[], ceiling: number): number[] => {
+  const untouched = range[0] === 0 && range[1] === PRICE_SLIDER_MAX;
+  if (!untouched || range[1] === ceiling) return range;
+  return [0, ceiling];
+};
