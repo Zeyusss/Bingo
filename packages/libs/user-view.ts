@@ -190,11 +190,17 @@ export const userDetailSelect = () => ({
 export const pickUserDetail = (user: any) => pickFields(user, userDetailSelect());
 
 // A blog post's byline is public: the author's name, the id the post page links
-// back to the shop with, and the avatar the card prints. The public blog reads
-// already asked for exactly this; they now ask for it from one place.
+// back to the shop with, the avatar the card prints, and whether the seller is
+// blocked so the page can say the shop is no longer active (row 354).
+//
+// `isBlocked` is here because the endpoint grew it and this constant did not
+// (row 379): the inline selects the reads used carried it, the shared view did
+// not, so adopting the view as it stood would have dropped the flag from the
+// page. That is the drift the row describes, and it had already happened.
 export const BLOG_AUTHOR_VIEW = {
   id: true,
   name: true,
+  isBlocked: true,
   shop: { select: { avatar: { select: { url: true } } } },
 } as const;
 
