@@ -238,6 +238,41 @@ async function main() {
   await adminPage.goto(`${ADMIN_UI}/dashboard/abandoned-carts`, { waitUntil: "domcontentloaded" });
   await adminPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
   await capture(adminPage, "admin abandoned carts, no search", "the list before searching");
+  // The sidebar's account email is one unbroken token and the longest string in
+  // the sidebar. It must stay inside the sidebar: with min-width: auto on the
+  // flex item around it, the line kept its full width and ran out over the
+  // heading below. The element's own scrollWidth is meant to exceed its
+  // clientWidth here - that is what truncate does - so the measurement is the
+  // element's right edge against the sidebar's, and the sidebar's own overflow.
+  const sidebarFit = await adminPage.evaluate((email) => {
+    const line = [...document.querySelectorAll("p")].find((el) => (el.textContent || "").includes(email));
+    if (!line) return { found: false };
+    const sidebar = line.closest("div.w-64") || line.closest("aside");
+    if (!sidebar) return { found: true, sidebar: false };
+    const text = line.getBoundingClientRect();
+    const box = sidebar.getBoundingClientRect();
+    return {
+      found: true,
+      sidebar: true,
+      textRight: Math.round(text.right),
+      sidebarRight: Math.round(box.right),
+      clipped: line.scrollWidth > line.clientWidth,
+      sidebarOverflow: sidebar.scrollWidth - sidebar.clientWidth,
+    };
+  }, data.adminEmail);
+  if (!sidebarFit.found) throw new Error("the admin sidebar did not render the account email");
+  if (!sidebarFit.sidebar) throw new Error("the account email is not inside the sidebar");
+  if (sidebarFit.textRight > sidebarFit.sidebarRight) {
+    throw new Error(
+      `the sidebar email runs ${sidebarFit.textRight - sidebarFit.sidebarRight}px past the sidebar ` +
+        `(text right ${sidebarFit.textRight}, sidebar right ${sidebarFit.sidebarRight})`,
+    );
+  }
+  if (sidebarFit.sidebarOverflow > 0) {
+    throw new Error(`the admin sidebar overflows its own width by ${sidebarFit.sidebarOverflow}px`);
+  }
+  console.log(`sidebar email fits: right ${sidebarFit.textRight} <= ${sidebarFit.sidebarRight}, truncated ${sidebarFit.clipped}`);
+
   const box = adminPage.getByPlaceholder("Search by user email or name...");
   await box.fill(data.buyer.email);
   await adminPage.waitForTimeout(3000);

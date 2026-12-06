@@ -79,7 +79,11 @@ const SidebarWrapper = () => {
           <div className="w-10 h-10 bg-gradient-to-br from-red-500 to-red-600 rounded-xl flex items-center justify-center shadow-lg group-hover:shadow-xl transition-shadow duration-200">
             <Logo />
           </div>
-          <div className="flex-1">
+          {/* min-w-0 is what lets the two lines truncate: a flex item's
+              min-width defaults to auto, so without it the email keeps its full
+              width and runs out over the sidebar's edge and the heading below
+              it, however much `truncate` is set on the text itself. */}
+          <div className="flex-1 min-w-0">
             <h3 className="text-lg font-bold text-gray-900 font-Poppins truncate">
               {admin?.name || 'Admin'}
             </h3>

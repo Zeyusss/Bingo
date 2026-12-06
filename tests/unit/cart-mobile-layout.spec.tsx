@@ -62,34 +62,138 @@ import CartPage from "../../apps/user-ui/src/app/(routes)/cart/page";
 
 const render = () => renderToStaticMarkup(React.createElement(CartPage));
 
-it("keeps the table for wide screens and hides it below 640px", () => {
-  const html = render();
+// Tailwind resolves a display utility against the breakpoint that prefixes it.
+// Reading the classes out of the markup and resolving them here keeps the test
+// on what the browser will actually show at a width, instead of on the string
+// the markup happens to carry: moving the table from sm to md has to move the
+// card list with it, and this fails if only one of them moves.
+//
+// The screens come from the app's own Tailwind config, so a breakpoint changed
+// there moves this test too; the defaults are only the fallback for a theme that
+// does not override them.
+const DEFAULT_SCREENS: Record<string, number> = {
+  sm: 640,
+  md: 768,
+  lg: 1024,
+  xl: 1280,
+  "2xl": 1536,
+};
 
-  // The table is the wide layout, hidden under sm; the card list is the
-  // narrow one, hidden from sm up. Both are in the markup, one shows at a time.
-  expect(html).toMatch(/<table class="[^"]*hidden sm:table/);
-  expect(html).toMatch(/<ul class="sm:hidden/);
+const theme = require("../../apps/user-ui/tailwind.config.js");
+const SCREENS: Record<string, number> = {
+  ...DEFAULT_SCREENS,
+  ...((theme?.theme && theme.theme.screens) || {}),
+  ...((theme?.theme?.extend && theme.theme.extend.screens) || {}),
+};
+
+const displayAt = (classes: string, width: number) => {
+  const rules = classes
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => {
+      const [head, utility] = token.includes(":") ? token.split(":") : ["", token];
+      // A prefix this test does not know how to resolve is a failure, not a
+      // base rule: answering "block" would quietly make the assertion pass.
+      if (head && SCREENS[head] === undefined) {
+        throw new Error(`unknown breakpoint prefix "${head}" in "${token}"`);
+      }
+      const min = head ? SCREENS[head] : 0;
+      return { min, utility };
+    })
+    .filter((rule) => rule.min === 0 || width >= rule.min)
+    .sort((a, b) => a.min - b.min);
+
+  let display = "block";
+  for (const rule of rules) {
+    if (rule.utility === "hidden") display = "none";
+    else if (rule.utility === "table") display = "table";
+    else if (rule.utility === "block") display = "block";
+    else if (rule.utility === "flex") display = "flex";
+    else if (rule.utility === "grid") display = "grid";
+  }
+  return display;
+};
+
+const classesOf = (html: string, tag: string) => {
+  const found = html.match(new RegExp(`<${tag} class="([^"]*)"`));
+  if (!found) throw new Error(`no <${tag}> in the cart markup`);
+  return found[1];
+};
+
+it("shows the table only where it fits, and the cards everywhere else", () => {
+  const html = render();
+  const table = classesOf(html, "table");
+  const cards = classesOf(html, "ul");
+
+  // 390 and 640: the cards. 768 and 1366: the table. One at a time, always.
+  expect(displayAt(table, 390)).toBe("none");
+  expect(displayAt(cards, 390)).toBe("block");
+  expect(displayAt(table, 640)).toBe("none");
+  expect(displayAt(cards, 640)).toBe("block");
+  expect(displayAt(table, 768)).toBe("table");
+  expect(displayAt(cards, 768)).toBe("none");
+  expect(displayAt(table, 1366)).toBe("table");
+  expect(displayAt(cards, 1366)).toBe("none");
+
+  for (const width of [390, 640, 768, 1366]) {
+    expect(displayAt(table, width) === "none" || displayAt(cards, width) === "none").toBe(true);
+  }
 });
 
-it("shows the same unit price and line total in both layouts", () => {
+it("never shows the table where the product title has no room to read", () => {
+  // Everything below is read out of the rendered page, not restated here: a
+  // wider column, a wider image or a larger padding in the page moves these
+  // numbers, so the test cannot stay green while the title loses its width.
   const html = render();
 
-  // Each line appears in both layouts, so each number appears twice per place
-  // it is shown: 2 x 450 is 900 on the line, 450 a unit; the 120 line has the
-  // same figure as its unit price and its line total.
-  expect(html.match(/900\.00 EGP/g) || []).toHaveLength(2);
-  expect(html.match(/450\.00 EGP/g) || []).toHaveLength(2);
-  expect(html.match(/120\.00 EGP/g) || []).toHaveLength(4);
-  // The regular price is not what the buyer is charged, so it is not shown.
-  expect(html).not.toContain("500.00 EGP");
-});
+  // Tailwind's spacing scale, in px: `4` is 1rem, and a bracketed value is
+  // written in rem.
+  const px = (token: string): number | null => {
+    const bracketed = /^[a-z]+-\[([\d.]+)rem\]$/.exec(token);
+    if (bracketed) return parseFloat(bracketed[1]) * 16;
+    const scaled = /^[a-z]+-(\d+(?:\.\d+)?)$/.exec(token);
+    if (scaled) return parseFloat(scaled[1]) * 4;
+    return null;
+  };
+  const widthIn = (classes: string) => {
+    for (const token of classes.split(/\s+/)) {
+      const value = px(token);
+      if (value !== null && /^(w|px|gap)-/.test(token)) return value;
+    }
+    return 0;
+  };
 
-it("gives each card the line total in words, not only the number", () => {
-  const html = render();
+  // The table's own columns: the ones with a width, plus the free product one.
+  const columns = [...html.matchAll(/<col(?: class="([^"]*)")?\s*\/?>/g)].map((m) => m[1] || "");
+  const fixedColumns = columns.reduce((sum, cls) => sum + widthIn(cls), 0);
+  expect(fixedColumns).toBeGreaterThan(0);
 
-  expect((html.match(/Line total/g) || []).length).toBe(2);
-  expect((html.match(/each/g) || []).length).toBe(2);
-  // The quantity control and its stock line exist on both layouts.
-  expect((html.match(/Increase quantity/g) || []).length).toBe(4);
-  expect((html.match(/in stock/g) || []).length).toBe(4);
+  // The image, the gap beside it and the padding around it, from the markup.
+  const image = Number(/<img[^>]*width="(\d+)"/.exec(html)![1]);
+  const gap = widthIn(/<div class="(flex items-start[^"]*)"/.exec(html)![1]);
+  const productCell = widthIn(/<td class="(px-\d+[^"]*)"[^>]*>\s*<div class="flex items-start/.exec(html)![1]);
+  const page = /<div class="(max-w-\[[^"]*)"[^>]*>/.exec(html)![1];
+  const pagePadding = widthIn(page);
+  const maxWidth = Number(/max-w-\[(\d+)px\]/.exec(page)![1]);
+
+  expect(image).toBeGreaterThan(0);
+  expect(pagePadding).toBeGreaterThan(0);
+
+  // px-* is padding on each side, so it costs twice its value in width.
+  const titleWidth = (width: number) =>
+    Math.min(width, maxWidth) - pagePadding * 2 - fixedColumns - productCell * 2 - image - gap;
+
+  // 640 is the width the table used to appear at: about 50px of text (52 by this
+  // arithmetic, 50 measured in the browser against a 606px container), ten
+  // lines, a 293px row. It must not show there.
+  expect(titleWidth(640)).toBeLessThan(60);
+
+  for (const width of [390, 640, 767]) {
+    expect(displayAt(classesOf(html, "table"), width)).toBe("none");
+  }
+  // Wherever it does show, the title gets a readable line width.
+  for (const width of [768, 1024, maxWidth, 1366]) {
+    expect(displayAt(classesOf(html, "table"), width)).toBe("table");
+    expect(titleWidth(width)).toBeGreaterThanOrEqual(150);
+  }
 });

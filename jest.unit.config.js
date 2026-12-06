@@ -28,5 +28,8 @@ module.exports = {
     // UI code imports its own modules as "apps/user-ui/...", which only the Next
     // build resolves; map it so a UI component can be rendered in a test.
     "^apps/(.*)$": "<rootDir>/apps/$1",
+    // UI components import the shared package as "packages/ui", which the Next
+    // build resolves through tsconfig paths.
+    "^packages/(.*)$": "<rootDir>/packages/$1",
   },
 };
