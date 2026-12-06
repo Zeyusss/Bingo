@@ -17,6 +17,21 @@ import HelpButton from "../../shared/components/HelpButton";
 import { toast } from "react-hot-toast";
 import { useQuery as useReactQuery } from "@tanstack/react-query";
 
+// A row from get-all-sellers carries no `role` field, so "no role" is how a
+// seller row reads. This rule was spelled out six times, and the edit path also
+// treated the row's phone number as proof of a seller - a field neither list
+// selects, so that arm could never fire.
+//
+// This is an inference about where the row came from, not a fact about the row:
+// a seller row has no role only because getAllSellers does not select one. Now
+// that this is the one place that decides, adding `role: true` to the sellers
+// select - a reasonable thing for a screen to want - would silently re-route
+// every action on every seller row to the users endpoints. When the two lists
+// merge, tag rows with their source and have this prefer the tag, keeping the
+// no-role test as the fallback.
+export const isSellerRow = (entity: any): boolean =>
+  !!entity && (entity.role === "seller" || !entity.role);
+
 const UsersPage = () => {
   const [showHelpModal, setShowHelpModal] = useState(false);
 
@@ -145,8 +160,6 @@ const UsersPage = () => {
     name: "",
     email: "",
     role: "user",
-    phone_number: "",
-    country: "",
   });
   const [showDeleted, setShowDeleted] = useState(false);
   const [showBlocked, setShowBlocked] = useState(false);
@@ -260,8 +273,7 @@ const UsersPage = () => {
         entity.email.toLowerCase().includes(searchTerm.toLowerCase());
       const matchesRole =
         roleFilter === "all" ||
-        (roleFilter === "seller" &&
-          (!entity.role || entity.role === "seller")) ||
+        (roleFilter === "seller" && isSellerRow(entity)) ||
         (roleFilter === "user" && entity.role === "user") ||
         (roleFilter === "admin" && entity.role === "admin");
       const matchesDeleted = !!entity.isDeleted === showDeleted;
@@ -269,6 +281,35 @@ const UsersPage = () => {
       return matchesSearch && matchesRole && matchesDeleted && matchesBlocked;
     });
   }, [entities, searchTerm, roleFilter, showDeleted, showBlocked]);
+
+  // The header count. `filteredEntities` is what this page is showing after the
+  // search box, so the total beside it has to come from the same population.
+  // It used to print the users total against the merged users+sellers list, and
+  // fall back to the page length when the total was missing, which invented a
+  // denominator out of ten rows.
+  const countLine = (() => {
+    const shown = filteredEntities.length;
+    const totalUsers =
+      typeof meta.totalUsers === "number" ? meta.totalUsers : null;
+    const totalSellers =
+      typeof meta.totalSellers === "number" ? meta.totalSellers : null;
+
+    if (roleFilter === "all") {
+      // With no total there is nothing the row count can honestly qualify, so
+      // the header says nothing rather than a number that reads as a population.
+      if (totalUsers === null && totalSellers === null) return null;
+      return `${shown} of ${(totalUsers ?? 0) + (totalSellers ?? 0)} users and sellers`;
+    }
+    if (roleFilter === "seller") {
+      return totalSellers === null ? null : `${shown} of ${totalSellers} sellers`;
+    }
+    // User and admin are client-side slices of the users collection, and the
+    // server sends no per-role count, so there is no total to put beside them.
+    // The words say "on this page" because that is all the number is: filtering
+    // to Admin over a page of buyers reads 0, which is the page, not the
+    // population.
+    return `${shown} shown on this page`;
+  })();
 
   const blockMutation = useMutation({
     mutationFn: async ({
@@ -280,7 +321,7 @@ const UsersPage = () => {
       isBlocked: boolean;
       entity: any;
     }) => {
-      if (entity.role === "seller" || !entity.role) {
+      if (isSellerRow(entity)) {
         const response = await axios.post(
           `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${id}/block`,
           { isBlocked },
@@ -309,7 +350,7 @@ const UsersPage = () => {
 
   const deleteMutation = useMutation({
     mutationFn: async (entity: any) => {
-      if (entity.role === "seller" || !entity.role) {
+      if (isSellerRow(entity)) {
         const response = await axios.delete(
           `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${entity.id}`,
           { withCredentials: true }
@@ -346,9 +387,7 @@ const UsersPage = () => {
       prevRole?: string;
       entity?: any;
     }) => {
-      const isSeller =
-        entity &&
-        (entity.role === "seller" || !entity.role || entity.phone_number);
+      const isSeller = isSellerRow(entity);
       const isUser = entity && entity.role === "user";
       if (isSeller) {
         if (data.role === "user" && prevRole !== "user") {
@@ -404,7 +443,7 @@ const UsersPage = () => {
 
   const restoreMutation = useMutation({
     mutationFn: async (entity: any) => {
-      if (entity.role === "seller" || !entity.role) {
+      if (isSellerRow(entity)) {
         const response = await axios.patch(
           `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${entity.id}/restore`,
           {},
@@ -437,34 +476,21 @@ const UsersPage = () => {
       name: entity.name,
       email: entity.email,
       role: "",
-      phone_number: entity.phone_number || "",
-      country: entity.country || "",
     });
     setIsEditModalOpen(true);
   };
 
   const handleSaveEntity = () => {
     if (selectedEntity) {
-      if (
-        selectedEntity.role !== "seller" &&
-        editFormData.role === "seller" &&
-        (!editFormData.phone_number || !editFormData.country)
-      ) {
-        alert("Phone number and country are required to promote to seller.");
-        return;
-      }
-
-      if (
-        (selectedEntity.role !== "seller" && editFormData.role === "seller") ||
-        (selectedEntity.role === "seller" && editFormData.role === "user")
-      ) {
-        const action =
-          selectedEntity.role === "seller"
-            ? "demote this seller to user"
-            : "promote this user to seller";
+      // Demote is the only irreversible change this form can make, and the row
+      // it applies to is a seller row - which carries no role field at all, so
+      // the old `selectedEntity.role === "seller"` test could never be true and
+      // the prompt never appeared. Promote-to-seller is gone: nothing can put
+      // "seller" in editFormData.role.
+      if (isSellerRow(selectedEntity) && editFormData.role === "user") {
         if (
           !window.confirm(
-            `Are you sure you want to ${action}? This action cannot be undone.`
+            "Are you sure you want to demote this seller to user? This action cannot be undone."
           )
         ) {
           return;
@@ -530,10 +556,9 @@ const UsersPage = () => {
           </p>
         </div>
         <div className="flex items-center gap-4">
-          <div className="text-sm text-gray-500">
-            {filteredEntities.length} of {meta.totalUsers || entities.length}{" "}
-            users
-          </div>
+          {countLine && (
+            <div className="text-sm text-gray-500">{countLine}</div>
+          )}
           <HelpButton
             onClick={() => setShowHelpModal(true)}
             text="Users Help"
@@ -690,9 +715,7 @@ const UsersPage = () => {
                           size="sm"
                           onClick={() => {
                             setViewEntityType(
-                              entity.role === "seller" || !entity.role
-                                ? "seller"
-                                : "user"
+                              isSellerRow(entity) ? "seller" : "user"
                             );
                             setViewEntityId(entity.id);
                             setProductPage(1);
@@ -841,7 +864,7 @@ const UsersPage = () => {
               <option value="user">User</option>
             )}
             {/* Seller: can be demoted to user or promoted to admin */}
-            {(selectedEntity?.role === "seller" || !selectedEntity?.role) && (
+            {isSellerRow(selectedEntity) && (
               <>
                 <option value="user">User</option>
                 <option value="admin">Admin</option>
@@ -885,10 +908,7 @@ const UsersPage = () => {
           <p className="text-gray-700">
             {confirmAction?.type === "delete"
               ? `Are you sure you want to delete this ${
-                  confirmAction?.entity?.role === "seller" ||
-                  !confirmAction?.entity?.role
-                    ? "seller"
-                    : "user"
+                  isSellerRow(confirmAction?.entity) ? "seller" : "user"
                 }? This action cannot be undone.`
               : confirmAction?.entity?._wasBlocked
               ? "Are you sure you want to unblock this user/seller?"

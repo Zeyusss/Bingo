@@ -48,10 +48,13 @@ const findActiveAdmins = async (prisma: any): Promise<{ id: string }[]> => {
 // is named bare while also missing from the admin list, because
 // { isDeleted: false } cannot match a document that lacks the field. Nothing this
 // select can see tells those rows from live ones. The fix is
-// scripts/backfill-legacy-defaults.mjs, which now sets the default on exactly
-// those rows (absent or null, never true or false), so they become listable.
-// Until it is run on a database, a flag-absent order is named bare here and
-// cannot be opened from the order list. The comment on undeliveredCardWhere in
+// scripts/backfill-legacy-defaults.mjs, which sets the default on the rows it can
+// set it on: absent or null, never true or false, and only where deletedAt is
+// null as well. A row that carries deletedAt and lacks isDeleted is skipped on
+// purpose, because writing false there would put a deleted order back into the
+// admin list, so that row keeps both problems: it is named bare here and it still
+// cannot be opened. Until it is run on a database, a flag-absent order is named
+// bare here and cannot be opened from the order list. The comment on undeliveredCardWhere in
 // ./lifecycle-alert-filters.ts records the same rows.
 const SOFT_DELETED_ORDER_MARKER = '[soft-deleted: not in the order list]';
 

@@ -77,21 +77,32 @@ const SellersPage = () => {
 
   const queryClient = useQueryClient();
 
+  // The endpoint pages at 20 a request, and it already sends meta.totalSellers.
+  // The header used to count the rows it had instead, so an admin with 300
+  // sellers read "20 sellers".
   const {
-    data: sellers = [],
+    data,
     isLoading,
     error,
-  } = useQuery({
+  } = useQuery<{ sellers: Seller[]; totalSellers: number | null }>({
     queryKey: ["sellers"],
     queryFn: async () => {
       const response = await axios.get(
         `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/get-all-sellers`,
         { withCredentials: true }
       );
-      return response.data.data || [];
+      return {
+        sellers: response.data.data || [],
+        totalSellers:
+          typeof response.data?.meta?.totalSellers === "number"
+            ? response.data.meta.totalSellers
+            : null,
+      };
     },
     staleTime: 5 * 60 * 1000,
   });
+  const sellers = data?.sellers ?? [];
+  const totalSellers = data?.totalSellers ?? null;
   const blockSellerMutation = useMutation({
     mutationFn: async ({
       sellerId,
@@ -213,7 +224,11 @@ const SellersPage = () => {
           <p className="text-gray-600 mt-1">Manage all sellers</p>
         </div>
         <div className="flex items-center gap-4">
-          <div className="text-sm text-gray-500">{sellers.length} sellers</div>
+          <div className="text-sm text-gray-500">
+            {totalSellers === null
+              ? `${sellers.length} shown`
+              : `${sellers.length} of ${totalSellers} sellers`}
+          </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
             text="Sellers Help"

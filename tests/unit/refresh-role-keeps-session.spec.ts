@@ -67,6 +67,7 @@ jest.mock("../../apps/auth-service/src/utils/cookies/setCookie", () => ({
   setRefreshCookie: jest.fn(),
   clearAuthCookies: jest.fn(),
   clearRefreshCookie: jest.fn(),
+  clearRefreshCookieNamed: jest.fn(),
 }));
 
 const db = prisma as any;

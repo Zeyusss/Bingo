@@ -40,6 +40,13 @@ export const clearRefreshCookie = (res: Response, role: AuthRole) => {
   res.clearCookie(REFRESH_COOKIE_BY_ROLE[role], getAuthCookieOptions());
 };
 
+/** Clear a refresh cookie by the name it was presented under. The refusal that
+ * has no verified payload has no role to look up - the token never verified - but
+ * the browser still holds the cookie it sent, so the caller passes the name. */
+export const clearRefreshCookieNamed = (res: Response, name: string) => {
+  res.clearCookie(name, getAuthCookieOptions());
+};
+
 /** Must match setCookie options or browsers won't clear secure cookies in production. */
 export const clearAuthCookies = (res: Response) => {
   const options = getAuthCookieOptions();

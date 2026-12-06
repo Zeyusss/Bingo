@@ -1,5 +1,5 @@
 "use client";
-import { PRICE_SLIDER_MAX } from "apps/user-ui/src/configs/price-range";
+import { PRICE_SLIDER_MAX, rangeForCeiling } from "apps/user-ui/src/configs/price-range";
 import { usePriceCeiling } from "apps/user-ui/src/hooks/usePriceCeiling";
 import { useQuery } from "@tanstack/react-query";
 import ProductCard from "apps/user-ui/src/shared/components/cards/product-card";
@@ -108,7 +108,15 @@ const PageContent = () => {
     }
 
     params.set("page", page.toString());
-    router.replace(`/todays-deals?${params.toString()}`);
+    // Row 287: a write that would produce the query string already on screen is
+    // a no-op. Without this, every new array identity in the effect below buys
+    // another replace, and a replace that re-renders the page re-arms that
+    // effect. That loop was seen on a bare /offers visit; this route has the
+    // same shape and has not been seen to loop, and the guard is here because a
+    // write that reproduces the query string already on screen is never wanted.
+    const next = params.toString();
+    if (next === searchParams.toString()) return;
+    router.replace(`/todays-deals?${next}`);
   };
 
   const fetchFilteredProducts = async () => {
@@ -157,12 +165,11 @@ const PageContent = () => {
   // move a range the buyer has not touched onto it, so the top thumb reaches the
   // most expensive product instead of sitting on a number nothing reaches.
   useEffect(() => {
-    const untouched = (range: number[]) =>
-      range[0] === 0 && range[1] === PRICE_SLIDER_MAX;
-    setPriceRange((current) => (untouched(current) ? [0, priceCeiling] : current));
-    setTempPriceRange((current) =>
-      untouched(current) ? [0, priceCeiling] : current,
-    );
+    // rangeForCeiling hands back the array it was given when the ceiling says
+    // nothing new: an equal-but-new array is a new identity, and the effect that
+    // writes the URL depends on the identity (row 287).
+    setPriceRange((current) => rangeForCeiling(current, priceCeiling));
+    setTempPriceRange((current) => rangeForCeiling(current, priceCeiling));
   }, [priceCeiling]);
 
   useEffect(() => {

@@ -623,6 +623,9 @@ model followers {
   shopId    String   @db.ObjectId
   user      users    @relation("user_follows", fields: [userId], references: [id], onDelete: Cascade)
   userId    String   @db.ObjectId
+  // Unimplemented constant (row 318): unfollow deletes the row, so nothing
+  // reads this and there is no soft-unfollow history to read it for. Row 318's
+  // follow-up release drops it.
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -649,6 +652,10 @@ model shopAnalytics {
 
 model conversationGroup {
   id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  // Unimplemented constant (row 318). Every row is false, there is no group
+  // chat, and nothing sets it true. Two reads in chatting-service filter on it
+  // to mean "a pair conversation rather than a group", which is the only thing
+  // it currently does; do not build groups on it without implementing them.
   isGroup        Boolean  @default(false)
   name           String?
   creatorId      String
@@ -665,6 +672,10 @@ model participant {
   lastSeenAt     DateTime?
   isOnline       Boolean   @default(false)
   unreadCount    Int       @default(0)
+  // Unimplemented constants (row 318): nothing reads or writes either of these,
+  // so a mute built on `muted`, or a "joined at" reading `joinedAt`, would
+  // silently do nothing. Row 318's follow-up release drops both; until then
+  // they are schema only, not features.
   muted          Boolean   @default(false)
   joinedAt       DateTime  @default(now())
 

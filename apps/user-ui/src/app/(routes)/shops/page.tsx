@@ -57,7 +57,22 @@ const PageContent = () => {
     if (minRating > 0) params.set("minRating", minRating.toString());
     if (sortBy !== "newest") params.set("sortBy", sortBy);
     params.set("page", page.toString());
-    router.replace(`/shops?${decodeURIComponent(params.toString())}`);
+    // Row 287: the same no-op guard the four listing routes carry. This page has
+    // no writer that re-arms its own effect - its dependencies only change when
+    // the buyer changes them - so no loop was seen here; the guard is here
+    // because a write that reproduces the URL already on screen is never wanted.
+    //
+    // Both sides of the comparison are the encoded form. `URLSearchParams`
+    // escapes the commas this page joins categories and countries with, and
+    // `searchParams.toString()` is encoded too, so a decoded left side could
+    // never match once a filter is set - the one URL where a redundant write is
+    // most likely. The write keeps the encoded string for the same reason the
+    // guard compares it: a decoded one can carry a filter label's `&` or `+`
+    // straight into the query string, and the URL it writes is then not a fixed
+    // point of its own guard.
+    const next = params.toString();
+    if (next === searchParams.toString()) return;
+    router.replace(`/shops?${next}`);
   };
 
   const fetchFilteredShops = async () => {

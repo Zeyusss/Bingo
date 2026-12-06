@@ -2,17 +2,14 @@ import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "./Card";
 import { Skeleton } from "./Skeleton";
 import { cn } from "packages/utils/cn";
-import { TrendingUp, TrendingDown, Minus } from "lucide-react";
 
+// No trend badge: there is no measured delta behind one. The dashboard used to
+// pass invented percentages ("vs last month", 12.5%) into this prop, so the
+// prop goes with them. A real comparison comes back when the server sends one.
 interface MetricCardProps {
   title: string;
   value: string | number;
   description?: string;
-  trend?: {
-    value: number;
-    label: string;
-    direction: "up" | "down" | "neutral";
-  };
   icon?: React.ReactNode;
   isLoading?: boolean;
   className?: string;
@@ -22,7 +19,6 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   title,
   value,
   description,
-  trend,
   icon,
   isLoading,
   className,
@@ -44,28 +40,6 @@ export const MetricCard: React.FC<MetricCardProps> = ({
     );
   }
 
-  const getTrendIcon = () => {
-    switch (trend?.direction) {
-      case "up":
-        return <TrendingUp className="h-3 w-3" />;
-      case "down":
-        return <TrendingDown className="h-3 w-3" />;
-      default:
-        return <Minus className="h-3 w-3" />;
-    }
-  };
-
-  const getTrendColor = () => {
-    switch (trend?.direction) {
-      case "up":
-        return "text-green-600 bg-green-50 border-green-200";
-      case "down":
-        return "text-red-600 bg-red-50 border-red-200";
-      default:
-        return "text-gray-600 bg-gray-50 border-gray-200";
-    }
-  };
-
   return (
     <Card
       className={cn(
@@ -86,25 +60,9 @@ export const MetricCard: React.FC<MetricCardProps> = ({
           <div className="text-2xl font-bold text-gray-900">
             {typeof value === "number" ? value.toLocaleString() : value}
           </div>
-          <div className="flex items-center justify-between">
-            {description && (
-              <p className="text-xs text-gray-500 flex-1">{description}</p>
-            )}
-            {trend && (
-              <div
-                className={cn(
-                  "ml-2 flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium",
-                  getTrendColor()
-                )}
-              >
-                {getTrendIcon()}
-                <span>
-                  {trend.value > 0 ? "+" : ""}
-                  {trend.value}%
-                </span>
-              </div>
-            )}
-          </div>
+          {description && (
+            <p className="text-xs text-gray-500">{description}</p>
+          )}
         </div>
       </CardContent>
     </Card>

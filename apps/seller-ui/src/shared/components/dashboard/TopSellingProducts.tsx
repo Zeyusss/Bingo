@@ -99,16 +99,12 @@ export default function TopSellingProducts() {
     );
   }
 
-  const totalRevenue =
-    data?.reduce(
-      (sum: number, product: TopProduct) => sum + product.revenue,
-      0
-    ) || 0;
-  const totalSold =
-    data?.reduce(
-      (sum: number, product: TopProduct) => sum + product.totalSold,
-      0
-    ) || 0;
+  // The totals are the server's, over every product in the shop with a sale.
+  // Reducing the five rows below printed a fraction of the shop's revenue under a
+  // card that says "Total".
+  const items = data?.items ?? [];
+  const totalRevenue = data?.totalRevenue ?? 0;
+  const totalSold = data?.totalSold ?? 0;
 
   return (
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
@@ -160,7 +156,7 @@ export default function TopSellingProducts() {
 
           <div className="space-y-3">
             <h4 className="font-medium text-gray-900">Top 5 Products</h4>
-            {data?.map((product: TopProduct, index: number) => (
+            {items.map((product: TopProduct, index: number) => (
               <motion.div
                 key={product.id}
                 className="flex items-center space-x-4 p-4 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors"
@@ -238,18 +234,18 @@ export default function TopSellingProducts() {
             ))}
           </div>
 
-          {data && data.length > 0 && (
+          {items.length > 0 && (
             <div className="mt-6 p-4 bg-blue-50 rounded-lg">
               <div className="flex items-center justify-between">
                 <div>
                   <h5 className="font-medium text-blue-900">Performance</h5>
                   <p className="text-sm text-blue-600">
-                    Top product: {data[0].name}
+                    Top product: {items[0].name}
                   </p>
                 </div>
                 <div className="text-right">
                   <div className="text-lg font-bold text-blue-900">
-                    {formatEgp(data[0].revenue)}
+                    {formatEgp(items[0].revenue)}
                   </div>
                   <div className="text-sm text-blue-600">
                     Best seller revenue

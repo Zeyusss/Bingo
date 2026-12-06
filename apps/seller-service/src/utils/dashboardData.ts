@@ -530,13 +530,41 @@ export async function fetchShopDeviceUsage(sellerId: string) {
   ];
 }
 
-export async function fetchShopTopSellingProducts(sellerId: string) {
+export type TopSellingProductRow = {
+  id: string;
+  name: string;
+  totalSold: number;
+  revenue: number;
+  rating: number;
+  image?: string;
+  category: string;
+};
+
+export type TopSellingProducts = {
+  items: TopSellingProductRow[];
+  // Over every product in the shop with a sale, not just the five rows above:
+  // the card that prints these says "Total", and the rows are a top five.
+  totalRevenue: number;
+  totalSold: number;
+  productsWithSales: number;
+};
+
+const NO_TOP_SELLING: TopSellingProducts = {
+  items: [],
+  totalRevenue: 0,
+  totalSold: 0,
+  productsWithSales: 0,
+};
+
+export async function fetchShopTopSellingProducts(
+  sellerId: string,
+): Promise<TopSellingProducts> {
   const shop = await prisma.shops.findUnique({
     where: { sellerId },
     select: { id: true },
   });
 
-  if (!shop) return [];
+  if (!shop) return NO_TOP_SELLING;
 
   const products = await prisma.products.findMany({
     where: withProductNotDeleted({ shopId: shop.id, }),
@@ -553,9 +581,11 @@ export async function fetchShopTopSellingProducts(sellerId: string) {
   });
 
   const productIds = products.map((p) => p.id);
-  // Sold units and revenue, so only lines whose order took money. Without the
-  // order filter an abandoned or cancelled cart ranks a product as a best
-  // seller and books revenue nobody paid.
+  // Sold units and revenue, so only lines whose order took money: saleOrderWhere
+  // is the one definition of that question, and it excludes soft-deleted orders.
+  // Without the order filter an abandoned or cancelled cart ranked a product as a
+  // best seller and booked revenue nobody paid - invisible in any screenshot,
+  // because nothing on the card says which orders it read.
   const orderItems = await prisma.order_items.findMany({
     where: { productId: { in: productIds }, order: saleOrderWhere() },
     select: {
@@ -587,8 +617,13 @@ export async function fetchShopTopSellingProducts(sellerId: string) {
     };
   });
 
-  return productSales
-    .filter((product) => product.totalSold > 0)
-    .sort((a, b) => b.revenue - a.revenue)
-    .slice(0, 5);
+  const sold = productSales.filter((product) => product.totalSold > 0);
+  const ranked = sold.sort((a, b) => b.revenue - a.revenue);
+
+  return {
+    items: ranked.slice(0, 5),
+    totalRevenue: sold.reduce((sum, product) => sum + product.revenue, 0),
+    totalSold: sold.reduce((sum, product) => sum + product.totalSold, 0),
+    productsWithSales: sold.length,
+  };
 }

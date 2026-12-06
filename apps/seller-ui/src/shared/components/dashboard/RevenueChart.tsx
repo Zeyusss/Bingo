@@ -12,8 +12,20 @@ import { useRevenueData } from "../../../hooks/useDashboardData";
 import { TrendingUp, DollarSign } from "lucide-react";
 import { formatEgp, formatEgpCompact } from "@packages/utils/currency";
 
+// The label and the request read the same constant, so the card cannot name a
+// window it did not fetch. It said "Last 6 months" over a 30-day series; the
+// seller service only serves 7d, 30d and 90d (getShopRevenue), so there is no
+// six-month answer to ask for.
+const REVENUE_WINDOW_LABELS = {
+  "7d": "Last 7 days",
+  "30d": "Last 30 days",
+  "90d": "Last 90 days",
+} as const;
+
+const REVENUE_PERIOD: keyof typeof REVENUE_WINDOW_LABELS = "30d";
+
 const RevenueChart: React.FC = () => {
-  const { data, isLoading, error } = useRevenueData();
+  const { data, isLoading, error } = useRevenueData(REVENUE_PERIOD);
 
   if (isLoading) {
     return (
@@ -66,7 +78,8 @@ const RevenueChart: React.FC = () => {
               Revenue Trends
             </CardTitle>
             <CardDescription>
-              Last 6 months • Total: {formatEgp(totalRevenue)}
+              {REVENUE_WINDOW_LABELS[REVENUE_PERIOD]} • Total:{" "}
+              {formatEgp(totalRevenue)}
             </CardDescription>
           </div>
           <div className="flex items-center gap-1 text-sm text-green-600">
@@ -95,10 +108,10 @@ const RevenueChart: React.FC = () => {
             axisBottom={{
               tickSize: 0,
               tickPadding: 8,
-              // Six month labels at zero rotation ran into each other on a narrow
-              // card, which is what made the axis unreadable.
+              // Day labels at zero rotation ran into each other on a narrow card,
+              // which is what made the axis unreadable.
               tickRotation: -35,
-              legend: "Month",
+              legend: "Day",
               legendOffset: 40,
               legendPosition: "middle",
             }}

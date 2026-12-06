@@ -21,8 +21,14 @@ import { notFoundHandler } from "@packages/middleware/not-found";
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
+import { parseTrustProxy } from "@packages/utils/trust-proxy";
 
 const app = express();
+
+// The blog routes are rate-limited per client address (middleware/rateLimiter),
+// and the gateway is the only peer that reaches this service. Without this every
+// request would carry the gateway's address and share one bucket.
+app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 

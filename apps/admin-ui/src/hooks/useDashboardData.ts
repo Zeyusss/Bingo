@@ -34,8 +34,18 @@ export interface SystemStatsData {
   totalUsers: number;
   activeSellers: number;
   ordersToday: number;
-  uptime: number;
-  apiLatency: number;
+  // Whether the database answered the ping the server sends with this request.
+  // Nothing records a history behind it, so it is not a percentage.
+  databaseReachable: boolean;
+  // The same round trip in ms, or null when the ping did not answer. A number
+  // here is one measurement, not an average over anything.
+  databaseLatencyMs: number | null;
+  // When that ping was sent, ISO 8601.
+  checkedAt: string;
+  /** @deprecated Use databaseReachable. Kept in the response for one release. */
+  uptime?: number;
+  /** @deprecated Use databaseLatencyMs. Kept in the response for one release. */
+  apiLatency?: number;
 }
 
 export interface ResourceMonitorData {

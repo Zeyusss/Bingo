@@ -6,19 +6,53 @@ import {
   Store,
   ShoppingCart,
   Activity,
-  Clock,
-  Zap,
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
 import { Button } from "./ui/Button";
+
+// One ping answers both questions this strip used to split across two cards: is
+// the database answering, and how long did that round trip take. "Not answering"
+// rather than "Unreachable", because a null from pingDatabase is a throw or the
+// 3s timeout, not proof that the database is down.
+export const databaseValue = (
+  stats?: {
+    databaseReachable?: boolean;
+    databaseLatencyMs?: number | null;
+  } | null
+): string => {
+  if (!stats || stats.databaseReachable === undefined) return "Unknown";
+  if (
+    !stats.databaseReachable ||
+    stats.databaseLatencyMs === null ||
+    stats.databaseLatencyMs === undefined
+  ) {
+    return "Not answering";
+  }
+  return `Up, ${stats.databaseLatencyMs}ms`;
+};
+
+// The card looks like it answers "is it up right now", so it says when the
+// answer was taken. The absolute time cannot go stale: a relative age is
+// computed at render and nothing re-renders between the two-minute refetches, so
+// a tab that sat hidden would read "Checked just now" over an hour-old answer -
+// the same "looks fresher than it is" claim this card was rewritten to stop.
+export const databaseCheckedLabel = (checkedAt?: string | null): string => {
+  if (!checkedAt) return "Check time not reported";
+  const at = new Date(checkedAt);
+  if (Number.isNaN(at.getTime())) return "Check time not reported";
+  return `Checked ${new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(at)}`;
+};
 
 export const MetricsOverview: React.FC = () => {
   const { data: stats, isLoading, error, refetch } = useSystemStats();
 
   if (error) {
     return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="col-span-full">
           <div className="bg-white border border-red-200 rounded-lg p-6 text-center">
             <div className="flex items-center justify-center gap-3 mb-4">
@@ -53,71 +87,29 @@ export const MetricsOverview: React.FC = () => {
       value: stats?.totalUsers || 0,
       description: "Registered users",
       icon: <Users className="h-5 w-5" />,
-      trend: {
-        value: 12.5,
-        label: "vs last month",
-        direction: "up" as const,
-      },
     },
     {
       title: "Active Sellers",
       value: stats?.activeSellers || 0,
       description: "Verified sellers",
       icon: <Store className="h-5 w-5" />,
-      trend: {
-        value: 8.2,
-        label: "vs last month",
-        direction: "up" as const,
-      },
     },
     {
       title: "Paid orders today",
       value: stats?.ordersToday || 0,
       description: "Orders that took money",
       icon: <ShoppingCart className="h-5 w-5" />,
-      trend: {
-        value: -2.1,
-        label: "vs yesterday",
-        direction: "down" as const,
-      },
     },
     {
-      title: "System Uptime",
-      value: `${stats?.uptime || 0}%`,
-      description: "Last 30 days",
+      title: "Database",
+      value: databaseValue(stats),
+      description: databaseCheckedLabel(stats?.checkedAt),
       icon: <Activity className="h-5 w-5" />,
-      trend: {
-        value: 0.1,
-        label: "vs last month",
-        direction: "up" as const,
-      },
-    },
-    {
-      title: "API Latency",
-      value: `${stats?.apiLatency || 0}ms`,
-      description: "Average response",
-      icon: <Zap className="h-5 w-5" />,
-      trend: {
-        value: -5.3,
-        label: "vs last hour",
-        direction: "up" as const,
-      },
-    },
-    {
-      title: "Health Score",
-      value: "98.5%",
-      description: "Overall system",
-      icon: <Clock className="h-5 w-5" />,
-      trend: {
-        value: 1.2,
-        label: "vs last week",
-        direction: "up" as const,
-      },
     },
   ];
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
       {metrics.map((metric, index) => (
         <MetricCard
           key={index}
@@ -125,7 +117,6 @@ export const MetricsOverview: React.FC = () => {
           value={metric.value}
           description={metric.description}
           icon={metric.icon}
-          trend={metric.trend}
           isLoading={isLoading}
         />
       ))}

@@ -173,12 +173,21 @@ export async function fetchSystemStats() {
     }),
     pingDatabase(),
   ]);
-  // Measured now, not a long-term figure: 100 when the database answers, 0 when it does not.
-  // apiLatency is the database round trip in ms.
+  // One round trip, measured now, with the moment it was taken. There is no
+  // history behind it: databaseReachable says whether the ping answered inside
+  // its 3s timeout, and databaseLatencyMs is that round trip - null when it did
+  // not answer, so a failure is not reported as a fast 0ms.
   return {
     totalUsers,
     activeSellers,
     ordersToday,
+    databaseReachable: dbLatency !== null,
+    databaseLatencyMs: dbLatency,
+    checkedAt: new Date().toISOString(),
+    // Deprecated, kept for one release: an admin-ui build deployed before the
+    // fields above reads these, and dropping them made a healthy database render
+    // as "System Uptime 0% / API Latency 0ms" until that build shipped. Remove
+    // once no deployed admin-ui reads them.
     uptime: dbLatency === null ? 0 : 100,
     apiLatency: dbLatency ?? 0,
   };
