@@ -129,6 +129,51 @@ describe("resolveCartFromDb", () => {
     ).rejects.toThrow(/Unknown option "blob"/);
   });
 
+  // Row 314: personalizationRequired was a storefront rule only. These prove the
+  // resolver refuses a line without the text, which both order-creating paths
+  // (card session and cash on delivery) go through.
+  describe("when the product requires personalization", () => {
+    const personalised = { ...product, personalizationEnabled: true, personalizationRequired: true };
+    const line = (personalizationData: unknown) => [{ id: "product-1", quantity: 1, personalizationData }];
+
+    beforeEach(() => {
+      db.products.findMany.mockResolvedValue([personalised]);
+    });
+
+    it("refuses a line that carries no personalization", async () => {
+      await expect(resolveCartFromDb(line(undefined))).rejects.toThrow(/personalization details/);
+      await expect(resolveCartFromDb(line(null))).rejects.toThrow(/personalization details/);
+    });
+
+    it("refuses a line whose text is empty or blank", async () => {
+      await expect(resolveCartFromDb(line({ text: "" }))).rejects.toThrow(/personalization details/);
+      await expect(resolveCartFromDb(line({ text: "   " }))).rejects.toThrow(/personalization details/);
+      await expect(resolveCartFromDb(line({ instructions: "gift wrap" }))).rejects.toThrow(/personalization details/);
+      await expect(resolveCartFromDb(line({ text: 5 }))).rejects.toThrow(/personalization details/);
+    });
+
+    it("takes a line that carries the text", async () => {
+      const { cart } = await resolveCartFromDb(line({ text: "Happy birthday" }));
+      expect(cart[0].personalizationData).toEqual({ text: "Happy birthday" });
+    });
+
+    it("does not re-check a session that already exists", async () => {
+      const { cart } = await resolveCartFromDb(line(null), { skipPersonalizationCheck: true, skipStockCheck: true });
+      expect(cart).toHaveLength(1);
+    });
+
+    it("leaves a product that only offers personalization alone", async () => {
+      db.products.findMany.mockResolvedValue([{ ...product, personalizationEnabled: true, personalizationRequired: false }]);
+      await expect(resolveCartFromDb(line(null))).resolves.toBeDefined();
+    });
+
+    it("leaves a product that does not offer it alone, even with the flag stale", async () => {
+      // Nowhere to type, so the requirement cannot bind.
+      db.products.findMany.mockResolvedValue([{ ...product, personalizationEnabled: false, personalizationRequired: true }]);
+      await expect(resolveCartFromDb(line(null))).resolves.toBeDefined();
+    });
+  });
+
   it("rejects oversized personalizationData", async () => {
     await expect(
       resolveCartFromDb([

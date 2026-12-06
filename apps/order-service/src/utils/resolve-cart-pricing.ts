@@ -73,6 +73,11 @@ export async function resolveCartFromDb(
     // are still theirs, so they count as available to them: without this a
     // re-checkout of the same cart fails on stock the buyer owns.
     ownHeld?: Map<string, number>;
+    // Re-pricing a session that already exists is not placing an order: a seller
+    // who makes personalization required after the buyer started must not break
+    // a checkout that is already holding its stock. Only the calls that create
+    // an order check it.
+    skipPersonalizationCheck?: boolean;
   } = {},
 ): Promise<{ cart: ResolvedCartLine[]; subtotal: number }> {
   if (!Array.isArray(cartInput) || cartInput.length === 0) {
@@ -118,6 +123,10 @@ export async function resolveCartFromDb(
       // offers before any of it reaches the order line.
       sizes: true,
       colors: true,
+      // The seller's rule that this line cannot be made without the buyer's
+      // text. It used to be enforced by the storefront page alone.
+      personalizationEnabled: true,
+      personalizationRequired: true,
     },
   });
 
@@ -165,6 +174,26 @@ export async function resolveCartFromDb(
       );
     }
     seenLines.add(`${product.id}|${variantKey}`);
+
+    // A line whose product requires personalization and carries none is refused
+    // here, not just on the storefront page: a retry, a stale tab or a script
+    // goes around the page, and the order would land paid with nothing the seller
+    // can make. The text is what the page sends as personalizationData.text,
+    // trimmed, as the page checks it. A product that does not offer
+    // personalization (enabled off) gives the buyer nowhere to type, so the
+    // requirement only binds when it is on.
+    if (
+      !opts.skipPersonalizationCheck &&
+      product.personalizationEnabled &&
+      product.personalizationRequired
+    ) {
+      const text = (item.personalizationData as { text?: unknown } | null | undefined)?.text;
+      if (typeof text !== "string" || text.trim().length === 0) {
+        throw new ValidationError(
+          `${product.title} needs your personalization details before you can order it.`,
+        );
+      }
+    }
 
     const price = unitPrice(product);
     resolved.push({
@@ -276,6 +305,7 @@ export async function revalidateSessionTotal(
   // available count is smaller by design; only prices are re-checked here.
   const { cart: resolvedCart, subtotal } = await resolveCartFromDb(session.cart, {
     skipStockCheck: true,
+    skipPersonalizationCheck: true,
   });
 
   // The discount was frozen when the session was created. A code deleted,
