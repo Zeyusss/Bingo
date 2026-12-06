@@ -128,13 +128,13 @@ const ALLOWED = [
   // through, because an unguarded read of private rows would look identical.
   { method: "GET", path: "/product/api/get-categories", reason: "the catalogue's category tree" },
   { method: "GET", path: "/product/api/get-all-products", reason: "the storefront listing; published products only" },
-  { method: "GET", path: "/product/api/get-all-events", reason: "the storefront's offers listing" },
+  { method: "GET", path: "/product/api/get-all-events", reason: "the storefront's offers listing; Active products from shops the public can see (visibleShopIds)" },
   { method: "GET", path: "/product/api/get-product/:slug", reason: "a public product page, by slug" },
-  { method: "GET", path: "/product/api/get-reviews/:id", reason: "a product's public reviews; hidden ones are filtered out" },
+  { method: "GET", path: "/product/api/get-reviews/:id", reason: "a product's public reviews; the product must be Active and in a shop the public can see, and hidden reviews are filtered out" },
   { method: "GET", path: "/product/api/get-filtered-products", reason: "the storefront listing with filters" },
   { method: "GET", path: "/product/api/get-filtered-offers", reason: "the storefront's filtered offers" },
   { method: "GET", path: "/product/api/get-todays-deals", reason: "the storefront's deals rail" },
-  { method: "GET", path: "/product/api/get-trending-products", reason: "the storefront's trending rail" },
+  { method: "GET", path: "/product/api/get-trending-products", reason: "the storefront's trending rail; Active products from shops the public can see (visibleShopIds)" },
   { method: "GET", path: "/product/api/get-filtered-shops", reason: "the public shop directory" },
   { method: "GET", path: "/product/api/search-products", reason: "public search over published products" },
   { method: "GET", path: "/product/api/search-advanced", reason: "public search over published products" },
@@ -146,7 +146,7 @@ const ALLOWED = [
   { method: "GET", path: "/product/api/categories-with-count", reason: "public category counts" },
   { method: "GET", path: "/product/api/colors-with-count", reason: "public colour counts" },
   { method: "GET", path: "/product/api/best-sellers", reason: "the public best-sellers rail" },
-  { method: "GET", path: "/product/api/brands/showcase", reason: "the public brand showcase" },
+  { method: "GET", path: "/product/api/brands/showcase", reason: "the public brand showcase; only shops the public can see (visibleShopIds)" },
   { method: "GET", path: "/product/api/get-three-products", reason: "the storefront's three-product rail" },
   { method: "GET", path: "/product/api/get-new-products", reason: "the storefront's new-arrivals rail" },
   // Buyer routes that live on the seller mount: the actor is a customer, and
@@ -244,6 +244,37 @@ function guardsOf(names) {
   return names.filter((n) => GUARDS[n]).map((n) => GUARDS[n]);
 }
 
+// Which local names in this file were imported from another file, and from
+// where. Only used to tell a nested router mounted from its own route file
+// (whose routes are read there) from a router defined in this same file (whose
+// routes are read nowhere).
+function routerImportsOf(src, file, root) {
+  const imports = new Map();
+  const re = /import\s+([\s\S]*?)\s+from\s+["']([^"']+)["']/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const spec = m[2];
+    if (!spec.startsWith(".")) continue;
+    const base = path.resolve(path.dirname(file), spec);
+    const found = [base, `${base}.ts`, `${base}.tsx`, path.join(base, "index.ts")].find(
+      (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
+    );
+    if (!found) continue;
+    const target = relPath(root, found);
+    const clause = m[1].trim();
+    const named = /\{([\s\S]*)\}/.exec(clause);
+    const defaultName = clause.replace(/\{[\s\S]*\}/, "").replace(/^type\s+/, "").split(",")[0].trim();
+    if (/^[A-Za-z_$][\w$]*$/.test(defaultName)) imports.set(defaultName, target);
+    if (named) {
+      for (const part of named[1].split(",")) {
+        const local = part.trim().split(/\s+as\s+/).pop();
+        if (local && /^[A-Za-z_$][\w$]*$/.test(local)) imports.set(local, target);
+      }
+    }
+  }
+  return imports;
+}
+
 // Reads one file. Returns the routes it registers, the `router.use(...)` base
 // guards with the line they appear on, and the constructs the reader cannot
 // follow - which the caller turns into violations rather than dropping.
@@ -252,6 +283,7 @@ function readFile(file, prefix, root = ROOT) {
   const rel = path.relative(root, file).split(path.sep).join("/");
   const rows = [];
   const unsupported = [];
+  const routerImports = routerImportsOf(src, file, root);
 
   // `router.route("/x").get(h).post(h2)` registers routes the scan below never
   // sees, and a chain is exactly where a guard goes missing, so the file is
@@ -263,6 +295,19 @@ function readFile(file, prefix, root = ROOT) {
       file: rel,
       line: lineOf(src, chained.index),
       message: "registers a route with router.route(...), which this check cannot read; register it with router.get/post/... so its guard is checked",
+    });
+  }
+
+  // `router["get"](...)` registers a route the scan below never sees, for the
+  // same reason a chain is refused: bracket access is how a registration goes
+  // missing while the file still looks read.
+  const bracket = /\b(router|app)\s*\[\s*["'`]([A-Za-z]+)["'`]\s*\]\s*\(/g;
+  let bracketed;
+  while ((bracketed = bracket.exec(src))) {
+    unsupported.push({
+      file: rel,
+      line: lineOf(src, bracketed.index),
+      message: `registers a route with ${bracketed[1]}["${bracketed[2]}"](...), which this check cannot read; register it with ${bracketed[1]}.${bracketed[2]}(...) so its guard is checked`,
     });
   }
 
@@ -293,8 +338,23 @@ function readFile(file, prefix, root = ROOT) {
       });
       continue;
     }
-    // A nested router mount: its own file carries its routes.
-    if (m[2] === "use" && args.length === 2 && /Router$/.test(args[1].trim())) continue;
+    // A nested router mount is only readable when its routes live in a file
+    // MOUNT names. Skipping it on the name alone would hide a router defined in
+    // this same file twice over: once here, and once because the scan above
+    // only follows `router.` and `app.`.
+    if (m[2] === "use" && args.length === 2) {
+      const mounted = args[1].trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(mounted) && /Router$/.test(mounted)) {
+        const importedFrom = routerImports.get(mounted);
+        if (importedFrom !== undefined && MOUNT[importedFrom] !== undefined) continue;
+        unsupported.push({
+          file: rel,
+          line: lineOf(src, m.index),
+          message: `${mounted} is mounted here but is not imported from a route file in MOUNT, so nothing reads the routes it carries; import it from its own route file or register its routes here`,
+        });
+        continue;
+      }
+    }
     if (m[2] === "use") continue;
     const rest = args.slice(1);
     const mw = middlewareNames(rest.slice(0, -1));
@@ -332,12 +392,21 @@ function routeFilesOnDisk(root = ROOT) {
   const appsDir = path.join(root, "apps");
   if (!fs.existsSync(appsDir)) return [];
   const files = [];
+  // A subdirectory of src/routes is an ordinary refactor (routes/v2,
+  // routes/admin, routes/internal). A route file is a route file wherever it
+  // sits, so the walk goes all the way down: reading one level made a whole
+  // directory invisible, and the check reported nothing about it.
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".ts")) files.push(relPath(root, full));
+    }
+  };
   for (const app of fs.readdirSync(appsDir)) {
     const dir = path.join(appsDir, app, "src", "routes");
     if (!fs.existsSync(dir)) continue;
-    for (const name of fs.readdirSync(dir)) {
-      if (name.endsWith(".ts")) files.push(relPath(root, path.join(dir, name)));
-    }
+    walk(dir);
   }
   return files.sort();
 }
@@ -369,6 +438,17 @@ function collectRoutes(root = ROOT) {
     const read = readFile(path.join(root, rel), prefix, root);
     routes.push(...read.routes);
     violations.push(...read.unsupported.map((u) => ({ route: { file: u.file, line: u.line, method: "", path: "" }, rule: "unsupported-construct", message: u.message })));
+    // A file in MOUNT that yields nothing is the quiet version of a hole: the
+    // handler count drops and the check still says ok. Renaming the router
+    // variable in cart.routes.ts took the count from 267 to 262 and nothing
+    // noticed, so a mounted file with no route in it is a violation.
+    if (read.routes.length === 0 && read.unsupported.length === 0) {
+      violations.push({
+        route: { file: rel, line: 0, method: "", path: "" },
+        rule: "mounted-file-no-routes",
+        message: `${rel} is in MOUNT but this reader found no route in it; a renamed router variable hides every route in the file`,
+      });
+    }
   }
 
   const declared = new Map(APP_LEVEL.map((entry) => [entry.file, entry]));
