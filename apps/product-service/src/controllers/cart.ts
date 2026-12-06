@@ -2,7 +2,11 @@ import { Request, Response } from 'express';
 import prisma from '@packages/libs/prisma';
 import { orderedImages } from "@packages/libs/mongo/images-order";
 import { pathParam } from "@packages/middleware/params";
+import { createLogger } from '@packages/libs/logs/structured-logger';
 import { parseLineKey, resolveVariant } from "../utils/variant-key";
+import { pruneDeadCartLines } from "../utils/cart-prune";
+
+const logger = createLogger('product-service');
 
 
 export const getCartItems = async (req: Request, res: Response) => {
@@ -31,18 +35,20 @@ export const getCartItems = async (req: Request, res: Response) => {
 
     // A deleted or deactivated product leaves the cart response: showing it
     // would let the buyer check out something the seller no longer sells.
-    // Only a deleted product's row is dropped, though - a product the seller
-    // merely deactivated may come back, and the buyer's cart entry with it.
+    // Only a deleted product's row is left out of the response, though - a
+    // product the seller merely deactivated may come back, and the buyer's cart
+    // entry with it.
     // A product can also be gone entirely: the cleanup cron hard-deletes
     // soft-deleted products nobody ordered, and a cart row can outlive it.
     // Reading product.isDeleted straight off a null is what turned that into
     // a 500 for the whole cart page.
-    const deletedIds = cartItems
-      .filter(item => !item.product || item.product.isDeleted)
-      .map(item => item.id);
-    if (deletedIds.length > 0) {
-      await prisma.cart_items.deleteMany({ where: { id: { in: deletedIds } } });
-    }
+    //
+    // This handler used to delete those rows here, which made a GET change
+    // state - the one case neither SameSite=Lax nor the gateway's Origin check
+    // covers, since both only stop cross-site POSTs. The delete now happens on
+    // the write paths (pruneDeadCartLines, below) and in the weekly cart sweep,
+    // so a read only ever reads. Leaving an orphaned line in place until the
+    // next write is safe because the response never shows it.
     const liveItems = cartItems.filter(
       item => item.product && !item.product.isDeleted && item.product.status === 'Active'
     );
@@ -189,6 +195,14 @@ export const addToCart = async (req: Request, res: Response) => {
     } as const;
 
     const lineWhere = { userId_productId_variantKey: { userId, productId, variantKey } };
+
+    // Housekeeping on a write path, placed after this handler's own validation so
+    // a request that is about to be rejected does not pay for a cart read and a
+    // product lookup. It must never fail the write the buyer asked for, so a
+    // failure is logged and the request continues.
+    await pruneDeadCartLines(userId).catch((error: any) => {
+      logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
+    });
 
     const bumpExistingLine = () =>
       prisma.cart_items.updateMany({
@@ -342,6 +356,14 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       });
     }
 
+    // Housekeeping on a write path, placed after this handler's own validation so
+    // a request that is about to be rejected does not pay for a cart read and a
+    // product lookup. It must never fail the write the buyer asked for, so a
+    // failure is logged and the request continues.
+    await pruneDeadCartLines(userId).catch((error: any) => {
+      logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
+    });
+
     await prisma.cart_items.updateMany({
       where: {
         userId,
@@ -395,6 +417,14 @@ export const removeFromCart = async (req: Request, res: Response) => {
         message: 'Invalid variantKey'
       });
     }
+
+    // Housekeeping on a write path, placed after this handler's own validation so
+    // a request that is about to be rejected does not pay for a cart read and a
+    // product lookup. It must never fail the write the buyer asked for, so a
+    // failure is logged and the request continues.
+    await pruneDeadCartLines(userId).catch((error: any) => {
+      logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
+    });
 
     await prisma.cart_items.deleteMany({
       where: {

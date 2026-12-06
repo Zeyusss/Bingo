@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// Type-check everything the way CI does, with the same guards, so a local run
+// answers the question a dev is actually asking ("would CI pass?") instead of a
+// different one. Run it with: npm run typecheck
+//
+// It covers both CI type-check steps: every backend service from its own
+// tsconfig.app.json, and the two browser packages no service project compiles.
+const { execFileSync } = require("node:child_process");
+const { readFileSync, readdirSync, existsSync } = require("node:fs");
+const { join, dirname } = require("node:path");
+
+const {
+  PRISMA_CLIENT,
+  planFor,
+  problemsFor,
+  problemsForBrowserPackage,
+} = require("./typecheck-lib");
+
+const root = join(__dirname, "..");
+
+// The compiler is run through this Node process, not through npx: npx is a shell
+// shim that does not exist on Windows, and its failure used to be caught as
+// "tsc exited non-zero", which reported every service as having type errors
+// whether it did or not.
+const tscBin = join(dirname(require.resolve("typescript/package.json")), "bin", "tsc");
+
+const services = readdirSync(join(root, "apps"), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
+
+const { checked, skipped } = planFor(services);
+
+const clientPath = join(root, PRISMA_CLIENT);
+const clientText = existsSync(clientPath) ? readFileSync(clientPath, "utf8") : null;
+
+let failed = 0;
+
+const runTsc = (config) => {
+  try {
+    const output = execFileSync(process.execPath, [tscBin, "-p", config, "--noEmit", "--listFiles"], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return { status: 0, output: String(output ?? "") };
+  } catch (error) {
+    return {
+      status: typeof error.status === "number" ? error.status : 1,
+      output: String(`${error.stdout ?? ""}${error.stderr ?? ""}`),
+    };
+  }
+};
+
+const report = (name, problems, output) => {
+  if (problems.length === 0) return;
+  failed += 1;
+  for (const problem of problems) console.error(`error: ${problem}`);
+  for (const line of output.split("\n").filter((l) => l.includes("error TS")).slice(0, 20)) {
+    console.error(`  ${line}`);
+  }
+};
+
+for (const name of skipped) {
+  console.warn(`warning: ${name} is not type-checked (known backlog)`);
+}
+
+for (const step of checked) {
+  process.stdout.write(`type-checking ${step.config}\n`);
+  const { status, output } = runTsc(step.config);
+  const problems =
+    step.kind === "service"
+      ? problemsFor({ name: step.name, status, output, clientText })
+      : problemsForBrowserPackage({ name: step.name, status, output, source: step.source });
+  report(step.name, problems, output);
+}
+
+if (failed > 0) {
+  console.error(`\n${failed} project(s) failed the type-check gate.`);
+  process.exit(1);
+}
+console.log(
+  `\nEvery project the gate covers type-checked: ${checked.length} of them, against a client generated from this schema.`,
+);

@@ -32,9 +32,11 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 });
 const processRefund = jest.fn();
 const refundAlreadyIssued = jest.fn();
+const refundStateAtProvider = jest.fn();
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: (...a: any[]) => processRefund(...a),
   refundAlreadyIssued: (...a: any[]) => refundAlreadyIssued(...a),
+  refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -59,6 +61,7 @@ beforeEach(() => {
   tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   processRefund.mockResolvedValue({ refunded: false, message: "ok" });
   refundAlreadyIssued.mockResolvedValue(false);
+  refundStateAtProvider.mockResolvedValue("none");
 });
 
 const run = async (order: any) => {
@@ -429,10 +432,63 @@ describe("cancelOrder", () => {
   it("keeps the cancellation when the provider already has the refund despite a lost response", async () => {
     processRefund.mockRejectedValue(new Error("timeout after refund"));
     refundAlreadyIssued.mockResolvedValue(true);
+    refundStateAtProvider.mockResolvedValue("succeeded");
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     expect(res.status).toHaveBeenCalledWith(200);
     // claimed once, never undone
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.orders.update.mock.calls[0][0].data.refundStatus).toBe("refunded");
+  });
+
+  it("keeps a refund the provider has not paid out yet pending, and does not call it refunded", async () => {
+    // A refund that is live at the provider can still fail: pending or
+    // requires_action is not money the buyer has back. Recording it as refunded
+    // closed the order with nothing watching the refund.
+    processRefund.mockRejectedValue(new Error("timeout after refund"));
+    refundAlreadyIssued.mockResolvedValue(true);
+    refundStateAtProvider.mockResolvedValue("inflight");
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    // The order really is cancelled and the stock is back; only the refund is
+    // not confirmed, and the buyer is told that.
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        refund: expect.objectContaining({ refunded: false, pending: true }),
+      }),
+    );
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.orders.update.mock.calls[0][0].data.refundStatus).toBe("pending");
+    const buyer = db.notifications.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .find((d: any) => d.receiverId === "user-1");
+    expect(buyer.message).toContain("We are confirming the refund");
+  });
+
+  it("says the provider holds the refund only when it actually does", async () => {
+    // The lost-response path reports what it found. "The provider has this refund
+    // and has not paid it out yet" is true for inflight and wrong for the other
+    // two: one means the provider has no refund at all, the other that it could
+    // not be read.
+    const messageFor = async (state: string) => {
+      jest.clearAllMocks();
+      db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+      tx.orders.updateMany.mockResolvedValue({ count: 1 });
+      tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+      processRefund.mockRejectedValue(new Error("timeout"));
+      refundAlreadyIssued.mockResolvedValue(true);
+      refundStateAtProvider.mockResolvedValue(state);
+      const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+      return res.json.mock.calls[0][0].refund.message as string;
+    };
+
+    expect(await messageFor("inflight")).toContain("has this refund and has not paid it out yet");
+    expect(await messageFor("none")).toContain("reported no refund for this order");
+    expect(await messageFor("unknown")).toContain("state could not be read");
+    for (const state of ["none", "unknown"]) {
+      expect(await messageFor(state)).not.toContain("has this refund");
+    }
   });
 
   it("keeps the cancellation with a pending refund when the refund state cannot be confirmed, and tells both sides", async () => {

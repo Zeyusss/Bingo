@@ -1,0 +1,381 @@
+// Money that landed with nothing attached to it, kept where a job can find it.
+//
+// The webhook answers Stripe 200 on these branches, and its only record of them
+// used to be the `stripe-event:<id>` key with a 24h TTL: a double charge was one
+// admin notice that scrolled away and a key that expired unread. Nothing asked
+// Stripe again, so whether the buyer's money ever came back was knowable only by
+// a person opening the dashboard.
+//
+// A record here is one payment that needs a person, keyed by the Stripe event.
+// The sweep re-reads each one at Stripe: a payment whose money is back, or one
+// that was never taken, is dropped; one that still holds money - or one that
+// cannot be read at all - is escalated, and again a day later, until it is
+// settled. Silence is the one outcome this queue must not have.
+import redis from "@packages/libs/redis";
+import prisma from "@packages/libs/prisma";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+import { adminRecipient } from "@packages/libs/notify/admins";
+
+const logger = createLogger("order-service");
+
+// The Stripe client is read when a run needs it, not when this module loads: the
+// shared module builds one at import time, which makes it unusable from anything
+// that is imported without a key (a job file, a unit test).
+const stripeClient = (): any => require("../controllers/order/shared").stripe;
+
+export const RECONCILIATION_QUEUE_KEY = "stripe-reconciliation:pending";
+
+// An hour is long enough for an admin to have seen the first notice and acted on
+// it, and short enough that a double charge is not a day old before anyone is
+// told twice.
+export const ESCALATE_AFTER_MS = 60 * 60 * 1000;
+// After the first escalation, once a day. Money that is still held is still the
+// answer to "did anyone deal with this", so the reminder does not stop on its own.
+export const ESCALATE_EVERY_MS = 24 * 60 * 60 * 1000;
+
+const READ_TIMEOUT_MS = 5_000;
+// Stripe pages refunds in tens. Five pages is five hundred refunds on one charge,
+// far past anything this marketplace produces; the cap is there so a bad answer
+// cannot spin, and a list that hits it is not trusted.
+const REFUND_PAGE_SIZE = 100;
+const REFUND_MAX_PAGES = 5;
+
+export type ReconciliationRecord = {
+  eventId: string;
+  intentId: string | null;
+  sessionId: string | null;
+  kind: string;
+  amountMinor: number | null;
+  orderIds: string[];
+  createdAt: string;
+  lastEscalatedAt?: string;
+};
+
+/**
+ * Adds a payment to the queue. Keyed by the event, so a redelivery of the same
+ * event overwrites its own record rather than queueing the payment twice.
+ *
+ * When the record already exists its clock is kept: a redelivery must not reset
+ * `createdAt` (which would keep the payment from ever reaching an hour old) or
+ * `lastEscalatedAt` (which would let it escalate twice inside a day).
+ */
+export const recordReconciliation = async (
+  input: {
+    eventId: string;
+    intentId?: string | null;
+    sessionId?: string | null;
+    kind: string;
+    amountMinor?: number | null;
+    orderIds?: string[];
+    now?: Date;
+    redis?: any;
+  },
+): Promise<ReconciliationRecord> => {
+  const cache = input.redis ?? redis;
+  let existing: ReconciliationRecord | null = null;
+  try {
+    const raw = await cache.hget(RECONCILIATION_QUEUE_KEY, input.eventId);
+    if (raw) existing = JSON.parse(String(raw));
+  } catch {
+    // A record that will not parse is replaced by this one: the fields below are
+    // the whole record, and losing the clock of a corrupt entry loses nothing.
+  }
+  const record: ReconciliationRecord = {
+    eventId: input.eventId,
+    intentId: input.intentId ?? existing?.intentId ?? null,
+    sessionId: input.sessionId ?? existing?.sessionId ?? null,
+    kind: input.kind,
+    amountMinor: input.amountMinor ?? existing?.amountMinor ?? null,
+    orderIds: input.orderIds ?? existing?.orderIds ?? [],
+    createdAt: existing?.createdAt ?? (input.now ?? new Date()).toISOString(),
+    ...(existing?.lastEscalatedAt ? { lastEscalatedAt: existing.lastEscalatedAt } : {}),
+  };
+  await cache.hset(RECONCILIATION_QUEUE_KEY, record.eventId, JSON.stringify(record));
+  return record;
+};
+
+/** Every payment still waiting for a person. A record that will not parse is skipped, not trusted. */
+export const listReconciliation = async (cache: any = redis): Promise<ReconciliationRecord[]> => {
+  const stored = await cache.hgetall(RECONCILIATION_QUEUE_KEY);
+  const records: ReconciliationRecord[] = [];
+  for (const raw of Object.values(stored ?? {})) {
+    try {
+      const parsed = JSON.parse(String(raw));
+      if (parsed && typeof parsed.eventId === "string") records.push(parsed);
+    } catch {
+      // Nothing to do with a corrupt field but leave it: dropping it would lose
+      // the only pointer to a payment nobody has settled.
+    }
+  }
+  return records;
+};
+
+export const settleReconciliation = async (eventId: string, cache: any = redis): Promise<void> => {
+  await cache.hdel(RECONCILIATION_QUEUE_KEY, eventId);
+};
+
+export type MoneyState = "refunded" | "not_taken" | "held" | "unknown";
+
+/**
+ * What Stripe says about the money, from a charge and its refunds.
+ *
+ * The charge's own totals cannot answer this. Stripe counts a refund in
+ * `amount_refunded` and sets `charge.refunded` as soon as the refund is created,
+ * and a refund can be created `pending` or `requires_action` - the same two
+ * states processRefund.ts refuses to call settled. Read off the totals, a refund
+ * that is still in flight looks like money already returned, the record is
+ * dropped, and if that refund later fails the money is held with nobody
+ * watching it.
+ *
+ * The refund objects can answer it: the money is back only when every refund on
+ * the charge is `succeeded` and together they cover what was captured. Anything
+ * pending, requires_action, failed or canceled still holds money.
+ */
+export const moneyStateOfCharge = (charge: any, refunds: any[]): MoneyState => {
+  if (!charge) return "unknown";
+  // A charge that captured nothing is money that never left, whatever the intent
+  // says: an auth-only charge left behind by a checkout that was abandoned.
+  const capturedNothing =
+    charge.captured === false ||
+    (charge.amount_captured !== undefined && Number(charge.amount_captured) === 0);
+  if (capturedNothing) return "not_taken";
+  const capturedMinor = Number(charge.amount_captured ?? charge.amount ?? 0);
+  if (!(capturedMinor > 0)) return "unknown";
+  // A refund that has not settled yet blocks: pending and requires_action are
+  // money on its way back, and a status this code does not know is not treated as
+  // settled either. A failed or canceled refund does not block and does not count
+  // towards the total - Stripe keeps those in the list for ever, so blocking on
+  // them would leave a charge whose later refund succeeded escalating daily and
+  // never settling.
+  const hasUnsettled = refunds.some((refund) => {
+    const status = refund?.status;
+    return status !== "succeeded" && status !== "failed" && status !== "canceled";
+  });
+  if (hasUnsettled) return "held";
+  const returnedMinor = refunds
+    .filter((refund) => refund?.status === "succeeded")
+    .reduce((sum, refund) => sum + Number(refund?.amount ?? 0), 0);
+  return returnedMinor >= capturedMinor ? "refunded" : "held";
+};
+
+/** How much of a charge is still in the platform's hands: captured less what succeeded. */
+const remainingMinorOf = (charge: any, refunds: any[]): number => {
+  const capturedMinor = Number(charge?.amount_captured ?? charge?.amount ?? 0);
+  const returnedMinor = refunds
+    .filter((refund) => refund?.status === "succeeded")
+    .reduce((sum, refund) => sum + Number(refund?.amount ?? 0), 0);
+  return Math.max(0, capturedMinor - returnedMinor);
+};
+
+/** Every refund on the charge, read page by page. Throws if the list cannot be read. */
+const readAllRefunds = async (api: any, charge: any): Promise<any[]> => {
+  const inline = charge?.refunds?.data;
+  const collected: any[] = Array.isArray(inline) ? [...inline] : [];
+  let hasMore = Boolean(charge?.refunds?.has_more);
+  for (let page = 0; hasMore && page < REFUND_MAX_PAGES; page += 1) {
+    const last = collected[collected.length - 1]?.id;
+    if (!last) throw new Error(`charge ${charge?.id} reported more refunds with no id to page from`);
+    const next = await api.refunds.list(
+      { charge: charge.id, limit: REFUND_PAGE_SIZE, starting_after: last },
+      { timeout: READ_TIMEOUT_MS, maxNetworkRetries: 0 },
+    );
+    const data = Array.isArray(next?.data) ? next.data : [];
+    collected.push(...data);
+    hasMore = Boolean(next?.has_more);
+  }
+  if (hasMore) throw new Error(`charge ${charge?.id} has more refunds than ${REFUND_MAX_PAGES} pages`);
+  return collected;
+};
+
+export type MoneyReading = {
+  state: MoneyState;
+  /** What is still held, in minor units, when the state is "held". */
+  remainingMinor: number | null;
+  /** What the charge actually captured, in minor units - not the intent's amount. */
+  capturedMinor: number | null;
+};
+
+/**
+ * What Stripe says about the money now, for a payment intent.
+ *
+ * A payment intent carries no refund list of its own, so the charge behind it is
+ * expanded; when Stripe answers with the charge id instead of the object, the
+ * charge is read by id rather than the payment being called unreadable.
+ */
+export const readMoneyState = async (api: any, intent: any): Promise<MoneyReading> => {
+  if (!intent) return { state: "unknown", remainingMinor: null, capturedMinor: null };
+  let charge = intent.latest_charge;
+  if (typeof charge === "string") {
+    charge = await api.charges.retrieve(charge, { expand: ["refunds"] }, { timeout: READ_TIMEOUT_MS, maxNetworkRetries: 0 });
+  }
+  if (!charge || typeof charge !== "object") {
+    // No charge at all: a canceled intent never took the money.
+    return {
+      state: intent.status === "canceled" ? "not_taken" : "unknown",
+      remainingMinor: null,
+      capturedMinor: null,
+    };
+  }
+  const refunds = await readAllRefunds(api, charge);
+  const state = moneyStateOfCharge(charge, refunds);
+  return {
+    state,
+    remainingMinor: state === "held" ? remainingMinorOf(charge, refunds) : null,
+    capturedMinor: Number(charge.amount_captured ?? charge.amount ?? 0) || null,
+  };
+};
+
+export type EscalationResult = {
+  checked: number;
+  settled: string[];
+  escalated: string[];
+  waiting: number;
+  unreadable: number;
+};
+
+/**
+ * Re-reads every queued payment at Stripe and tells an admin about the ones that
+ * still hold money, or that cannot be read at all.
+ *
+ * A read that fails is not a resolution: the record is never settled on an
+ * unreadable answer, because that would drop a payment from the queue on the
+ * strength of a network error. But it is not silence either - past the same hour
+ * the held payments wait, an unreadable one escalates and says that Stripe could
+ * not be read, so a deleted intent or a revoked key is a person's problem on the
+ * same clock rather than a record nobody ever hears about again.
+ */
+export const escalateReconciliation = async (
+  input: { now?: Date; redis?: any; prisma?: any; stripe?: any; logger?: any } = {},
+): Promise<EscalationResult> => {
+  const cache = input.redis ?? redis;
+  const db = input.prisma ?? prisma;
+  const api = input.stripe ?? stripeClient();
+  const log = input.logger ?? logger;
+  const now = input.now ?? new Date();
+  const result: EscalationResult = { checked: 0, settled: [], escalated: [], waiting: 0, unreadable: 0 };
+
+  const records = await listReconciliation(cache);
+  for (const record of records) {
+    result.checked += 1;
+
+    let state: MoneyState = "unknown";
+    let remainingMinor: number | null = null;
+    let capturedMinor: number | null = null;
+    // Why the sweep could not decide, so the escalation can say it instead of
+    // leaving the record looking like a failed read for ever.
+    let problem: string | null = null;
+
+    if (!record.intentId) {
+      problem = "the record carries no payment intent, so there is nothing to look up";
+    } else {
+      try {
+        const intent = await api.paymentIntents.retrieve(
+          record.intentId,
+          { expand: ["latest_charge", "latest_charge.refunds"] },
+          { timeout: READ_TIMEOUT_MS, maxNetworkRetries: 0 },
+        );
+        const reading = await readMoneyState(api, intent);
+        state = reading.state;
+        remainingMinor = reading.remainingMinor;
+        capturedMinor = reading.capturedMinor;
+        if (state === "unknown") problem = `Stripe answered for ${record.intentId} but not in a shape this sweep can decide on`;
+      } catch (error) {
+        problem = `Stripe could not be read: ${(error as Error)?.message}`;
+        log.error(
+          `[reconciliation] Could not read payment ${record.intentId} (event ${record.eventId}): ${(error as Error)?.message}. It stays queued.`,
+        );
+      }
+    }
+
+    if (state === "refunded" || state === "not_taken") {
+      await settleReconciliation(record.eventId, cache);
+      result.settled.push(record.eventId);
+      log.info(
+        `[reconciliation] Payment ${record.intentId} (event ${record.eventId}) is ${state === "refunded" ? "back with the buyer" : "no longer holding money"}; it leaves the queue.`,
+      );
+      continue;
+    }
+
+    if (state === "unknown") result.unreadable += 1;
+
+    const ageMs = now.getTime() - new Date(record.createdAt).getTime();
+    const lastEscalatedMs = record.lastEscalatedAt ? new Date(record.lastEscalatedAt).getTime() : null;
+    const due =
+      ageMs >= ESCALATE_AFTER_MS &&
+      (lastEscalatedMs === null || now.getTime() - lastEscalatedMs >= ESCALATE_EVERY_MS);
+    if (!due) {
+      result.waiting += 1;
+      continue;
+    }
+
+    const hours = Math.max(1, Math.round(ageMs / (60 * 60 * 1000)));
+    // What was taken, for the "of the X taken" clause: the charge's own captured
+    // figure, because the record's amount is the intent's amount_received and
+    // overstates a partial capture. The record is only the fallback, for a payment
+    // Stripe could not be read for at all.
+    const takenMinor =
+      capturedMinor && capturedMinor > 0
+        ? capturedMinor
+        : record.amountMinor && record.amountMinor > 0
+          ? record.amountMinor
+          : null;
+    // The amount a person has to act on is what is still held, not what was
+    // charged: on a partly refunded charge the original figure would send an
+    // admin looking for money that is already back.
+    const heldMinor = remainingMinor != null && remainingMinor > 0 ? remainingMinor : takenMinor;
+    const heldText = heldMinor ? `${(heldMinor / 100).toFixed(2)} EGP` : "an unrecorded amount";
+    const originallyText =
+      takenMinor && heldMinor && takenMinor !== heldMinor
+        ? ` of the ${(takenMinor / 100).toFixed(2)} EGP taken`
+        : "";
+    const situation =
+      state === "held"
+        ? `still holds ${heldText}${originallyText}`
+        : `could not be checked at all (${problem ?? "no reason recorded"})`;
+    const title = "Money is still held on a payment that needs reconciliation";
+    const message =
+      `Payment ${record.intentId ?? "unknown"} ${situation} after ${hours}h. ` +
+      `Why it is queued: ${record.kind}. ` +
+      `Checkout session ${record.sessionId ?? "unknown"}, order(s) ${record.orderIds.join(", ") || "none"}. ` +
+      `Check the payment in Stripe and refund it, or record why it stands. This notice repeats daily until the payment is settled.`;
+
+    try {
+      // One row, resolved through the shared resolver (#531): the admin list
+      // unions the rows addressed to the admins that exist, so a row per admin
+      // would show the same notice several times. The webhook's immediate notice
+      // on the same payment goes to the same single recipient for the same
+      // reason; the difference is that this one repeats until it is settled.
+      const recipient = await adminRecipient(log);
+      if (!recipient) {
+        // No admin account: adminRecipient has logged it. The record keeps its
+        // old timestamp so the next run tries again rather than waiting a day.
+        continue;
+      }
+      await db.notifications.create({
+        data: {
+          title,
+          message,
+          creatorId: recipient.id,
+          receiverId: recipient.id,
+          redirect_link: "/dashboard/orders",
+        },
+      });
+    } catch (error) {
+      // The queue entry keeps its old timestamp, so the next run tries the same
+      // escalation again rather than waiting a day for a notice nobody got.
+      log.error(
+        `[reconciliation] Could not escalate payment ${record.intentId} (event ${record.eventId}): ${(error as Error)?.message}`,
+      );
+      continue;
+    }
+
+    record.lastEscalatedAt = now.toISOString();
+    await cache.hset(RECONCILIATION_QUEUE_KEY, record.eventId, JSON.stringify(record));
+    result.escalated.push(record.eventId);
+    log.warning(
+      `[reconciliation] Payment ${record.intentId} (event ${record.eventId}) ${situation} for ${hours}h; escalated to an admin.`,
+    );
+  }
+
+  return result;
+};

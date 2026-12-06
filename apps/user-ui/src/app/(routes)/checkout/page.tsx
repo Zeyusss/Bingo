@@ -12,6 +12,25 @@ import OrderSummary from "apps/user-ui/src/shared/components/checkout/orderSumma
 
 const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLIC_KEY!);
 
+// The sentence for a checkout that no longer exists. The server sends it with
+// the code, but the screen is guarded on the state being non-empty, so a refusal
+// that carried the code and no message would otherwise leave the buyer on a page
+// with no card form and no explanation. This is the same sentence the server
+// uses, and it is the fallback for both places the code can arrive.
+const CHECKOUT_GONE_FALLBACK =
+    "This checkout is no longer open, so nothing has been charged. Please start again from your cart.";
+
+// What a buyer is told when the page could not even load the checkout, or the
+// payment could not be started, for a reason that is not a refusal: a 5xx, a
+// dropped connection. Nothing was charged and nothing was refused, so the honest
+// thing is to say so and offer the same request again. The server's own words in
+// this case are the error middleware's "Internal Server Error", which is not a
+// sentence for a buyer.
+const TRANSIENT_CHECKOUT_FAILURE =
+    "We could not reach the payment service just now. Nothing has been charged.";
+const TRANSIENT_CARD_FAILURE =
+    "We could not start the card payment just now, and nothing has been charged. Try again in a moment.";
+
 function CheckoutContent() {
     const [clientSecret,setClientSecret] = useState("");
     const [cartItems,setCartItems] = useState<any[]>([]);
@@ -35,6 +54,17 @@ function CheckoutContent() {
     // Bumped by that retry: the effect below re-runs the intent call for the
     // same session.
     const [cardAttempt,setCardAttempt] = useState(0);
+    // The session is gone: it expired, or it was evicted between requests. There
+    // is nothing left to pay for and nothing was charged, so this gets its own
+    // screen with a way back to the cart. It must never reach the "Payment
+    // Failed" branch below - that says a payment was attempted and failed, which
+    // is false here, and it is the one thing a buyer would remember.
+    const [checkoutGone,setCheckoutGone] = useState<string | null>(null);
+    // The checkout itself could not be loaded: a 5xx or a dropped connection on
+    // the verify call. Nothing was charged and nothing was refused, so this gets
+    // its own screen with a retry that re-runs the same request - "Payment
+    // Failed" would claim a payment was attempted and failed.
+    const [verifyFailed,setVerifyFailed] = useState(false);
     const [placingOrder,setPlacingOrder] = useState(false);
     // A failed cash-on-delivery placement (a price change, a stock change) is
     // shown on the page, not instead of it, so the buyer can try again or pay
@@ -57,10 +87,18 @@ function CheckoutContent() {
             try {
                 const verifyRes = await axiosInstance.get(`/order/api/verify-payment-session?sessionId=${sessionId}`);
 
-                const {totalAmount, sellers,cart,coupon} = verifyRes.data.session;
+                const verified = verifyRes?.data?.session;
+                const {totalAmount, sellers,cart,coupon} = verified ?? {};
 
-                if(!sellers || sellers.length === 0 || totalAmount === undefined || totalAmount === null){
-                    throw new Error("Invalid payment session data.")
+                // A stored session the page cannot render is, to the buyer, the
+                // same thing as one that is gone: there is nothing to pay for and
+                // nothing was charged. It used to throw, and the throw reached the
+                // catch below with no response data, so it landed on "Payment
+                // Failed" - a statement about a payment that was never attempted
+                // and a payment provider that was never called.
+                if(!verified || !sellers || sellers.length === 0 || totalAmount === undefined || totalAmount === null){
+                    setCheckoutGone(CHECKOUT_GONE_FALLBACK);
+                    return;
                 }
                 setCartItems(cart);
                 setCoupon(coupon);
@@ -80,15 +118,37 @@ function CheckoutContent() {
                 } catch (intentError: any) {
                     console.error(intentError)
                     const refusal = intentError?.response?.data;
+                    // The session is gone: nothing was charged, and a retry would
+                    // only ask the same dead session again.
+                    if (refusal?.code === "checkout_session_gone") {
+                        setCheckoutGone(refusal?.message || CHECKOUT_GONE_FALLBACK);
+                        return;
+                    }
                     // Already paid, or still settling: the order is where they
                     // can see it, and a payment form there would be a second
                     // charge or a dead end.
+                    // checkout_closed_with_order is the same instruction for a
+                    // checkout that expired with an order nobody paid for: the
+                    // order page shows where it actually stands.
                     const openOrder =
                         refusal?.details?.orderId &&
                         (refusal?.code === "payment_already_succeeded" ||
-                            refusal?.code === "payment_processing");
+                            refusal?.code === "payment_processing" ||
+                            refusal?.code === "checkout_closed_with_order");
                     if (openOrder) {
                         router.push(`/order/${refusal.details.orderId}`);
+                        return;
+                    }
+                    // A 5xx here is not a refusal - the error middleware fills the
+                    // body with "Internal Server Error", which the amber note used
+                    // to print to the buyer verbatim - and the same page can ask
+                    // again. Our own sentence, and the retry that comes with it.
+                    // A 4xx is a refusal, code or no code, and keeps its own
+                    // message or the page's generic sentence.
+                    if (!refusal || (intentError?.response?.status ?? 0) >= 500) {
+                        setCardUnavailableReason(TRANSIENT_CARD_FAILURE);
+                        setCardNotHeld(true);
+                        setCardUnavailable(true);
                         return;
                     }
                     setCardUnavailableReason(refusal?.message ?? null);
@@ -102,6 +162,13 @@ function CheckoutContent() {
             } catch (error: any) {
                 console.error(error)
                 const refusal = error?.response?.data;
+                // The session this page was opened for is gone. That is the
+                // server telling us there is nothing to pay for, not a payment
+                // that failed, and the buyer is sent back to their cart.
+                if (refusal?.code === "checkout_session_gone") {
+                    setCheckoutGone(refusal?.message || CHECKOUT_GONE_FALLBACK);
+                    return;
+                }
                 // The server could not hold the checkout open. It keeps the
                 // session alive on purpose so the same page can ask again, so
                 // this is a retry and not a failed payment: "Payment Failed"
@@ -110,6 +177,26 @@ function CheckoutContent() {
                     setCardUnavailableReason(refusal?.message ?? null);
                     setCardNotHeld(true);
                     setCardUnavailable(true);
+                    return;
+                }
+                // The session expired and left an order nobody paid for. The
+                // order page shows where it stands, so this is the same route
+                // the intent call takes - the buyer who reloads the page lands
+                // here, not there.
+                if (
+                    refusal?.code === "checkout_closed_with_order" &&
+                    refusal?.details?.orderId
+                ) {
+                    router.push(`/order/${refusal.details.orderId}`);
+                    return;
+                }
+                // A 5xx, or a request that never landed, is not a refusal: the
+                // error middleware answers with "Internal Server Error" and no
+                // code. Nothing was charged and the same request can be asked
+                // again, so it gets a retry instead of a screen that says the
+                // payment failed.
+                if (!refusal || (error?.response?.status ?? 0) >= 500) {
+                    setVerifyFailed(true);
                     return;
                 }
                 setError("Something went wrong while preparing your payment.")
@@ -123,6 +210,7 @@ function CheckoutContent() {
     // Re-run the same request for the same session. The session is alive; only
     // the hold could not be slid forward, so asking again is the whole fix.
     const retryCardPayment = () => {
+        setVerifyFailed(false);
         setCardUnavailable(false);
         setCardUnavailableReason(null);
         setCardNotHeld(false);
@@ -137,6 +225,62 @@ function CheckoutContent() {
         return(
             <div className="flex justify-center items-center min-h-[70vh]">
                 <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent">
+                </div>
+            </div>
+        )
+    }
+
+    if(checkoutGone){
+        return (
+            <div className="flex justify-center items-center min-h-[60vh] px-4">
+                <div className="w-full text-center">
+                <div className="flex justify-center mb-4">
+                <XCircle className="text-amber-500 w-10 h-10"/>
+                </div>
+<h2 className="text-xl font-semibold text-gray-800 mb-2">
+This checkout has closed
+</h2>
+<p className="text-sm text-gray-600 mb-6">
+{checkoutGone}
+</p>
+<button
+onClick={()=>router.push("/cart")}
+className="inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-xl shadow-md hover:bg-blue-500 hover:shadow-lg transition duration-300 ease-in-out"
+>
+Back to Cart
+</button>
+                </div>
+            </div>
+        )
+    }
+
+    if(verifyFailed){
+        return (
+            <div className="flex justify-center items-center min-h-[60vh] px-4">
+                <div className="w-full max-w-md text-center">
+                <div className="flex justify-center mb-4">
+                <XCircle className="text-amber-500 w-10 h-10"/>
+                </div>
+<h2 className="text-xl font-semibold text-gray-800 mb-2">
+We could not load this checkout
+</h2>
+<p className="text-sm text-gray-600 mb-6">
+{TRANSIENT_CHECKOUT_FAILURE} This is usually temporary, and trying again is safe.
+</p>
+<button
+type="button"
+onClick={retryCardPayment}
+className="inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-xl shadow-md hover:bg-blue-500 hover:shadow-lg transition duration-300 ease-in-out"
+>
+Try again
+</button>
+<button
+type="button"
+onClick={()=>router.push("/cart")}
+className="mt-4 block w-full text-sm font-medium text-blue-600 underline"
+>
+Back to Cart
+</button>
                 </div>
             </div>
         )
@@ -170,9 +314,25 @@ Back to Cart
     setCodError(null);
     try {
       await axiosInstance.post("/order/api/confirm-cod-order", { sessionId });
-      router.push(`/payment-success?sessionId=${sessionId}&method=cod`);
+      router.push(`/payment-success?sessionId=${sessionId}`);
     } catch (err: any) {
-      setCodError(err?.response?.data?.message || "Could not place the order. Please try again.");
+      const refusal = err?.response?.data;
+      // The session went away between the verify call and this click. Nothing was
+      // charged and there is nothing left to pay, so this is the same closed
+      // checkout the other two call sites already show - not an inline error
+      // under a button that can no longer work.
+      if (refusal?.code === "checkout_session_gone") {
+        setCheckoutGone(refusal?.message || CHECKOUT_GONE_FALLBACK);
+        return;
+      }
+      // The same order-exists answer as the other two sites: route to the order
+      // rather than put an inline error under a button for a checkout that is
+      // over.
+      if (refusal?.code === "checkout_closed_with_order" && refusal?.details?.orderId) {
+        router.push(`/order/${refusal.details.orderId}`);
+        return;
+      }
+      setCodError(refusal?.message || "Could not place the order. Please try again.");
     } finally {
       setPlacingOrder(false);
     }

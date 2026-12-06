@@ -1,3 +1,20 @@
+// Which cookie each role's refresh session lives in. Kept beside the options
+// because the two halves of a cookie - its name and how it is set - have to
+// agree; refresh-tokens.ts re-exports this so its own importers are unchanged.
+// The role guards read it to answer "can this caller obtain that role by
+// refreshing" without importing anything from an app.
+export const ACCESS_COOKIE_BY_ROLE = {
+  user: "access_token",
+  seller: "seller_access_token",
+  admin: "admin_access_token",
+} as const;
+
+export const REFRESH_COOKIE_BY_ROLE = {
+  user: "refresh_token",
+  seller: "seller_refresh_token",
+  admin: "admin_refresh_token",
+} as const;
+
 export function getAuthCookieOptions() {
   const nodeEnv = process.env.NODE_ENV || "development";
   const envSecure = process.env.COOKIE_SECURE;
@@ -18,10 +35,11 @@ export function getAuthCookieOptions() {
   } as const;
 }
 
-// The value below reaches the cookie as-is, so two things about it are silent
+// The value below reaches the cookie as-is, so three things about it are silent
 // when wrong: a typo ("None" with a capital) is accepted here and dropped by
-// every browser, and `none` lets the auth cookie ride cross-site requests, where
-// the gateway's Origin backstop is the only CSRF control left. Returns the
+// every browser, `none` lets the auth cookie ride cross-site requests, where the
+// gateway's Origin backstop is the only CSRF control left, and that backstop is
+// only real if CORS_ORIGINS names the sites allowed to call the API. Returns the
 // problem, or null when the value is usable.
 //
 // scripts/check-deploy-env.js mirrors this for a pre-deploy check that runs
@@ -31,6 +49,7 @@ export function cookieSameSiteProblem(
   envSameSite: string | undefined = process.env.COOKIE_SAME_SITE,
   envSecure: string | undefined = process.env.COOKIE_SECURE,
   nodeEnv: string | undefined = process.env.NODE_ENV,
+  envCorsOrigins: string | undefined = process.env.CORS_ORIGINS,
 ): string | null {
   const value = (envSameSite ?? "").trim();
   if (!value) return null;
@@ -39,6 +58,9 @@ export function cookieSameSiteProblem(
   }
   if (value === "none" && !(envSecure === "true" || nodeEnv === "production")) {
     return "COOKIE_SAME_SITE=none needs Secure (NODE_ENV=production or COOKIE_SECURE=true); a browser rejects SameSite=None without it.";
+  }
+  if (value === "none" && !(envCorsOrigins ?? "").trim()) {
+    return "COOKIE_SAME_SITE=none sends the auth cookie on cross-site requests, so the gateway's Origin check is the only CSRF control left, and CORS_ORIGINS is what that check compares against. Set CORS_ORIGINS, or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
   }
   return null;
 }

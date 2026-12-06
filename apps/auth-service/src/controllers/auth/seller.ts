@@ -19,7 +19,11 @@ import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { hashPassword, rehashPasswordOnLogin } from "../../utils/password-hash";
-import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
+import {
+  clearAuthCookies,
+  setAccessCookie,
+  setRefreshCookie,
+} from "../../utils/cookies/setCookie";
 
 import { sendEmail } from "@packages/mail";
 import { generateUniqueSlug } from "@packages/utils/slug";
@@ -127,8 +131,8 @@ export const verifySeller = async (
 
     const accessToken = signAccessToken(seller.id, "seller", (seller as any).tokenVersion);
     const refreshToken = await issueRefreshToken(seller.id, "seller");
-    setCookie(res, "seller_access_token", accessToken);
-    setCookie(res, "seller_refresh_token", refreshToken);
+    setAccessCookie(res, "seller", accessToken);
+    setRefreshCookie(res, "seller", refreshToken);
 
     return res.status(200).json({
       status: "success",
@@ -474,8 +478,8 @@ export const loginSeller = async (
     const accessToken = signAccessToken(seller.id, "seller", (seller as any).tokenVersion);
 
     const refreshToken = await issueRefreshToken(seller.id, "seller");
-    setCookie(res, "seller_access_token", accessToken);
-    setCookie(res, "seller_refresh_token", refreshToken);
+    setAccessCookie(res, "seller", accessToken);
+    setRefreshCookie(res, "seller", refreshToken);
     res.status(200).json({
       message: "Login Successful!",
       seller: { id: seller.id, email: seller.email, name: seller.name },

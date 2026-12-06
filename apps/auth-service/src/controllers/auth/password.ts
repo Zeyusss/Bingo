@@ -2,7 +2,10 @@ import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { validatePasswordStrength, handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant, sendPasswordChangedEmail } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
-import { revokeAllRefreshTokens } from "../../utils/refresh-tokens";
+import {
+  endAllSessionsOrFail,
+  endStraySessionsAfterWrite,
+} from "../../utils/end-sessions";
 import bcrypt from "bcryptjs";
 import { hashPassword } from "../../utils/password-hash";
 
@@ -63,13 +66,18 @@ export const userResetPassword = async (
     }
 
     const hashedPassword = await hashPassword(newPassword);
+    // the old password may be in someone else's hands: end every session, and do
+    // it before the write, so a revoke that fails leaves the password unchanged
+    // instead of changed with the sessions still able to refresh
+    await endAllSessionsOrFail("user", user.id);
     await consumePasswordResetGrant("user", email);
     await prisma.users.update({
       where: { email },
       data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
     });
-    // the old password may be in someone else's hands: end every session
-    await revokeAllRefreshTokens("user", user.id);
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("user", user.id);
     await sendPasswordChangedEmail(user.email, user.name, "user");
 
     return res.status(200).json({
@@ -137,13 +145,18 @@ export const sellerResetPassword = async (
       );
     }
     const hashedPassword = await hashPassword(newPassword);
+    // the old password may be in someone else's hands: end every session, and do
+    // it before the write, so a revoke that fails leaves the password unchanged
+    // instead of changed with the sessions still able to refresh
+    await endAllSessionsOrFail("seller", seller.id);
     await consumePasswordResetGrant("seller", email);
     await prisma.sellers.update({
       where: { email },
       data: { password: hashedPassword, tokenVersion: (seller.tokenVersion ?? 0) + 1 },
     });
-    // the old password may be in someone else's hands: end every session
-    await revokeAllRefreshTokens("seller", seller.id);
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("seller", seller.id);
     await sendPasswordChangedEmail(seller.email, seller.name, "seller");
 
     return res.status(200).json({
@@ -205,13 +218,17 @@ export const updateUserPassword = async (
     }
     const hashedPassword = await hashPassword(newPassword);
 
+    // end every session, the caller's included; access tokens live at most
+    // 15 more minutes (stateless JWT), then everyone logs in again. Before the
+    // write, not after it: a revoke that fails must leave the password alone.
+    await endAllSessionsOrFail("user", userId);
     await prisma.users.update({
       where: { id: userId },
       data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
     });
-    // end every session, the caller's included; access tokens live at most
-    // 15 more minutes (stateless JWT), then everyone logs in again
-    await revokeAllRefreshTokens("user", userId);
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("user", userId);
     await sendPasswordChangedEmail(user.email, user.name, "user");
 
     res.status(200).json({ message: "password updated successfully" });
@@ -276,6 +293,10 @@ export const updateSellerPassword = async (
 
     const hashedPassword = await hashPassword(newPassword);
 
+    // end every session, the caller's included; access tokens live at most
+    // 15 more minutes (stateless JWT), then everyone logs in again. Before the
+    // write, not after it: a revoke that fails must leave the password alone.
+    await endAllSessionsOrFail("seller", sellerId);
     await prisma.sellers.update({
       where: { id: sellerId },
       data: {
@@ -283,9 +304,9 @@ export const updateSellerPassword = async (
         tokenVersion: (seller.tokenVersion ?? 0) + 1,
       },
     });
-    // end every session, the caller's included; access tokens live at most
-    // 15 more minutes (stateless JWT), then everyone logs in again
-    await revokeAllRefreshTokens("seller", sellerId);
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("seller", sellerId);
     await sendPasswordChangedEmail(seller.email, seller.name, "seller");
 
     res.status(200).json({ message: "password updated successfully" });

@@ -1,12 +1,65 @@
+// Row 129: a role denial is a 403, not a 401. Every one of these guards is
+// mounted after isAuthenticated, which is what answers 401 for a request with no
+// session at all; by the time a role guard runs the caller is known and merely
+// lacks the role. Answering 401 here told the admin client the session was dead:
+// it refreshed, retried, and on a failed refresh logged a valid operator out
+// mid-task, and the server logged a permissions mistake as an authentication
+// failure.
 import { NextFunction, Response } from "express";
+import { REFRESH_COOKIE_BY_ROLE } from "../libs/auth/cookie-options";
 import { AuthError, ForbiddenError } from "../error-handler";
+
+// The refusal a role guard returns. 403 by default: the caller is authenticated
+// and lacks the role, which no retry can change.
+//
+// Two exceptions, and both mean the same thing to a client - you can still get
+// this role, so refresh and retry - which is why both answer 401: it is the only
+// status the clients refresh on.
+//
+//  1. The browser holds an access token for exactly this role that has merely
+//     expired. isAuthenticated records those in `req.expiredRoles`, verifying the
+//     signature with the access secret pinned to HS256, ignoring only the expiry
+//     and reading the expiry off the verified payload. A forged token, one signed
+//     with the refresh secret, `alg: none`, one with no expiry, or one for another
+//     role is not recorded.
+//  2. The browser holds this role's refresh cookie and no usable access token for
+//     it. Presence, not liveness: a read of the refresh key would have to decide
+//     what a rotated marker means and what to do when Redis is down, and getting
+//     either wrong turns an outage into a refresh loop. A stale cookie costs one
+//     refresh attempt, which fails and ends where the 403 would have, one round
+//     trip later.
+//
+// Neither is an identity. `req.expiredRoles` and the cookie never become
+// `req.user`, `req.seller` or `req.admin`, never write `req.tokenVersions`, never
+// load an account row and never satisfy a guard; refresh stays the only thing that
+// mints a session. Only this refusal branch reads either of them.
+const denyRole = (
+  req: any,
+  role: "user" | "seller" | "admin",
+  message: string,
+) => {
+  const expiredRoles: Set<string> | undefined = req?.expiredRoles;
+  if (expiredRoles?.has(role)) {
+    return new AuthError(
+      `${message} Your session for this role has expired.`,
+      "ACCESS_EXPIRED",
+    );
+  }
+  if (req?.cookies?.[REFRESH_COOKIE_BY_ROLE[role]]) {
+    return new AuthError(
+      `${message} Your session for this role needs to be refreshed.`,
+      "SESSION_REFRESHABLE",
+    );
+  }
+  return new ForbiddenError(message);
+};
 
 export const isSeller = (req: any, res: Response, next: NextFunction) => {
   // Logged in as something else first but holding a seller session too?
   // Switch to the seller identity for this route.
   if (req.role !== "seller" && req.seller) req.role = "seller";
   if (req.role !== "seller") {
-    return next(new AuthError("Access Denied ! You are not a seller."));
+    return next(denyRole(req, "seller", "Access Denied ! You are not a seller."));
   }
   next();
 };
@@ -18,7 +71,7 @@ export const isVerifiedSeller = (
 ) => {
   if (req.role !== "seller" && req.seller) req.role = "seller";
   if (req.role !== "seller") {
-    return next(new ForbiddenError("Access Denied ! You are not a seller."));
+    return next(denyRole(req, "seller", "Access Denied ! You are not a seller."));
   }
 
   if (!req.seller?.isVerified) {
@@ -34,9 +87,14 @@ export const isVerifiedSeller = (
 
 // Buyer routes act on a user account. A seller token carries no user record,
 // so without this guard those routes crash with a 500 instead of a clean 403.
+// Same denial shape as isUser for the same role, so the same recovery applies: a
+// route that only needs a user account must not strand a buyer whose access
+// token expired while another app's session is still live in the shared jar.
 export const hasUserAccount = (req: any, res: Response, next: NextFunction) => {
   if (!req.user) {
-    return next(new ForbiddenError("Access Denied ! A user account is required."));
+    return next(
+      denyRole(req, "user", "Access Denied ! A user account is required."),
+    );
   }
   next();
 };
@@ -44,7 +102,7 @@ export const hasUserAccount = (req: any, res: Response, next: NextFunction) => {
 export const isUser = (req: any, res: Response, next: NextFunction) => {
   if (req.role !== "user" && req.user && req.user.role !== "admin") req.role = "user";
   if (req.role !== "user") {
-    return next(new AuthError("Access Denied ! You are not a user."));
+    return next(denyRole(req, "user", "Access Denied ! You are not a user."));
   }
   next();
 };
@@ -69,13 +127,13 @@ export const isAdmin = (req: any, res: Response, next: NextFunction) => {
     // `req.role` to "user" for a non-admin `req.user`, so an isAdmin-then-isUser
     // route would today fall through to the buyer and pass. With this line
     // `req.user` is the admin, isUser leaves the role alone, and that route
-    // refuses with an AuthError (401). No route chains them (checked across every
+    // refuses with a 403. No route chains them (checked across every
     // isAdmin registration), and refusing is the intended answer if one ever
     // does.
     req.user = req.admin;
   }
   if (req.role !== "admin") {
-    return next(new AuthError("Access Denied ! You are not an admin."));
+    return next(denyRole(req, "admin", "Access Denied ! You are not an admin."));
   }
   next();
 };

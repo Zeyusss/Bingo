@@ -1,0 +1,98 @@
+/**
+ * @jest-environment jsdom
+ */
+// The seller's Payments page says what they earned.
+//
+// Row 16 of the merged audit: "Total Revenue" was `orders.reduce` over the rows
+// on screen, so a seller with 25 paid orders read the total of the ten in front
+// of them as their revenue, and the platform fee was recomputed in the browser
+// from a 0.1 literal at two places instead of being the fee the server charged.
+// This renders the page against a server that reports both figures and asserts
+// the screen shows what the server said - including a fee that is not 10%, which
+// is the case a client-side literal cannot get right.
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(""),
+  usePathname: () => "/dashboard/payments",
+}));
+
+import React from "react";
+import { render, waitFor, cleanup } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import SellerPayments from "../../apps/seller-ui/src/app/(routes)/dashboard/payments/page";
+
+const http = axiosInstance as any;
+
+// The page's own useQuery runs for real: mocking it would leave the fetch - the
+// line this test is about - unexecuted, and the screen empty for the wrong
+// reason.
+const renderPage = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    React.createElement(QueryClientProvider, { client }, React.createElement(SellerPayments)),
+  );
+};
+
+afterEach(() => {
+  cleanup();
+  jest.clearAllMocks();
+});
+
+// One page of ten orders, and a summary that covers the twenty-five the filter
+// matches. The page rows are also returned under `orders`, the shape the screen
+// read before this fix, so the old code has everything it used to have and still
+// has to get the total wrong on its own.
+const pageRow = (id: string, total: number, fee: number, extra: Record<string, any> = {}) => ({
+  id,
+  total,
+  platformFee: fee,
+  sellerEarning: total - fee,
+  paymentMethod: "Credit Card",
+  status: "Paid",
+  createdAt: "2026-12-01T10:00:00.000Z",
+  user: { name: "Buyer" },
+  ...extra,
+});
+
+const payload = (rows: any[]) => ({
+  data: {
+    payments: rows,
+    orders: rows,
+    pagination: { page: 1, limit: 10, total: 25, totalPages: 3, hasNext: true, hasPrev: false },
+    summary: { totalRevenue: 25000, totalPayments: 25, platformFeeTotal: 3750, sellerEarnings: 21250 },
+  },
+});
+
+describe("seller payments totals", () => {
+  it("shows the server's revenue for every matching order, not the sum of the page", async () => {
+    http.get.mockResolvedValue(payload(Array.from({ length: 10 }, (_, i) => pageRow(`o${i}`, 1000, 100))));
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("25,000.00");
+      // The ten rows in front of the seller add up to this. It is not revenue.
+      expect(text).not.toContain("10,000.00");
+    });
+  });
+
+  it("renders the fee the server charged, even when it is not the 10% the page used to assume", async () => {
+    // A 1000 order the server charges 150 on: a rate the client cannot know.
+    http.get.mockResolvedValue(payload(Array.from({ length: 10 }, (_, i) => pageRow(`o${i}`, 1000, 150))));
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("150.00");
+      expect(text).not.toContain("100.00");
+    });
+  });
+});

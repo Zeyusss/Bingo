@@ -6,6 +6,7 @@ import {
   createPaymentSession,
   verifyingPaymentSession,
   getSellerOrders,
+  getSellerPayments,
   getOrderDetails,
   updateDeliveryStatus,
   confirmDeliveryReceived,
@@ -37,7 +38,7 @@ import {
   clearReconciliation,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
   ADMIN_CASE_LIMIT,
@@ -78,6 +79,49 @@ export const refundQueueAdminRateLimiter = rateLimit({
   },
 });
 
+// The four routes that start and verify a checkout: they read and write the
+// session, one of them reaches Stripe and writes the session back, and none of
+// them carried a limiter. One bucket per account for the four, because a single
+// checkout is a sequence of them - start, verify, mint, and a retry of any of
+// those - and twenty a minute leaves room for that sequence and a retry without
+// leaving room for a loop. Built in this file
+// for the same reason as the refund queue's limiter above: static analysis only
+// recognises a limiter constructed in the file that registers the route, and an
+// imported one read as no limiter at all. CodeQL flagged this route as "a
+// database access, but is not rate-limited" (order.routes.ts:106), which was
+// true: it had none.
+// The production limit, and the number the spec pins. An environment overrides
+// it with RATE_LIMIT_ORDER_PAYMENT_MAX, the same way every other service's limit
+// is lifted for the browser flows rather than the flows masking their 429s - and
+// the flows do need it: they run `next dev`, where StrictMode runs each mount
+// effect twice, so a checkout costs six calls there and three customer flows in
+// one minute come to twenty-three against this cap.
+export const PAYMENT_ROUTES_LIMIT_MAX = (() => {
+  const v = parseInt(process.env.RATE_LIMIT_ORDER_PAYMENT_MAX || "", 10);
+  return Number.isFinite(v) && v > 0 ? v : 20;
+})();
+
+export const paymentRoutesRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: PAYMENT_ROUTES_LIMIT_MAX,
+  store: new RedisRateLimitStore('order-payment'),
+  standardHeaders: true,
+  legacyHeaders: false,
+  // After isAuthenticatedFresh, so the account is what is counted, not the
+  // address: two buyers behind one carrier NAT must not share a bucket. The
+  // address fallback goes through express-rate-limit's own ipKeyGenerator, the
+  // same as ADMIN_CASE_LIMIT.key, so an IPv6 client counts once rather than once
+  // per address in its /56 - and so the library's own check on a hand-rolled
+  // fallback stops reporting this limiter as misconfigured.
+  keyGenerator: (req: any) =>
+    `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
+  message: {
+    success: false,
+    message: "Too many payment attempts. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+
 const router: Router = express.Router();
 
 // Help requests and cases. A buyer asks, waits out the seller's window, then
@@ -104,12 +148,45 @@ router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdmin
 // where the money went, so the action that unblocks them is the admin's too.
 router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, clearUnattributedRefund);
 
-router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
-router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);
-router.get("/verify-payment-session", isAuthenticated, hasUserAccount, verifyingPaymentSession);
-router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, confirmCashOnDelivery);
+router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentIntent);
+router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentSession);
+router.get("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, verifyingPaymentSession);
+router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
+// The payments page's own read: the same rows as the list above, with the totals
+// the page reports computed on the server instead of from the rows on screen
+// (row 16).
+// The payments read totals every paid order in the shop to answer "what have I
+// earned", so it reads more than a page and it gets a bucket of its own:
+// sixty a minute, far past a person working the page and still a bound on a
+// loop. The limiter is written here as a literal call, not built above and
+// registered by name, for the reason the resend route below records: static
+// analysis counts a limiter it can see constructed where the route is
+// registered, and a name it cannot resolve reads as no limiter at all. Built
+// above as a const, this route raised a CodeQL "authorization but not
+// rate-limited" alert even though the limiter was right there in the chain.
+router.get(
+  "/get-seller-payments",
+  isAuthenticated,
+  isSeller,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("order-seller-payments"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    // After isAuthenticated, so the account is what is counted, not the address.
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many payments refreshes. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getSellerPayments
+);
 router.get("/get-order-details/:id", isAuthenticated, getOrderDetails);
 router.get("/whatsapp-link/:orderId", isAuthenticated, getOrderWhatsAppLink);
 router.put(

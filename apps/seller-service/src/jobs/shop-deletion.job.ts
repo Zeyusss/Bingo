@@ -3,6 +3,7 @@ import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { scheduleJob } from "@packages/libs/lifecycle";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { shopsToProcessWhere } from "../utils/shop-filters";
 
 
 
@@ -25,15 +26,7 @@ export const runShopDeletion = async (
         console.log("Checking for shops whose deletion time has passed...");
 
         const shopsToProcess = await db.shops.findMany({
-            where: {
-                deletedAt: {
-                    not: null,
-                    lte: now
-                },
-                sellers: {
-                    isDeleted: false
-                }
-            },
+            where: shopsToProcessWhere(now),
             include: {
                 sellers: true
             }

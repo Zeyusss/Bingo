@@ -21,6 +21,11 @@ jest.mock("@packages/libs/cron-lock", () => ({
   acquireCronLock: jest.fn().mockResolvedValue(true),
 }));
 
+// The sweep records its run; that write is not what these tests are about.
+jest.mock("@packages/libs/job-runs", () => ({
+  recordJobRun: jest.fn().mockResolvedValue(undefined),
+}));
+
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
 jest.mock("@packages/utils/unsubscribe-token", () => ({
@@ -81,6 +86,7 @@ const makeDeps = (overrides: any = {}) => ({
     notifications: { create: jest.fn().mockResolvedValue({}) },
   },
   refundAlreadyIssued: jest.fn().mockResolvedValue(false),
+  refundStateAtProvider: jest.fn().mockResolvedValue("none"),
   processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
   logger: { info: jest.fn(), error: jest.fn() },
   ...overrides,
@@ -98,14 +104,14 @@ describe("settlePendingRefund", () => {
   it("tells the buyer when a refund confirmed at the provider clears", async () => {
     // The buyer was told we would say when it clears; the reconciled branch
     // used to write the status and say nothing.
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true), refundStateAtProvider: jest.fn().mockResolvedValue("succeeded") });
     const result = await settlePendingRefund(makeOrder(), deps);
     expect(result.state).toBe("refunded");
     expect(titles(deps)).toEqual(["Your refund was issued"]);
   });
 
   it("does not repeat that notice when the order was already settled", async () => {
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true), refundStateAtProvider: jest.fn().mockResolvedValue("succeeded") });
     deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
     await settlePendingRefund(makeOrder(), deps);
     expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
@@ -139,7 +145,7 @@ describe("settlePendingRefund", () => {
   it("never issues a refund when the provider cannot say what is on the intent", async () => {
     // A hand refund from the Stripe dashboard, or another order's money: the
     // old code refunded the buyer a second time here.
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null), refundStateAtProvider: jest.fn().mockResolvedValue("unknown") });
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
@@ -149,7 +155,7 @@ describe("settlePendingRefund", () => {
   });
 
   it("says nothing more on later runs when the state stays unknown", async () => {
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null), refundStateAtProvider: jest.fn().mockResolvedValue("unknown") });
     const result = await settlePendingRefund(
       makeOrder({ refundAttempts: 1, refundLastAttemptAt: cancelledAt }),
       deps,
@@ -207,7 +213,7 @@ describe("settlePendingRefund", () => {
   });
 
   it("hands the order to a person after a day, and tells both the admin and the buyer", async () => {
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null), refundStateAtProvider: jest.fn().mockResolvedValue("unknown") });
     const result = await settlePendingRefund(
       makeOrder({ updatedAt: new Date(Date.now() - 25 * HOUR) }),
       deps,
@@ -243,7 +249,7 @@ describe("settlePendingRefund", () => {
     // A person is told about a manual refund; nobody has picked it up, and the
     // settle route does not write the buyer a notification, so the copy must not
     // claim either. This is the promise row 41 was written for.
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null), refundStateAtProvider: jest.fn().mockResolvedValue("unknown") });
     await settlePendingRefund(makeOrder({ updatedAt: new Date(Date.now() - 25 * HOUR) }), deps);
 
     const buyer = deps.prisma.notifications.create.mock.calls
@@ -261,7 +267,7 @@ describe("settlePendingRefund", () => {
   it("says the same thing whichever branch reaches the manual state", async () => {
     // Two branches can hand the order to a person: the day-long wait, and a
     // provider with nothing to refund. One copy, so they cannot drift again.
-    const waited = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    const waited = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null), refundStateAtProvider: jest.fn().mockResolvedValue("unknown") });
     await settlePendingRefund(makeOrder({ updatedAt: new Date(Date.now() - 25 * HOUR) }), waited);
 
     const nothingToRefund = makeDeps({
@@ -280,7 +286,7 @@ describe("settlePendingRefund", () => {
     // The order page says "it has been issued to your payment method", and the
     // notification has to say the same thing: the provider accepted a refund,
     // which is not the same claim as the money arriving.
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true), refundStateAtProvider: jest.fn().mockResolvedValue("succeeded") });
     await settlePendingRefund(makeOrder(), deps);
 
     const buyer = deps.prisma.notifications.create.mock.calls
@@ -294,7 +300,7 @@ describe("settlePendingRefund", () => {
   });
 
   it("does not promise a mechanism it does not have while the refund is unconfirmed", async () => {
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null), refundStateAtProvider: jest.fn().mockResolvedValue("unknown") });
     await settlePendingRefund(makeOrder(), deps);
 
     const buyer = deps.prisma.notifications.create.mock.calls
@@ -378,6 +384,85 @@ describe("settlePendingRefund", () => {
       "Cancelled order refund needs manual settling",
       "We could not refund this order automatically",
     ]);
+  });
+});
+
+  it("keeps a refund the provider is still moving pending, and does not call it issued", async () => {
+    // "Live at the provider" counts a pending or requires_action refund: the
+    // right answer for "may I issue another", the wrong one for "is the money
+    // back". Recording it as refunded closed the row and told the buyer their
+    // money had been returned while the provider had not paid it out.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue(true),
+      refundStateAtProvider: jest.fn().mockResolvedValue("inflight"),
+    });
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("pending");
+    expect(statusWrites(deps)).toEqual([]);
+    expect(titles(deps)).toEqual([]);
+    expect(deps.processRefund).not.toHaveBeenCalled();
+    // The log says what was seen. "In flight" is a fact about the money; the
+    // unreadable case below must not borrow it.
+    expect(deps.logger.info.mock.calls[0][0]).toContain("in flight");
+    expect(deps.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("hands a refund that never paid out to a person after a day", async () => {
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue(true),
+      refundStateAtProvider: jest.fn().mockResolvedValue("inflight"),
+    });
+    const result = await settlePendingRefund(makeOrder({ updatedAt: new Date(Date.now() - 25 * HOUR) }), deps);
+
+    expect(result.state).toBe("manual");
+    expect(deps.processRefund).not.toHaveBeenCalled();
+    expect(titles(deps)).toEqual([
+      "Cancelled order refund needs manual settling",
+      "We could not refund this order automatically",
+    ]);
+  });
+
+  it("does not close the order when the second read cannot say whether it paid", async () => {
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue(true),
+      refundStateAtProvider: jest.fn().mockRejectedValue(new Error("stripe down")),
+    });
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("pending");
+    expect(statusWrites(deps)).toEqual([]);
+    expect(deps.processRefund).not.toHaveBeenCalled();
+    // Nothing was learned, so nothing may be claimed: the message says the read
+    // failed, not that the refund is in flight.
+    expect(deps.logger.error.mock.calls[0][0]).toContain("could not say");
+    expect(deps.logger.info).not.toHaveBeenCalled();
+  });
+
+describe("the sweep's own query", () => {
+  // An in-flight refund now stays "pending" across runs, so rows accumulate and
+  // take: 50 decides which ones a run ever sees. Without an order the database
+  // may hand back the newest fifty every time, and the oldest refund - the one
+  // nearest its day-long hand-over - is never looked at.
+  const runSweep = async () => {
+    const cron = require("node-cron").default;
+    // By name, not by cadence: several jobs in this file share "*/30 * * * *".
+    const call = cron.schedule.mock.calls.find((args: any[]) => args[2]?.name === "order-reconcile-refunds");
+    expect(call).toBeDefined();
+    await call[1]();
+    return (prismaMock as any).orders.findMany.mock.calls.at(-1)[0];
+  };
+
+  it("takes the oldest rows first, so a backlog cannot starve the sweep", async () => {
+    const db = prismaMock as any;
+    db.orders.findMany.mockResolvedValue([]);
+
+    const query = await runSweep();
+
+    expect(query.orderBy).toEqual({ updatedAt: "asc" });
+    expect(query.take).toBe(50);
+    // Oldest first is the only ordering: a descending order here would reverse it.
+    expect(JSON.stringify(query)).not.toContain('"desc"');
   });
 });
 

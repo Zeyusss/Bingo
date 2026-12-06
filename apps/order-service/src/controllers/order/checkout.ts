@@ -9,6 +9,7 @@ import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { releaseCouponClaim } from "../../utils/coupon-claim";
 import { completeOrders, OutOfStockError } from "./shared";
+import { sendSessionGone } from "./payment";
 import { pathParam } from "@packages/middleware/params";
 
 // A wa.me link for an order. A seller gets a link to message the customer, a
@@ -95,7 +96,15 @@ export const confirmCashOnDelivery = async (
 
     const sessionData = await redis.get(`payment-session:${sessionId}`);
     if (!sessionData) {
-      return sendApiError(res, 404, "Session not found or expired.");
+      // The same 404 the other checkout routes answer, with the same code and the
+      // same sentence. The page keys its closed-checkout screen on that code, so
+      // a bare 404 here left a buyer whose session vanished between the verify
+      // call and this click with a red line under a pay button that could no
+      // longer work - told nothing had been charged, but shown no way out either.
+      //
+      // A session that is gone can still belong to a paid order, and then this
+      // is a buyer who has already paid being told to start again.
+      return await sendSessionGone(res, sessionId);
     }
     const session = JSON.parse(sessionData);
     if (session.userId !== req.user.id) {

@@ -9,8 +9,10 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
+import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
+import { recordReconciliation } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
@@ -192,6 +194,50 @@ const flagPaidOrdersWithoutStock = async (details: {
   }
 };
 
+// How long one attempt may hold a Stripe event before a delivery that finds the
+// claim still in place treats it as dead. Shorter than the claim's own TTL, so
+// the claim is still there to be judged when the answer matters.
+const CLAIM_TTL_SECONDS = 60;
+const CLAIM_STALE_AFTER_MS = 45_000;
+// What a finished branch leaves behind: a redelivery of the same event is a
+// no-op and a 200 is the right answer.
+const SETTLED_EVENT_STATES = new Set(["processed", "needs-reconciliation", "refund-queued"]);
+
+const claimValueFor = (startedAt: number) => JSON.stringify({ at: startedAt });
+
+// A read that cannot answer is null, not an exception: this runs while deciding
+// whether to answer Stripe 200 or 500, and a Redis hiccup must not turn that
+// decision into a throw.
+const readOrNull = async <T,>(read: () => Promise<T>): Promise<T | null> => {
+  try {
+    const value = await read();
+    return value ?? null;
+  } catch {
+    return null;
+  }
+};
+
+// When the attempt holding this claim started. The value carries it; a claim
+// written before it did ("processing") is aged from how much of the TTL is left.
+// null when neither the value nor the TTL says, which is not the same as fresh.
+export const claimStartedAt = (
+  raw: string | null,
+  ttlSeconds: number | null,
+  nowMs: number
+): number | null => {
+  if (!raw) return null;
+  if (raw !== "processing") {
+    try {
+      const at = Number(JSON.parse(raw)?.at);
+      return Number.isFinite(at) && at > 0 ? at : null;
+    } catch {
+      return null;
+    }
+  }
+  if (ttlSeconds == null || ttlSeconds < 0) return null;
+  return nowMs - Math.max(0, CLAIM_TTL_SECONDS - ttlSeconds) * 1000;
+};
+
 export const createOrder = async (
   req: Request,
   res: Response,
@@ -229,9 +275,32 @@ export const createOrder = async (
     // every branch below replaces it with "processed" (or "needs-reconciliation")
     // for a day, which is what makes a redelivery a no-op.
     const eventKey = `stripe-event:${event.id}`;
-    const claimedEvent = await redis.set(eventKey, "processing", "EX", 60, "NX");
+    const claimedEvent = await redis.set(eventKey, claimValueFor(Date.now()), "EX", CLAIM_TTL_SECONDS, "NX");
     if (claimedEvent === null) {
-      return res.status(200).json({ received: true });
+      // Someone else holds this event. A 200 is right for a redelivery of an
+      // event that already finished, and for the other delivery of a pair that
+      // are racing: the first one is doing the work and a retry would be noise.
+      // It is wrong for a claim that has been sitting there. An attempt that
+      // died mid-way - a crash, an OOM, a deploy - leaves its claim in place for
+      // the rest of the minute, and a 200 tells Stripe the event was handled: no
+      // retry ever comes and the paid event is dropped without a trace. So the
+      // claim's age decides. Past the bound, answer 500 and let Stripe retry;
+      // the retry either finds the claim gone and handles the event, or finds it
+      // still there and asks again.
+      const heldValue = await readOrNull(() => redis.get(eventKey));
+      if (SETTLED_EVENT_STATES.has(heldValue ?? "")) {
+        return res.status(200).json({ received: true });
+      }
+      const heldTtl = await readOrNull(() => redis.ttl(eventKey));
+      const startedAt = claimStartedAt(heldValue ?? null, heldTtl ?? null, Date.now());
+      const ageMs = startedAt == null ? null : Date.now() - startedAt;
+      if (ageMs != null && ageMs <= CLAIM_STALE_AFTER_MS) {
+        return res.status(200).json({ received: true });
+      }
+      logger.error(
+        `Stripe event ${event.id} is claimed${ageMs == null ? " with no readable start time" : ` ${Math.round(ageMs / 1000)}s ago`} and has not finished; answering 500 so Stripe retries instead of acknowledging it as a duplicate.`,
+      );
+      return res.status(500).json({ received: false });
     }
     claimedEventKey = eventKey;
 
@@ -273,6 +342,24 @@ export const createOrder = async (
           );
         }
         await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+        // The 24h key above is the dedupe record, not the queue: it says this
+        // delivery was answered, and it expires. A payment taken with no session
+        // attached is money a person has to settle, so it also goes somewhere
+        // that outlives the key and that a job re-reads at Stripe.
+        try {
+          await recordReconciliation({
+            eventId: event.id,
+            intentId: paymentIntent.id,
+            sessionId: sessionId ?? null,
+            kind: `paid intent with no ${missing} in its metadata`,
+            amountMinor:
+              Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
+          });
+        } catch (queueError) {
+          logger.error(
+            `Could not queue payment ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
+          );
+        }
         return res.status(200).json({ received: true });
       }
 
@@ -342,6 +429,23 @@ export const createOrder = async (
               logger.error(`Failed to flag duplicate charge for session ${sessionId}: ${(notifyError as Error)?.message}`);
             }
             await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+            // A second charge with no order behind it is the same kind of debt
+            // as the branch above: the key records that this delivery was
+            // answered, and the queue is what a job can still find tomorrow.
+            try {
+              await recordReconciliation({
+                eventId: event.id,
+                intentId: paymentIntent.id,
+                sessionId,
+                kind: `second paid intent for a session whose order already holds ${handledIntent}`,
+                amountMinor:
+                  Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
+              });
+            } catch (queueError) {
+              logger.error(
+                `Could not queue the duplicate charge ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
+              );
+            }
             return res.status(200).json({ received: true });
           }
           // The paid-intent sweep cancels a charged order whose webhook never
@@ -708,7 +812,7 @@ export const createOrder = async (
               paymentMethod: "Credit Card",
             },
             "Credit Card",
-            ["pending_payment", "abandoned"],
+            stampedOrderStatuses(),
           );
         }
       } catch (error) {
@@ -722,7 +826,7 @@ export const createOrder = async (
             userId,
             // completeOrders rolled back, so every order of the session is
             // still in the status it was read in - pending or abandoned.
-            statuses: ["pending_payment", "abandoned"],
+            statuses: stampedOrderStatuses(),
           });
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
           return res.status(200).json({ received: true });
@@ -1676,29 +1780,15 @@ export const getSellerOrders = async (
     const [orders, total] = await Promise.all([
       prisma.orders.findMany({
         where: whereClause,
-        include: {
-          user: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              avatar: {
-                select: {
-                  url: true
-                }
-              },
-            },
-          },
-          items: {
-            select: {
-              id: true,
-              productId: true,
-              quantity: true,
-              price: true,
-              selectedOptions: true,
-              personalizationData: true,
-            },
-          },
+        // The rows used to go back exactly as they came, so a seller's order
+        // list carried the whole order row: the reconciliation stamps, the
+        // refund bookkeeping, the payment intent id, the internal notes and the
+        // full shipping address snapshot. Same projection as the seller's order
+        // page, plus the buyer they need to recognise the order by.
+        select: {
+          ...orderLineView("seller"),
+          user: { select: orderBuyerSelect(true) },
+          items: { select: orderItemView("seller") },
         },
         orderBy,
         skip,
@@ -1715,7 +1805,11 @@ export const getSellerOrders = async (
 
     res.status(200).json({
       success: true,
-      orders,
+      orders: orders.map((order: any) => ({
+        ...pickFields(order, orderLineView("seller")),
+        user: pickBuyer(order.user, true),
+        items: order.items.map((item: any) => pickFields(item, orderItemView("seller"))),
+      })),
       pagination: {
         page,
         limit,
@@ -1731,6 +1825,115 @@ export const getSellerOrders = async (
 };
 
 // get order details
+// ---- What an order looks like to each audience (row 231) ----
+//
+// Three screens read an order - the buyer's order page, the seller's and the
+// admin's - and each of them used to get every column of the row plus the whole
+// address row. So a buyer's own page carried the reconciliation stamps, the
+// refund attempts and the payment intent id, and an address row went out with
+// its owner's user id and label on it. One definition here, chosen by the
+// audience that is asking, so the three cannot drift apart again.
+const ORDER_LINE_VIEW = {
+  id: true,
+  status: true,
+  deliveryStatus: true,
+  total: true,
+  discountAmount: true,
+  createdAt: true,
+  paymentMethod: true,
+  refundStatus: true,
+} as const;
+
+// The buyer's own checkout reference: payment-success filters the list by it to
+// find the order the buyer just placed.
+const ORDER_SESSION_VIEW = { sessionId: true } as const;
+
+// The six fields the three order pages render. The address row also carries its
+// owner's user id, a label and a default flag; none of that belongs in an order.
+const ORDER_ADDRESS_VIEW = {
+  name: true,
+  phone: true,
+  street: true,
+  city: true,
+  country: true,
+  zip: true,
+} as const;
+
+// The three coupon fields the order pages render. The row also carries its
+// usedCount, its maxUses and the seller who made it.
+const ORDER_COUPON_VIEW = {
+  public_name: true,
+  discountType: true,
+  discountValue: true,
+} as const;
+
+const ORDER_ITEM_VIEW = {
+  productId: true,
+  quantity: true,
+  price: true,
+  selectedOptions: true,
+} as const;
+
+// Read to decide the answer, never sent: the two ids the access checks compare,
+// and the two fields the handler resolves into the address and the coupon.
+const ORDER_INTERNAL_FIELDS = {
+  shopId: true,
+  userId: true,
+  shippingAddressId: true,
+  couponCode: true,
+  shippingAddressSnapshot: true,
+} as const;
+
+export type OrderAudience = "buyer" | "seller" | "admin";
+
+/** The columns an order page may see. `shippingAddressId` is the buyer's own. */
+export const orderLineView = (audience: OrderAudience): Record<string, true> => ({
+  ...ORDER_LINE_VIEW,
+  ...(audience === "buyer" ? { ...ORDER_SESSION_VIEW, shippingAddressId: true } : {}),
+});
+
+/** The line-item fields, and the personalisation only the seller has to make. */
+export const orderItemView = (audience: OrderAudience): Record<string, true> =>
+  audience === "seller"
+    ? { ...ORDER_ITEM_VIEW, personalizationData: true }
+    : { ...ORDER_ITEM_VIEW };
+
+/** The query for one order: what the page sees, plus what the handler needs. */
+export const orderDetailSelect = (audience: OrderAudience) => ({
+  ...orderLineView(audience),
+  ...ORDER_INTERNAL_FIELDS,
+  // One definition of the item fields for the query and the response, so the
+  // two cannot drift: the seller's screens show the personalisation, the
+  // buyer's and the admin's do not.
+  items: { select: orderItemView(audience) },
+});
+
+/** The list query: one row per order, no line items and no address. */
+export const orderListSelect = () => ({
+  ...ORDER_LINE_VIEW,
+  ...ORDER_SESSION_VIEW,
+});
+
+// The buyer attached to an order on a staff list. Same rule one level down: the
+// select is built from this, and the response is picked through it, so widening
+// the select by a field cannot put it on every seller's list.
+const ORDER_BUYER_VIEW = { id: true, name: true, email: true } as const;
+
+export const orderBuyerSelect = (withAvatar: boolean): Record<string, any> =>
+  withAvatar ? { ...ORDER_BUYER_VIEW, avatar: { select: { url: true } } } : { ...ORDER_BUYER_VIEW };
+
+export const pickBuyer = (buyer: any, withAvatar: boolean) => {
+  if (!buyer) return null;
+  const picked = pickFields(buyer, ORDER_BUYER_VIEW);
+  return withAvatar ? { ...picked, avatar: buyer.avatar ? { url: buyer.avatar.url } : null } : picked;
+};
+
+/** Keeps only the listed fields, so a wider query cannot widen the response. */
+export const pickFields = (row: any, fields: Record<string, true>) =>
+  Object.fromEntries(Object.keys(fields).map((key) => [key, row?.[key]]));
+
+export const pickAddress = (address: any) => (address ? pickFields(address, ORDER_ADDRESS_VIEW) : null);
+
 export const getOrderDetails = async (
   req: any,
   res: Response,
@@ -1746,12 +1949,12 @@ export const getOrderDetails = async (
       return next(new NotFoundError("Invalid order ID format. Expected MongoDB ObjectId (24 characters)."));
     }
     
+    const audience: OrderAudience =
+      req.role === "seller" ? "seller" : req.role === "admin" ? "admin" : "buyer";
+
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
-      include: {
-        user: { select: { id: true, name: true, email: true, avatar: true } },
-        items: true,
-      },
+      select: orderDetailSelect(audience),
     });
     if (!order) {
       return next(new NotFoundError("Order not found with this id!"));
@@ -1775,7 +1978,10 @@ export const getOrderDetails = async (
 
     const [shippingAddress, coupon] = await Promise.all([
       order.shippingAddressId
-        ? prisma.address.findUnique({ where: { id: order.shippingAddressId } })
+        ? prisma.address.findUnique({
+            where: { id: order.shippingAddressId },
+            select: ORDER_ADDRESS_VIEW,
+          })
         : Promise.resolve(null),
       order.couponCode
         ? prisma.discount_codes.findUnique({
@@ -1784,13 +1990,15 @@ export const getOrderDetails = async (
             // used to go out with the order, so a buyer's own order page
             // carried the code's usedCount and maxUses (how many times it has
             // been used and how many are allowed) and the seller's id.
-            select: { public_name: true, discountType: true, discountValue: true },
+            select: ORDER_COUPON_VIEW,
           })
         : Promise.resolve(null),
     ]);
 
+    // The snapshot is a Json blob written at checkout: it is narrowed the same
+    // way the address row is, so the fallback cannot carry more than the row.
     const finalShippingAddress =
-      shippingAddress || order.shippingAddressSnapshot;
+      pickAddress(shippingAddress) || pickAddress(order.shippingAddressSnapshot);
 
     const productIds = order.items.map((item: any) => item.productId);
     const products =
@@ -1802,18 +2010,20 @@ export const getOrderDetails = async (
         : [];
     const productMap = new Map(products.map((p: any) => [p.id, p]));
     const items = order.items.map((item: any) => ({
-      ...item,
-      selectedOptions: item.selectedOptions,
+      ...pickFields(item, orderItemView(audience)),
       product: productMap.get(item.productId) || null,
     }));
 
+    // Built from the audience's fields rather than spread from the row: the
+    // query above is wider than the response on purpose, and a spread would put
+    // the shop id, the buyer's user id and the snapshot back on the page.
     res.status(200).json({
       success: true,
       order: {
-        ...order,
+        ...pickFields(order, orderLineView(audience)),
         items,
         shippingAddress: finalShippingAddress,
-        couponCode: coupon,
+        couponCode: coupon ? pickFields(coupon, ORDER_COUPON_VIEW) : null,
       },
     });
   } catch (error) {
@@ -2253,7 +2463,7 @@ export const resolveDeliveryDispute = async (
     let refundAccepted = false;
     let refundUnknown = false;
     if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
-      const { processRefund, refundAlreadyIssued } = require("../../utils/processRefund");
+      const { processRefund, refundStateAtProvider } = require("../../utils/processRefund");
       const refundOrder = {
         id: order.id,
         paymentMethod: order.paymentMethod,
@@ -2270,18 +2480,25 @@ export const resolveDeliveryDispute = async (
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
         // The call may have reached the provider even though no answer came back.
-        let state: boolean | null = null;
+        // What it may have reached it with is not the same as what it paid out:
+        // a pending or requires_action refund is live at the provider and can
+        // still fail, so recording it as refunded closed the row with nothing
+        // watching it. Only a refund the provider has actually paid out is
+        // recorded as refunded; anything else stays pending, which is the status
+        // the reconciliation job keeps checking and hands to a person after a day.
+        let paidOut: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
         try {
-          state = await refundAlreadyIssued(refundOrder);
+          paidOut = await refundStateAtProvider(refundOrder);
         } catch { /* unknown: stays pending */ }
-        // Pending is picked up by the refund reconciliation job, which confirms
-        // it at the provider or hands it to an admin after a day. state === false
-        // means the provider definitely has no refund, which keeps the wording a
-        // failed refund gets; null, or a check that threw, is the unknown case.
-        refundOutcome = state === true ? "refunded" : "pending";
-        // == null, not === null: an undefined answer from the check is just as
-        // unknown as a null one, and it must not fall through to "it failed".
-        refundUnknown = state == null;
+        refundOutcome = paidOut === "succeeded" ? "refunded" : "pending";
+        // "inflight" is a refund the provider took and has not paid out yet, so
+        // both sides are told it is settling rather than that it failed: the
+        // seller reads this too, and "it did not go through" invites them to pay
+        // the buyer again out of pocket.
+        refundAccepted = paidOut === "inflight";
+        // Only a read that failed is unknown. "none" means the provider
+        // definitely has no refund, which keeps the failed-refund wording.
+        refundUnknown = paidOut === "unknown";
       }
       // "pending" is not written here: a pending refund stays pending so the
       // reconciliation job keeps watching it, and only a settled or a hand
@@ -2454,6 +2671,11 @@ export const getUserOrders = async (
     // ?page= and ?limit= (up to 200).
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 200));
+    // What the order list and the profile summary render, and nothing else: the
+    // row used to go out whole, which put the reconciliation stamps, the refund
+    // bookkeeping and the payment intent id in the buyer's browser. No list
+    // screen renders line items or the address, so neither is read here; the
+    // order page fetches both for the one order it shows.
     const orders = await prisma.orders.findMany({
       where: {
         userId: req.user.id,
@@ -2461,9 +2683,7 @@ export const getUserOrders = async (
         // not see them in their order history.
         isDeleted: false,
       },
-      include: {
-        items: true,
-      },
+      select: orderListSelect(),
       orderBy: {
         createdAt: "desc",
       },
@@ -2473,10 +2693,9 @@ export const getUserOrders = async (
 
     res.status(200).json({
       success: true,
-      orders: orders.map((order) => ({
-        ...order,
-        shippingAddress: order.shippingAddressSnapshot,
-      })),
+      // Picked rather than passed through: the query is already narrow, and the
+      // response should be decided by the projection even if the row is wider.
+      orders: orders.map((order: any) => pickFields(order, orderListSelect())),
     });
   } catch (error) {
     return next(error);
@@ -2494,19 +2713,14 @@ export const getRecentOrders = async (
       where: { isDeleted: false },
       orderBy: { createdAt: "desc" },
       take: 10,
-      include: {
-        user: {
-          select: { id: true, name: true, email: true },
-        },
-        items: {
-          take: 1, 
-          select: {
-            id: true,
-            productId: true,
-            quantity: true,
-            price: true,
-          },
-        },
+      // A projection, not the whole row: this used to `include`, which brought
+      // every column back and then spread them into the response, so the admin
+      // dashboard's recent orders carried the reconciliation stamps, the refund
+      // bookkeeping and the payment intent id.
+      select: {
+        ...orderLineView("admin"),
+        user: { select: orderBuyerSelect(false) },
+        items: { take: 1, select: orderItemView("admin") },
       },
     });
 
@@ -2522,11 +2736,13 @@ export const getRecentOrders = async (
 
     const productMap = new Map(products.map((p) => [p.id, p]));
 
-    const ordersWithProducts = orders.map((order) => ({
-      ...order,
-      items: order.items.map((item, index) =>
-        index === 0 ? { ...item, product: productMap.get(item.productId) ?? null } : item
-      ),
+    const ordersWithProducts = orders.map((order: any) => ({
+      ...pickFields(order, orderLineView("admin")),
+      user: pickBuyer(order.user, false),
+      items: order.items.map((item: any, index: number) => {
+        const view = pickFields(item, orderItemView("admin"));
+        return index === 0 ? { ...view, product: productMap.get(item.productId) ?? null } : view;
+      }),
     }));
 
     res.json({ success: true, orders: ordersWithProducts });
@@ -2800,27 +3016,30 @@ export const settleManualOrderRefund = async (
     // three answers are the same for both statuses.
     const couldHaveProviderRefund = Boolean(order.paymentIntentId);
     if (couldHaveProviderRefund) {
-      const { refundAlreadyIssued } = require("../../utils/processRefund");
-      let issued: boolean | null = null;
+      // Four answers, not three. "A refund is live at the provider" counts one
+      // it has accepted but not paid out, and recording that as refunded closed a
+      // row that could still fail - while this route's own confirm copy warns
+      // that the provider may still be sending it.
+      //
+      // Read-only by construction: this function has no repair path, so the click
+      // that records a hand payout cannot send a refund. The old check had to be
+      // told not to, because left on it issued a fresh refund for an intent whose
+      // attempts had all failed - real money, no ledger row, on exactly the rows
+      // this question exists for.
+      const { refundStateAtProvider } = require("../../utils/processRefund");
+      let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
       try {
-        issued = await refundAlreadyIssued(
-          {
-            id: order.id,
-            paymentMethod: order.paymentMethod,
-            paymentIntentId: order.paymentIntentId,
-            total: order.total,
-          },
-          // Read-only: this question must never issue a refund. With the repair
-          // left on, an intent whose refunds all failed got a fresh refund from
-          // Stripe on the click that was recording a hand payout - real money, no
-          // ledger row, and the dialog had just told the admin to pay by hand.
-          { repair: false }
-        );
+        providerState = await refundStateAtProvider({
+          id: order.id,
+          paymentMethod: order.paymentMethod,
+          paymentIntentId: order.paymentIntentId,
+          total: order.total,
+        });
       } catch {
         // Unknown is not "no": nothing is recorded on a guess.
-        issued = null;
+        providerState = "unknown";
       }
-      if (issued === true) {
+      if (providerState === "succeeded") {
         // The money did move and only the status write was lost. Record that,
         // rather than a second payout for the same refund.
         await prisma.orders.updateMany({
@@ -2845,7 +3064,18 @@ export const settleManualOrderRefund = async (
           amountMinor: orderTotalMinor(order.total),
         });
       }
-      if (issued !== false) {
+      if (providerState === "inflight") {
+        // The provider has this refund and has not paid it out. It can still
+        // fail, so the row is not closed and no payout is recorded over it: it
+        // stays in the queue, which is what the confirm copy already told the
+        // person clicking.
+        return sendApiError(
+          res,
+          409,
+          "The payment provider has this refund and has not paid it out yet, so nothing was written. It may still be sending it: check the provider, then settle this row or leave it to them."
+        );
+      }
+      if (providerState !== "none") {
         return sendApiError(
           res,
           409,
@@ -3320,7 +3550,39 @@ export const cancelOrder = async (
         });
       } catch { /* treated as unknown below */ }
       if (refundState === true) {
-        refundResult = { refunded: true, pending: false, message: "Refund confirmed at the provider after a lost response." };
+        // A refund that is live at the provider is not a refund it has paid out:
+        // a pending or requires_action one can still fail. Only money the
+        // provider has actually sent is recorded as refunded. Anything else keeps
+        // the order Cancelled with a pending refund, which the sweep keeps
+        // checking and hands to a person after a day.
+        let paidOut: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
+        try {
+          const { refundStateAtProvider } = require("../../utils/processRefund");
+          paidOut = await refundStateAtProvider({
+            id: order.id,
+            paymentMethod: order.paymentMethod,
+            paymentIntentId: order.paymentIntentId,
+            total: order.total,
+          });
+        } catch { /* unknown: not paid out as far as anyone can say */ }
+        if (paidOut === "succeeded") {
+          refundResult = { refunded: true, pending: false, message: "Refund confirmed at the provider after a lost response." };
+        } else {
+          // Only inflight means the provider holds this refund and has not paid it
+          // out. none has no refund at all and unknown could not be read, so
+          // neither may be described as one the provider is still sending.
+          const why =
+            paidOut === "inflight"
+              ? "The provider has this refund and has not paid it out yet"
+              : paidOut === "none"
+                ? "The provider reported no refund for this order"
+                : "The provider's state could not be read";
+          refundResult = {
+            refunded: false,
+            pending: true,
+            message: `${why}; it stays pending and the reconciliation job keeps checking it.`,
+          };
+        }
       } else if (refundState === null) {
         // Nobody can say whether the money moved. Keep the cancellation with
         // refundStatus "pending" so the order is found and settled by hand,
@@ -3488,8 +3750,9 @@ export const cancelOrder = async (
           "The refund could not be processed and the cancellation could not be undone. The order stays cancelled with the refund marked for manual settling; please contact support and we will finish it by hand.",
         );
       }
-      // refundState === true: the refund exists at the provider, so the
-      // cancellation stands and the success path below marks it refunded.
+      // refundState === true: a refund is live at the provider, so the
+      // cancellation stands. Whether the order is recorded as refunded depends on
+      // whether the provider has paid it out, decided above.
     }
 
     // A cash on delivery order has nothing to refund, so it records no refund

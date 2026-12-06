@@ -87,6 +87,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { createPaymentSession } from "../../apps/order-service/src/controllers/order";
+import * as stockReservation from "../../apps/order-service/src/utils/stock-reservation";
 import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
 
@@ -523,7 +524,12 @@ describe("createPaymentSession", () => {
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "old-order", status: "pending_payment" },
+        where: expect.objectContaining({
+          id: "old-order",
+          status: "pending_payment",
+          // The claim asks for an order the reconciliation has not stamped.
+          AND: expect.any(Array),
+        }),
         data: expect.objectContaining({ status: "abandoned" }),
       }),
     );
@@ -531,6 +537,74 @@ describe("createPaymentSession", () => {
     // The old checkout page still holds this id; without the delete its
     // verify call would load a session whose orders are already abandoned.
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+  });
+
+  it("leaves a stamped old order to the reconciliation that already closed it", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      status: "requires_payment_method",
+    });
+    db.orders.findMany.mockResolvedValueOnce([
+      {
+        id: "stamped-order",
+        sessionId: "old-session",
+        paymentIntentId: null,
+        needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+        items: [{ productId: "product-a", quantity: 2 }],
+      },
+    ]);
+    // The fake honours the claim the way the database would. `unset()` compiles
+    // to { AND: [{ OR: [{ needsReconciliationAt: null }, { needsReconciliationAt:
+    // { isSet: false } }] }] }, so a stamped order is not matched and the claim
+    // misses - which is what leaves the order alone.
+    // The fake evaluates the compiled predicate against the order instead of
+    // looking for the field's name in it. That distinction is the point: through
+    // this connector { needsReconciliationAt: null } matches only a field that is
+    // present and null, and { isSet: false } matches only an absent field, so
+    // both arms are load-bearing - and either one alone would stop this claim
+    // matching an ordinary order, which has the field absent.
+    const matchesUnstamped = (where: any, doc: Record<string, any>) => {
+      const arms = (where?.AND ?? []).flatMap((clause: any) => clause?.OR ?? []);
+      if (arms.length === 0) return true;
+      return arms.some((arm: any) => {
+        const field = Object.keys(arm)[0];
+        const cond = arm[field];
+        if (cond === null) return field in doc && doc[field] === null;
+        if (cond?.isSet === false) return !(field in doc);
+        if (cond?.not === null) return field in doc && doc[field] !== null;
+        return false;
+      });
+    };
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      // A stamped order: the field is present, holding a date.
+      const doc = {
+        id: "stamped-order",
+        status: "pending_payment",
+        needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+      };
+      return matchesUnstamped(args?.where, doc) ? { count: 1 } : { count: 0 };
+    });
+
+    await call();
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "stamped-order",
+          status: "pending_payment",
+          AND: expect.any(Array),
+        }),
+      }),
+    );
+    // Both arms of the compiled predicate are present, and both are
+    // load-bearing: dropping either stops this claim matching an ordinary order.
+    const claimWhere = db.orders.updateMany.mock.calls[0][0].where;
+    const arms = claimWhere.AND.flatMap((clause: any) => clause.OR ?? []);
+    expect(arms).toContainEqual({ needsReconciliationAt: null });
+    expect(arms).toContainEqual({ needsReconciliationAt: { isSet: false } });
+    // Nothing was released for its units, and nothing was abandoned: the sweep
+    // that stamped it already gave the units back.
+    expect(db.$runCommandRaw).not.toHaveBeenCalled();
   });
 
   it("leaves an old order alone while its intent is already moving money", async () => {
@@ -696,6 +770,135 @@ describe("createPaymentSession", () => {
       (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
         status: "requires_payment_method",
       });
+    });
+
+    it("does not claim an order the reconciliation has stamped, so it is neither abandoned nor released", async () => {
+      // The sweep already released this order's units and stamped it. The stamp
+      // leaves it pending_payment, so it is still in the replaced read - and the
+      // claim asks for an order without the stamp, so it must miss. Missing it is
+      // the point: claiming it would write recoveryEmailSentAt, suppressing the
+      // recovery email for a buyer who is still checking out, and release units
+      // that are already back.
+      const release = jest.spyOn(stockReservation, "releaseReservation");
+      mockedRedis.get.mockImplementation(async (key: string) => {
+        if (key === "payment-session-user:user-1") return "old-session";
+        // The old cart holds product-b and the stamped order is for product-a,
+        // so a release naming product-a can only be the claim's.
+        if (key === "payment-session:old-session")
+          return JSON.stringify({ ...oldSession, cart: [{ id: "product-b", quantity: 1 }] });
+        return null;
+      });
+      makeStock([], {
+        "product-a": { stock: 0, reservedStock: 2 },
+        "product-b": { stock: 10, reservedStock: 0 },
+      });
+      db.orders.findMany.mockResolvedValue([
+        {
+          id: "order-stamped",
+          paymentIntentId: null,
+          needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+          items: [{ productId: "product-a", quantity: 1 }],
+        },
+      ]);
+      // The fake honours the guard the way the database would: a claim asking for
+      // the field's absence does not match a stamped order.
+      db.orders.updateMany.mockImplementation(async (args: any) => {
+        const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
+        return guarded ? { count: 0 } : { count: 1 };
+      });
+      mockedResolveCart.mockResolvedValueOnce({
+        cart: [{ id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} }],
+        subtotal: 60,
+      });
+
+      const { res } = await call([
+        { id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
+      ]);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(db.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: "order-stamped",
+            status: "pending_payment",
+            AND: expect.any(Array),
+          }),
+        }),
+      );
+      expect(release).not.toHaveBeenCalledWith(
+        expect.objectContaining({ items: [{ productId: "product-a", quantity: 1 }] }),
+      );
+      db.orders.updateMany.mockReset();
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([]);
+      release.mockRestore();
+    });
+
+    it("still claims an unstamped replaced order and releases it once", async () => {
+      // The control: no stamp, so the same claim matches, the order is closed and
+      // its units go back exactly once.
+      const release = jest.spyOn(stockReservation, "releaseReservation");
+      mockedRedis.get.mockImplementation(async (key: string) => {
+        if (key === "payment-session-user:user-1") return "old-session";
+        if (key === "payment-session:old-session")
+          return JSON.stringify({ ...oldSession, cart: [{ id: "product-b", quantity: 1 }] });
+        return null;
+      });
+      makeStock([], {
+        "product-a": { stock: 0, reservedStock: 2 },
+        "product-b": { stock: 10, reservedStock: 0 },
+      });
+      db.orders.findMany.mockResolvedValue([
+        {
+          id: "order-open",
+          paymentIntentId: null,
+          items: [{ productId: "product-a", quantity: 1 }],
+        },
+      ]);
+      db.orders.updateMany.mockImplementation(async (args: any) => {
+        const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
+        return guarded ? { count: 1 } : { count: 0 };
+      });
+      mockedResolveCart.mockResolvedValueOnce({
+        cart: [{ id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} }],
+        subtotal: 60,
+      });
+
+      const { res } = await call([
+        { id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
+      ]);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(release).toHaveBeenCalledWith(
+        expect.objectContaining({ items: [{ productId: "product-a", quantity: 1 }] }),
+      );
+      db.orders.updateMany.mockReset();
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([]);
+      release.mockRestore();
+    });
+
+    it("still gives back the old session's own hold when it never produced an order", async () => {
+      // The control for the case above: with no order at all there is no stamp to
+      // respect, and the fallback still releases the session's hold exactly once.
+      const { products } = makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 1, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 1 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+      db.orders.findMany.mockResolvedValueOnce([]);
+      mockedResolveCart.mockResolvedValueOnce({
+        cart: [{ id: "product-b", quantity: 1, sale_price: 30, shopId: "shop-b", selectedOptions: {} }],
+        subtotal: 30,
+      });
+
+      const { res } = await call([
+        { id: "product-b", quantity: 1, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
+      ]);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(products["product-a"]).toEqual({ stock: 1, reservedStock: 0 });
     });
 
     it("does not hand back an existing session whose orders are all cancelled", async () => {
@@ -885,7 +1088,13 @@ describe("createPaymentSession", () => {
       // Provably dead: the ordinary path runs, so a replaced checkout whose
       // intent was already cancelled does not leave its stock held forever.
       expect(db.orders.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: "order-old",
+            status: "pending_payment",
+            AND: expect.any(Array),
+          }),
+        }),
       );
     });
 
