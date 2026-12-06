@@ -39,6 +39,9 @@ interface Order {
   couponCode?: CouponCode;
   createdAt: string;
   shippingAddress?: ShippingAddress;
+  // The buyer, for the support role: the admin audience of the order details
+  // carries name and email and nothing else. Row 283.
+  user?: { name?: string | null; email?: string | null } | null;
   items: OrderItem[];
 }
 
@@ -231,6 +234,15 @@ const Page = () => {
         <section className="mb-10">
           <div className="bg-gradient-to-br from-gray-900 to-gray-800 rounded-xl shadow-lg p-6 flex flex-col sm:flex-row gap-8">
             <div className="flex-1 space-y-3">
+              {order.user && (
+                <div className="flex items-center gap-2">
+                  <span className='font-semibold text-gray-300'>Buyer:</span>
+                  <span className='text-gray-100'>
+                    {order.user.name || "Unnamed buyer"}
+                    {order.user.email ? ` (${order.user.email})` : ""}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center gap-2">
                 <span className='font-semibold text-gray-300'>Payment Status:</span>
                 <span className={`font-bold ${order.status === 'Paid' ? 'text-green-500' : 'text-yellow-400'}`}>{order.status}</span>
