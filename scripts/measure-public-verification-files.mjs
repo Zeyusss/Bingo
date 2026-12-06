@@ -50,7 +50,13 @@ const probe = async (url) => {
 };
 
 const main = async () => {
-  console.log("Measurement only: nothing is deleted, no row is written.\n");
+  console.log("Measurement only: nothing is deleted, no row is written.");
+  console.log(
+    "Legend: 200 STILL PUBLIC - the request follows redirects, so a URL that redirects " +
+      "to a login or an error page can also answer 200; 401/403 private now; 404 gone; " +
+      "any other status is printed as it answered.",
+  );
+  console.log("");
 
   const sellers = await prisma.sellers.findMany({
     select: {
@@ -93,7 +99,8 @@ const main = async () => {
   if (affected.length === 0) {
     console.log("No seller row holds a public URL: nothing to close on this evidence.");
   }
-  console.log("\nMeasurement only: nothing was deleted and no row was written.");
+  console.log("\nA 200 means the link still serves something - check the URL by hand if it matters before anything is deleted.");
+  console.log("Measurement only: nothing was deleted and no row was written.");
 };
 
 main()
