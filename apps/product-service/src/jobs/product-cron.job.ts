@@ -105,7 +105,13 @@ export const runProductCleanup = async (
                   ).map((product: { id: string }) => product.id);
 
         // A product is purged only when every one of its reservation rows is
-        // terminal: released, committed, or a zero-quantity transferred marker.
+        // terminal: released, committed, or transferred. The gate tests the
+        // state alone and not the quantity: only the transfer writes
+        // "transferred" and it writes a zero-quantity marker, so a transferred
+        // row holds nothing today. A unit-bearing transferred row would be let
+        // through by this gate and would outlive its product as a dangling row,
+        // so if the transfer ever stops writing zero, tighten this to check the
+        // quantity as well.
         // Anything else - held, an unknown state, or a row with no state at all
         // - defers the product to a later run.
         //
