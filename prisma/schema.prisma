@@ -231,6 +231,9 @@ model stock_reservations {
   @@unique([sessionId, productId])
   @@index([sessionId, state])
   @@index([orderId])
+  // The product purge reads and deletes these rows by productId alone, and the
+  // unique above leads with sessionId, so it cannot serve that lookup.
+  @@index([productId])
 }
 
 model coupon_redemptions {
