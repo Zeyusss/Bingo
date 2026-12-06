@@ -15,7 +15,7 @@ If a tool sets a different identity, fix it before you push.
 - Work on a branch named for the change.
 - Small PR. The body says what it changes and which open items it closes, and which it does not.
 - Review before merge. A PR merges on an approve plus green checks, never on "it looks fine".
-- One merge at a time into `main`, then re-validate before the next.
+- One merge at a time into `master`, then re-validate before the next.
 
 ## Review
 
@@ -36,7 +36,7 @@ A second opinion from an outside review service is welcome and is never a gate: 
 
 ## Never
 
-- Never push to `main` directly. Never force-push.
+- Never push to `master` directly. Never force-push.
 - Never commit secrets, keys or tokens.
 - No dependency upgrades without Zeyad's explicit OK.
 - Do not change the signing key.
@@ -50,5 +50,10 @@ stops moving.
 
 ## The queue
 
-`docs/QUEUE.md` holds what is open, grouped by scope (orders/payments, core services, frontend),
-and what is done. Read it before starting anything; update it when something changes.
+The queue lives on the `queue` branch, in `docs/QUEUE.md`: what is open grouped by scope
+(orders/payments, core services, frontend), and what is done. Read it before starting anything:
+
+    git fetch origin queue
+    git show origin/queue:docs/QUEUE.md
+
+Update it there as things move. It is not on `master`, so nothing in the build depends on it.
