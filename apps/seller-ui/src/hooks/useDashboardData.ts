@@ -52,6 +52,16 @@ export interface TopProduct {
   category: string;
 }
 
+// What the top-selling endpoint answers: the five rows to list, and the shop's
+// own totals over every product with a sale. The card prints those totals, so
+// they cannot be a sum of the rows it happens to be showing.
+export interface TopSellingResult {
+  items: TopProduct[];
+  totalRevenue: number;
+  totalSold: number;
+  productsWithSales: number;
+}
+
 export interface ShopStatsData {
   totalProducts: number;
   activeListings: number;
@@ -134,7 +144,7 @@ export function useVisitorAnalytics() {
 }
 
 export function useTopSellingProducts() {
-  return useQuery<TopProduct[]>({
+  return useQuery<TopSellingResult>({
     queryKey: QUERY_KEYS.TOP_SELLING_PRODUCTS,
     queryFn: () =>
       fetcher(`${BASE_URL}/seller/api/dashboard/top-selling-products`),
