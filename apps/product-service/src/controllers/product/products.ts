@@ -636,7 +636,16 @@ export const getShopProducts = async (
     }
 
     if (category !== "all") {
-      whereClause.category = { contains: category, mode: "insensitive" };
+      // The category is stored data, not only typed input: the seller's dropdown
+      // is built from the shop's own category list, so "Home (Decor)" and
+      // "Sale (50%)" are real options. Unescaped, that value was a pattern -
+      // "(" or "[" is an invalid one, which threw at the count and answered 500,
+      // "Home (Decor)" matched nothing because the parentheses were a group, and
+      // "." or ".*" matched every product. Same helper as the search above; the
+      // pattern stays unanchored either way, so the index plan is unchanged and
+      // what changes is what the scan matches.
+      const categoryRx = escapeRegex(String(Array.isArray(category) ? category[0] : category));
+      whereClause.category = { contains: categoryRx, mode: "insensitive" };
     }
 
     if (stockStatus === "inStock") {
