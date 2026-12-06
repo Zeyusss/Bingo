@@ -9,7 +9,9 @@ jest.mock("@packages/libs/prisma", () => ({
 import prisma from "@packages/libs/prisma";
 import {
   resolveCartFromDb,
+  revalidateSessionTotal,
   serializeCartForSessionCompare,
+  PersonalizationRequiredAtConfirmError,
 } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 
 const db = prisma as any;
@@ -157,9 +159,44 @@ describe("resolveCartFromDb", () => {
       expect(cart[0].personalizationData).toEqual({ text: "Happy birthday" });
     });
 
-    it("does not re-check a session that already exists", async () => {
-      const { cart } = await resolveCartFromDb(line(null), { skipPersonalizationCheck: true, skipStockCheck: true });
-      expect(cart).toHaveLength(1);
+    it("refuses at confirm when the field became required after the session was created", async () => {
+      // The session was created while the product did not require text, and the
+      // seller turned it on since. The last step is where that has to stop: the
+      // buyer goes back to the cart rather than the order landing unmakeable.
+      await expect(
+        revalidateSessionTotal({ cart: line(null) as any, totalAmount: 50 }),
+      ).rejects.toBeInstanceOf(PersonalizationRequiredAtConfirmError);
+    });
+
+    it("says which product at confirm, so the buyer knows what to fill in", async () => {
+      await expect(
+        revalidateSessionTotal({ cart: line(null) as any, totalAmount: 50 }),
+      ).rejects.toThrow(/Mug needs your personalization details/);
+    });
+
+    it("says where the details go, because the cart page has no field for them", async () => {
+      await expect(
+        revalidateSessionTotal({ cart: line(null) as any, totalAmount: 50 }),
+      ).rejects.toThrow(/Add them on the product page and check out again/);
+    });
+
+    it("passes at confirm when the line carries the text", async () => {
+      await expect(
+        revalidateSessionTotal({
+          cart: line({ text: "Happy birthday" }) as any,
+          totalAmount: 50,
+        }),
+      ).resolves.toBeUndefined();
+    });
+
+    it("does not refuse at confirm when the product does not require it", async () => {
+      db.products.findMany.mockResolvedValue([
+        { ...product, personalizationEnabled: true, personalizationRequired: false },
+      ]);
+
+      await expect(
+        revalidateSessionTotal({ cart: line(null) as any, totalAmount: 50 }),
+      ).resolves.toBeUndefined();
     });
 
     it("leaves a product that only offers personalization alone", async () => {
@@ -283,6 +320,19 @@ describe("serializeCartForSessionCompare", () => {
     ]);
 
     expect(forward).toBe(backward);
+  });
+
+  it("stops comparing equal once the personalization text is added", async () => {
+    // The 409 at the confirm step is escapable because of this comparison: the
+    // buyer adds the text on the product page, the cart no longer matches the
+    // stored session, and the stale session is replaced rather than reused. If
+    // personalizationData leaves the comparison, that refusal becomes a loop.
+    const before = serializeCartForSessionCompare([line("", 1)]);
+    const after = serializeCartForSessionCompare([
+      { ...line("", 1), personalizationData: { text: "Happy birthday" } },
+    ]);
+
+    expect(after).not.toBe(before);
   });
 
   it("compares a cart stored before variants existed equal to itself", async () => {
