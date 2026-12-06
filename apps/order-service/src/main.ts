@@ -13,6 +13,7 @@ import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import  cookieParser  from 'cookie-parser';
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from 'express';
 import cors from "cors"
 import bodyParser from "body-parser";
@@ -80,6 +81,7 @@ const start = async () => {
     console.log(`Order ServiceListening at http://localhost:${port}/api`);
   });
   server.on('error', console.error);
+  installGracefulShutdown({ service: "order-service", server });
 };
 
 start().catch((error) => {

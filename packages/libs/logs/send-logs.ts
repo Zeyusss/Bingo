@@ -217,14 +217,13 @@ export async function sendLog(params: {
 
 export { loggerService };
 
-process.on('SIGINT', async () => {
-    console.log('[Logger] Shutting down gracefully...');
-    await loggerService.disconnect();
-    process.exit(0);
-});
-
-process.on('SIGTERM', async () => {
-    console.log('[Logger] Shutting down gracefully...');
-    await loggerService.disconnect();
-    process.exit(0);
-});
+// This module used to install its own SIGTERM/SIGINT handler that disconnected
+// the producer and called process.exit(0). It is imported by every service's
+// logging middleware, so that handler ran before the service could close its
+// server or wait for a job: in-flight requests were reset, a running cron was
+// cut mid-write, and exit 0 reported it as a clean shutdown.
+//
+// The shutdown sequence lives in @packages/libs/lifecycle now, and it owns the
+// exit. It calls loggerService.disconnect() to flush, bounded, so the last log
+// lines still reach Kafka.
+export const flushLogs = (): Promise<void> => loggerService.disconnect();

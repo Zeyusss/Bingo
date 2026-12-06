@@ -241,17 +241,9 @@ export const consumeKafkaMessages = async (): Promise<void> => {
 };
 
 
-process.on('SIGINT', async () => {
-    console.log('[LogConsumer] Received SIGINT, shutting down gracefully...');
-    await logConsumerService.stop();
-    process.exit(0);
-});
-
-process.on('SIGTERM', async () => {
-    console.log('[LogConsumer] Received SIGTERM, shutting down gracefully...');
-    await logConsumerService.stop();
-    process.exit(0);
-});
-
+// The SIGTERM/SIGINT handlers that used to live here called process.exit(0) as
+// soon as the consumer stopped, which cut the server off from its own shutdown.
+// @packages/libs/lifecycle owns the sequence now and calls stop() as its
+// onDrained step, so the queued log lines are still flushed.
 
 consumeKafkaMessages().catch(console.error);

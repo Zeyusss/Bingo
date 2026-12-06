@@ -5,6 +5,7 @@ import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "STRIPE_SECRET_KEY");
 
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { plainBodyFields } from "@packages/middleware/plain-body-fields";
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
@@ -74,3 +75,5 @@ const server = app.listen(port, () => {
 server.on('error', (err) => {
     console.error('Server error:', err);
 });
+
+installGracefulShutdown({ service: "auth-service", server });

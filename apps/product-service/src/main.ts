@@ -4,6 +4,7 @@ import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET");
 
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from 'express';
 import "./jobs/product-cron.job"
 import "./jobs/cart-abandonment.job"
@@ -81,3 +82,5 @@ const server = app.listen(port, () => {
 server.on('error', (err) => {
     console.error('Server error:', err);
 });
+
+installGracefulShutdown({ service: "product-service", server });
