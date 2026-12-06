@@ -1,0 +1,114 @@
+import { ADMIN_ROLE_WHERE, isActiveAdmin, unresolvedIntentAgeWhere, undeliveredCardWhere } from './lifecycle-alert-filters';
+
+export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
+
+// Dedupe by calendar day, not by a rolling 24 hours. Both alerts ride a cron
+// whose spacing is a day (03:00 daily for the intent digest, hourly for the
+// card job), so a run that starts even a few hundred milliseconds earlier than
+// the previous one sees yesterday's row as "recent" and skips: the daily digest
+// then landed every other day and the hourly reminder drifted to ~25 hours.
+// A day bucket makes each alert land once per day whatever the jitter.
+export const startOfUtcDay = (now: number): Date => {
+  const day = new Date(now);
+  day.setUTCHours(0, 0, 0, 0);
+  return day;
+};
+
+const sentTodayWhere = (now: number, receiverId: string, title: string, extra: Record<string, unknown> = {}) => ({
+  receiverId, title, ...extra, createdAt: { gte: startOfUtcDay(now) },
+});
+
+// The recipients of an admin digest. The query names the role only and the two
+// flags are decided here, because a Prisma predicate cannot match an admin row
+// written before those columns existed - the connector will not return a
+// document missing a required field, whatever the operator. See isActiveAdmin.
+const findActiveAdmins = async (prisma: any): Promise<{ id: string }[]> => {
+  const admins = await prisma.users.findMany({
+    where: ADMIN_ROLE_WHERE,
+    select: { id: true, isDeleted: true, isBlocked: true },
+  });
+  return admins.filter(isActiveAdmin);
+};
+
+// A daily digest, not one notification per order. The total includes every
+// matching order; the oldest twenty are samples, so growth cannot hide behind
+// a fixed batch. No order or provider state is changed by this report.
+export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => {
+  const where = unresolvedIntentAgeWhere(now);
+  const count = await prisma.orders.count({ where });
+  if (!count) return 0;
+  const orders = await prisma.orders.findMany({
+    where, select: { id: true, paymentIntentId: true },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 20,
+  });
+  const admins = await findActiveAdmins(prisma);
+  for (const admin of admins) {
+    const recent = await prisma.notifications.findFirst({
+      where: sentTodayWhere(now, admin.id, UNRESOLVED_INTENT_ALERT_TITLE),
+      select: { id: true },
+    });
+    if (recent) continue;
+    await prisma.notifications.create({ data: {
+      title: UNRESOLVED_INTENT_ALERT_TITLE,
+      message: `${count} checkout order(s) still reference an unresolved payment intent at least 48 hours after creation. Check the provider and reconcile before changing or deleting anything. No order was changed. Oldest ${orders.length}: ${orders.map((order: any) => `${order.id} (${order.paymentIntentId})`).join(', ')}`,
+      creatorId: admin.id, receiverId: admin.id, redirect_link: '/dashboard/orders',
+    } });
+  }
+  return count;
+};
+
+
+export const CARD_DELIVERY_ALERT_TITLE = 'Paid card orders need delivery review';
+export const CARD_DELIVERY_REMINDER_TITLE = 'Paid order awaiting delivery';
+
+// Remind the seller from day 5 and escalate from day 7. Never mark delivered,
+// refund, or cancel automatically: age alone cannot prove what happened.
+export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now()) => {
+  const due = undeliveredCardWhere(now);
+  let cursor: string | undefined;
+  let reminded = 0;
+  // Stable ID pagination, not a fixed oldest page which could starve new work.
+  for (;;) {
+    const orders = await prisma.orders.findMany({
+      where: due, select: { id: true, shop: { select: { sellerId: true } } },
+      orderBy: { id: 'asc' }, take: 100,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    for (const order of orders) {
+      const sellerId = order.shop?.sellerId;
+      if (!sellerId) continue;
+      const link = `/order/${order.id}`;
+      const recent = await prisma.notifications.findFirst({
+        where: sentTodayWhere(now, sellerId, CARD_DELIVERY_REMINDER_TITLE, { redirect_link: link }),
+        select: { id: true },
+      });
+      if (recent) continue;
+      await prisma.notifications.create({ data: {
+        title: CARD_DELIVERY_REMINDER_TITLE,
+        message: `Paid order ${order.id} is at least 5 days old and is not marked delivered. Check fulfillment and update the buyer. Do not mark delivered without evidence.`,
+        creatorId: sellerId, receiverId: sellerId, redirect_link: link,
+      } });
+      reminded++;
+    }
+    if (orders.length < 100) break;
+    cursor = orders[orders.length - 1].id;
+  }
+  const where = undeliveredCardWhere(now, 7);
+  const overdue = await prisma.orders.count({ where });
+  if (overdue) {
+    const admins = await findActiveAdmins(prisma);
+    for (const admin of admins) {
+      const recent = await prisma.notifications.findFirst({
+        where: sentTodayWhere(now, admin.id, CARD_DELIVERY_ALERT_TITLE),
+        select: { id: true },
+      });
+      if (recent) continue;
+      await prisma.notifications.create({ data: {
+        title: CARD_DELIVERY_ALERT_TITLE,
+        message: `${overdue} paid card order(s) are at least 7 days old and not marked delivered. Review fulfillment with the seller and buyer; use the order support actions if needed. No order was cancelled, refunded or marked delivered by this job.`,
+        creatorId: admin.id, receiverId: admin.id, redirect_link: '/dashboard/orders',
+      } });
+    }
+  }
+  return { reminded, overdue };
+};

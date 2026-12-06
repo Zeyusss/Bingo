@@ -1,3 +1,4 @@
+import { reportUnresolvedIntents, reportUndeliveredCardOrders } from './lifecycle-alerts';
 import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
@@ -1166,7 +1167,8 @@ export const cleanupAbandonedOrders = async () => {
         // before the field existed - carries it absent rather than null.
         //
         // The cost, so it is not a surprise: an order whose intent never dies
-        // keeps its reference and is never cleaned up. That leak is row 184.
+        // keeps its reference and is never cleaned up. Row 184 surfaces it
+        // in a daily admin digest after 48 hours instead of hiding the risk.
         AND: [unset("paymentIntentId")],
       },
       data: {
@@ -1179,7 +1181,8 @@ export const cleanupAbandonedOrders = async () => {
       logger.info(`[order-lifecycle] Soft-deleted ${result.count} old abandoned orders`);
     }
 
-    return { details: { deleted: result.count } };
+    const unresolvedIntents = await reportUnresolvedIntents(prisma);
+    return { details: { deleted: result.count, unresolvedIntents } };
   } catch (error) {
     logger.error(`[order-lifecycle] cleanupAbandonedOrdersJob failed: ${error}`);
     throw error;
@@ -1401,3 +1404,12 @@ export const reconcileReservedStockJob = scheduleJob('order-reconcile-reserved-s
 }));
 
 export { markAbandonedJob, sendRecoveryEmailsJob, cleanupAbandonedOrdersJob };
+
+
+// Card money is already paid, unlike the COD receipt job. Age triggers human
+// follow-up only and never constitutes evidence of delivery or a refund.
+export const checkCardDelivery = async () => {
+  if (!(await acquireCronLock('order-card-delivery', 50 * 60 * 1000))) return { skipped: true as const };
+  return { details: await reportUndeliveredCardOrders(prisma) };
+};
+export const cardDeliveryJob = scheduleJob('order-card-delivery', '37 * * * *', trackedRun('order_card_delivery', checkCardDelivery));

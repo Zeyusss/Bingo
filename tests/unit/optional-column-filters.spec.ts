@@ -1,3 +1,4 @@
+import { undeliveredCardWhere } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
 // A filter on an optional column that uses a plain null matches nothing on
 // Mongo, where an unwritten field is absent rather than null. The failure is
 // silent: the query runs, returns no rows, and the feature does nothing. Three
@@ -205,4 +206,12 @@ describe("the shared not-deleted clause", () => {
   it("has no unpaired null arm", () => {
     expect(bareNullArms(notDeletedOptional)).toEqual([]);
   });
+});
+
+
+it('card delivery clock accepts null and absent delivery status as a paired unset clause', () => {
+  expect(bareNullArms(undeliveredCardWhere(Date.now()))).toEqual([]);
+  expect(undeliveredCardWhere(0).AND).toEqual([
+    { OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] },
+  ]);
 });

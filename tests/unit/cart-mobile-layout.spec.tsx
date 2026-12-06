@@ -197,3 +197,9 @@ it("never shows the table where the product title has no room to read", () => {
     expect(titleWidth(width)).toBeGreaterThanOrEqual(150);
   }
 });
+
+
+it("does not promise a free-shipping threshold or a fee calculated later", () => {
+  const html = render();
+  expect(html).not.toMatch(/free shipping|Calculated at checkout/i);
+});
