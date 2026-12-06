@@ -413,6 +413,8 @@ describe("createPaymentIntent", () => {
   // only end in "Payment Failed".
   it("refuses a payment for a session that is already gone, as a start-again", async () => {
     mockedRedis.expire.mockResolvedValueOnce(0);
+    // Nothing of this session exists any more, so there is no order to open.
+    db.orders.findFirst.mockResolvedValue(null);
 
     const { res } = await call(validBody);
 
@@ -426,10 +428,30 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
 
+  // Starting a payment on a session that is gone is the same question: if an
+  // order of it exists, that order is where the buyer belongs. Nothing is
+  // minted, and the page routes on the code to the order rather than printing
+  // "nothing has been charged" over a cart that still holds their items.
+  it("opens the order that exists instead of refusing a payment for a gone session", async () => {
+    mockedRedis.get.mockResolvedValueOnce(null);
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This checkout is closed. Your order is here - open it to see its status.",
+      code: "checkout_closed_with_order",
+      details: { orderId: "order-1" },
+    });
+  });
+
   // The same for the verify call: a session that has vanished gets the same
   // answer, not a thrown error the page would render as a failed payment.
   it("answers the verify call the same way when the session has vanished", async () => {
     mockedRedis.expire.mockResolvedValueOnce(0);
+    db.orders.findFirst.mockResolvedValue(null);
     const res = makeRes();
     const next = jest.fn();
 
@@ -444,6 +466,123 @@ describe("createPaymentIntent", () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: "checkout_session_gone" }),
     );
+  });
+
+  // The session's TTL is minutes and the tab outlives it. A buyer comes back
+  // from the card form to a verify call that finds no session left, while the
+  // money has already gone through and their order exists. The gone-session
+  // answer tells them nothing was charged and sends them to a cart that was
+  // emptied when the order was placed: false twice, and no way forward. The
+  // session's Paid order is the answer, so the page can open it.
+  it("sends a buyer whose paid session has expired to the order, not to a start-again", async () => {
+    mockedRedis.get.mockResolvedValueOnce(null);
+    // The session is gone, so the Paid row is all that is left of the checkout.
+    db.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === "Paid" ? { id: "order-paid" } : null,
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_session_gone" }),
+    );
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-paid" },
+    });
+  });
+
+  // The third state: whether the buyer paid is a read that can fail. A database
+  // error must not be dressed up as "nothing has been charged" - that is a
+  // statement about money this code cannot make when it could not look. The
+  // handler's catch turns it into a 5xx, which the page treats as retryable
+  // rather than as a refusal.
+  it("does not claim nothing was charged when the paid lookup itself fails", async () => {
+    mockedRedis.get.mockResolvedValueOnce(null);
+    db.orders.findFirst.mockImplementationOnce(async () => {
+      throw new Error("mongo is down");
+    });
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalled();
+  });
+
+  // The narrower window: the session can expire between the intent succeeding
+  // and the webhook landing. The order is there, still pending_payment, the
+  // money is taken, and the cart is still full because it is emptied at
+  // completion - so "start again from your cart" invites a second charge. Any
+  // order of the session is the one to open, Paid or not.
+  it("opens the order that exists when the session expired before its webhook landed", async () => {
+    mockedRedis.get.mockResolvedValueOnce(null);
+    db.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === "Paid" ? null : { id: "order-pending" },
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_session_gone" }),
+    );
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      // Its own code, and a sentence true of an order nobody paid for. The
+      // probe that found this used exactly this shape: a real unpaid row, not
+      // a null lookup.
+      code: "checkout_closed_with_order",
+      message: "This checkout is closed. Your order is here - open it to see its status.",
+      details: { orderId: "order-pending" },
+    });
+  });
+
+  // The control: a session with no paid order is still a start-again, and the
+  // paid lookup must not turn every expired checkout into an order page.
+  it("still answers an unpaid expired session as a start-again", async () => {
+    mockedRedis.get.mockResolvedValueOnce(null);
+    db.orders.findFirst.mockResolvedValue(null);
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "This checkout is no longer open, so nothing has been charged. Please start again from your cart.",
+      code: "checkout_session_gone",
+    });
   });
 
   // The verify call is what puts a payment form on screen, so a session whose
@@ -475,6 +614,7 @@ describe("createPaymentIntent", () => {
     mockedRedis.get.mockResolvedValueOnce(
       JSON.stringify({ userId: "user-1", sellers: [], totalAmount: 200 }),
     );
+    db.orders.findFirst.mockResolvedValue(null);
     const res = makeRes();
     const next = jest.fn();
 
@@ -495,6 +635,7 @@ describe("createPaymentIntent", () => {
     mockedRedis.get.mockResolvedValueOnce(
       JSON.stringify({ userId: "user-1", sellers: [{ stripeAccountId: "acct_1" }] }),
     );
+    db.orders.findFirst.mockResolvedValue(null);
     const res = makeRes();
     const next = jest.fn();
 
@@ -549,6 +690,9 @@ describe("createPaymentIntent", () => {
 
   it("rejects a session that does not exist", async () => {
     mockedRedis.get.mockResolvedValue(null);
+    // No order of it either: the start-again answer is for a session with
+    // nothing left, and this is what that looks like.
+    db.orders.findFirst.mockResolvedValue(null);
 
     const { res } = await call(validBody);
 

@@ -158,3 +158,45 @@ describe("row 239 - a 5xx is not a failed payment", () => {
     await waitFor(() => expect(screen.getByText("card form")).toBeTruthy());
   });
 });
+
+// The session can expire with an order nobody paid for, and the checkout page
+// can meet that answer at three different calls. Only the intent call used to
+// route it; the other two fell through to a generic sentence, which left the
+// buyer with no way to the order they have.
+describe("a session that expired with an order nobody paid for", () => {
+  const orderExists = {
+    status: "error",
+    message: "This checkout is closed. Your order is here - open it to see its status.",
+    code: "checkout_closed_with_order",
+    details: { orderId: "order-unpaid" },
+  };
+
+  it("sends the buyer to the order when the verify call answers with it", async () => {
+    getMock.mockRejectedValueOnce({ response: { status: 409, data: orderExists } });
+
+    render(<CheckoutPage />);
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/order/order-unpaid"));
+    expect(screen.queryByText(/Something went wrong while preparing your payment/)).toBeNull();
+    expect(screen.queryByText("Payment Failed")).toBeNull();
+  });
+
+  it("sends the buyer to the order when the cash-on-delivery click answers with it", async () => {
+    getMock.mockResolvedValueOnce(sessionBody);
+    postMock.mockRejectedValueOnce({
+      response: {
+        status: 400,
+        data: { status: "error", message: "Seller has not completed Stripe Connect onboarding yet." },
+      },
+    });
+
+    render(<CheckoutPage />);
+
+    const cod = await screen.findByRole("button", { name: "Pay cash on delivery" });
+    postMock.mockRejectedValueOnce({ response: { status: 409, data: orderExists } });
+    fireEvent.click(cod);
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/order/order-unpaid"));
+    expect(screen.queryByText(/Could not place the order/)).toBeNull();
+  });
+});

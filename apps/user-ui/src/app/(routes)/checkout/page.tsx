@@ -127,10 +127,14 @@ function CheckoutContent() {
                     // Already paid, or still settling: the order is where they
                     // can see it, and a payment form there would be a second
                     // charge or a dead end.
+                    // checkout_closed_with_order is the same instruction for a
+                    // checkout that expired with an order nobody paid for: the
+                    // order page shows where it actually stands.
                     const openOrder =
                         refusal?.details?.orderId &&
                         (refusal?.code === "payment_already_succeeded" ||
-                            refusal?.code === "payment_processing");
+                            refusal?.code === "payment_processing" ||
+                            refusal?.code === "checkout_closed_with_order");
                     if (openOrder) {
                         router.push(`/order/${refusal.details.orderId}`);
                         return;
@@ -173,6 +177,17 @@ function CheckoutContent() {
                     setCardUnavailableReason(refusal?.message ?? null);
                     setCardNotHeld(true);
                     setCardUnavailable(true);
+                    return;
+                }
+                // The session expired and left an order nobody paid for. The
+                // order page shows where it stands, so this is the same route
+                // the intent call takes - the buyer who reloads the page lands
+                // here, not there.
+                if (
+                    refusal?.code === "checkout_closed_with_order" &&
+                    refusal?.details?.orderId
+                ) {
+                    router.push(`/order/${refusal.details.orderId}`);
                     return;
                 }
                 // A 5xx, or a request that never landed, is not a refusal: the
@@ -308,6 +323,13 @@ Back to Cart
       // under a button that can no longer work.
       if (refusal?.code === "checkout_session_gone") {
         setCheckoutGone(refusal?.message || CHECKOUT_GONE_FALLBACK);
+        return;
+      }
+      // The same order-exists answer as the other two sites: route to the order
+      // rather than put an inline error under a button for a checkout that is
+      // over.
+      if (refusal?.code === "checkout_closed_with_order" && refusal?.details?.orderId) {
+        router.push(`/order/${refusal.details.orderId}`);
         return;
       }
       setCodError(refusal?.message || "Could not place the order. Please try again.");

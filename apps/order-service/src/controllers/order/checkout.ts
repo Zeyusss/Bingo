@@ -101,7 +101,10 @@ export const confirmCashOnDelivery = async (
       // a bare 404 here left a buyer whose session vanished between the verify
       // call and this click with a red line under a pay button that could no
       // longer work - told nothing had been charged, but shown no way out either.
-      return sendSessionGone(res);
+      //
+      // A session that is gone can still belong to a paid order, and then this
+      // is a buyer who has already paid being told to start again.
+      return await sendSessionGone(res, sessionId);
     }
     const session = JSON.parse(sessionData);
     if (session.userId !== req.user.id) {
