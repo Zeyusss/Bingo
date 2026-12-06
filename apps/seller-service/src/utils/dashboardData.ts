@@ -296,10 +296,18 @@ export async function fetchShopStats(sellerId: string) {
     }),
   ]);
 
+  // Paid orders over unique signed-in visitors, and no clamp.
+  //
+  // The clamp at 100 hid the only interesting thing this ratio can say: a rate
+  // above 100% means the denominator is not counting the traffic that placed the
+  // orders, which is true here - the visitor upsert runs in a handler that
+  // requires a signed-in user, so anonymous visitors are never counted at all
+  // (row 409). Clamping turned "the tracking is broken" into a perfect score, and
+  // a perfect score reads as performance. The number is shown as it comes out and
+  // the card names the population it is over.
   let conversionRate = 0;
   if (totalVisitors?.totalVisitors && totalOrders) {
-    const rawConversionRate = (totalOrders / totalVisitors.totalVisitors) * 100;
-    conversionRate = Math.round(Math.min(rawConversionRate, 100));
+    conversionRate = Math.round((totalOrders / totalVisitors.totalVisitors) * 100);
   }
 
   const shopWithRating = await prisma.shops.findUnique({
