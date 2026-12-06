@@ -7,6 +7,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     orders: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     shops: { findUnique: jest.fn() },
+    notifications: { create: jest.fn() },
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -46,6 +47,7 @@ beforeEach(() => {
   db.orders.findFirst.mockResolvedValue(codOrder);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.orders.findUnique.mockResolvedValue({ ...codOrder, deliveryStatus: "Delivered", status: "Paid" });
+  db.notifications.create.mockResolvedValue({});
 });
 
 describe("updateDeliveryStatus", () => {
@@ -264,5 +266,132 @@ describe("updateDeliveryStatus with a delivery status off the ladder", () => {
     const message = next.mock.calls[0][0].message;
     expect(message).toContain("Returned");
     expect(message).not.toContain("undefined");
+  });
+});
+
+// Shipping is where the promise is made. Nothing wrote estimatedDeliveryAt
+// before this, so the buyer's order page had no date to show and a not-received
+// case counted from the moment the buyer asked instead of from the date the
+// parcel was due.
+describe("updateDeliveryStatus when an order ships", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const packedPaid = {
+    ...codOrder,
+    status: "Paid",
+    paymentMethod: "Credit Card",
+    deliveryStatus: "Packed",
+  };
+  const ship = (extra: Record<string, any> = {}) => ({
+    params: { orderId: oid },
+    body: { deliveryStatus: "Shipped", ...extra },
+    seller: { id: "seller-1" },
+  });
+
+  it("promises seven days from the shipment when the seller names no date", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const before = Date.now();
+    const res = makeRes();
+
+    await updateDeliveryStatus(ship() as any, res as any, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    // The column's contract (schema.prisma:568-573): platform_default | seller |
+    // admin_override. "default" is none of the three, and the first reader would
+    // have classified every defaulted order as neither.
+    expect(data.estimatedDeliverySource).toBe("platform_default");
+    const promised = new Date(data.estimatedDeliveryAt).getTime();
+    // The middle of the day seven days out, so the date reads the same in every
+    // zone rather than sliding to the day before west of UTC.
+    expect(new Date(data.estimatedDeliveryAt).toISOString()).toMatch(/T12:00:00\.000Z$/);
+    expect(promised).toBeGreaterThan(before + 6 * DAY);
+    expect(promised).toBeLessThan(Date.now() + 8 * DAY);
+  });
+
+  it("keeps the date the seller named and records that it was theirs", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: "2026-12-20" }) as any, res as any, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    // Stored at midday UTC: one calendar date, whatever zone reads it.
+    expect(new Date(data.estimatedDeliveryAt).toISOString()).toBe("2026-12-20T12:00:00.000Z");
+    expect(data.estimatedDeliverySource).toBe("seller");
+  });
+
+  it("tells the buyer the date in the shipment notice", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: "2026-12-20" }) as any, res as any, next);
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.message).toContain("Estimated delivery: 20 Dec 2026");
+  });
+
+  it("refuses a date that has already passed", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: "2020-01-01" }) as any, res as any, next);
+
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/already passed/) }),
+    );
+  });
+
+  it("writes no promise on a step that is not the shipment", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...packedPaid, deliveryStatus: "Ordered" });
+    const res = makeRes();
+
+    await updateDeliveryStatus(ship({ deliveryStatus: "Packed" }) as any, res as any, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data.estimatedDeliveryAt).toBeUndefined();
+    expect(data.estimatedDeliverySource).toBeUndefined();
+  });
+
+  // A seller's date is also the day a not-received case unlocks, so an unbounded
+  // date is a lock on the buyer's case rather than a promise about the parcel.
+  it("refuses a date beyond the sixty day ceiling", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const far = new Date(Date.now() + 400 * DAY).toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: far }) as any, res as any, next);
+
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/60 days/) }),
+    );
+  });
+
+  it("accepts a date inside the ceiling", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const inside = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: inside }) as any, res as any, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany.mock.calls[0][0].data.estimatedDeliverySource).toBe("seller");
+  });
+
+  // Picking today is a promise for today at any hour. Comparing instants refused
+  // it after midday in a positive-offset zone, for a date the seller had not got
+  // wrong.
+  it("accepts today, whatever the hour", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const today = new Date().toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: today }) as any, res as any, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });

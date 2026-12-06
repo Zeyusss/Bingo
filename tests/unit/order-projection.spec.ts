@@ -77,6 +77,8 @@ const fullOrderRow = () => ({
   sessionId: "cs_test_1",
   paymentIntentId: "pi_1",
   deliveryStatus: "Ordered",
+  estimatedDeliveryAt: new Date("2026-12-12T00:00:00Z"),
+  estimatedDeliverySource: "seller",
   address: "old free-text address",
   paymentMethod: "Credit Card",
   couponCode: "SAVE10",
@@ -156,6 +158,7 @@ const BUYER_KEYS = [
   "createdAt",
   "deliveryStatus",
   "discountAmount",
+  "estimatedDeliveryAt",
   "id",
   "items",
   "paymentMethod",
@@ -271,9 +274,18 @@ describe("the order a buyer gets", () => {
       "isDeleted",
       "shippingAddressSnapshot",
       "products",
+      "estimatedDeliverySource",
     ]) {
       expect(keys).not.toContain(internal);
     }
+  });
+
+  // The promise the seller made, on the page the buyer reads it on. Nothing
+  // wrote this column before, so there was no date to show.
+  it("carries the estimated delivery date the seller promised", async () => {
+    const order = await runDetail("user");
+
+    expect(order.estimatedDeliveryAt).toEqual(new Date("2026-12-12T00:00:00Z"));
   });
 
   it("keeps the three coupon fields the page renders and no more", async () => {
@@ -360,7 +372,7 @@ describe("the buyer's order list", () => {
     const orders = await runList();
 
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "id", "paymentMethod", "refundStatus", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "id", "paymentMethod", "refundStatus", "sessionId", "status", "total"].sort(),
     );
   });
 });
@@ -402,6 +414,7 @@ const LINE_KEYS = [
   "createdAt",
   "deliveryStatus",
   "discountAmount",
+  "estimatedDeliveryAt",
   "id",
   "paymentMethod",
   "refundStatus",

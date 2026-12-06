@@ -19,7 +19,13 @@ import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
-import { caseHoldsTheMoney } from "../../utils/case-rules";
+import {
+  caseHoldsTheMoney,
+  DEFAULT_ESTIMATED_DELIVERY_DAYS,
+  middayUtc,
+  promiseDateAtMidday,
+  promiseDateRefusal,
+} from "../../utils/case-rules";
 import {
   isDuplicateKey,
   isWriteConflict,
@@ -2059,6 +2065,9 @@ const ORDER_LINE_VIEW = {
   id: true,
   status: true,
   deliveryStatus: true,
+  // The date the buyer was promised. Read by the buyer's order page, so the
+  // promise is visible rather than implied.
+  estimatedDeliveryAt: true,
   total: true,
   discountAmount: true,
   createdAt: true,
@@ -2306,7 +2315,7 @@ export const updateDeliveryStatus = async (
 ) => {
   try {
     const orderId = pathParam(req, "orderId");
-    const { deliveryStatus } = req.body;
+    const { deliveryStatus, estimatedDeliveryAt: promisedAtInput } = req.body;
 
     if (!orderId || !deliveryStatus) {
       return sendApiError(res, 400, "Missing order ID or delivery status.");
@@ -2443,6 +2452,38 @@ export const updateDeliveryStatus = async (
       );
     }
 
+    // Shipping makes a promise: the date the buyer is told to expect the parcel.
+    // The seller names it when they ship, and with no date from them it is seven
+    // days from this moment. Nothing wrote this column before, so the buyer was
+    // never told a date and a not-received case had nothing to count from but
+    // the moment the buyer asked.
+    const isShipped = deliveryStatus === "Shipped";
+    const shippedAt = new Date();
+    let promisedAt: Date | null = null;
+    let promisedSource: string | null = null;
+    if (isShipped) {
+      const hasInput =
+        promisedAtInput !== undefined && promisedAtInput !== null && promisedAtInput !== "";
+      const given = hasInput ? promiseDateAtMidday(promisedAtInput) : null;
+      if (hasInput && !given) {
+        return next(new ValidationError("The estimated delivery date is not a date we can read."));
+      }
+      // Refused here, where the promise is made: the date is also the day a
+      // not-received case unlocks, so a date years out is a lock on the buyer's
+      // case rather than a promise about the parcel. Compared by day, so picking
+      // today is not "already passed" just because it is evening.
+      if (given) {
+        const refusal = promiseDateRefusal({ given, shippedAt });
+        if (refusal) return next(new ValidationError(refusal));
+      }
+      promisedAt =
+        given ??
+        middayUtc(new Date(shippedAt.getTime() + DEFAULT_ESTIMATED_DELIVERY_DAYS * 24 * 60 * 60 * 1000));
+      // The column's own contract (schema.prisma:568-573): a platform constant
+      // must never read to a buyer as the seller's promise.
+      promisedSource = given ? "seller" : "platform_default";
+    }
+
     // Delivery no longer marks a cash-on-delivery order paid: the buyer
     // confirms receipt (or the lifecycle job auto-confirms after 7 days), so a
     // seller cannot turn an undelivered order into money by flipping a status.
@@ -2466,6 +2507,12 @@ export const updateDeliveryStatus = async (
       data: {
         deliveryStatus,
         ...(isDelivered ? { deliveredAt: new Date() } : {}),
+        // Written with the step, in the same claim, so a ship that lands is a
+        // ship the buyer can see a date for. estimatedDeliverySource says whether
+        // the seller made the promise or we made it for them.
+        ...(isShipped
+          ? { estimatedDeliveryAt: promisedAt, estimatedDeliverySource: promisedSource }
+          : {}),
         updatedAt: new Date(),
       },
     });
@@ -2478,6 +2525,18 @@ export const updateDeliveryStatus = async (
     // A COD order marked Delivered also starts the 7-day auto-confirm, so its
     // message asks for the receipt confirmation that clock is counting on.
     const confirmReceiptAsk = isDelivered && isCod && existingOrder.status === "Pending";
+    // The buyer hears the promise when it is made, not only if they open the
+    // order afterwards.
+    const promiseLine =
+      isShipped && promisedAt
+        ? ` Estimated delivery: ${promisedAt.toLocaleDateString("en-GB", {
+            // One date for everyone: the promise is a calendar date, not an instant.
+            timeZone: "UTC",
+            day: "numeric",
+            month: "short",
+            year: "numeric",
+          })}.`
+        : "";
     try {
       await prisma.notifications.create({
         data: {
@@ -2488,7 +2547,7 @@ export const updateDeliveryStatus = async (
             ? `Order ${orderId} was marked as delivered. Please confirm you received it, or report a problem - if we do not hear from you, it will be marked as received automatically in 7 days.`
             : isDelivered
               ? `Order ${orderId} was marked as delivered. If something is wrong with it, open the order and report a problem.`
-              : `Order ${orderId} is now ${deliveryStatus}.`,
+              : `Order ${orderId} is now ${deliveryStatus}.${promiseLine}`,
           creatorId: asAdmin ? req.user.id : req.seller.id,
           receiverId: existingOrder.userId,
           redirect_link: `/order/${orderId}`,
