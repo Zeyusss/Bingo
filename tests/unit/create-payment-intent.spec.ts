@@ -772,15 +772,72 @@ describe("createPaymentIntent", () => {
   // so income is read from a number, not rebuilt from a rate. These prove the
   // payload handed to Prisma; the spec mocks it.
   it("records on the order the same fee it puts on the intent", async () => {
+    // One shop, so the session fee is this order's fee.
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
     const { res } = await call(validBody);
 
     const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
     expect(create.application_fee_amount).toBe(2000);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: "session-1", status: "pending_payment" },
+      where: { id: "order-1", status: "pending_payment" },
       data: { platformFeeMinor: create.application_fee_amount },
     });
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  // The session fee is the whole cart's, and an order is one shop's part of it.
+  // Writing the session fee onto every order made the column a number about the
+  // cart read as a number about the order: two shops of 1,000 each with 200 taken
+  // reported 200 of fee on both rows - 400 against 200 charged.
+  it("splits the session fee across the shops instead of writing the cart's fee on every row", async () => {
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, totalAmount: 2000 }));
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-a", total: 1000 },
+      { id: "order-b", total: 1000 },
+    ]);
+
+    await call({ ...validBody, amount: 2000 });
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(create.application_fee_amount).toBe(20000);
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-a", status: "pending_payment" },
+      data: { platformFeeMinor: 10000 },
+    });
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-b", status: "pending_payment" },
+      data: { platformFeeMinor: 10000 },
+    });
+    // Nothing carries the cart's whole fee.
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { platformFeeMinor: 20000 } }),
+    );
+  });
+
+  it("gives a small order its own small share, not the cart's fee", async () => {
+    // A 100 EGP order inside a 2,000 EGP cart used to record a 200 fee and a
+    // -100 earning. Its share is 5% of the fee taken.
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, totalAmount: 2000 }));
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-small", total: 100 },
+      { id: "order-big", total: 1900 },
+    ]);
+
+    await call({ ...validBody, amount: 2000 });
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-small", status: "pending_payment" },
+      data: { platformFeeMinor: 1000 },
+    });
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-big", status: "pending_payment" },
+      data: { platformFeeMinor: 19000 },
+    });
+    // The shares add up to exactly what the intent charged.
+    const shares = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0]?.data?.platformFeeMinor)
+      .filter((value: any) => typeof value === "number");
+    expect(shares.reduce((sum: number, value: number) => sum + value, 0)).toBe(20000);
   });
 
   it("does not fail the checkout when the fee cannot be recorded", async () => {
@@ -792,7 +849,7 @@ describe("createPaymentIntent", () => {
       return { count: 1 };
     });
 
-    db.orders.findMany.mockResolvedValue([{ id: "order-1" }]);
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
     const logged = jest.spyOn(logger, "error");
 
     const { res, next } = await call(validBody);
@@ -821,11 +878,12 @@ describe("createPaymentIntent", () => {
       client_secret: "secret_existing",
     });
 
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
     const { res } = await call(validBody);
 
     expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: "session-1", status: "pending_payment" },
+      where: { id: "order-1", status: "pending_payment" },
       data: { platformFeeMinor: 1500 },
     });
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(
@@ -846,6 +904,7 @@ describe("createPaymentIntent", () => {
       client_secret: "secret_existing",
     });
 
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
     await call(validBody);
 
     expect((globalThis as any).__stripe.paymentIntents.update).toHaveBeenCalledWith(
@@ -853,7 +912,7 @@ describe("createPaymentIntent", () => {
       { amount: 20000, application_fee_amount: 2000 },
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: "session-1", status: "pending_payment" },
+      where: { id: "order-1", status: "pending_payment" },
       data: { platformFeeMinor: 2000 },
     });
   });

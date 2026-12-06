@@ -439,14 +439,66 @@ export const createPaymentIntent = async (
     // written onto the session's orders below (platformFeeMinor), so income can
     // be read from an order instead of rebuilt from a rate that may change.
     const platformFee = platformFeeMinorUnits(expectedTotal);
+    // The fee the intent charges is the whole checkout's; an order is one shop's
+    // part of it. Writing the session fee onto every order made the column a
+    // number about the cart read as a number about the order: two shops of 1,000
+    // each with 200 taken reported 200 of fee on both rows - 400 against 200
+    // charged - and a 100 EGP order inside a 2,000 EGP cart reported a 200 fee
+    // and a negative earning. So the fee is split here, at the write, and each
+    // order records its own share. Nothing downstream has to apportion: a reader
+    // that trusts the column per order is reading what it says.
+    //
+    // The split is proportional to each order's total over the session total, the
+    // way Stripe splits a proportional application-fee reversal, and the last
+    // order takes whatever the rounding left so the rows sum to exactly what the
+    // intent charged.
+    const splitSessionFee = (
+      rows: Array<{ id: string; total?: number | null }>,
+      feeMinor: number,
+      sessionTotal: number,
+    ): Array<{ id: string; feeMinor: number }> => {
+      if (rows.length === 0) return [];
+      const sessionMinor = Math.round(sessionTotal * 100);
+      const rowMinor = rows.map((row) => Math.max(0, Math.round(Number(row.total ?? 0) * 100)));
+      const rowMinorSum = rowMinor.reduce((sum, value) => sum + value, 0);
+      // The session total is the denominator: it is the number the fee was taken
+      // from. A session whose orders do not add up to it (a term the orders do
+      // not carry) still splits the whole fee, with the remainder on the last row.
+      const denominator = sessionMinor > 0 ? sessionMinor : rowMinorSum;
+
+      const shares: Array<{ id: string; feeMinor: number }> = [];
+      let cumulative = 0;
+      let assigned = 0;
+      rows.forEach((row, index) => {
+        cumulative += rowMinor[index];
+        const upTo = denominator > 0 ? Math.floor((feeMinor * cumulative) / denominator) : 0;
+        shares.push({ id: row.id, feeMinor: Math.max(0, upTo - assigned) });
+        assigned = upTo;
+      });
+      const last = shares[shares.length - 1];
+      last.feeMinor = Math.max(0, last.feeMinor + (feeMinor - assigned));
+      return shares;
+    };
+
     // The fee is a record, not a gate: the intent carries it whatever happens
     // here, so a failed write is logged and the checkout goes on.
     const recordPlatformFee = async (intentId: string, feeMinor: number) => {
       try {
-        await prisma.orders.updateMany({
+        // Read first: the share is a function of this order's total against the
+        // session's, so one blind updateMany cannot write it.
+        const rows = await prisma.orders.findMany({
           where: { sessionId, status: "pending_payment" },
-          data: { platformFeeMinor: feeMinor },
+          select: { id: true, total: true },
+          orderBy: { id: "asc" },
         });
+        for (const share of splitSessionFee(rows as any[], feeMinor, expectedTotal)) {
+          await prisma.orders.updateMany({
+            // The status is in the filter as well, so an order that completed
+            // between the read and the write keeps the fee its intent carried.
+            where: { id: share.id, status: "pending_payment" },
+            data: { platformFeeMinor: share.feeMinor },
+          });
+        }
       } catch (feeError: any) {
         // Recoverable from Stripe, but only if the log names both rows: the
         // orders it failed on and the intent that carries the fee.
