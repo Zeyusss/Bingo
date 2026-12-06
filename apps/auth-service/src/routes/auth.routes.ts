@@ -41,7 +41,7 @@ import {
 import isAuthenticated from '@packages/middleware/isAuthenticated';
 import isAuthenticatedFresh from '@packages/middleware/isAuthenticatedFresh';
 import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
-import { changePasswordLimiter, loginRateLimiter, logoutLimiter, otpRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
+import { changePasswordLimiter, loginRateLimiter, logoutLimiter, otpRateLimiter, refreshRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 import { accountAttemptGate } from '../middleware/accountAttemptLimiter';
 
 
@@ -50,8 +50,10 @@ const router: Router = express.Router();
 router.post("/user-registration", sensitiveRouteLimiter, userRegistration);
 router.post("/verify-user", sensitiveRouteLimiter, verifyUserRegistrationOtp);
 router.post("/login-user", loginRateLimiter, accountAttemptGate, userLogin);
-// Needs a valid signed token, the gateway already limits it per address.
-router.post("/refresh-token", refreshToken);
+// Needs a valid signed token. The gateway limits it per address, and this route
+// carries its own bucket as well - the gateway is one hop away from being the
+// only control, and the route is reachable without it.
+router.post("/refresh-token", refreshRateLimiter, refreshToken);
 router.get("/logged-in-user",isAuthenticated,hasUserAccount,getUser);
 router.post("/forget-password-user", otpRateLimiter, userForgetPassword);
 router.post("/reset-password-user", sensitiveRouteLimiter, userResetPassword);
