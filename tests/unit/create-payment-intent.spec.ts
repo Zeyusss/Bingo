@@ -284,4 +284,51 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalled();
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
+
+  // Stripe answers a repeated idempotency key with the object it already holds.
+  // Keyed only on session and amount, a replacement recomputed the dead intent's
+  // key and Stripe handed back its secret: the buyer got a payment form that
+  // could never be confirmed. The intent being replaced is what makes the key
+  // new, and it is the only thing that can, because an intent id is minted once
+  // and a session never points back at one it has left.
+  it("keys a replacement on the intent it replaces", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_canceled" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_canceled",
+      status: "canceled",
+    });
+
+    await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.anything(),
+      { idempotencyKey: "pi-session-1-20000-replacing-pi_canceled" },
+    );
+  });
+
+  // Two requests can read the session before either writes its replacement. Both
+  // compute the key from what the session stored, so both ask for the same one
+  // and Stripe creates a single intent rather than two that could both be paid.
+  it("computes the same key for a duplicate that raced the replacement", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_canceled" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_canceled",
+      status: "canceled",
+    });
+
+    await call(validBody);
+    await call(validBody);
+
+    const keys = (globalThis as any).__stripe.paymentIntents.create.mock.calls.map(
+      (c: any[]) => c[1].idempotencyKey,
+    );
+    expect(keys).toEqual([
+      "pi-session-1-20000-replacing-pi_canceled",
+      "pi-session-1-20000-replacing-pi_canceled",
+    ]);
+  });
 });

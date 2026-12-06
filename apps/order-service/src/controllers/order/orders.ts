@@ -1136,6 +1136,43 @@ export const createOrder = async (
       const sessionId = intent.metadata?.sessionId ?? null;
       const reason = String((intent as any).cancellation_reason ?? "no reason given");
 
+      // Only the intent the checkout session would charge right now. A session
+      // can hold a replacement - when its intent can no longer be paid,
+      // create-payment-intent mints a new one keyed on the intent it replaces -
+      // and an event for a superseded intent must not close orders the live one
+      // is about to pay for. The session is what says which intent is current:
+      // the orders keep the original intent stamped until the succeeded handler
+      // writes the paying one, so the stamp cannot answer it.
+      let sessionIntentId: string | null = null;
+      let sessionKnown = false;
+      if (sessionId) {
+        try {
+          const raw = await redis.get(`payment-session:${sessionId}`);
+          if (raw) {
+            sessionKnown = true;
+            sessionIntentId = JSON.parse(raw)?.paymentIntentId ?? null;
+          }
+        } catch (readError) {
+          logger.error(
+            `[stripe] Could not read session ${sessionId} to check whether payment ${intent.id} is the current one: ${(readError as Error)?.message}`
+          );
+        }
+      }
+
+      if (!sessionKnown || sessionIntentId !== intent.id) {
+        // Either the session is gone - the sweep abandons those orders when
+        // their window runs out, so nothing is stranded - or this intent was
+        // replaced by one that can still be paid. Neither is this event's to
+        // close.
+        logger.warning(
+          `[stripe] payment_intent.canceled on payment ${intent.id} (${reason}); session ${sessionId ?? "none"} is ${
+            sessionKnown ? `on payment ${sessionIntentId ?? "none"}` : "no longer stored"
+          }, so this intent is not the one that would charge it. No order was closed.`
+        );
+        await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);
+        return res.status(200).json({ received: true });
+      }
+
       const pendingOrders = sessionId
         ? await prisma.orders.findMany({
             where: { sessionId, status: "pending_payment", isDeleted: false },

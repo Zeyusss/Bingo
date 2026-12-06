@@ -203,6 +203,13 @@ export const createPaymentIntent = async (
       }
     }
 
+    // The intent this one replaces, when the stored one can no longer be paid.
+    // It is part of the key below, because without it a replacement cannot be
+    // minted at all: Stripe answers a repeated key with the object it already
+    // holds, so the buyer got the dead intent's client secret back and the page
+    // had no way forward.
+    const replacingIntentId = session.paymentIntentId ?? null;
+
     const paymentIntent = await stripe.paymentIntents.create(
       {
         amount: customerAmount,
@@ -219,7 +226,19 @@ export const createPaymentIntent = async (
       },
       // Same session + same total collapsing into one intent even when two
       // requests race; a changed total is a new intent on purpose.
-      { idempotencyKey: `pi-${sessionId}-${customerAmount}` }
+      //
+      // A replacement adds the id of the intent it replaces, and that is the
+      // whole of its uniqueness: an intent id is minted once by Stripe and a
+      // session never points back at one it has left, so one dead intent can
+      // only ever produce one replacement key. A redelivery or a concurrent
+      // duplicate recomputes the same key - it is a pure function of the
+      // session, the amount and the intent the session still stores - so Stripe
+      // returns the replacement it already created rather than making a second.
+      {
+        idempotencyKey: replacingIntentId
+          ? `pi-${sessionId}-${customerAmount}-replacing-${replacingIntentId}`
+          : `pi-${sessionId}-${customerAmount}`,
+      }
     );
 
     // Remember the intent on the session: retries reuse it, and the webhook
