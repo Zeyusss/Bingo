@@ -186,6 +186,16 @@ model site_config {
   banner        String?
 }
 
+// Where a sweep that has to read "everything since last time" keeps its place.
+// A rolling time window loses whatever was written while the job was not running
+// (a deploy, an outage, a lock held past its TTL); a watermark does not.
+model job_watermarks {
+  id        String    @id @default(auto()) @map("_id") @db.ObjectId
+  jobId     String    @unique
+  watermark DateTime?
+  updatedAt DateTime  @updatedAt
+}
+
 model discount_codes {
   id            String   @id @default(auto()) @map("_id") @db.ObjectId
   public_name   String
