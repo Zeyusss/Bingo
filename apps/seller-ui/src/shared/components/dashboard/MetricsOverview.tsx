@@ -63,9 +63,13 @@ export const MetricsOverview: React.FC = () => {
       icon: <Store className="h-5 w-5" />,
     },
     {
+      // Which day, and whose: Cairo midnight to Cairo midnight, not the server's
+      // day and not the reader's. The card used to count the server's local day,
+      // so for two hours every night it was counting yesterday (row 418). The
+      // label names the clock, so a seller in another country is not misled.
       title: "Paid orders today",
       value: stats?.ordersToday || 0,
-      description: "Orders that took money",
+      description: "Paid today, Cairo midnight to midnight",
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
