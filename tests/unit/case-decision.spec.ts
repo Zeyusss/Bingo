@@ -178,12 +178,16 @@ describe("cash writes no ledger row until an admin settles it", () => {
     });
   });
 
-  it("tells the buyer the cash refund is being settled, not that it is done", async () => {
+  it("tells the buyer the refund is still owed and with the team, not that it is done", async () => {
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    // The full sentence, not a fragment: a composition defect is exactly what a
+    // stringContaining here would let through.
     expect(prisma.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        message: expect.stringContaining("You will still be refunded; our team has been told and will review it"),
+        title: "We could not refund this order automatically",
+        message:
+          "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.",
       }),
     });
   });
@@ -449,15 +453,26 @@ describe("what the buyer is told about a refund", () => {
     provider(async () => ({ provider: "stripe", refunded: false, pending: true, message: "accepted" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     const notice = prisma.notifications.create.mock.calls[0][0].data;
-    expect(notice.message).toContain("has been accepted by the payment provider");
-    expect(notice.message).not.toContain("We refunded");
+    // Nothing watches a case refund after the decision, so the message says what
+    // the provider did and never that a confirmation is on its way - and the
+    // title matches: accepted, not "we are still confirming".
+    expect(notice.title).toBe("Your refund was accepted");
+    expect(notice.message).toBe(
+      "A refund of 80.00 EGP was agreed for this order. The refund has been accepted by the payment provider and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+    );
+    expect(notice.message).not.toMatch(/still confirming|will tell you|We refunded/i);
   });
 
-  it("says the refund was issued when it was", async () => {
+  it("says the refund was issued when it was, for the amount the case agreed", async () => {
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     const notice = prisma.notifications.create.mock.calls[0][0].data;
-    expect(notice.message).toContain("A refund of 80.00 EGP was agreed for this order");
-    expect(notice.message).toContain("has been issued to your payment method");
+    expect(notice.title).toBe("Your refund was issued");
+    expect(notice.message).toBe(
+      "A refund of 80.00 EGP was agreed for this order. The refund has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+    );
+    // A case can agree less than the payment: saying "its payment was refunded"
+    // would tell the buyer of a larger order that all of it came back.
+    expect(notice.message).not.toContain("Its payment was refunded");
   });
 });
 
@@ -529,8 +544,8 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(prisma.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        title: "Your case was decided: refund",
-        message: expect.stringContaining("80.00 EGP"),
+        title: "Your refund was issued",
+        message: expect.stringContaining("A refund of 80.00 EGP was agreed for this order"),
         receiverId: "buyer-1",
         redirect_link: "/order/order-1",
       }),

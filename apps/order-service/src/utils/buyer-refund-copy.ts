@@ -26,6 +26,16 @@ export const REFUND_HANDOVER_DEADLINE = "within a day";
 export type SettleState = "refunded" | "pending" | "manual" | "skipped";
 export type BuyerRefundState = Exclude<SettleState, "skipped"> | "none";
 
+// The promise a manual refund makes, in each voice, in one place: the buyer's
+// notification, the seller's line and the dispute notice, which goes to both,
+// all read from here. The money is still owed - the order records the amount and
+// the refund queue exists to pay it - so the message says that rather than only
+// what is happening, which reads as a refusal.
+export const MANUAL_REFUND_PROMISE_BUYER =
+  "You will still be refunded; our team has been told and will review it.";
+export const MANUAL_REFUND_PROMISE_SELLER =
+  "Its refund is still owed; our team has been told and will settle it.";
+
 /**
  * What the calling path does after this message, which decides what the message
  * may promise. "reconciled" means a job keeps checking the refund and hands it
@@ -43,6 +53,13 @@ export type BuyerRefundCopyOptions = {
   lead?: string;
   /** Defaults to "reconciled", the cancellation and the job. */
   followUp?: RefundFollowUp;
+  /**
+   * "order" when the whole payment went back, which is the cancellation and the
+   * job. "agreed" when a case agreed an amount that may be less than the payment:
+   * saying "its payment was refunded" there would tell a buyer of a 500 EGP order
+   * that all of it came back when 200 did.
+   */
+  scope?: "order" | "agreed";
 };
 
 const openingClause = ({ orderId, by, lead }: BuyerRefundCopyOptions): string => {
@@ -61,11 +78,17 @@ export const buyerRefundCopy: Record<
     title: "Your refund was issued",
     // Issued, not "on its way": the provider has a refund, which is not the same
     // claim as the money arriving.
-    message: `${openingClause(options)}. Its payment was refunded: the money has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
+    message:
+      options.scope === "agreed"
+        ? `${openingClause(options)}. The refund has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
+        : `${openingClause(options)}. The payment was refunded: the money has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
   }),
 
   pending: (options) => ({
-    title: "We are still confirming your refund",
+    // The title has to match the branch: where nothing watches the refund, no
+    // confirmation is happening, so the message must not announce one.
+    title:
+      options.followUp === "none" ? "Your refund was accepted" : "We are still confirming your refund",
     // True whether the provider accepted the refund and has not settled it, or
     // nobody can say whether it moved - as long as something is actually
     // watching it. Where nothing is, the message says only what is known.
@@ -80,7 +103,7 @@ export const buyerRefundCopy: Record<
     // The money is still owed: the order records the amount and the refund queue
     // exists to pay it. Saying only what is happening reads as a refusal, which
     // is the one thing this message must not do.
-    message: `${openingClause(options)}. You will still be refunded; our team has been told and will review it. Once it is sent, it can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
+    message: `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} Once it is sent, it can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
   }),
 
   none: (options) => ({

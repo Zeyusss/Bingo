@@ -939,7 +939,7 @@ export const settlePendingRefund = async (
 
     // Nothing to refund at the provider (no payment intent on record): a person
     // settles it, and the buyer is not told a refund is coming.
-    await db.orders.updateMany({
+    const markedManual = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
       // "manual" still commits the whole order to a refund: a person owes the
       // buyer that money, and a case must not decide it again on top.
@@ -950,6 +950,12 @@ export const settlePendingRefund = async (
         refundNote: `The payment provider has nothing to refund for this order (${result.message}), so a person has to settle it.`,
       },
     });
+    // The same guard the day-old branch uses: another writer may have moved the
+    // order off "pending" in the window since it was read, and then this branch
+    // has not decided anything - so it must not notify about a decision it did
+    // not make.
+    if (markedManual.count !== 1) return { state: 'skipped' };
+
     deps.logger.error(
       `[order-lifecycle] Order ${order.id} has nothing to refund at the provider (${result.message}); marked refundStatus "manual".`,
     );

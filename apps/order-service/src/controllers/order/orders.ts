@@ -18,7 +18,12 @@ import {
   refundRecord,
 } from "../../utils/order-refund-record";
 import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
-import { buyerRefundCopy, type BuyerRefundState } from "../../utils/buyer-refund-copy";
+import {
+  buyerRefundCopy,
+  type BuyerRefundState,
+  MANUAL_REFUND_PROMISE_SELLER,
+  REFUND_WAITING_TIME,
+} from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 
 // A charge's refunds, each with its own amount and the order it names.
@@ -1073,7 +1078,7 @@ export const createOrder = async (
             await prisma.notifications.create({
               data: {
                 title: "Your payment was refunded",
-                message: `We refunded ${orderAmount} ${String(charge.currency ?? "").toUpperCase()} for order ${refundedOrder.id}. It can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+                message: `We refunded ${orderAmount} ${String(charge.currency ?? "").toUpperCase()} for order ${refundedOrder.id}. It can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
                 creatorId: buyerId,
                 receiverId: buyerId,
                 redirect_link: `/order/${refundedOrder.id}`,
@@ -2044,7 +2049,7 @@ export const resolveDeliveryDispute = async (
           ? " and the payment was refunded"
           : refundOutcome === "pending" && refundAccepted
             ? " and the refund was accepted and is still settling with the payment provider, so it has not appeared yet"
-            : " and the automatic refund did not go through, so it is being settled by hand";
+            : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER.toLowerCase()}`;
     const message =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
@@ -2680,7 +2685,7 @@ const notifyCancellation = async (
       : refund === "pending"
         ? "Its refund has not been confirmed yet."
         : refund === "manual"
-          ? "Its refund could not be sent automatically; our team will settle it."
+          ? MANUAL_REFUND_PROMISE_SELLER
           : "Nothing was paid online.";
   // The buyer's words come from the same source the reconcile job and the case
   // decision use, so a refund reads the same way whichever path wrote it. This

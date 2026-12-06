@@ -2,6 +2,7 @@ import { Request } from "express";
 import Stripe from "stripe";
 import { stripeClientOptions } from "@packages/libs/stripe/client";
 import prisma from "@packages/libs/prisma";
+import { REFUND_WAITING_TIME } from "../../utils/buyer-refund-copy";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
@@ -259,7 +260,7 @@ export const tellBuyerAboutTheRefund = async (details: {
           ? "Your order was cancelled and refunded"
           : "Your order was cancelled, refund on the way",
         message: details.refunded
-          ? `${what}, so we cancelled the order and refunded ${details.amount} EGP. Card refunds usually arrive within 5 to 10 business days.`
+          ? `${what}, so we cancelled the order and refunded ${details.amount} EGP. Card refunds usually arrive within ${REFUND_WAITING_TIME}.`
           : `${what}, so we cancelled the order. The ${details.amount} EGP refund is being processed and we will confirm when it settles.`,
         creatorId: details.userId,
         receiverId: details.userId,

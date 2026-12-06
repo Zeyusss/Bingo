@@ -288,7 +288,7 @@ describe("settlePendingRefund", () => {
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("Your refund was issued");
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled. Its payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+      "Order order-1 was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
     );
     expect(buyer.message).not.toMatch(/on its way/i);
   });

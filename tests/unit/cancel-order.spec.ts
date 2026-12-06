@@ -509,7 +509,7 @@ describe("cancelOrder", () => {
     // quietly disappearing.
     const oidText = `Order ${oid} was cancelled.`;
     const expected = {
-      refunded: `${oidText} Its payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      refunded: `${oidText} The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
       pending: `${oidText} We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.`,
       manual: `${oidText} You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
       none: `${oidText} Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
@@ -584,7 +584,7 @@ describe("cancelOrder", () => {
       paymentIntentId: "pi_1",
     });
     expect(res.json.mock.calls[0][0].message).toBe(
-      `Order ${oid} was cancelled. Its payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+      `Order ${oid} was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
     );
   });
 });

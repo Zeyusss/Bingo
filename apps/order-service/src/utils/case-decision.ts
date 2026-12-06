@@ -61,19 +61,19 @@ const tellBuyerAboutTheDecision = async (
     // the buyer it is closed would make a later reopen look like a mistake.
     message = "Your case was reviewed and decided with no refund. It is on your order page.";
   } else {
-    title = "Your case was decided: refund";
-    // "pending" is the provider accepting the refund, not the money landing: the
-    // schema keeps the two apart so the buyer is not told a refund happened when
-    // it is still settling. Only a settled refund says "we refunded".
     // The same words the cancellation and the reconcile job use, with this
     // path's own opening clause: a case decided an amount, and no order was
-    // cancelled here. The follow-up is "none" because nothing watches a case's
-    // refund after the decision - no sweep re-checks it and nothing tells the
-    // buyer when it confirms - so the pending wording must not promise either.
+    // cancelled here. The title comes from the same place, so it cannot say a
+    // confirmation is happening where nothing watches the refund. The follow-up
+    // is "none" for that reason: no sweep re-checks a case's refund after the
+    // decision and nothing tells the buyer when it confirms, so the wording
+    // promises neither.
     const lead = `A refund of ${amount} EGP was agreed for this order`;
-    message = buyerRefundCopy[
+    const copy = buyerRefundCopy[
       refundStatus === "manual_pending" ? "manual" : refundStatus === "pending" ? "pending" : "refunded"
-    ]({ lead, followUp: "none" }).message;
+    ]({ lead, followUp: "none", scope: "agreed" });
+    title = copy.title;
+    message = copy.message;
   }
   try {
     await prisma.notifications.create({
