@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 
 // One write allowance per client address, shared across replicas and routes.

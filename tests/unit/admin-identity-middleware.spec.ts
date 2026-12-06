@@ -12,7 +12,7 @@
 // on an admin route - with cookies alone the admin cookie is first in the
 // candidate list and is primary.
 import express from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import * as jwt from "jsonwebtoken";
 import { once } from "events";
 

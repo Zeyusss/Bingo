@@ -1,5 +1,5 @@
 import { Request, Response } from "express";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 
 // The gateway's limiter factory, in its own module so a test can build a limiter
