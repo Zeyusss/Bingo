@@ -757,3 +757,92 @@ describe("a send the socket refuses takes its bubble back", () => {
     });
   }
 });
+
+// Row 294: the buyer's pager had the same single-state shape the seller's had
+// before #544 - one `page` and one `hasMore` for the whole page, reset only
+// inside the messages queryFn - so a thread reopened from the cache kept the
+// previous thread's numbers, and a send cleared the badge for every page the
+// reader had paged back through.
+const markedKeys = () =>
+  socket.send.mock.calls
+    .map(([body]: any[]) => JSON.parse(body))
+    .filter((frame: any) => frame.type === "MARK_AS_SEEN")
+    .flatMap((frame: any) => frame.seenMessageKeys);
+
+describe("row 294: the buyer pager belongs to the thread, not to the page", () => {
+  it("a thread reopened from the cache keeps its own page number and its own pager", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    openConversation = "c2";
+    const view = render(<BuyerInbox />);
+    await settle();
+
+    expect(screen.getByText("thread two 12")).toBeTruthy();
+    expect(await screen.findByText("Load Previous Messages")).toBeTruthy();
+
+    // Page back on the first thread, to its last page: its pager goes away.
+    openConversation = "c1";
+    view.rerender(<BuyerInbox />);
+    await settle();
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+    expect(screen.getByText("message 1")).toBeTruthy();
+    expect(screen.queryByText("Load Previous Messages")).toBeNull();
+
+    // Back to the second thread, still in the cache, so nothing resets the
+    // pager: it has to come back with its own numbers rather than the first
+    // thread's, which would ask for page three of it or hide the pager.
+    openConversation = "c2";
+    view.rerender(<BuyerInbox />);
+    await settle();
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+
+    const urls = get.mock.calls.map(([url]: any[]) => url);
+    expect(urls).toContain("/chatting/api/get-messages/c2?page=2");
+    expect(urls).not.toContain("/chatting/api/get-messages/c2?page=3");
+    expect(screen.getByText("thread two 1")).toBeTruthy();
+    expect(screen.getByText("thread two 2")).toBeTruthy();
+  });
+
+  it("an older page that repeats a row already on screen draws one bubble", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    pageTwoOverlaps = true;
+    render(<BuyerInbox />);
+    await settle();
+    expect(screen.getAllByText("message 5")).toHaveLength(1);
+
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+
+    expect(screen.getAllByText("message 5")).toHaveLength(1);
+    expect(screen.getByText("message 1")).toBeTruthy();
+  });
+
+  it("paging back does not mark the whole thread as seen", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    // Opening the thread marks page one - the rows it opened with.
+    expect(markedKeys()).toContain("seller:s1:2026-12-06T09:09:00.000Z");
+
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+
+    // The composer sits on the newest page, so a send marks that page. Naming
+    // the whole cache would clear the badge for rows above the fold on the page
+    // the reader paged back through and never scrolled to.
+    socket.send.mockClear();
+    fireEvent.change(screen.getByLabelText("draft"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByText("send"));
+    await settle();
+
+    const keys = markedKeys();
+    expect(keys).toContain("seller:s1:2026-12-06T09:09:00.000Z");
+    expect(keys).not.toContain("seller:s1:2026-12-06T09:03:00.000Z");
+    expect(keys).not.toContain("seller:s1:2026-12-06T09:01:00.000Z");
+  });
+});

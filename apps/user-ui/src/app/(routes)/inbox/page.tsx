@@ -52,15 +52,32 @@ const Page = () => {
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [loadingOlder, setLoadingOlder] = useState(false);
+  const conversationId = searchParams.get("conversationId");
+  // Page and hasMore belong to the thread, not to the page. As single states they
+  // outlived a switch of thread: open A, load an older page of A, then click a
+  // thread B that is still in the cache - B is not fetched again, so the queryFn
+  // that resets the pager never ran, and B's "Load Previous Messages" asked for
+  // page 3 of B. B's second page never showed, and where A had no more pages B
+  // drew no pager at all, so a thread with history looked finished. The reconnect
+  // branch's `page === 1` read the same stale number. Keyed by conversationId,
+  // each thread carries its own numbers, and a thread that was never fetched
+  // falls back to the first page.
+  const [threadPaging, setThreadPaging] = useState<
+    Record<string, { page: number; hasMore: boolean }>
+  >({});
+  const paging = conversationId ? threadPaging[conversationId] : undefined;
+  const page = paging?.page ?? 1;
+  const hasMore = paging?.hasMore ?? false;
+  // Loading belongs to the request in flight, so it names the thread that asked
+  // rather than being a flag any thread can flip: a switch mid-request must not
+  // leave the new thread's button spinning or disabled.
+  const [loadingOlderFor, setLoadingOlderFor] = useState<string | null>(null);
+  const loadingOlder = !!conversationId && loadingOlderFor === conversationId;
   // The socket is back but this thread was deliberately not refetched, because
   // the reader had paged back. Without a line saying so, the reconnect banner
   // disappearing would claim the thread is current when it is not.
   const [needsReload, setNeedsReload] = useState(false);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
-  const conversationId = searchParams.get("conversationId");
   const webSocketContext = useWebSocket();
   const { ws, wsReady } = webSocketContext || { ws: null, wsReady: false };
 
@@ -102,6 +119,15 @@ const Page = () => {
     [sendSeen]
   );
 
+  // The rows each thread's page one carried. That page is what the reader is
+  // looking at when the thread opens, and where the composer sits, so it is what
+  // a mark may name. Once the reader pages back the cache holds every page they
+  // loaded, and naming all of it would clear the badge for rows above the fold
+  // that they never reached - the older page is marked as it loads instead.
+  const pageOneRows = useRef<Record<string, any[]>>({});
+  const rowsShown = (target: string | null | undefined, fallback: any[]) =>
+    (target && pageOneRows.current[target]) || fallback;
+
   const { data: messages = [] } = useQuery({
     queryKey: ["messages", conversationId],
     queryFn: async () => {
@@ -110,9 +136,16 @@ const Page = () => {
         `/chatting/api/get-messages/${conversationId}?page=1`,
         isProtected
       );
-      setPage(1);
-      setHasMore(res.data.hasMore);
-      return res.data.messages.reverse();
+      // This fetch is the thread's page one, and the record it writes here is
+      // what the pager reads when the thread is reopened from the cache without
+      // being fetched again.
+      setThreadPaging((prev) => ({
+        ...prev,
+        [conversationId]: { page: 1, hasMore: !!res.data.hasMore },
+      }));
+      const pageOne = res.data.messages.reverse();
+      pageOneRows.current[conversationId] = pageOne;
+      return pageOne;
     },
     enabled: !!conversationId,
     staleTime: 2 * 60 * 1000,
@@ -124,27 +157,37 @@ const Page = () => {
     // doubled. The guard is a state flag rather than the button's disabled
     // attribute alone, because a click can land before React has repainted it.
     if (!conversationId || loadingOlder) return;
-    setLoadingOlder(true);
+    const target = conversationId;
+    setLoadingOlderFor(target);
     try {
-      const nextPage = page + 1;
+      const nextPage = (threadPaging[target]?.page ?? 1) + 1;
       const res = await axiosInstance.get(
-        `/chatting/api/get-messages/${conversationId}?page=${nextPage}`,
+        `/chatting/api/get-messages/${target}?page=${nextPage}`,
         isProtected
       );
       const older = res.data.messages.reverse();
-      queryClient.setQueryData(["messages", conversationId], (old: any = []) => [
-        ...older,
-        ...old,
-      ]);
-      setPage(nextPage);
-      setHasMore(res.data.hasMore);
+      queryClient.setQueryData(["messages", target], (old: any = []) => {
+        // A page that arrives twice - a double click that got past the flag, a
+        // retry, or a row a socket frame already brought in - must not draw a
+        // second bubble. The same id check the socket path uses, kept on the
+        // side that is already on screen: that row may have been updated since
+        // the page was served, and the older copy would put it back.
+        const rendered = new Set(old.map((msg: any) => msg.id));
+        return [...older.filter((msg: any) => !rendered.has(msg.id)), ...old];
+      });
+      setThreadPaging((prev) => ({
+        ...prev,
+        [target]: { page: nextPage, hasMore: !!res.data.hasMore },
+      }));
       // This marks the page it loaded, not the rows that came into view: the
       // older messages are prepended above the fold, so the ones the reader has
       // not scrolled to are cleared too. Narrowing it would mean measuring what
-      // the container actually shows, which this page does not do.
-      markSeen(conversationId, older);
+      // the container actually shows, which this page does not do. It marks that
+      // page and no more - the thread's other pages are not named here, and the
+      // effect below does not name them either once the reader has paged back.
+      markSeen(target, older);
     } finally {
-      setLoadingOlder(false);
+      setLoadingOlderFor((current) => (current === target ? null : current));
     }
   };
 
@@ -429,7 +472,10 @@ const Page = () => {
         // and returning a fresh array each time re-triggers the effect that
         // called it, because the conversation list is one of its dependencies.
         setChats((prev) => withoutUnread(prev, conversationId));
-        if (markSeen(conversationId, messages) > 0) {
+        // Page one, not the whole cached thread: a reader who has paged back
+        // holds several pages in `messages`, and naming all of them would clear
+        // badges for rows above the fold that they never reached.
+        if (markSeen(conversationId, rowsShown(conversationId, messages)) > 0) {
           setMarkedAsSeenConversations(prev => new Set(prev).add(conversationId));
         }
       }
@@ -499,10 +545,15 @@ const Page = () => {
 
     ws?.send(JSON.stringify(payload));
     
-    // Sending is reading: whatever the thread is showing has been seen.
+    // Sending is reading: whatever the thread is showing has been seen. The
+    // thread's newest page is what a send puts on screen, so that is what this
+    // names - not every page a reader has paged back through.
     markSeen(
       selectedChat.conversationId,
-      queryClient.getQueryData<any[]>(["messages", selectedChat.conversationId]) ?? []
+      rowsShown(
+        selectedChat.conversationId,
+        queryClient.getQueryData<any[]>(["messages", selectedChat.conversationId]) ?? []
+      )
     );
     
     setChats((prevChats) =>
@@ -550,10 +601,13 @@ const Page = () => {
 
     ws.send(JSON.stringify(payload));
 
-    // Sending is reading, image or text.
+    // Sending is reading, image or text - of the page the composer sits on.
     markSeen(
       selectedChat.conversationId,
-      queryClient.getQueryData<any[]>(["messages", selectedChat.conversationId]) ?? []
+      rowsShown(
+        selectedChat.conversationId,
+        queryClient.getQueryData<any[]>(["messages", selectedChat.conversationId]) ?? []
+      )
     );
 
     setChats((prevChats) =>
