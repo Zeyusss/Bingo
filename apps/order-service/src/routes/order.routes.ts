@@ -89,9 +89,20 @@ export const refundQueueAdminRateLimiter = rateLimit({
 // imported one read as no limiter at all. CodeQL flagged this route as "a
 // database access, but is not rate-limited" (order.routes.ts:106), which was
 // true: it had none.
+// The production limit, and the number the spec pins. An environment overrides
+// it with RATE_LIMIT_ORDER_PAYMENT_MAX, the same way every other service's limit
+// is lifted for the browser flows rather than the flows masking their 429s - and
+// the flows do need it: they run `next dev`, where StrictMode runs each mount
+// effect twice, so a checkout costs six calls there and three customer flows in
+// one minute come to twenty-three against this cap.
+export const PAYMENT_ROUTES_LIMIT_MAX = (() => {
+  const v = parseInt(process.env.RATE_LIMIT_ORDER_PAYMENT_MAX || "", 10);
+  return Number.isFinite(v) && v > 0 ? v : 20;
+})();
+
 export const paymentRoutesRateLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 20,
+  max: PAYMENT_ROUTES_LIMIT_MAX,
   store: new RedisRateLimitStore('order-payment'),
   standardHeaders: true,
   legacyHeaders: false,

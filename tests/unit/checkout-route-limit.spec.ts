@@ -50,14 +50,14 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 import express from "express";
 import { once } from "events";
 import redis from "@packages/libs/redis";
-import router from "../../apps/order-service/src/routes/order.routes";
+import router, { PAYMENT_ROUTES_LIMIT_MAX } from "../../apps/order-service/src/routes/order.routes";
 
 const r = redis as any;
 
 // The one key all four routes must count on: the checkout bucket, keyed by the
 // signed-in account.
 const CHECKOUT_KEY = "ratelimit:order-payment:user-buyer-1";
-const ALLOWANCE = 20;
+const ALLOWANCE = PAYMENT_ROUTES_LIMIT_MAX;
 
 const app = express();
 app.use(express.json());
@@ -151,4 +151,51 @@ it("spends one allowance across the four routes, not one each", async () => {
   const keys = r.incr.mock.calls.map((c: any[]) => c[0]);
   expect(keys).toHaveLength(routes.length);
   expect(new Set(keys)).toEqual(new Set([CHECKOUT_KEY]));
+});
+
+// The cap is configurable so an environment can lift it, and that must not be a
+// way to weaken production by accident: the default is pinned here, and the
+// threshold below is driven with a real counter rather than a mocked answer, so
+// the number the routes actually refuse at is the number this file asserts.
+it("keeps twenty as the production default when nothing overrides it", () => {
+  expect(process.env.RATE_LIMIT_ORDER_PAYMENT_MAX).toBeUndefined();
+  expect(PAYMENT_ROUTES_LIMIT_MAX).toBe(20);
+});
+
+it("lets exactly twenty through on one bucket and refuses the twenty-first", async () => {
+  const hits = new Map<string, number>();
+  r.incr.mockImplementation(async (key: string) => {
+    const next = (hits.get(key) ?? 0) + 1;
+    hits.set(key, next);
+    return next;
+  });
+
+  const pay = () =>
+    fetch(`${base}/order/create-payment-session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011" }),
+    });
+
+  for (let i = 1; i <= PAYMENT_ROUTES_LIMIT_MAX; i += 1) {
+    const res = await pay();
+    expect(res.status).toBe(200);
+  }
+
+  const refused = await pay();
+  expect(refused.status).toBe(429);
+  const body = await refused.json();
+  expect(body.message).toMatch(/Too many payment attempts/);
+});
+
+it("follows an environment override, which is how the browser flows lift it", () => {
+  process.env.RATE_LIMIT_ORDER_PAYMENT_MAX = "7";
+  try {
+    jest.isolateModules(() => {
+      const fresh = require("../../apps/order-service/src/routes/order.routes");
+      expect(fresh.PAYMENT_ROUTES_LIMIT_MAX).toBe(7);
+    });
+  } finally {
+    delete process.env.RATE_LIMIT_ORDER_PAYMENT_MAX;
+  }
 });
