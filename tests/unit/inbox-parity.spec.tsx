@@ -196,32 +196,69 @@ describe("row 114: the seller inbox can reach messages older than the first page
 });
 
 describe("row 204 meets row 114: a reader who paged back keeps their pages", () => {
-  it("does not re-read page one for a thread the reader had paged back", async () => {
-    socket.readyState = WebSocket.OPEN;
-    context.wsReady = true;
-    const { rerender } = render(<SellerInbox />);
-    await settle();
+  for (const [side, Inbox] of [
+    ["buyer", BuyerInbox],
+    ["seller", SellerInbox],
+  ] as const) {
+    it(`${side} keeps the pages and says so, instead of silently refetching page one`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = true;
+      const { rerender } = render(<Inbox />);
+      await settle();
 
-    fireEvent.click(await screen.findByText("Load Previous Messages"));
-    await settle();
-    // Eleven through fourteen and the older four are all on screen.
-    expect(screen.getByText("message 1")).toBeTruthy();
-    expect(screen.getByText("message 14")).toBeTruthy();
+      fireEvent.click(await screen.findByText("Load Previous Messages"));
+      await settle();
+      // The newest and the oldest are both on screen.
+      expect(screen.getByText("message 1")).toBeTruthy();
+      expect(screen.getByText("message 14")).toBeTruthy();
 
-    // The socket blips and comes back. Re-reading page one here would drop the
-    // older rows the reader loaded and snap the thread to the newest ten; the
-    // reconnect banner is the honest signal instead.
-    context.wsReady = false;
-    rerender(<SellerInbox />);
-    await settle();
-    context.wsReady = true;
-    rerender(<SellerInbox />);
-    await settle();
+      // The socket blips and comes back. Re-reading page one here would drop the
+      // older rows the reader loaded and snap the thread to the newest ten, so
+      // the refetch is skipped - and the line says so, because the reconnect
+      // banner going away would otherwise claim the thread is current.
+      context.wsReady = false;
+      rerender(<Inbox />);
+      await settle();
+      context.wsReady = true;
+      rerender(<Inbox />);
+      await settle();
 
-    expect(client.invalidateQueries).not.toHaveBeenCalledWith({ queryKey: ["messages", "c1"] });
-    expect(screen.getByText("message 1")).toBeTruthy();
-    expect(screen.getByText("message 14")).toBeTruthy();
-  });
+      expect(client.invalidateQueries).not.toHaveBeenCalledWith({ queryKey: ["messages", "c1"] });
+      expect(screen.getByText("message 1")).toBeTruthy();
+      expect(screen.getByText("message 14")).toBeTruthy();
+      expect(
+        screen.getByText("New messages may have arrived while you were reading older ones."),
+      ).toBeTruthy();
+    });
+
+    it(`${side} clears the line by reloading the thread`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = true;
+      const { rerender } = render(<Inbox />);
+      await settle();
+      fireEvent.click(await screen.findByText("Load Previous Messages"));
+      await settle();
+
+      context.wsReady = false;
+      rerender(<Inbox />);
+      await settle();
+      context.wsReady = true;
+      rerender(<Inbox />);
+      await settle();
+      expect(
+        screen.getByText("New messages may have arrived while you were reading older ones."),
+      ).toBeTruthy();
+
+      fireEvent.click(screen.getByText("Reload to see them"));
+      await settle();
+
+      // The reload is exactly the refetch the reconnect skipped: page one.
+      expect(client.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["messages", "c1"] });
+      expect(
+        screen.queryByText("New messages may have arrived while you were reading older ones."),
+      ).toBeNull();
+    });
+  }
 });
 
 describe("the visible stale state, on both inboxes", () => {

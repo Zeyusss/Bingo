@@ -84,6 +84,10 @@ const ChatPageInner = () => {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  // The socket is back but this thread was deliberately not refetched, because
+  // the reader had paged back. Without a line saying so, the reconnect banner
+  // disappearing would claim the thread is current when it is not.
+  const [needsReload, setNeedsReload] = useState(false);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
 
   const { data: messages = [] } = useQuery({
@@ -208,6 +212,7 @@ const ChatPageInner = () => {
       // The reconnect banner already says the thread may be stale, and a reader
       // at the newest page still gets the refetch.
       if (conversationId && page === 1) {
+        setNeedsReload(false);
         // The thread has to be marked again, and only once the refetch has
         // landed: dropping the marker before it resolves lets the next pass mark
         // the cache as it was, whose keys are already cleared.
@@ -221,11 +226,30 @@ const ChatPageInner = () => {
               return next;
             })
           );
+      } else if (conversationId) {
+        // Paged back, so nothing was refetched: say so and stay saying it. The
+        // badge stays too - it is the only signal that a message arrived.
+        setNeedsReload(true);
       }
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     }
     wasReadyRef.current = wsReady;
   }, [wsReady, conversationId, queryClient, page]);
+
+  // Leaving and coming back loads the thread again, which makes the line true
+  // again as well.
+  useEffect(() => {
+    setNeedsReload(false);
+  }, [conversationId]);
+
+  // The line's own way out: refetch page one, which is exactly what the skipped
+  // invalidation would have done.
+  const reloadThread = () => {
+    if (!conversationId) return;
+    setNeedsReload(false);
+    void queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
+    queryClient.invalidateQueries({ queryKey: ["conversations"] });
+  };
 
   // Take back one of your own messages. The server hides it for both sides and
   // pushes MESSAGE_DELETED, which removes it from every open tab; it is also
@@ -636,6 +660,25 @@ const ChatPageInner = () => {
                     className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
                   >
                     Chat is reconnecting. Messages may be out of date until it reconnects.
+                  </div>
+                )}
+                {/* Reconnected, but this thread was not refetched because the
+                    reader had paged back. The reconnecting banner going away
+                    would otherwise say the thread is current. */}
+                {wsReady && needsReload && (
+                  <div
+                    role="status"
+                    className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200 flex items-center gap-2"
+                  >
+                    <span>
+                      New messages may have arrived while you were reading older ones.
+                    </span>
+                    <button
+                      onClick={reloadThread}
+                      className="underline font-medium hover:text-amber-900"
+                    >
+                      Reload to see them
+                    </button>
                   </div>
                 )}
 
