@@ -17,8 +17,19 @@ import { unset } from "@packages/libs/mongo/unset";
 export const claimableOrderWhere = (
   orderId: string,
   claimFromStatuses: string[],
-): Record<string, any> => ({
-  id: orderId,
-  status: { in: claimFromStatuses },
-  AND: [unset("needsReconciliationAt")],
-});
+  // One caller is allowed through the stamp: the admin action that clears it
+  // (controllers/order/reconciliation.ts). It clears the stamp in the same
+  // update that claims the order, so the order is never left cleared and
+  // incomplete - and it is the only place that may pass this, because it
+  // re-checks the units first.
+  options: { claimStampedOrder?: boolean } = {},
+): Record<string, any> => {
+  const where: Record<string, any> = {
+    id: orderId,
+    status: { in: claimFromStatuses },
+  };
+  if (!options.claimStampedOrder) {
+    where.AND = [unset("needsReconciliationAt")];
+  }
+  return where;
+};

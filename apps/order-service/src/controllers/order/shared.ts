@@ -330,6 +330,9 @@ export const completeOrders = async (
   // The webhook reopens orders the lifecycle cron abandoned mid-payment; every
   // other path claims only orders still waiting for payment.
   claimFromStatuses: string[] = ["pending_payment"],
+  // Passed through to the claim. Only the admin action that clears a
+  // reconciliation stamp sets it, and it clears the stamp in the same update.
+  claimOptions: { claimStampedOrder?: boolean } = {},
 ) => {
   const userId = user.id;
 
@@ -370,7 +373,7 @@ export const completeOrders = async (
         const claim = await tx.orders.updateMany({
           // A stamped order is waiting for a person, not for a completion - see
           // claimableOrderWhere for why the stamp's column needs unset().
-          where: claimableOrderWhere(order.id, claimFromStatuses),
+          where: claimableOrderWhere(order.id, claimFromStatuses, claimOptions),
           data: orderUpdate as Prisma.ordersUpdateManyMutationInput,
         });
         if (claim.count === 0) {

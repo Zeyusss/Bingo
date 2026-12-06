@@ -1,0 +1,129 @@
+// completeOrders is the path a stamped order has to go through (rows 206/215).
+//
+// The admin clear action does not remove the stamp and hope something else
+// finishes the order: completeOrders has two callers, the COD placement and the
+// Stripe webhook, and for a stamped card order the webhook answered a day ago.
+// So the action calls completeOrders itself, and the stamp is cleared in the same
+// claim that takes the stock.
+//
+// These drive the real completeOrders with a mocked prisma, so what is pinned is
+// the claim it actually writes - the where, the data, and the stock it takes -
+// not a mock's agreement.
+jest.mock("stripe", () => {
+  return class StripeMock {
+    webhooks = { constructEvent: jest.fn() };
+  };
+}, { virtual: true });
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    $transaction: jest.fn(),
+    orders: { updateMany: jest.fn(), findMany: jest.fn() },
+    products: { updateMany: jest.fn(), findMany: jest.fn() },
+    stock_reservations: {
+      count: jest.fn().mockResolvedValue(0),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    cart_items: { findMany: jest.fn().mockResolvedValue([]), delete: jest.fn(), update: jest.fn() },
+    discount_codes: { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
+    coupon_redemptions: { count: jest.fn(), create: jest.fn() },
+    coupon_claims: { deleteMany: jest.fn() },
+    productAnalytics: { upsert: jest.fn().mockResolvedValue({}) },
+    userAnalytics: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(), update: jest.fn() },
+    shops: { findMany: jest.fn().mockResolvedValue([]) },
+    notifications: { create: jest.fn() },
+    users: { findFirst: jest.fn().mockResolvedValue(null) },
+  },
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { completeOrders } from "../../apps/order-service/src/controllers/order/shared";
+
+const db = prisma as any;
+const buyer = { id: "buyer-1", name: "Buyer", email: "b@example.com" };
+
+const stamped = {
+  id: "order-1",
+  shopId: "shop-1",
+  sessionId: "session-1",
+  userId: "buyer-1",
+  status: "abandoned",
+  total: 300,
+  discountAmount: 0,
+  couponCode: null,
+  paymentIntentId: "pi_1",
+  paymentMethod: "Credit Card",
+  items: [{ productId: "p1", quantity: 3, price: 100, selectedOptions: {} }],
+  needsReconciliationAt: new Date("2026-12-06T08:00:00.000Z"),
+  reconciliationReason: "Payment captured for an order whose stock is no longer held.",
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.$transaction.mockImplementation((work: any) => work(db));
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.stock_reservations.findFirst.mockResolvedValue(null);
+  db.stock_reservations.findMany.mockResolvedValue([]);
+});
+
+describe("completing an order that carries a reconciliation stamp", () => {
+  it("claims it and clears the stamp in the same write, and takes the units", async () => {
+    const completed = await completeOrders(
+      [stamped],
+      buyer,
+      {
+        status: "Paid",
+        paymentIntentId: "pi_1",
+        paymentMethod: "Credit Card",
+        needsReconciliationAt: null,
+        reconciliationClearedAt: new Date("2026-12-06T09:00:00.000Z"),
+        reconciliationClearedBy: "admin-1",
+        reconciliationClearedReason: "Seller restocked the units",
+      },
+      "Credit Card",
+      ["abandoned", "pending_payment"],
+      { claimStampedOrder: true },
+    );
+
+    // The claim: both statuses this action may complete from, and no stamp arm,
+    // because this is the caller that clears it.
+    expect(db.orders.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: "order-1", status: { in: ["abandoned", "pending_payment"] } },
+      data: expect.objectContaining({
+        status: "Paid",
+        needsReconciliationAt: null,
+        reconciliationClearedBy: "admin-1",
+      }),
+    });
+    // No held row for the session, so the units come from available stock - which
+    // is what the admin action checked before it got here.
+    expect(db.products.updateMany).toHaveBeenCalledWith({
+      where: { id: "p1", stock: { gte: 3 } },
+      data: { stock: { decrement: 3 }, totalSales: { increment: 3 } },
+    });
+    expect(completed.map((order: any) => order.id)).toEqual(["order-1"]);
+  });
+
+  // Every other caller still carries the guard: the COD placement claims
+  // pending_payment by default, and a stamped order is pending_payment.
+  it("still refuses a stamped order for a caller that did not ask for it", async () => {
+    await completeOrders([stamped], buyer, { status: "Pending", paymentMethod: "Cash on Delivery" }, "Cash on Delivery");
+
+    expect(db.orders.updateMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        id: "order-1",
+        status: { in: ["pending_payment"] },
+        AND: [{ OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] }],
+      },
+      data: expect.objectContaining({ status: "Pending" }),
+    });
+  });
+});

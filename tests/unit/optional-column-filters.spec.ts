@@ -63,6 +63,19 @@ describe("the claim completeOrders makes on an order it completes", () => {
     expect(bareNullArms(where)).toEqual([]);
   });
 
+  // The one caller allowed through the stamp clears it in the same update that
+  // claims the order, so there is no moment when the order is cleared and not
+  // completed.
+  it("lets the admin clear action through the stamp, and only that caller", () => {
+    expect(claimableOrderWhere("order-3", ["abandoned"], { claimStampedOrder: true })).toEqual({
+      id: "order-3",
+      status: { in: ["abandoned"] },
+    });
+    expect(claimableOrderWhere("order-3", ["abandoned"]).AND).toEqual([
+      unset("needsReconciliationAt"),
+    ]);
+  });
+
   it("claims only from the statuses the caller allows", () => {
     expect(claimableOrderWhere("order-2", ["pending_payment", "abandoned"]).status).toEqual({
       in: ["pending_payment", "abandoned"],
