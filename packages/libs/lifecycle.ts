@@ -5,11 +5,12 @@ import { flushLogs } from "@packages/libs/logs/send-logs";
 // How long a deploy gives in-flight work to finish before the process exits.
 //
 // A container is killed at its grace period whatever this says (30s by default
-// in Kubernetes), so the drain plus the log flush has to fit inside it. 20s of
-// drain plus 3s of flush leaves about 7s of slack for a slow SIGTERM delivery,
-// and it is longer than the longest request the gateway allows through it: the
-// webhook leash is 25s at the gateway but the handler behind it spends at most
-// about 18s (two Stripe calls at a 4s timeout with one retry).
+// in Kubernetes), so the drain, the teardown and the log flush have to fit
+// inside it. 20s of drain, 3s of teardown and 3s of flush is 26s, which leaves
+// about 4s of slack for a slow SIGTERM delivery, and it is longer than the
+// longest request the gateway allows through it: the webhook leash is 25s at the
+// gateway but the handler behind it spends at most about 18s (two Stripe calls
+// at a 4s timeout with one retry).
 const DEFAULT_DRAIN_MS = 20_000;
 const LOG_FLUSH_MS = 3_000;
 const POLL_MS = 50;
