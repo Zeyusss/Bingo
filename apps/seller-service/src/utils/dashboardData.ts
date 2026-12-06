@@ -308,10 +308,6 @@ export async function fetchShopWorldActivity(sellerId: string) {
     where: { shopId: shop.id },
   });
 
-  if (!shopAnalytics || !shopAnalytics.countryStats) {
-    return [];
-  }
-
   const ordersData = await prisma.orders.findMany({
     where: {
       shopId: shop.id,
@@ -350,20 +346,32 @@ export async function fetchShopWorldActivity(sellerId: string) {
     }
   });
 
-  const worldActivity = Object.entries(
-    shopAnalytics.countryStats as Record<string, number>,
-  )
-    .filter(([country]) => COUNTRY_COORDS[country])
-    .map(([country, visitors]) => {
+  // Every country that has a visitor or an order, not only the ones the map can
+  // place (row 266). The card's headline is the shop's global order activity, and
+  // this used to keep only the countries present in COUNTRY_COORDS: a country
+  // missing from that table lost its visitors and its orders from the total and
+  // from the list, and nothing said so, so the total read as complete. The
+  // countries the map cannot place come back with `placeable: false` and null
+  // coordinates, and the card names them rather than dropping them.
+  const stats = (shopAnalytics?.countryStats ?? {}) as Record<string, number>;
+  const countries = [
+    ...new Set([...Object.keys(stats), ...Object.keys(countryOrdersMap)]),
+  ];
+
+  const worldActivity = countries
+    .map((country) => {
+      const visitors = stats[country] ?? 0;
       const countryOrders = countryOrdersMap[country] || 0;
-      const cities = Array.from(countryCitiesMap[country] || new Set());
+      const coords = COUNTRY_COORDS[country];
 
       return {
-        lat: COUNTRY_COORDS[country].lat,
-        lng: COUNTRY_COORDS[country].lng,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
+        // The map can plot this country. Everything else still counts.
+        placeable: Boolean(coords),
         orders: countryOrders,
         visitors: visitors,
-        cities: cities,
+        cities: Array.from(countryCitiesMap[country] || new Set()),
         country,
         conversionRate:
           visitors > 0
@@ -373,7 +381,12 @@ export async function fetchShopWorldActivity(sellerId: string) {
             : 0,
       };
     })
-    .sort((a, b) => b.visitors - a.visitors);
+    .sort(
+      (a, b) =>
+        b.visitors - a.visitors ||
+        b.orders - a.orders ||
+        a.country.localeCompare(b.country),
+    );
 
   return worldActivity;
 }
