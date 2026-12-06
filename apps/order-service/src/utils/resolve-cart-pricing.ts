@@ -184,7 +184,11 @@ export async function resolveCartFromDb(
       const text = (item.personalizationData as { text?: unknown } | null | undefined)?.text;
       if (typeof text !== "string" || text.trim().length === 0) {
         throw new ValidationError(
-          `${product.title} needs your personalization details before you can order it.`,
+          // The cart page has no field for this, so the buyer is sent where the
+          // field is: the product page, and then back through checkout. A
+          // refusal that only says "details required" leaves them on a page that
+          // cannot accept them.
+          `${product.title} needs your personalization details. Add them on the product page and check out again.`,
         );
       }
     }
