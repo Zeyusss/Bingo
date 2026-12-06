@@ -11,6 +11,7 @@ import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
+import { recordReconciliation } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
@@ -273,6 +274,24 @@ export const createOrder = async (
           );
         }
         await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+        // The 24h key above is the dedupe record, not the queue: it says this
+        // delivery was answered, and it expires. A payment taken with no session
+        // attached is money a person has to settle, so it also goes somewhere
+        // that outlives the key and that a job re-reads at Stripe.
+        try {
+          await recordReconciliation({
+            eventId: event.id,
+            intentId: paymentIntent.id,
+            sessionId: sessionId ?? null,
+            kind: `paid intent with no ${missing} in its metadata`,
+            amountMinor:
+              Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
+          });
+        } catch (queueError) {
+          logger.error(
+            `Could not queue payment ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
+          );
+        }
         return res.status(200).json({ received: true });
       }
 
@@ -342,6 +361,23 @@ export const createOrder = async (
               logger.error(`Failed to flag duplicate charge for session ${sessionId}: ${(notifyError as Error)?.message}`);
             }
             await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+            // A second charge with no order behind it is the same kind of debt
+            // as the branch above: the key records that this delivery was
+            // answered, and the queue is what a job can still find tomorrow.
+            try {
+              await recordReconciliation({
+                eventId: event.id,
+                intentId: paymentIntent.id,
+                sessionId,
+                kind: `second paid intent for a session whose order already holds ${handledIntent}`,
+                amountMinor:
+                  Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
+              });
+            } catch (queueError) {
+              logger.error(
+                `Could not queue the duplicate charge ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
+              );
+            }
             return res.status(200).json({ received: true });
           }
           // The paid-intent sweep cancels a charged order whose webhook never

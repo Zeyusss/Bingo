@@ -4,7 +4,7 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hset: jest.fn(), hgetall: jest.fn(), hdel: jest.fn() },
 }));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -846,5 +846,32 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
     expect(res.status).toHaveBeenCalledWith(500);
     expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_r1");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// A duplicate charge used to end as one admin notice and a 24h key that nothing
+// re-read. It is now also queued where the reconciliation sweep can find it and
+// re-check the money at Stripe.
+describe("payment_intent.succeeded, a second charge for a session", () => {
+  it("queues the duplicate payment for the reconciliation sweep", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.findFirst.mockResolvedValue({
+      id: "o1",
+      paymentIntentId: "pi_other",
+      status: "Paid",
+      refundStatus: null,
+    });
+
+    const { res } = await run(
+      { id: "pi_2", metadata: { sessionId: "sess-1", userId: "u1" }, amount: 25000 },
+      "payment_intent.succeeded",
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_r1", "needs-reconciliation", "EX", 86400);
+    expect(cache.hset).toHaveBeenCalledWith("stripe-reconciliation:pending", "evt_r1", expect.any(String));
+    const queued = JSON.parse(cache.hset.mock.calls[0][2]);
+    expect(queued).toMatchObject({ eventId: "evt_r1", intentId: "pi_2", sessionId: "sess-1", amountMinor: 25000 });
+    expect(queued.kind).toContain("second paid intent");
   });
 });
