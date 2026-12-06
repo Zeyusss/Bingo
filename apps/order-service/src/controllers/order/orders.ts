@@ -1926,10 +1926,31 @@ export const updateDeliveryStatus = async (
       existingOrder.deliveryStatus || "Ordered",
     );
     const nextIndex = statusOrder.indexOf(deliveryStatus);
+    // deliveryStatus is a free string in the schema, so a legacy or hand-written
+    // value indexes to -1. Such an order can still move to the first step - it is
+    // recovered, not stranded - and the refusal below names the value it read
+    // instead of calling the order "undefined".
+    const currentStep = currentIndex === -1 ? null : statusOrder[currentIndex];
+    const nextStep =
+      currentIndex + 1 < statusOrder.length ? statusOrder[currentIndex + 1] : null;
     if (nextIndex <= currentIndex) {
       return next(
         new ValidationError(
-          `Cannot move an order from ${statusOrder[currentIndex]} back to ${deliveryStatus}.`,
+          `Cannot move an order from ${currentStep ?? existingOrder.deliveryStatus} back to ${deliveryStatus}.`,
+        ),
+      );
+    }
+    // One step at a time. Any forward jump used to be allowed, so a seller could
+    // take an order from Ordered straight to Delivered in a single call with no
+    // shipment and no handover recorded - and for a card order the money is
+    // already in the seller's Stripe account by then, with Delivered ending the
+    // buyer's window to dispute it.
+    if (nextIndex > currentIndex + 1) {
+      return next(
+        new ValidationError(
+          currentStep === null
+            ? `This order's delivery status (${existingOrder.deliveryStatus}) is not a step this control knows, so the only step it can take is ${statusOrder[0]}.`
+            : `Delivery moves one step at a time: this order is ${currentStep}, so the next step is ${nextStep}, not ${deliveryStatus}.`,
         ),
       );
     }

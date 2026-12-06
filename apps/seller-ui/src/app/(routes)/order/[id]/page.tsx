@@ -4,6 +4,7 @@ import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { useParams, useRouter } from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
+import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
 
 interface OrderItem {
   productId: string;
@@ -177,9 +178,11 @@ const Page = () => {
       });
       await fetchOrder();
       setToast({ message: "Status updated successfully!", type: "success" });
-    } catch {
-      setError("Failed to update status.");
-      setToast({ message: "Failed to update status.", type: "error" });
+    } catch (err) {
+      // A refusal from the route names the step the order is at and the one it can
+      // move to, so it is shown. A 5xx or a request that never answered keeps the
+      // plain sentence instead of telling a seller the server broke.
+      setToast({ message: updateStatusMessage(err), type: "error" });
     } finally {
       setUpdating(false);
     }
@@ -275,11 +278,17 @@ const Page = () => {
                   <option
                     key={status}
                     value={status}
-                    disabled={idx < currentStatusIdx}
+                    // Only the step that follows is offered: the route refuses a
+                    // jump, so offering one would be a control that always fails.
+                    disabled={
+                      idx < currentStatusIdx || idx > currentStatusIdx + 1
+                    }
                     title={
                       idx < currentStatusIdx
                         ? "Cannot revert to previous status"
-                        : ""
+                        : idx > currentStatusIdx + 1
+                          ? "Delivery moves one step at a time"
+                          : ""
                     }
                   >
                     {status}

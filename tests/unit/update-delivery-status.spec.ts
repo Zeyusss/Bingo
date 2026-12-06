@@ -215,3 +215,54 @@ describe("updateDeliveryStatus as an admin", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 });
+
+// A jump is not a transition. Ordered straight to Delivered in one call records
+// no shipment and no handover, and on a card order the money is already with the
+// seller by then: Delivered is what ends the buyer's window to dispute it.
+describe("updateDeliveryStatus one step at a time", () => {
+  it("refuses to jump an order straight to Delivered", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, deliveryStatus: "Ordered" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Delivered") as any, res as any, next);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next.mock.calls[0][0].message).toContain("one step at a time");
+    expect(next.mock.calls[0][0].message).toContain("the next step is Packed");
+  });
+
+  it("refuses to skip a step in the middle", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, deliveryStatus: "Packed" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Out for Delivery") as any, res as any, next);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next.mock.calls[0][0].message).toContain("the next step is Shipped");
+  });
+
+  it("moves the order to the step that follows", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, deliveryStatus: "Shipped" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Out for Delivery") as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(next).not.toHaveBeenCalled();
+  });
+});
+
+// deliveryStatus is a free string in the schema. A value off the ladder must not
+// strand the order, and the message must not talk about an order being undefined.
+describe("updateDeliveryStatus with a delivery status off the ladder", () => {
+  it("offers the first step to an order whose status is not one it knows", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, deliveryStatus: "Returned" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Ordered") as any, res as any, next);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("names the value it read when it refuses a step past the first", async () => {
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, deliveryStatus: "Returned" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    const message = next.mock.calls[0][0].message;
+    expect(message).toContain("Returned");
+    expect(message).not.toContain("undefined");
+  });
+});
