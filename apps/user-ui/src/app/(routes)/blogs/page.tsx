@@ -2,6 +2,7 @@
 
 import { stripHtmlTags } from "packages/utils/html/strip-html-tags";
 import React, { useState } from "react";
+import SellerStatusNote from "apps/user-ui/src/shared/components/seller-status-note";
 import Link from "next/link";
 import Image from "next/image";
 import { usePublishedBlogs } from "../../../hooks/useBlogs";
@@ -36,7 +37,7 @@ const truncate = (text: string, length: number) => {
 };
 
 
-const BlogCard = React.memo(({ blog }: { blog: Blog }) => {
+export const BlogCard = React.memo(({ blog }: { blog: Blog }) => {
   const [avatarSrc, setAvatarSrc] = useState(blog.author?.shop?.avatar?.url);
   const likesCount = blog._count?.likes ?? blog.likes?.length ?? 0;
   const commentsCount = blog._count?.comments ?? blog.comments?.length ?? 0;
@@ -166,6 +167,12 @@ const BlogCard = React.memo(({ blog }: { blog: Blog }) => {
             {blog.title}
           </h3>
         </Link>
+
+        <SellerStatusNote
+          isBlocked={blog.author?.isBlocked}
+          name={blog.author?.name}
+          className="text-xs text-gray-500 mb-2"
+        />
 
         <p className="text-sm text-gray-600 mb-3 break-words line-clamp-3">
           {truncate(blog.content || "", 150)}

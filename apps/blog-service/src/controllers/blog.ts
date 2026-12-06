@@ -593,6 +593,10 @@ export const getAllPublishedBlogs = async (
           select: {
             id: true,
             name: true,
+            // The blocked flag, so the page can say the seller is no longer
+            // active. One boolean on the author and nothing else: the name and
+            // the shop avatar are all this select carried before (row 354).
+            isBlocked: true,
             shop: {
               select: {
                 avatar: {
@@ -656,6 +660,9 @@ const blogDetailInclude = {
     select: {
       id: true,
       name: true,
+      // Same one field as the list read: the page states that the seller is no
+      // longer active (row 354).
+      isBlocked: true,
       shop: {
         select: {
           avatar: {
