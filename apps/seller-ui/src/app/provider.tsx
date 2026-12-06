@@ -1,5 +1,6 @@
 "use client";
 import React from "react";
+import { usePathname } from "next/navigation";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { createQueryClient } from "../utils/queryConfig";
@@ -22,12 +23,23 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   );
 };
 
+// The sign-in routes have no session to ask about: AuthGuard already skips the
+// probe there and renders the page. The only thing a probe from this level did on
+// those routes was ask "who is the seller" with whatever session another app left
+// in the shared cookie jar, which has one honest answer - not you - and costs a
+// request to get it. Since a role denial is now a 403 rather than a 401, that
+// request also stopped looking like a signed-out visitor to the UI run.
+const PUBLIC_ROUTES = ["/login", "/signup", "/forgot-password"];
+
 const ProvidersWithWebSocket = ({
   children,
 }: {
   children: React.ReactNode;
 }) => {
-  const { seller } = useSeller();
+  const pathname = usePathname();
+  const { seller } = useSeller({
+    enabled: !PUBLIC_ROUTES.includes(pathname ?? ""),
+  });
   
   return (
     <>
