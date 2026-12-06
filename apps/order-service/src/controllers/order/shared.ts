@@ -330,6 +330,15 @@ export const completeOrders = async (
   // The webhook reopens orders the lifecycle cron abandoned mid-payment; every
   // other path claims only orders still waiting for payment.
   claimFromStatuses: string[] = ["pending_payment"],
+  // Only the admin action that clears a reconciliation stamp sets these.
+  //   claimStampedOrder - let the claim through the stamp, which that caller
+  //     clears in the same update.
+  //   stockOnly - refuse rather than fall back to reservedStock. That action
+  //     tells the admin the units were taken from what is available now, and the
+  //     fallback would take another buyer's hold instead, so the sentence would
+  //     be false. The webhook and COD callers keep the fallback: they are
+  //     completing a payment that has already happened.
+  options: { claimStampedOrder?: boolean; stockOnly?: boolean } = {},
 ) => {
   const userId = user.id;
 
@@ -370,7 +379,7 @@ export const completeOrders = async (
         const claim = await tx.orders.updateMany({
           // A stamped order is waiting for a person, not for a completion - see
           // claimableOrderWhere for why the stamp's column needs unset().
-          where: claimableOrderWhere(order.id, claimFromStatuses),
+          where: claimableOrderWhere(order.id, claimFromStatuses, options),
           data: orderUpdate as Prisma.ordersUpdateManyMutationInput,
         });
         if (claim.count === 0) {
@@ -476,6 +485,11 @@ export const completeOrders = async (
             },
           });
           if (taken.count === 0) {
+            // This caller promised the units came from available stock; it does
+            // not get to spend another buyer's hold to keep the promise.
+            if (options.stockOnly) {
+              throw new OutOfStockError(item.productId);
+            }
             const converted = await tx.products.updateMany({
               where: {
                 id: item.productId,
