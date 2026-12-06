@@ -49,15 +49,14 @@ export const buildSellerPaymentsWhere = (
   };
 
   if (search) {
-    // The same arms as the order list: an order id prefix, then buyer name and
-    // email. The term is escaped before it becomes a pattern, because `contains`
+    // The same arms as the order list: an order id prefix, then buyer name. Not
+    // the buyer's email: sellers do not see or search by it. The term is escaped before it becomes a pattern, because `contains`
     // on the Mongo connector is a regex and an unescaped "+" or "(" either
     // misses or throws.
     const rx = escapeRegex(search);
     where.OR = [
       ...orderIdSearchClause(search),
       { user: { name: { contains: rx, mode: "insensitive" } } },
-      { user: { email: { contains: rx, mode: "insensitive" } } },
     ];
   }
 

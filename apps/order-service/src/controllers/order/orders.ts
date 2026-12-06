@@ -1722,14 +1722,6 @@ export const getSellerOrders = async (
               mode: 'insensitive'
             }
           }
-        },
-        {
-          user: {
-            email: {
-              contains: rx,
-              mode: 'insensitive'
-            }
-          }
         }
       );
       
@@ -1819,7 +1811,7 @@ export const getSellerOrders = async (
         // page, plus the buyer they need to recognise the order by.
         select: {
           ...orderLineView("seller"),
-          user: { select: orderBuyerSelect(true) },
+          user: { select: orderSellerBuyerSelect() },
           items: { select: orderItemView("seller") },
         },
         orderBy,
@@ -1839,7 +1831,7 @@ export const getSellerOrders = async (
       success: true,
       orders: orders.map((order: any) => ({
         ...pickFields(order, orderLineView("seller")),
-        user: pickBuyer(order.user, true),
+        user: pickSellerBuyer(order.user),
         items: order.items.map((item: any) => pickFields(item, orderItemView("seller"))),
       })),
       pagination: {
@@ -1955,21 +1947,36 @@ export const orderListSelect = () => ({
 const ORDER_ADMIN_BUYER_VIEW = { id: true, name: true } as const;
 const ORDER_ADMIN_SHOP_VIEW = { id: true, name: true } as const;
 
-// The buyer attached to an order on a staff list. Same rule one level down: the
-// select is built from this, and the response is picked through it, so widening
-// the select by a field cannot put it on every seller's list.
+// The buyer on a seller's order list: the name they recognise the order by, and
+// the avatar. Never the email. A seller who has the buyer's address can take the
+// sale off the platform, so the owner decided sellers do not see it or search by
+// it. The response carries only what this view lists, so the field cannot reach
+// the seller by default.
+const ORDER_SELLER_BUYER_VIEW = { id: true, name: true } as const;
+
+// The buyer on an admin list that identifies them for support: name and email.
 const ORDER_BUYER_VIEW = { id: true, name: true, email: true } as const;
 
-export const orderBuyerSelect = (withAvatar: boolean): Record<string, any> =>
-  withAvatar ? { ...ORDER_BUYER_VIEW, avatar: { select: { url: true } } } : { ...ORDER_BUYER_VIEW };
+export const orderSellerBuyerSelect = (): Record<string, any> => ({
+  ...ORDER_SELLER_BUYER_VIEW,
+  avatar: { select: { url: true } },
+});
+export const orderBuyerSelect = (): Record<string, any> => ({ ...ORDER_BUYER_VIEW });
 
 export const orderAdminBuyerSelect = (): Record<string, any> => ({ ...ORDER_ADMIN_BUYER_VIEW });
 export const orderAdminShopSelect = (): Record<string, any> => ({ ...ORDER_ADMIN_SHOP_VIEW });
 
-export const pickBuyer = (buyer: any, withAvatar: boolean) => {
+export const pickSellerBuyer = (buyer: any) => {
   if (!buyer) return null;
-  const picked = pickFields(buyer, ORDER_BUYER_VIEW);
-  return withAvatar ? { ...picked, avatar: buyer.avatar ? { url: buyer.avatar.url } : null } : picked;
+  return {
+    ...pickFields(buyer, ORDER_SELLER_BUYER_VIEW),
+    avatar: buyer.avatar ? { url: buyer.avatar.url } : null,
+  };
+};
+
+export const pickBuyer = (buyer: any) => {
+  if (!buyer) return null;
+  return pickFields(buyer, ORDER_BUYER_VIEW);
 };
 
 /** Keeps only the listed fields, so a wider query cannot widen the response. */
@@ -2763,7 +2770,7 @@ export const getRecentOrders = async (
       // bookkeeping and the payment intent id.
       select: {
         ...orderLineView("admin"),
-        user: { select: orderBuyerSelect(false) },
+        user: { select: orderBuyerSelect() },
         items: { take: 1, select: orderItemView("admin") },
       },
     });
@@ -2782,7 +2789,7 @@ export const getRecentOrders = async (
 
     const ordersWithProducts = orders.map((order: any) => ({
       ...pickFields(order, orderLineView("admin")),
-      user: pickBuyer(order.user, false),
+      user: pickBuyer(order.user),
       items: order.items.map((item: any, index: number) => {
         const view = pickFields(item, orderItemView("admin"));
         return index === 0 ? { ...view, product: productMap.get(item.productId) ?? null } : view;

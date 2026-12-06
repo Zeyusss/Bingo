@@ -230,7 +230,7 @@ const OrdersTable = () => {
             },
           }}
           onClearFilters={clearFilters}
-          placeholder="Search orders by ID, buyer name, or email..."
+          placeholder="Search orders by ID or buyer name..."
         />
 
         <div className="bg-white rounded-2xl border border-orange-100 overflow-hidden shadow-lg">

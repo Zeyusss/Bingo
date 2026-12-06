@@ -69,7 +69,7 @@ it("finds the row from the six characters the table prints", async () => {
 
 it("does not use the id arm for a five-character term", async () => {
   const { where } = await search("abcde");
-  expect(where.OR).toHaveLength(2);
+  expect(where.OR).toHaveLength(1);
   expect(where.OR.some((arm: any) => "id" in arm)).toBe(false);
 });
 
@@ -81,7 +81,7 @@ it("matches a full id exactly", async () => {
 it("still searches a name, without an id arm", async () => {
   const { res, where } = await search("buyer one");
   expect(res.statusCode).toBe(200);
-  expect(where.OR).toHaveLength(2);
+  expect(where.OR).toHaveLength(1);
   expect(where.OR[0]).toEqual({ user: { name: { contains: "buyer one", mode: "insensitive" } } });
 });
 
@@ -93,9 +93,8 @@ it("escapes the term before it becomes a pattern", async () => {
   expect(where.OR[0]).toEqual({
     user: { name: { contains: "buyer\\+tag@example\\.com", mode: "insensitive" } },
   });
-  expect(where.OR[1]).toEqual({
-    user: { email: { contains: "buyer\\+tag@example\\.com", mode: "insensitive" } },
-  });
+  // And no arm on the buyer's email: sellers do not search by it.
+  expect(JSON.stringify(where)).not.toContain('"email"');
 });
 
 it("finds the buyer from a term with + and ( in it, instead of erroring or missing", async () => {
