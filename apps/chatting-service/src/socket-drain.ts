@@ -1,4 +1,4 @@
-import type { WebSocket } from "ws";
+import { WebSocket } from "ws";
 
 // Walking every chat socket this process holds.
 //
@@ -13,6 +13,21 @@ import type { WebSocket } from "ws";
 // sockets. Importing the websocket module would connect Kafka, Prisma and Redis
 // at load, which is more machinery than an assertion about a loop needs.
 export type ChatSocketMap = Map<string, Set<WebSocket>>;
+
+/** The close code the drain sends: 1001, going away, so a client reconnects elsewhere. */
+export const DRAIN_CLOSE_CODE = 1001;
+
+/**
+ * Whether a socket is one the drain has to close: open, or still connecting. A
+ * socket that is already closing or gone is left alone - there is no close frame
+ * to send it, and nothing to terminate a moment later.
+ *
+ * This lives here rather than in the caller so the rule the module's behaviour
+ * depends on is the same rule the test asserts; a predicate re-declared in the
+ * spec would let a dropped CONNECTING survive green.
+ */
+export const isDrainable = (socket: WebSocket): boolean =>
+  socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING;
 
 /** Every socket in every map, once each. */
 export const eachChatSocket = (

@@ -1,7 +1,9 @@
 import type { WebSocket } from "ws";
 import {
+  DRAIN_CLOSE_CODE,
   drainSockets,
   eachChatSocket,
+  isDrainable,
   type ChatSocketMap,
 } from "../../apps/chatting-service/src/socket-drain";
 
@@ -32,6 +34,22 @@ const fakeSocket = (readyState: number): FakeSocket => {
 const mapOf = (entries: Array<[string, FakeSocket[]]>): ChatSocketMap =>
   new Map(entries.map(([userId, sockets]) => [userId, new Set(sockets)]));
 
+describe("the rule the drain applies", () => {
+  it("treats open and connecting as drainable, and closing or closed as not", () => {
+    // Declared here, used by the cases below: a spec that re-declares this
+    // predicate would stay green if the module dropped CONNECTING and stopped
+    // closing sockets that never finished their handshake.
+    expect(isDrainable(fakeSocket(OPEN))).toBe(true);
+    expect(isDrainable(fakeSocket(CONNECTING))).toBe(true);
+    expect(isDrainable(fakeSocket(2))).toBe(false); // CLOSING
+    expect(isDrainable(fakeSocket(CLOSED))).toBe(false);
+  });
+
+  it("sends 1001 going away, so a client reconnects to another replica", () => {
+    expect(DRAIN_CLOSE_CODE).toBe(1001);
+  });
+});
+
 describe("walking a process's chat sockets", () => {
   it("reaches every socket, not one per user", () => {
     // Two maps (a test runs two servers against one Redis) and three sockets over
@@ -55,14 +73,15 @@ describe("walking a process's chat sockets", () => {
     const map = mapOf([["user-1", [open, connecting, closed]]]);
 
     const drained = drainSockets([map], {
-      isOpen: (socket) =>
-        socket.readyState === OPEN || socket.readyState === CONNECTING,
-      close: (socket) => socket.close(1001, "server shutting down"),
+      isOpen: isDrainable,
+      close: (socket) => socket.close(DRAIN_CLOSE_CODE, "server shutting down"),
     });
 
     expect(drained).toHaveLength(2);
-    expect(open.calls).toEqual([{ code: 1001, reason: "server shutting down" }]);
-    expect(connecting.calls).toEqual([{ code: 1001, reason: "server shutting down" }]);
+    expect(open.calls).toEqual([{ code: DRAIN_CLOSE_CODE, reason: "server shutting down" }]);
+    expect(connecting.calls).toEqual([
+      { code: DRAIN_CLOSE_CODE, reason: "server shutting down" },
+    ]);
     // A socket that has already gone is not a close to send, and it is not one to
     // terminate a second later either, so it is not in the returned list.
     expect(closed.calls).toEqual([]);
@@ -81,10 +100,12 @@ describe("walking a process's chat sockets", () => {
 
     const drained = drainSockets([map], {
       isOpen: () => true,
-      close: (socket) => socket.close(1001, "server shutting down"),
+      close: (socket) => socket.close(DRAIN_CLOSE_CODE, "server shutting down"),
     });
 
     expect(drained).toEqual([first, second]);
-    expect(second.calls).toEqual([{ code: 1001, reason: "server shutting down" }]);
+    expect(second.calls).toEqual([
+      { code: DRAIN_CLOSE_CODE, reason: "server shutting down" },
+    ]);
   });
 });

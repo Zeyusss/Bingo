@@ -24,7 +24,12 @@ import {
   unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
 import { WebSocketServer, WebSocket } from "ws";
-import { drainSockets, type ChatSocketMap as SocketMap } from "./socket-drain";
+import {
+  DRAIN_CLOSE_CODE,
+  drainSockets,
+  isDrainable,
+  type ChatSocketMap as SocketMap,
+} from "./socket-drain";
 
 // Diagnostics for a frame that was answered without doing what it asked. Module
 // scope on purpose: a client reconnecting in a loop would otherwise log once per
@@ -753,9 +758,8 @@ export const closeChatSockets = () => {
   // The traversal is in socket-drain.ts: a map holds one Set of sockets per user,
   // and walking the map with forEach hands back the Set, not a socket.
   const open = drainSockets(socketMaps, {
-    isOpen: (socket) =>
-      socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING,
-    close: (socket) => socket.close(1001, "server shutting down"),
+    isOpen: isDrainable,
+    close: (socket) => socket.close(DRAIN_CLOSE_CODE, "server shutting down"),
   });
   if (open.length > 0) {
     const timer = setTimeout(() => {
