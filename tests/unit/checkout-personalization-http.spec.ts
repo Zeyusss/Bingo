@@ -83,11 +83,13 @@ jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
 });
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import type { Server } from "http";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { errorMiddleware } from "@packages/error-handler/error-middleware";
 import router from "../../apps/order-service/src/routes/order.routes";
+import { sessionFor } from "../helpers/csrf-session";
 
 const db = prisma as any;
 
@@ -96,7 +98,8 @@ let base: string;
 
 beforeAll(async () => {
   const app = express();
-  app.use(express.json());
+    app.use(express.json());
+  app.use(cookieParser());
   app.use("/api", router);
   app.use(errorMiddleware);
   await new Promise<void>((resolve) => {
@@ -113,7 +116,7 @@ afterAll(async () => {
 const post = (path: string, body: unknown) =>
   fetch(`${base}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...sessionFor("user").headers },
     body: JSON.stringify(body),
   });
 
