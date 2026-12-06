@@ -693,6 +693,11 @@ const Page = () => {
     );
     setMarkedAsSeenConversations(prev => new Set(prev).add(selectedChat.conversationId));
     setMessage("");
+    // A send moves the reader, and that is the difference between this call and
+    // the effect that guards arriving messages: they pressed send, so they expect
+    // to see their own message land wherever they had been reading. Unconditional
+    // on purpose - it is not behind the at-bottom check, and it should not be put
+    // there by someone tidying this file.
     scrollToBottom();
   };
 
@@ -747,6 +752,8 @@ const Page = () => {
     );
     setMarkedAsSeenConversations(prev => new Set(prev).add(selectedChat.conversationId));
 
+    // Same as a text send: the reader's own action, so it may move them. See the
+    // note on the text send above.
     scrollToBottom();
   };
 
@@ -937,6 +944,13 @@ const Page = () => {
                 <div
                   ref={messageContainerRef}
                   onScroll={handleThreadScroll}
+                  // Load-bearing, not decoration. The effect below measures the
+                  // rows once, when they change; what keeps the reader still while
+                  // an image above them finishes loading is the browser's scroll
+                  // anchoring, which is on by default. It is declared here so the
+                  // behaviour is this page's rather than a default nobody wrote
+                  // down - do not set it to none.
+                  style={{ overflowAnchor: "auto" }}
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
                   {hasMore && (
