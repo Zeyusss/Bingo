@@ -7,6 +7,7 @@ import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { registerLiveSender } from "./live-events";
+import { presenceRecipientKeys } from "./presence-recipients";
 import {
   clearUnseenCount,
   getUnseenCount,
@@ -197,12 +198,14 @@ export async function createWebSocketServer(server: HttpServer) {
         },
       });
 
-      connectedUsers.forEach((userSockets, userId) => {
-        if (userId === registeredUserId) return;
-        userSockets.forEach((socket) => {
-          if (socket.readyState === WebSocket.OPEN) socket.send(statusMessage);
-        });
+      // Only the people this account has a conversation with hear about it. A
+      // failed lookup sends nothing: presence is not worth telling the whole
+      // platform about because the database was slow.
+      const recipients = await presenceRecipientKeys({ id: rawUserId, isSeller }).catch((error) => {
+        console.error("Failed to resolve presence recipients:", error);
+        return [] as string[];
       });
+      recipients.forEach((key) => sendToUser(key, statusMessage));
     })();
 
     const ttlInterval = setInterval(async () => {
@@ -542,11 +545,13 @@ export async function createWebSocketServer(server: HttpServer) {
         },
       });
 
-      connectedUsers.forEach((otherSockets) => {
-        otherSockets.forEach((socket) => {
-          if (socket.readyState === WebSocket.OPEN) socket.send(statusMessage);
-        });
+      // Same recipient rule as the connect handler: the conversations this
+      // account is in, not every socket on the server.
+      const recipients = await presenceRecipientKeys({ id: rawUserId, isSeller }).catch((error) => {
+        console.error("Failed to resolve presence recipients:", error);
+        return [] as string[];
       });
+      recipients.forEach((key) => sendToUser(key, statusMessage));
     });
     ws.on("error", (err) => {
       console.error("WebSocket error :", err);
