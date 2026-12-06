@@ -155,3 +155,78 @@ it("marks a service whose health could not be read instead of showing it as zero
   expect(line.textContent).toContain("product-service unavailable (health answered 502)");
   expect(line.textContent).toContain("seller-service 0");
 });
+
+// The reviewer's four: where the panel sits, that an unreadable service is not
+// read as a number, that a long dropped-key list is capped, and that a row
+// without a job id does not look like a job named "unknown job".
+it("sits below the job table, not between the filters and it", async () => {
+  mockFetch(
+    { rows: [{ jobId: "case_sweep", at: "2026-12-06T15:05:00.000Z", status: "Failed", droppedKeys: [] }], readError: null },
+    { "order-service": healthy, "product-service": healthy, "seller-service": healthy }
+  );
+
+  render(<CronJobsPage />);
+
+  const panel = await screen.findByTestId("record-failures");
+  const table = screen.getAllByRole("table")[0];
+  // DOCUMENT_POSITION_FOLLOWING: the panel comes after the job table.
+  expect(table.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("caps the dropped-key list and keeps the whole list on the row", async () => {
+  mockFetch(
+    {
+      rows: [
+        {
+          jobId: "case_sweep",
+          at: "2026-12-06T15:05:00.000Z",
+          status: "Failed",
+          droppedKeys: ["redisError", "startedAt", "durationMs", "status", "error", "details"],
+        },
+      ],
+      readError: null,
+    },
+    { "order-service": healthy, "product-service": healthy, "seller-service": healthy }
+  );
+
+  render(<CronJobsPage />);
+
+  const panel = await screen.findByTestId("record-failures");
+  expect(panel.textContent).toContain("redisError, startedAt, durationMs and 3 more");
+  expect(panel.textContent).not.toContain("error, details");
+  // Nothing is lost: the full list is on the element.
+  const capped = Array.from(panel.querySelectorAll("[title]")).find((el) =>
+    el.getAttribute("title")?.includes("dropped") === false && el.getAttribute("title")?.includes("details")
+  );
+  expect(capped?.getAttribute("title")).toBe("redisError, startedAt, durationMs, status, error, details");
+});
+
+it("sets a service that did not answer apart from the counts", async () => {
+  mockFetch(
+    { rows: [], readError: null },
+    { "order-service": "down", "product-service": healthy, "seller-service": healthy }
+  );
+
+  render(<CronJobsPage />);
+
+  const line = await screen.findByTestId("record-health");
+  const unavailable = Array.from(line.querySelectorAll("span")).find((el) =>
+    el.textContent?.includes("order-service unavailable")
+  );
+  // Not the same size, weight and colour as the numbers beside it.
+  expect(unavailable?.className).toContain("font-semibold");
+  expect(unavailable?.className).toContain("text-red-700");
+});
+
+it("does not render a missing job id as a job called unknown job", async () => {
+  mockFetch(
+    { rows: [{ jobId: null, at: "2026-12-06T15:05:00.000Z", status: null, droppedKeys: [] }], readError: null },
+    { "order-service": healthy, "product-service": healthy, "seller-service": healthy }
+  );
+
+  render(<CronJobsPage />);
+
+  const panel = await screen.findByTestId("record-failures");
+  expect(panel.textContent).not.toContain("unknown job");
+  expect(panel.textContent).toContain("job id not recorded");
+});

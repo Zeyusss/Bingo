@@ -428,86 +428,6 @@ export default function CronJobsPage() {
         </div>
 
        
-        {/* Runs that could not be recorded. A job whose record was not written
-            shows in the table below as "Never", which is what a stopped job
-            shows, so the ones that fell back to Mongo are listed here instead of
-            being inferred from a missing last run. */}
-        {recordFailures && (
-          <div className="bg-white rounded-lg shadow mb-6" data-testid="record-failures">
-            <div className="px-6 py-4 border-b border-gray-200">
-              <h2 className="text-lg font-semibold text-gray-900">Runs that could not be recorded</h2>
-              <p className="text-xs text-gray-500 mt-1">
-                A job that ran while its record could not be written shows below as &quot;Never&quot;, the same as a job that stopped.
-                These are the runs that fell back to the database, most recent first.
-              </p>
-            </div>
-
-            {recordFailures.readError ? (
-              <div className="px-6 py-4 bg-red-50 text-sm text-red-800" data-testid="record-failures-read-error">
-                <span className="font-medium">The failure log could not be read.</span>{' '}
-                {recordFailures.readError}. This is a failed read, not an empty list: no failures and a broken query
-                would otherwise look the same here.
-              </div>
-            ) : recordFailures.rows.length === 0 ? (
-              <div className="px-6 py-4 text-sm text-gray-500" data-testid="record-failures-empty">
-                No runs have failed to record.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full divide-y divide-gray-200">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Job</th>
-                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">When</th>
-                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Dropped fields</th>
-                    </tr>
-                  </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
-                    {recordFailures.rows.map((failure, index) => (
-                      <tr key={`${failure.jobId ?? 'unknown'}-${failure.at}-${index}`} className="hover:bg-gray-50">
-                        <td className="px-6 py-3 text-sm font-medium text-gray-900">
-                          {failure.jobId || 'unknown job'}
-                        </td>
-                        <td className="px-3 py-3 text-xs text-gray-900">{formatDate(failure.at)}</td>
-                        <td className="px-3 py-3 text-xs text-gray-900">{failure.status || 'unknown'}</td>
-                        <td className="px-3 py-3 text-xs text-gray-900">
-                          {/* What the sanitiser refused to store. A row that says a field was dropped is
-                              still a row that says the record was lost. */}
-                          {failure.droppedKeys.length > 0 ? (
-                            <span className="font-mono break-words">{failure.droppedKeys.join(', ')}</span>
-                          ) : (
-                            <span className="text-gray-500">none</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {recordHealth.length > 0 && (
-              <div className="px-6 py-3 border-t border-gray-100 text-xs text-gray-600" data-testid="record-health">
-                <span className="font-medium">Records each service failed to write since it started: </span>
-                {recordHealth
-                  .map((row) =>
-                    row.error
-                      ? `${row.service} unavailable (${row.error})`
-                      : `${row.service} ${row.health?.writeFailures ?? 0}${
-                          row.health?.lastWriteFailure ? `, last ${row.health.lastWriteFailure.jobId}` : ''
-                        }`
-                  )
-                  .join(' \u00b7 ')}
-                <p className="text-gray-500 mt-1">
-                  Counted in each service&apos;s own process: other replicas, and anything lost before it started, are not in
-                  these numbers. The table above is the durable record.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-
         <div className="bg-white rounded-lg shadow">
           <div className="overflow-x-auto">
             <table className="w-full divide-y divide-gray-200">
@@ -670,6 +590,114 @@ export default function CronJobsPage() {
             </div>
           )}
         </div>
+        {/* Runs that could not be recorded. A job whose record was not written
+            shows in the table above as "Never", which is what a stopped job
+            shows, so the ones that fell back to Mongo are listed here instead of
+            being inferred from a missing last run.
+
+            Below the table on purpose: above it, the search box and the two
+            filters sat directly on this panel and read as its controls while the
+            table they filter was a card away. */}
+        {recordFailures && (
+          <div className="bg-white rounded-lg shadow mt-6" data-testid="record-failures">
+            <div className="px-6 py-4 border-b border-gray-200">
+              <h2 className="text-lg font-semibold text-gray-900">Runs that could not be recorded</h2>
+              <p className="text-xs text-gray-500 mt-1">
+                A job that ran while its record could not be written shows in the table above as &quot;Never&quot;, the same as a job that stopped.
+                These are the runs that fell back to the database, most recent first.
+              </p>
+              <p className="text-xs text-gray-500 mt-1">
+                This panel is absent when the job list itself could not be loaded. No panel then does not mean nothing failed.
+              </p>
+            </div>
+
+            {recordFailures.readError ? (
+              <div className="px-6 py-4 bg-red-50 text-sm text-red-800" data-testid="record-failures-read-error">
+                <span className="font-medium">The failure log could not be read.</span>{' '}
+                {recordFailures.readError}. This is a failed read, not an empty list: no failures and a broken query
+                would otherwise look the same here.
+              </div>
+            ) : recordFailures.rows.length === 0 ? (
+              <div className="px-6 py-4 text-sm text-gray-500" data-testid="record-failures-empty">
+                No runs have failed to record.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full divide-y divide-gray-200">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Job</th>
+                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">When</th>
+                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Dropped fields</th>
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white divide-y divide-gray-200">
+                    {recordFailures.rows.map((failure, index) => (
+                      <tr key={`${failure.jobId ?? 'unknown'}-${failure.at}-${index}`} className="hover:bg-gray-50">
+                        <td className="px-6 py-3 text-sm font-medium text-gray-900">
+                          {/* A row that lost its id is not a job called "unknown job". */}
+                          {failure.jobId ? (
+                            failure.jobId
+                          ) : (
+                            <span className="italic font-normal text-gray-500">job id not recorded</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-xs text-gray-900">{formatDate(failure.at)}</td>
+                        <td className="px-3 py-3 text-xs text-gray-900">{failure.status || 'unknown'}</td>
+                        <td className="px-3 py-3 text-xs text-gray-900">
+                          {/* What the sanitiser refused to store. A row that says a field was dropped is
+                              still a row that says the record was lost. */}
+                          {failure.droppedKeys.length > 0 ? (
+                            // Capped at three: six keys were one line at 1440 and
+                            // four at 900. The full list is on the row's title.
+                            <span className="font-mono break-words" title={failure.droppedKeys.join(', ')}>
+                              {failure.droppedKeys.slice(0, 3).join(', ')}
+                              {failure.droppedKeys.length > 3
+                                ? ` and ${failure.droppedKeys.length - 3} more`
+                                : ''}
+                            </span>
+                          ) : (
+                            <span className="text-gray-500">none</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {recordHealth.length > 0 && (
+              <div className="px-6 py-3 border-t border-gray-100 text-xs text-gray-600" data-testid="record-health">
+                <span className="font-medium">Records each service failed to write since it started: </span>
+                {recordHealth.map((row, index) => (
+                  <React.Fragment key={row.service}>
+                    {index > 0 && <span className="text-gray-400"> \u00b7 </span>}
+                    {row.error ? (
+                      // Not a number: a service that did not answer is set apart,
+                      // because "unavailable" at the same size and colour as the
+                      // counts beside it reads as one of them.
+                      <span className="font-semibold text-red-700">
+                        {row.service} unavailable ({row.error})
+                      </span>
+                    ) : (
+                      <span>
+                        {row.service} {row.health?.writeFailures ?? 0}
+                        {row.health?.lastWriteFailure ? `, last ${row.health.lastWriteFailure.jobId}` : ''}
+                      </span>
+                    )}
+                  </React.Fragment>
+                ))}
+                <p className="text-gray-500 mt-1">
+                  Counted in each service&apos;s own process: other replicas, and anything lost before it started, are not in
+                  these numbers. The table above is the durable record.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
       </div>
 
      
