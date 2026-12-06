@@ -1235,7 +1235,16 @@ export const createPaymentSession = async (
           }
         }
         const claimed = await prisma.orders.updateMany({
-          where: { id: stale.id, status: "pending_payment" },
+          // Not an order the reconciliation has stamped. The stamp leaves the
+          // status it read, so a stamped order can still read pending_payment
+          // here - but its units are already back, and abandoning it would
+          // release the same reservation a second time and write
+          // recoveryEmailSentAt for a buyer who is still checking out.
+          where: {
+            id: stale.id,
+            status: "pending_payment",
+            AND: [unset("needsReconciliationAt")],
+          },
           data: {
             status: "abandoned",
             updatedAt: new Date(),

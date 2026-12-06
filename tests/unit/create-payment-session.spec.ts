@@ -523,7 +523,12 @@ describe("createPaymentSession", () => {
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "old-order", status: "pending_payment" },
+        where: expect.objectContaining({
+          id: "old-order",
+          status: "pending_payment",
+          // The claim asks for an order the reconciliation has not stamped.
+          AND: expect.any(Array),
+        }),
         data: expect.objectContaining({ status: "abandoned" }),
       }),
     );
@@ -531,6 +536,45 @@ describe("createPaymentSession", () => {
     // The old checkout page still holds this id; without the delete its
     // verify call would load a session whose orders are already abandoned.
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+  });
+
+  it("leaves a stamped old order to the reconciliation that already closed it", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      status: "requires_payment_method",
+    });
+    db.orders.findMany.mockResolvedValueOnce([
+      {
+        id: "stamped-order",
+        sessionId: "old-session",
+        paymentIntentId: null,
+        needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+        items: [{ productId: "product-a", quantity: 2 }],
+      },
+    ]);
+    // The fake honours the claim the way the database would. `unset()` compiles
+    // to { AND: [{ OR: [{ needsReconciliationAt: null }, { needsReconciliationAt:
+    // { isSet: false } }] }] }, so a stamped order is not matched and the claim
+    // misses - which is what leaves the order alone.
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
+      return guarded ? { count: 0 } : { count: 1 };
+    });
+
+    await call();
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "stamped-order",
+          status: "pending_payment",
+          AND: expect.any(Array),
+        }),
+      }),
+    );
+    // Nothing was released for its units, and nothing was abandoned: the sweep
+    // that stamped it already gave the units back.
+    expect(db.$runCommandRaw).not.toHaveBeenCalled();
   });
 
   it("leaves an old order alone while its intent is already moving money", async () => {
