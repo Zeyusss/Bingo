@@ -89,11 +89,17 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
     });
 
     // The seller has CASE_UNLOCK_HOURS to answer before the buyer may open a
-    // case, so they have to hear about the ask. sellerNotifiedAt is written only
-    // when the notification was actually created: the field means "the seller
-    // was told", and a failed write must not leave a row claiming a notice that
-    // never went out. Neither failure costs the buyer their request - it is
+    // case, so they have to hear about the ask. sellerNotifiedAt means "the
+    // seller was told", so the notice and the stamp are one write: in a single
+    // transaction, a stamp that fails takes the notification with it and a
+    // notification that fails leaves the stamp unwritten. Split in two, a stamp
+    // that failed after the notice landed recorded "not told" about a seller who
+    // was told, and nothing reads this field yet - which is exactly why it has to
+    // be right before something does.
+    //
+    // Neither failure costs the buyer their request: the help request row is
     // already created, and it is their record of asking.
+    let notifiedHelpRequest: any = null;
     try {
       const shop = await prisma.shops.findUnique({
         where: { id: order.shopId },
@@ -104,20 +110,22 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
           `Help request ${helpRequest.id} on order ${order.id}: shop ${order.shopId} has no seller to notify.`,
         );
       } else {
-        await prisma.notifications.create({
-          data: {
-            title: "A buyer needs help with an order",
-            message:
-              `Order ${order.id}: ${HELP_TYPE_LABELS[String(type)] ?? "a problem was reported"}. ` +
-              `"${helpPreview(text)}" Answer within ${CASE_UNLOCK_HOURS} hours, or the buyer can open a case.`,
-            creatorId: String(userId),
-            receiverId: shop.sellerId,
-            redirect_link: "/dashboard/orders",
-          },
-        });
-        await prisma.help_requests.update({
-          where: { id: helpRequest.id },
-          data: { sellerNotifiedAt: new Date() },
+        notifiedHelpRequest = await prisma.$transaction(async (tx: any) => {
+          await tx.notifications.create({
+            data: {
+              title: "A buyer needs help with an order",
+              message:
+                `Order ${order.id}: ${HELP_TYPE_LABELS[String(type)] ?? "a problem was reported"}. ` +
+                `"${helpPreview(text)}" Answer within ${CASE_UNLOCK_HOURS} hours, or the buyer can open a case.`,
+              creatorId: String(userId),
+              receiverId: shop.sellerId,
+              redirect_link: "/dashboard/orders",
+            },
+          });
+          return tx.help_requests.update({
+            where: { id: helpRequest.id },
+            data: { sellerNotifiedAt: new Date() },
+          });
         });
       }
     } catch (notifyError: any) {
@@ -126,7 +134,10 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
       );
     }
 
-    return res.status(201).json({ helpRequest });
+    // The row as it stands after the stamp. Returning the one read before it left
+    // a client looking at sellerNotifiedAt: null for a notice that had just gone
+    // out.
+    return res.status(201).json({ helpRequest: notifiedHelpRequest ?? helpRequest });
   } catch (error: any) {
     return next(error);
   }
