@@ -27,6 +27,19 @@ export const REFRESH_COOKIE_BY_ROLE = {
   admin: "admin_refresh_token",
 } as const;
 
+// Row 297: the double-submit CSRF token, one cookie per role so a browser holding
+// a buyer and a seller session at once carries both. Unlike the auth cookies
+// these are readable by script - that is the point, the client copies the value
+// into CSRF_HEADER - and they hold nothing a forger can use: the server accepts
+// a value only if it equals the HMAC of a refresh session this browser presented.
+export const CSRF_COOKIE_BY_ROLE = {
+  user: "csrf_token",
+  seller: "seller_csrf_token",
+  admin: "admin_csrf_token",
+} as const;
+
+export const CSRF_HEADER = "x-csrf-token";
+
 export function getAuthCookieOptions() {
   const nodeEnv = process.env.NODE_ENV || "development";
   const envSecure = process.env.COOKIE_SECURE;

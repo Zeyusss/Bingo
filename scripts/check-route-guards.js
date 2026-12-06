@@ -83,7 +83,8 @@ const GUARDS = {
 
 // Middleware that is not an identity guard: limiters, caches, audit rows.
 const NON_GUARD =
-  /(RateLimiter|Limiter|limit|rateLimit|cache|Cache|auditRoute|plainBodyFields|bodyParser|swaggerUi|accountAttemptGate)/;
+  /(RateLimiter|Limiter|limit|rateLimit|cache|Cache|auditRoute|plainBodyFields|bodyParser|swaggerUi|accountAttemptGate|Csrf)/;
+
 
 // Markers a route mounts to widen one named rule, never an identity guard: they
 // decide nothing about who the caller is, they tell a guard further down that this
@@ -150,6 +151,21 @@ const NO_SESSION_ROUTES = new Set([
   "POST /api/logout-seller",
 ]);
 const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
+
+// Row 297: a route that reads the auth cookies and changes something has to carry
+// a double-submit CSRF check as well as its guard. The guard answers "who is
+// this", not "did this browser mean to send it": a Lax cookie still rides a
+// sibling-subdomain or COOKIE_SAME_SITE=none request. The names are the three
+// scoped checks auth.routes.ts builds (userCsrf, sellerCsrf, anyCsrf); a route
+// renamed or added without one fails here rather than shipping the gap quietly.
+// The no-session routes are exempt because there is no cookie to ride yet - but
+// refresh and both logouts read the cookies with no guard, so they are not.
+const CSRF_CHECK = /Csrf/;
+const CSRF_EXEMPT = new Set(
+  [...NO_SESSION_ROUTES].filter(
+    (r) => !["POST /api/refresh-token", "POST /api/logout-user", "POST /api/logout-seller"].includes(r),
+  ),
+);
 // What a reason says when it leans on a guard. The names in GUARDS are exact:
 // a reason that names one must carry that guard's value in `guard`. The prose
 // forms are looser ("guarded", "requires a login", "signed in"): an entry with
@@ -528,6 +544,7 @@ function readFile(file, prefix, root = ROOT) {
       method: m[2].toUpperCase(),
       path: prefix + pathLit[1],
       guards: guardsOf(mw),
+      middleware: mw,
       otherMiddleware: mw.filter(
         (n) => !GUARDS[n] && !NON_GUARD.test(n) && !NON_GUARD_NAMES.has(n),
       ),
@@ -913,6 +930,20 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
         rule: "mount-guard",
         route,
         message: `${route.method} ${route.path} declares no ${rule.guards.join("/")} (${rule.why}); it has ${route.guards.length ? route.guards.join(", ") : "no identity guard"}`,
+      });
+    }
+
+    // 2b. Cookie-reading writes carry a CSRF check (row 297).
+    if (
+      route.file.startsWith("apps/auth-service/") &&
+      ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
+      !CSRF_EXEMPT.has(`${route.method} ${route.path}`) &&
+      !(route.middleware || []).some((n) => CSRF_CHECK.test(n))
+    ) {
+      violations.push({
+        rule: "missing-csrf",
+        route,
+        message: `${route.method} ${route.path} reads the auth cookies and changes something but carries no CSRF check (userCsrf, sellerCsrf or anyCsrf from packages/middleware/csrf.ts)`,
       });
     }
 

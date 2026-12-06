@@ -2,6 +2,7 @@ import axios from "axios";
 import { runRedirectToLogin } from "./redirect";
 import { toast as hotToast } from "react-hot-toast";
 import { canRetryMethod } from "@packages/utils/http/retry-policy";
+import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from "@packages/libs/auth/csrf-client";
 import { useStore } from "../store";
 
 // Pages fetch on the server too, where the toast library is not usable and threw, so the page returned 500.
@@ -220,6 +221,13 @@ axiosInstance.interceptors.request.use(
       startTime: Date.now(),
       retryCount: config.metadata?.retryCount || 0,
     };
+    // Row 297: every state-changing request through this instance carries the
+    // double-submit token. Reads do not need it, and a missing cookie leaves the
+    // request alone - the 403 retry below is what recovers that case.
+    const csrf = csrfHeadersFor("user", config.method);
+    if (csrf[CSRF_HEADER]) {
+      config.headers = { ...(config.headers || {}), ...csrf };
+    }
     // A background request the buyer did not start does not get a "Still
     // working on that…" toast either: nothing on screen is waiting for it.
     if (!config.quiet) stillWorkingToast(config);
@@ -336,6 +344,18 @@ axiosInstance.interceptors.response.use(
       }
     }
 
+    // Row 297: a CSRF refusal is recoverable and is never a sign-out. The 403
+    // carries a fresh token cookie for any session that is still valid; re-read
+    // it and retry exactly once. A second refusal falls through to the caller.
+    if (isCsrfFailure(error) && originalRequest && !originalRequest._csrfRetry) {
+      originalRequest._csrfRetry = true;
+      originalRequest.headers = {
+        ...(originalRequest.headers || {}),
+        ...csrfHeadersFor("user", originalRequest.method),
+      };
+      return axiosInstance(originalRequest);
+    }
+
     const is401 = status === 401;
     const isRetry = originalRequest?._retry;
 
@@ -354,12 +374,16 @@ axiosInstance.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        await axios.post(
-          `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`,
-          { role: "user" },
-          {
-            withCredentials: true,
-          },
+        // Row 297: the refresh carries the CSRF token too, and retries once when
+        // the browser had none (a cold tab gets one back on the 403).
+        await withCsrfRetry(
+          (headers) =>
+            axios.post(
+              `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`,
+              { role: "user" },
+              { withCredentials: true, headers },
+            ),
+          "user",
         );
         isRefreshing = false;
         onRefreshSuccess();

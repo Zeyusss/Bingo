@@ -1,9 +1,11 @@
 import { Response } from "express";
 import {
   ACCESS_COOKIE_BY_ROLE,
+  CSRF_COOKIE_BY_ROLE,
   REFRESH_COOKIE_BY_ROLE,
   getAuthCookieOptions,
 } from "@packages/libs/auth/cookie-options";
+import { csrfTokenForRefreshToken } from "@packages/libs/auth/csrf";
 
 type AuthRole = keyof typeof ACCESS_COOKIE_BY_ROLE;
 
@@ -17,6 +19,7 @@ const DEFAULT_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const AUTH_COOKIE_NAMES: readonly string[] = [
   ...Object.values(ACCESS_COOKIE_BY_ROLE),
   ...Object.values(REFRESH_COOKIE_BY_ROLE),
+  ...Object.values(CSRF_COOKIE_BY_ROLE),
 ];
 
 export const setCookie = (res: Response, name: string, value: string) => {
@@ -29,8 +32,24 @@ export const setCookie = (res: Response, name: string, value: string) => {
 export const setAccessCookie = (res: Response, role: AuthRole, value: string) =>
   setCookie(res, ACCESS_COOKIE_BY_ROLE[role], value);
 
-export const setRefreshCookie = (res: Response, role: AuthRole, value: string) =>
+// The CSRF token is derived from the refresh session, so it is set wherever the
+// refresh cookie is: login, seller registration, and every refresh. A refresh
+// mints a new session id, so the token the old session carried stops working
+// the moment this runs.
+export const setRefreshCookie = (res: Response, role: AuthRole, value: string) => {
   setCookie(res, REFRESH_COOKIE_BY_ROLE[role], value);
+  setCsrfCookie(res, role, value);
+};
+
+export const setCsrfCookie = (res: Response, role: AuthRole, refreshToken: string) => {
+  const token = csrfTokenForRefreshToken(role, refreshToken);
+  if (!token) return;
+  res.cookie(CSRF_COOKIE_BY_ROLE[role], token, {
+    ...getAuthCookieOptions(),
+    httpOnly: false,
+    maxAge: DEFAULT_MAX_AGE,
+  });
+};
 
 /** Clear one role's refresh cookie. A session the server has already refused is
  * a token the browser will keep presenting on every later request, and the

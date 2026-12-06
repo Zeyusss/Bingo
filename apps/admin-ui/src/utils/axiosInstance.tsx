@@ -1,5 +1,6 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { requestManager, RequestOptions } from './requestManager';
+import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
 
 declare module 'axios' {
   interface InternalAxiosRequestConfig {
@@ -56,6 +57,12 @@ const onRefreshSuccess = () => {
 axiosInstance.interceptors.request.use(
   (config) => {
     config.metadata = { startTime: Date.now() };
+    // Row 297: state-changing requests carry the double-submit token. A missing
+    // cookie is left to the 403 retry below.
+    const csrf = csrfHeadersFor('admin', config.method);
+    if (csrf[CSRF_HEADER]) {
+      config.headers = { ...((config.headers as any) || {}), ...csrf };
+    }
     return config;
   },
   (error) => Promise.reject(error)
@@ -103,6 +110,17 @@ axiosInstance.interceptors.response.use(
       rateLimitCount = 0;
     }
 
+    // Row 297: a CSRF refusal is recoverable, never a sign-out. The 403 sets a
+    // fresh token cookie for a live session; retry exactly once.
+    if (isCsrfFailure(error) && originalRequest && !originalRequest._csrfRetry) {
+      originalRequest._csrfRetry = true;
+      originalRequest.headers = {
+        ...(originalRequest.headers || {}),
+        ...csrfHeadersFor('admin', originalRequest.method),
+      };
+      return axiosInstance(originalRequest);
+    }
+
     if (error.response?.status === 401 && !originalRequest._retry && !isLoggingOut) {
       if (isRefreshing) {
         return new Promise((resolve) => {
@@ -114,10 +132,14 @@ axiosInstance.interceptors.response.use(
       isRefreshing = true;
       
       try {
-        await axios.post(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/api/refresh-token`,
-          { role: "admin" },
-          { withCredentials: true }
+        await withCsrfRetry(
+          (headers) =>
+            axios.post(
+              `${process.env.NEXT_PUBLIC_SERVER_URI}/api/refresh-token`,
+              { role: "admin" },
+              { withCredentials: true, headers },
+            ),
+          "admin",
         );
         
         isRefreshing = false;

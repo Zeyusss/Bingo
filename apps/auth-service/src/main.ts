@@ -30,7 +30,7 @@ const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 
 app.use(cors({
   origin: corsOrigins,
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token'],
   credentials: true ,
 }),
 );
