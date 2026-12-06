@@ -10,9 +10,17 @@ on:
 # gets four pushes in a row was holding four runners. Only on a pull request -
 # cancelling an in-flight run on the default branch would leave its state
 # unknown, so push runs keep the group but never cancel.
+#
+# `queue: max` is for those push runs. Without it a group holds one running run
+# plus one pending, and a newly queued run replaces the pending one: merges A, B,
+# C mean A runs, B waits, C takes B's place, and B's commit is never tested at
+# all. With `max` they queue instead of replacing each other. It is not allowed
+# together with `cancel-in-progress: true`; an expression is not `true`, and the
+# workflow validates - the PR side keeps cancelling.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: max
 
 permissions:
   actions: read

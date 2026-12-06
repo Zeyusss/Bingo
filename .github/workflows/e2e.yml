@@ -34,12 +34,15 @@ on:
     branches: [master]
   workflow_dispatch:
 
-# A superseded run on the same PR has nothing to add, and this suite takes 7 to
-# 11 minutes: cancel it. The workflow only runs on pull requests, so no default
-# branch run is ever in this group.
+# A superseded run on the same ref has nothing to add, and this suite takes 7 to
+# 11 minutes, so cancel it - on pull requests. This workflow also runs on push to
+# master and on workflow_dispatch, and a run on master tests a specific merged
+# sha: cancelling it because a second merge arrived would leave that sha untested
+# by this suite. So the expression, not `true`: those runs join the group and
+# wait, they never cancel anything.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
