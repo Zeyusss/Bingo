@@ -9,7 +9,7 @@
 // the default reason not filling a column, the payment method in words, and an
 // empty queue not drawn as a table with a pager.
 import React from "react";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
@@ -116,7 +116,8 @@ describe("the reconciliation queue screen", () => {
     const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
     respondWith([
       row({ id: "ord_01HZX9RECENT", needsReconciliationAt: hoursAgo(7) }),
-      row({ id: "ord_01HZX9OLDONE", needsReconciliationAt: hoursAgo(24 * 3) }),
+      row({ id: "ord_01HZX9TWODAYS", needsReconciliationAt: hoursAgo(24 * 2 + 11) }),
+      row({ id: "ord_01HZX9OLDONE", needsReconciliationAt: hoursAgo(24 * 8) }),
     ]);
     render(<ReconciliationQueuePage />);
 
@@ -124,11 +125,48 @@ describe("the reconciliation queue screen", () => {
     // The label wrapped onto two lines in every row at 1440, which made each row
     // taller and read as "Complete / order".
     expect(button.className).toContain("whitespace-nowrap");
-    expect(screen.getByText("7h")).toBeTruthy();
-    expect(screen.getByText("3d")).toBeTruthy();
-    // No mixed units left in the column.
-    expect(screen.queryByText("7 h")).toBeNull();
-    expect(screen.queryByText("3 days")).toBeNull();
+    // Outline by default, solid on hover and focus: twenty black buttons were the
+    // loudest thing on the page while the column it is sorted by was the quietest.
+    expect(button.className).toContain("border-gray-300");
+    expect(button.className).toContain("hover:bg-gray-900");
+
+    // One family, largest unit first, no division for the reader.
+    expect(screen.getByText("7 h")).toBeTruthy();
+    expect(screen.getByText("2 d 11 h")).toBeTruthy();
+    expect(screen.getByText("8 d")).toBeTruthy();
+    expect(screen.queryByText("7h")).toBeNull();
+    expect(screen.queryByText("8 days")).toBeNull();
+    // The oldest row is a shade darker; the seven-hour one is not.
+    expect(screen.getByText("8 d").className).toContain("text-gray-900");
+    expect(screen.getByText("7 h").className).toContain("text-gray-600");
+  });
+
+  it("makes the order reference usable: full id on hover, a copy control, and the order's date", async () => {
+    respondWith([row({ createdAt: "2026-12-02T10:00:00Z" })]);
+    render(<ReconciliationQueuePage />);
+
+    const link = await waitFor(() => screen.getByRole("link", { name: row().id.slice(-6) }));
+    expect(link.getAttribute("title")).toBe(row().id);
+    expect(
+      screen.getByRole("button", { name: `Copy the full order id (${row().id})` }),
+    ).toBeTruthy();
+    // So an admin on the phone can say "the order from 2 December, DEFGHI".
+    expect(screen.getByText("2 December")).toBeTruthy();
+  });
+
+  it("copies the full id from the row and says so", async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    respondWith([row()]);
+    render(<ReconciliationQueuePage />);
+
+    const copy = await waitFor(() =>
+      screen.getByRole("button", { name: `Copy the full order id (${row().id})` }),
+    );
+    fireEvent.click(copy);
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(row().id));
+    await waitFor(() => expect(screen.getByText("Copied")).toBeTruthy());
   });
 
   it("draws an empty queue as a sentence, without a table or a pager", async () => {

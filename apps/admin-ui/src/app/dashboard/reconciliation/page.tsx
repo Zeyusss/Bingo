@@ -20,7 +20,7 @@ import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
-import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 
 const PAGE_SIZE = 20;
@@ -64,15 +64,31 @@ const ownReason = (reason?: string | null) => {
 
 // How long the order has been waiting. The queue is oldest first, so this is the
 // number that says which row to look at next.
-// One unit per row, and the same three across the column: 12m, 7h, 2d. It used to
-// say "7 h" above "2 days", which reads as two different kinds of number.
+// One family across the column, largest unit first, and the reader never has to
+// divide: "45 m", "7 h", "2 d 11 h", and "8 d" once the days are all that matter.
+// It used to mix "7 h" with "2 days".
 const waitingFor = (stamp: string) => {
   const ms = Date.now() - new Date(stamp).getTime();
   const minutes = Math.floor(ms / 60_000);
-  if (minutes < 60) return `${Math.max(1, minutes)}m`;
+  if (minutes < 60) return `${Math.max(1, minutes)} m`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+  if (hours < 24) return `${hours} h`;
+  const days = Math.floor(hours / 24);
+  if (days >= 7) return `${days} d`;
+  const rest = hours - days * 24;
+  return rest === 0 ? `${days} d` : `${days} d ${rest} h`;
+};
+
+// How long a row has been waiting decides how loud it is: the queue is oldest
+// first, so the darker rows are the next ones to look at.
+const isOldest = (stamp: string) => Date.now() - new Date(stamp).getTime() >= 48 * 3_600_000;
+
+// The date in the row, so an admin on the phone can say "the order from
+// 2 December, e0f001" and paste the id from the copy control.
+const orderDate = (stamp: string) => {
+  const date = new Date(stamp);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }).format(date);
 };
 
 const ReconciliationQueuePage = () => {
@@ -87,6 +103,8 @@ const ReconciliationQueuePage = () => {
   // A refused clear is not a failed read: the rows are on screen and still good,
   // so it gets its own line instead of blanking the table.
   const [clearError, setClearError] = useState("");
+  // Which row's id was just copied, so the control says so instead of nothing.
+  const [copied, setCopied] = useState("");
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
@@ -150,6 +168,18 @@ const ReconciliationQueuePage = () => {
       );
     } finally {
       setClearing("");
+    }
+  };
+
+  // The id is what an admin needs to paste into another system; six characters is
+  // what they need to read off a screen.
+  const copyId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopied(id);
+      window.setTimeout(() => setCopied(""), 1500);
+    } catch {
+      setClearError("The order id could not be copied. Select it from the address bar after opening the order.");
     }
   };
 
@@ -225,13 +255,32 @@ const ReconciliationQueuePage = () => {
                     <tr key={row.id}>
                       <td className="px-4 py-3">
                         {/* The 409 for a refused completion says "refund it from the
-                            order", so the order has to be one click away. */}
-                        <Link
-                          href={`/order/${row.id}`}
-                          className="font-mono text-xs text-blue-700 hover:underline"
-                        >
-                          {row.id.slice(-6)}
-                        </Link>
+                            order", so the order has to be one click away. The tail
+                            is what a person reads; the full id is on hover and one
+                            click away for pasting. */}
+                        <div className="flex items-center gap-2">
+                          <Link
+                            href={`/order/${row.id}`}
+                            title={row.id}
+                            className="font-mono text-xs text-blue-700 hover:underline"
+                          >
+                            {row.id.slice(-6)}
+                          </Link>
+                          <button
+                            onClick={() => void copyId(row.id)}
+                            title={`Copy the full order id (${row.id})`}
+                            aria-label={`Copy the full order id (${row.id})`}
+                            className="rounded border border-gray-200 p-0.5 text-gray-400 hover:border-gray-300 hover:text-gray-700"
+                          >
+                            <Copy size={12} />
+                          </button>
+                          {copied === row.id && (
+                            <span className="text-xs text-green-700">Copied</span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-xs text-gray-500">
+                          {orderDate(row.createdAt)}
+                        </div>
                         {ownReason(row.reconciliationReason) && (
                           <div className="mt-1 max-w-xs text-xs text-gray-500">
                             {ownReason(row.reconciliationReason)}
@@ -242,12 +291,18 @@ const ReconciliationQueuePage = () => {
                       <td className="px-4 py-3">{row.shop?.name ?? "-"}</td>
                       <td className="px-4 py-3">{money(row.total)}</td>
                       <td className="px-4 py-3">{methodLabel(row.paymentMethod)}</td>
-                      <td className="px-4 py-3">{waitingFor(row.needsReconciliationAt)}</td>
+                      <td
+                        className={`px-4 py-3 font-medium ${
+                          isOldest(row.needsReconciliationAt) ? "text-gray-900" : "text-gray-600"
+                        }`}
+                      >
+                        {waitingFor(row.needsReconciliationAt)}
+                      </td>
                       <td className="px-4 py-3 text-right">
                         <button
                           onClick={() => void clear(row)}
                           disabled={clearing === row.id}
-                          className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:opacity-50"
+                          className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
                         >
                           <AlertTriangle size={14} />
                           {clearing === row.id ? "Completing..." : "Complete order"}
