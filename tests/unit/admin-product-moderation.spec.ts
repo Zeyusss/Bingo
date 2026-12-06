@@ -39,7 +39,14 @@ beforeEach(() => {
 it("lets an admin delete a product they do not own, and logs it", async () => {
   db.products.findUnique.mockResolvedValue({ id: pid, title: "T", shopId: "shop-1", isDeleted: false });
   const res = makeRes();
-  await adminDeleteProduct({ params: { productId: pid }, user: { id: "a1", role: "admin" } } as any, res, jest.fn());
+  // `admin: { id: "a2" }` is a decoy: a second admin identity beside the
+  // operator, as the bearer case leaves behind. The record must be filed against
+  // `req.user`, so a reintroduced `req.admin?.id ?? req.user?.id` would log a2.
+  await adminDeleteProduct(
+    { params: { productId: pid }, user: { id: "a1", role: "admin" }, admin: { id: "a2", role: "admin" } } as any,
+    res,
+    jest.fn(),
+  );
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(sendLog).toHaveBeenCalledWith(expect.objectContaining({ message: "Admin delete product" }));

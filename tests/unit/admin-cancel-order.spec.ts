@@ -67,6 +67,13 @@ const refuse = (req: any, res: any, next: any) => {
   // as a bearer behind a live buyer cookie. That resolution is proven where it
   // happens, in admin-identity-middleware.spec.ts, through the real middleware.
   req.user = { id: "admin-1", role: "admin" };
+  // A decoy: a second admin identity beside the operator, which is the state the
+  // bearer case leaves behind. The handler must file its records against
+  // `req.user`, so a reintroduced `req.admin?.id ?? req.user?.id` would name
+  // admin-2 and the assertions below would go red.
+  if (req.headers["x-test-decoy-admin"]) {
+    req.admin = { id: "admin-2", role: "admin" };
+  }
   next();
 };
 jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({ __esModule: true, default: refuse }));
@@ -155,7 +162,7 @@ it("records the operator who acted, not the buyer whose order it is", async () =
   // read `req.user`, the identity isAdmin settled on. The order belongs to
   // buyer-1, so a record built from the order or from a second identity would
   // name the buyer; these name the operator.
-  const res = await cancel({ reason: "buyer asked on WhatsApp" });
+  const res = await cancel({ reason: "buyer asked on WhatsApp" }, { "x-test-decoy-admin": "1" });
 
   expect(res.status).toBe(200);
   expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
