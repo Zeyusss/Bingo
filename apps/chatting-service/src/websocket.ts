@@ -136,6 +136,10 @@ const MAX_MESSAGE_LENGTH = 2000;
 
 // Prisma reports the unique index as P2002; the raw Mongo error is 11000. Same
 // rule the Kafka consumer applies to a redelivery.
+// Row 384: the badge read fails for every message in a thread while Redis is
+// down, so its warning is logged once per process rather than once per send.
+let warnedUnknownUnseenCount = false;
+
 const isDuplicateMessage = (error: any) =>
   error?.code === "P2002" || error?.code === 11000;
 
@@ -695,17 +699,33 @@ export async function createWebSocketServer(server: HttpServer) {
               [receiverKey],
               JSON.stringify({ type: "NEW_MESSAGE", payload: messagePayload }),
             );
-            await publishFrame(
-              socketMap,
-              [receiverKey],
-              JSON.stringify({
-                type: "UNSEEN_COUNT_UPDATE",
-                payload: {
-                  conversationId,
-                  count: unseenCount,
-                },
-              }),
-            );
+            // Row 384: an unknown count is not published. The read comes back
+            // undefined when Redis could not answer, and sending 0 there would
+            // tell the receiver there is nothing unseen in a thread that has a
+            // message it has not read - a fact the read never produced. The
+            // message itself still goes out above: NEW_MESSAGE is not held
+            // hostage to the badge, and a missing badge frame leaves the client
+            // with the count it had instead of a wrong one.
+            if (unseenCount === undefined) {
+              if (!warnedUnknownUnseenCount) {
+                warnedUnknownUnseenCount = true;
+                console.error(
+                  `Unseen count for ${receiverKey} could not be read; the badge frame was not published. Logged once per process.`,
+                );
+              }
+            } else {
+              await publishFrame(
+                socketMap,
+                [receiverKey],
+                JSON.stringify({
+                  type: "UNSEEN_COUNT_UPDATE",
+                  payload: {
+                    conversationId,
+                    count: unseenCount,
+                  },
+                }),
+              );
+            }
 
             console.log(
               `Stored message ${stored?.id} for ${receiverKey}; delivered ${

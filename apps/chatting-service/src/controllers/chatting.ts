@@ -182,17 +182,24 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
     const sellerMap = new Map(sellers.map((s) => [s.id, s]));
     const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
 
+    // Row 387: the check answers boolean | undefined, and undefined means the
+    // read failed. Coercing it with !! here is what turned a Redis outage into
+    // every seller reading offline.
     const onlineChecks = await Promise.all(
       allParticipants.map((p) => p.sellerId ? isIdentityOnline("seller", p.sellerId) : Promise.resolve(false))
     );
-    const onlineMap = new Map(allParticipants.map((p, i) => [p.sellerId, !!onlineChecks[i]]));
+    const onlineMap = new Map(allParticipants.map((p, i) => [p.sellerId, onlineChecks[i]]));
 
     const responseData = await Promise.all(
       conversations.map(async (group) => {
         const participant = participantMap.get(group.id);
         const seller = participant?.sellerId ? sellerMap.get(participant.sellerId) : null;
         const lastMessage = lastMessageMap.get(group.id);
-        const isOnline = participant?.sellerId ? (onlineMap.get(participant.sellerId) ?? false) : false;
+        // No counterpart is a real offline; a failed read is not, so it stays
+        // undefined and the field is left out of the payload below.
+        const isOnline = participant?.sellerId ? onlineMap.get(participant.sellerId) : false;
+        // Row 384: undefined means the read failed, and it is left out for the
+        // same reason - a list that says 0 unread is a claim nobody made.
         const unreadCount = await getUnseenCount("user", group.id);
 
         return {
@@ -200,13 +207,13 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
           seller: {
             id: seller?.id || null,
             name: seller?.shop?.name || "Unknown",
-            isOnline,
+            ...(isOnline === undefined ? {} : { isOnline }),
             lastSeenAt: participant?.lastSeenAt ?? null,
             avatar: seller?.shop?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
           },
           lastMessage: lastMessage?.content || "Say something to start a conversation",
           lastMessageAt: lastMessage?.createdAt || group.updatedAt,
-          unreadCount,
+          ...(unreadCount === undefined ? {} : { unreadCount }),
         };
       })
     );
@@ -257,17 +264,19 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
     const userMap = new Map(users.map((u) => [u.id, u]));
     const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
 
+    // Same as the buyer's list above: undefined survives the map, and the
+    // payload below leaves the field out rather than publishing "offline".
     const onlineChecks = await Promise.all(
       allParticipants.map((p) => p.userId ? isIdentityOnline("user", p.userId) : Promise.resolve(false))
     );
-    const onlineMap = new Map(allParticipants.map((p, i) => [p.userId, !!onlineChecks[i]]));
+    const onlineMap = new Map(allParticipants.map((p, i) => [p.userId, onlineChecks[i]]));
 
     const responseData = await Promise.all(
       conversations.map(async (group) => {
         const participant = participantMap.get(group.id);
         const user = participant?.userId ? userMap.get(participant.userId) : null;
         const lastMessage = lastMessageMap.get(group.id);
-        const isOnline = participant?.userId ? (onlineMap.get(participant.userId) ?? false) : false;
+        const isOnline = participant?.userId ? onlineMap.get(participant.userId) : false;
         const unreadCount = await getUnseenCount("seller", group.id);
 
         return {
@@ -275,13 +284,13 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
           user: {
             id: user?.id || null,
             name: user?.name || "Unknown",
-            isOnline,
+            ...(isOnline === undefined ? {} : { isOnline }),
             lastSeenAt: participant?.lastSeenAt ?? null,
             avatar: user?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
           },
           lastMessage: lastMessage?.content || "Say something to start a conversation",
           lastMessageAt: lastMessage?.createdAt || group.updatedAt,
-          unreadCount,
+          ...(unreadCount === undefined ? {} : { unreadCount }),
         };
       })
     );
@@ -337,7 +346,7 @@ export const fetchMessages = async (
     });
 
     let seller = null;
-    let isOnline = false;
+    let isOnline: boolean | undefined = false;
 
     if (sellerParticipant?.sellerId) {
       seller = await prisma.sellers.findUnique({
@@ -398,7 +407,7 @@ export const fetchMessages = async (
         id: seller?.id || null,
         name: seller?.shop?.name || "Unknown",
         avatar: seller?.shop?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
-        isOnline,
+        ...(isOnline === undefined ? {} : { isOnline }),
         lastSeenAt: sellerParticipant?.lastSeenAt ?? null,
       },
       currentPage: page,
@@ -452,7 +461,7 @@ export const fetchSellerMessages = async (
     });
 
     let user = null;
-    let isOnline = false;
+    let isOnline: boolean | undefined = false;
     if (userParticipant?.userId) {
       user = await prisma.users.findUnique({
         where: { id: userParticipant.userId },
@@ -485,7 +494,7 @@ export const fetchSellerMessages = async (
         id: user?.id || null,
         name: user?.name || "Unknown",
         avatar: user?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
-        isOnline,
+        ...(isOnline === undefined ? {} : { isOnline }),
         lastSeenAt: userParticipant?.lastSeenAt ?? null,
       },
       currentPage: page,
