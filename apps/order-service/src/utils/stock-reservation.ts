@@ -295,7 +295,11 @@ export async function reserveCartStock(
  * reservation is taken, or a session can hold for a product it does not order.
  * Whoever gets there should not make this take the excess, which would sell
  * units no order contains: the two need one owner for the excess and the other
- * reading that answer.
+ * reading that answer. Nor is the answer to convert the row and report the
+ * excess as taken from available stock, which is the shape that looks like it
+ * satisfies both call sites: those units would then be counted twice, once sold
+ * and once still in stock. The excess has to be released, not sold and not
+ * reported as available.
  */
 export async function commitReservation(
   tx: any,
