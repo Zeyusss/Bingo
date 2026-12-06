@@ -10,6 +10,7 @@ import { createProductSchema } from "../../schemas/product.schemas";
 import { Prisma } from "@prisma/client";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { productStatusForFilter } from "@packages/utils/product-status";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 import { pathParam } from "@packages/middleware/params";
 import { standingProductReviews } from "@packages/libs/ratings/standing-reviews";
@@ -642,17 +643,14 @@ export const getShopProducts = async (
       whereClause.OR = searchConditions;
     }
 
-    const statusMapping: { [key: string]: string } = {
-      active: "Active",
-      pending: "Pending",
-      draft: "Draft",
-      Active: "Active",
-      Pending: "Pending",
-      Draft: "Draft",
-    };
+    // The filter values the seller's list offers are the ones this knows - both
+    // sides read @packages/utils/product-status, so an option that filters nothing
+    // cannot be offered (row 421). The capitalised forms are still accepted: they
+    // are what an older client or a hand-built URL sends.
+    const selectedStatus = productStatusForFilter(status);
 
-    if (status !== "all" && statusMapping[status as string]) {
-      whereClause.status = statusMapping[status as string];
+    if (selectedStatus) {
+      whereClause.status = selectedStatus;
     }
 
     if (category !== "all") {
