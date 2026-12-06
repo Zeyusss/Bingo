@@ -748,18 +748,13 @@ export const settlePendingRefund = async (
   // What a person would still have to send: the order total less whatever has
   // already gone back. refundedMinor alone cannot say it, because every commit
   // writes the whole total there as a reservation.
-  // refundOwedMinor first: every path that commits a refund writes the whole
-  // total into refundedMinor as a reservation, so the subtraction alone reads
-  // zero on exactly the rows that owe everything.
-  const owedMinor = Math.max(
-    0,
-    Math.round(
-      Number(
-        order.refundOwedMinor ??
-          Math.max(0, orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))),
-      ),
-    ),
-  );
+  // A recorded owed amount is the answer. Without one the owed amount is the
+  // whole order: every path that commits a refund writes the whole total into
+  // refundedMinor as a reservation, not as money that went out, so subtracting it
+  // read zero on exactly the rows that owe everything - and the job then flipped
+  // them to manual with owed 0.
+  const recordedOwed = Math.round(Number(order.refundOwedMinor ?? 0));
+  const owedMinor = recordedOwed > 0 ? recordedOwed : orderTotalMinor(order.total);
 
   const notifyBuyer = async (title: string, message: string) => {
     if (!order.userId) return;

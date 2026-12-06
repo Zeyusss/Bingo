@@ -48,10 +48,22 @@ export function refundReason(order: RefundQueueRow): string {
  * stays as the fallback for a row written before refundOwedMinor existed, and
  * it is only trusted when it is positive.
  */
-export function refundOutstanding(order: RefundQueueRow): number {
-  const owed = Number(order.refundOwedMinor);
-  if (Number.isFinite(owed) && owed > 0) return owed / 100;
+export function refundOutstanding(order: RefundQueueRow): number | null {
+  const raw = order.refundOwedMinor;
   const total = Number(order.total ?? 0);
+  const recorded = raw === null || raw === undefined ? null : Number(raw);
+
+  if (recorded !== null && Number.isFinite(recorded) && recorded > 0) return recorded / 100;
+
+  // A queued row with no usable amount: absent, or the 0 the old arithmetic
+  // wrote from a reservation. That is not "nothing owed" - it is "nobody
+  // recorded what to send" - and the screen has to say so rather than clear it.
+  // refundedMinor cannot fill the gap: it holds the whole total on these rows as
+  // a reservation, not money that went out.
+  if (order.refundStatus === "manual" || order.refundStatus === "manual_pending") return null;
+
+  // The states that are not a hand refund: what went back is real, so it is
+  // subtracted.
   const refunded = Number(order.refundedMinor ?? 0) / 100;
   const outstanding = total - refunded;
   return outstanding > 0 ? outstanding : 0;

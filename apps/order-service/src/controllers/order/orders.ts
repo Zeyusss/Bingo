@@ -11,7 +11,12 @@ import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
-import { orderTotalMinor, refundRecord } from "../../utils/order-refund-record";
+import {
+  isDuplicateKey,
+  isWriteConflict,
+  orderTotalMinor,
+  refundRecord,
+} from "../../utils/order-refund-record";
 import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
 
 // A charge's refunds, each with its own amount and the order it names.
@@ -2435,54 +2440,64 @@ export const settleManualOrderRefund = async (
       );
     }
 
-    // What the person sent. refundOwedMinor is what the paths that committed
-    // this refund recorded; the subtraction is the fallback for an order written
-    // before that field existed.
-    const owedMinor = Math.max(
-      0,
-      Math.round(
-        Number(
-          order.refundOwedMinor ??
-            Math.max(0, orderTotalMinor(order.total) - Number(order.refundedMinor ?? 0))
-        )
-      )
-    );
+    // What the person sent. A queued row with no usable amount recorded owes the
+    // whole order: refundedMinor holds the whole total on these rows as a
+    // reservation, not money that went out, so reading it as the amount returned
+    // wrote a zero ledger row for a payout that really happened. An explicit 0 is
+    // treated the same way, because the paths that wrote 0 were computing it from
+    // that same reservation.
+    const recordedOwed = Math.round(Number(order.refundOwedMinor ?? 0));
+    const owedMinor = recordedOwed > 0 ? recordedOwed : orderTotalMinor(order.total);
 
     let wrote = false;
-    await prisma.$transaction(async (tx: any) => {
-      // The status read above is the guard: two admins clicking at once both see
-      // "manual", and only the first write finds it still there.
-      const settled = await tx.orders.updateMany({
-        where: { id: orderId, refundStatus: "manual" },
-        data: {
-          refundStatus: "refunded",
-          // refundedMinor already carries the committed amount, written by
-          // whichever path put this order in the queue. Adding it again here
-          // would record one payout twice.
-          refundOwedMinor: null,
-          refundNote: null,
-        },
-      });
-      if (settled.count !== 1) return;
-      if (owedMinor > 0) {
-        // The same row the case route writes for a hand payout, under this
-        // order's own key so a retry cannot record the same payout twice.
-        await tx.ledger_entries.create({
+    try {
+      await prisma.$transaction(async (tx: any) => {
+        // The status read above is the guard: two admins clicking at once both see
+        // "manual", and only the first write finds it still there.
+        const settled = await tx.orders.updateMany({
+          where: { id: orderId, refundStatus: "manual" },
           data: {
-            orderId,
-            caseId: null,
-            account: "platform",
-            entryType: "cod_settlement",
-            amountMinor: owedMinor,
-            currency: "EGP",
-            direction: "debit",
-            reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
-            idempotencyKey: `order-hand-refund-${orderId}-settled`,
+            refundStatus: "refunded",
+            // refundedMinor already carries the committed amount, written by
+            // whichever path put this order in the queue. Adding it again here
+            // would record one payout twice.
+            refundOwedMinor: null,
+            refundNote: null,
           },
         });
+        if (settled.count !== 1) return;
+        if (owedMinor > 0) {
+          // The same row the case route writes for a hand payout, under this
+          // order's own key so a retry cannot record the same payout twice.
+          await tx.ledger_entries.create({
+            data: {
+              orderId,
+              caseId: null,
+              account: "platform",
+              entryType: "cod_settlement",
+              amountMinor: owedMinor,
+              currency: "EGP",
+              direction: "debit",
+              reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
+              idempotencyKey: `order-hand-refund-${orderId}-settled`,
+            },
+          });
+        }
+        wrote = true;
+      });
+    } catch (error: any) {
+      // Two admins settling at once both reach the ledger insert, and the second
+      // hits the key. That is the guard doing its job, not a server failure: the
+      // caller reads a refusal, not a 500 with the driver's message in it.
+      if (isDuplicateKey(error) || isWriteConflict(error)) {
+        return sendApiError(
+          res,
+          409,
+          "This refund was settled a moment ago, by you or by another admin. Reload the queue."
+        );
       }
-      wrote = true;
-    });
+      throw error;
+    }
 
     if (!wrote) {
       return sendApiError(
@@ -3030,7 +3045,20 @@ export const cancelOrder = async (
         // A cash on delivery order records nothing: nothing was ever taken, so a
         // refundedMinor on it would read as money committed that never existed.
         data: refundStatus
-          ? { refundStatus, refundedMinor: orderTotalMinor(order.total) }
+          ? {
+              refundStatus,
+              refundedMinor: orderTotalMinor(order.total),
+              // What a person still has to send, written with the status. This
+              // is the path that puts a card refund in the queue every day, and
+              // without it every new manual row lands with no amount recorded.
+              refundOwedMinor:
+                refundStatus === "manual"
+                  ? Math.max(
+                      0,
+                      orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
+                    )
+                  : null,
+            }
           : { refundStatus },
       })
       .catch((e: any) =>

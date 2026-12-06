@@ -52,7 +52,10 @@ const RefundsTable = ({
           </td>
         </tr>
       ) : (
-        rows.map((row) => (
+        rows.map((row) => {
+          // null means nobody recorded what to send - different from nothing owed.
+          const owed = refundOutstanding(row);
+          return (
           <tr key={row.id} className="border-t border-gray-100 align-top">
             <td className="px-4 py-3">
               <Link
@@ -70,19 +73,20 @@ const RefundsTable = ({
             </td>
             <td className="px-4 py-3">{row.shop?.name || ""}</td>
             <td className="px-4 py-3">
-              {/* Nothing owed reads as words, not as a zero that looks like a
-                  number someone still has to act on. */}
-              {refundOutstanding(row) > 0 ? (
+              {/* Three states, not two: an amount to send, nothing left, and no
+                  amount recorded - which is a queued row nobody can price, not a
+                  row that is finished. */}
+              {owed === null ? (
+                <div className="text-gray-600 whitespace-nowrap">No amount recorded</div>
+              ) : owed > 0 ? (
                 <>
-                  <div className="font-semibold whitespace-nowrap">
-                    {formatEgp(refundOutstanding(row))}
-                  </div>
+                  <div className="font-semibold whitespace-nowrap">{formatEgp(owed)}</div>
                   <div className="text-xs text-gray-500 whitespace-nowrap">
                     of {formatEgp(Number(row.total ?? 0))}
                   </div>
                 </>
               ) : (
-                <div className="text-gray-600">Nothing left to refund</div>
+                <div className="text-gray-600 whitespace-nowrap">Nothing left to refund</div>
               )}
             </td>
             {/* A minimum width, not only a maximum: with only max-w-md the
@@ -108,7 +112,7 @@ const RefundsTable = ({
               {/* Only the orders no case owns. A "manual_pending" refund is a
                   case decision's own state: settling it here would leave the
                   case waiting with no ledger row. */}
-              {row.refundStatus === "manual" && refundOutstanding(row) > 0 ? (
+              {row.refundStatus === "manual" ? (
                 onSettle && (
                   <button
                     onClick={() => onSettle(row.id)}
@@ -123,7 +127,8 @@ const RefundsTable = ({
               ) : null}
             </td>
           </tr>
-        ))
+          );
+        })
       )}
     </tbody>
   </table>

@@ -1102,6 +1102,39 @@ await check("the refund queue lists the refunds a person must settle, with their
   // Settling twice is refused rather than writing a second time.
   const twice = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
   expect(twice.status === 409, `settling the same order twice answered ${twice.status}`);
+
+  // The shape every order already in the queue had on the day this shipped: no
+  // recorded owed amount, and refundedMinor holding the whole total as a
+  // reservation. The payout must still be recorded for the whole order.
+  const legacy = await seedConfirmationOrder("queue-legacy", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundedMinor: Math.round(state.productA.regular_price * 100),
+  });
+  const legacyRow = (r.json?.orders ?? []).concat(
+    (await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar })).json?.orders ?? [],
+  ).find((o) => o.id === legacy.id);
+  expect(legacyRow, "the pre-deploy row is not in the queue");
+  expect(
+    legacyRow.refundOwedMinor == null,
+    `the pre-deploy row already has an owed amount: ${legacyRow.refundOwedMinor}`,
+  );
+  const legacySettle = await call("POST", `/order/api/admin-settle-refund/${legacy.id}`, { jar: adminJar });
+  expectStatus(legacySettle, [200], "settle a pre-deploy row");
+  expect(
+    legacySettle.json?.amountMinor === Math.round(state.productA.regular_price * 100),
+    `a pre-deploy row settled for ${legacySettle.json?.amountMinor} instead of the whole order`,
+  );
+  const ledger = await prisma.ledger_entries.findFirst({
+    where: { orderId: legacy.id },
+    orderBy: { createdAt: "desc" },
+  });
+  expect(ledger, "settling a pre-deploy row wrote no ledger row");
+  expect(
+    ledger.entryType === "cod_settlement" &&
+      ledger.amountMinor === Math.round(state.productA.regular_price * 100),
+    `the ledger row is ${ledger.entryType} for ${ledger.amountMinor}`,
+  );
 });
 
 // A real checkout creates the intent with the seller's destination and the

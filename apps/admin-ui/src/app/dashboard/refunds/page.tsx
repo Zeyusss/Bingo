@@ -25,6 +25,9 @@ const RefundsNeedingAttentionPage = () => {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [settling, setSettling] = useState("");
+  // A failed settlement is not a failed read: the rows are on screen and still
+  // good, so it gets its own line and leaves the footer alone.
+  const [settleError, setSettleError] = useState("");
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
@@ -64,7 +67,7 @@ const RefundsNeedingAttentionPage = () => {
     );
     if (!sure) return;
     setSettling(id);
-    setError("");
+    setSettleError("");
     setNotice("");
     try {
       await axiosInstance.post(
@@ -75,7 +78,7 @@ const RefundsNeedingAttentionPage = () => {
       await load(page);
       setNotice("Marked refunded. The order has left the queue.");
     } catch (err: any) {
-      setError(
+      setSettleError(
         err?.response?.data?.message ||
           "The settlement was not recorded. Nothing was written; reload and try again."
       );
@@ -107,6 +110,13 @@ const RefundsNeedingAttentionPage = () => {
         <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           <AlertTriangle size={18} className="mt-0.5 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {settleError && (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+          <span>{settleError}</span>
         </div>
       )}
 

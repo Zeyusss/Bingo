@@ -215,7 +215,24 @@ describe("refundOutstanding", () => {
     expect(refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000 })).toBe(400);
   });
 
-  it("falls back to total less refunded for a row written before the field existed", () => {
+  it("says a queued row has no usable amount instead of claiming it owes nothing", () => {
+    // The day-one queue: refundOwedMinor absent, refundedMinor holding the whole
+    // total as a reservation. This used to read "Nothing left to refund" and hide
+    // the action, on an order that owed everything.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 40000, refundStatus: "manual" })
+    ).toBeNull();
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 40000, refundStatus: "manual_pending" })
+    ).toBeNull();
+    // The 0 the old arithmetic wrote is the same thing: nobody recorded an amount,
+    // not "nothing owed".
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundOwedMinor: 0, refundStatus: "manual" })
+    ).toBeNull();
+  });
+
+  it("falls back to total less refunded for the states that are not a hand refund", () => {
     expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 0 })).toBe(400);
     expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 25000 })).toBe(150);
     expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 50000 })).toBe(0);
@@ -271,9 +288,9 @@ describe("the refund queue table", () => {
   it("says nothing is left to refund in words, not as a zero", () => {
     const html = renderToStaticMarkup(
       React.createElement(RefundsTable, {
-        // Nothing owed: the job's committed row carries no owed amount, and the
-        // fallback is zero.
-        rows: [{ ...row, refundedMinor: 40000, refundOwedMinor: null }],
+        // Nothing owed: an explicit zero, which is different from an absent
+        // value on a hand refund (that one owes the whole order).
+        rows: [{ ...row, refundStatus: "pending", refundedMinor: 40000, refundOwedMinor: 0 }],
       })
     );
     expect(html).toContain("Nothing left to refund");
@@ -376,7 +393,10 @@ describe("settleManualOrderRefund", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
-  it("settles a row with nothing recorded as owed, and says so instead of writing a zero row", async () => {
+  it("settles a row written before the field existed for the whole amount", async () => {
+    // The shape every order already in the queue had on the day this shipped:
+    // no recorded owed amount, and refundedMinor holding the whole total as a
+    // reservation. Subtracting it would have settled the payout for nothing.
     db.orders.findUnique.mockResolvedValue({
       id: "o1",
       refundStatus: "manual",
@@ -389,7 +409,30 @@ describe("settleManualOrderRefund", () => {
     const { res } = await settle();
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    expect(db.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ entryType: "cod_settlement", amountMinor: 40000 }),
+    });
+  });
+
+  it("answers 409, not 500, when another admin settles at the same moment", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    // The second insert hits the ledger key the first one wrote.
+    db.ledger_entries.create.mockRejectedValueOnce(
+      Object.assign(new Error("Unique constraint failed"), { code: "P2002" })
+    );
+
+    const { res, next } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it("refuses an order that has no refund waiting for a person", async () => {
@@ -553,10 +596,24 @@ describe("the queue's remaining layout and empty-state rules", () => {
     expect(html).toContain("min-w-[16rem]");
   });
 
-  it("does not offer Mark settled when nothing is owed", () => {
+  it("says no amount is recorded on a queued row, and still lets a person settle it", () => {
     const html = renderToStaticMarkup(
       React.createElement(RefundsTable, {
-        rows: [{ ...row, refundOwedMinor: null, refundedMinor: 125000 }],
+        rows: [{ ...row, refundOwedMinor: 0, refundedMinor: 125000 }],
+        onSettle: () => {},
+      })
+    );
+    expect(html).toContain("No amount recorded");
+    expect(html).not.toContain("Nothing left to refund");
+    expect(html).toContain("Mark settled");
+  });
+
+  it("says nothing is left to refund on a row that really has nothing owed", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        // A stuck pending refund whose money is all back: not a hand refund, so
+        // the subtraction is the truth here.
+        rows: [{ ...row, refundStatus: "pending", refundOwedMinor: 0, refundedMinor: 125000 }],
         onSettle: () => {},
       })
     );
@@ -572,5 +629,24 @@ describe("the count line when the queue could not be read", () => {
       "utf8",
     );
     expect(page).toContain("how many refunds need a person is not known");
+  });
+});
+
+describe("the dashboard frame and the settle failure", () => {
+  const read = (p: string) =>
+    require("fs").readFileSync(require("path").join(__dirname, "../../apps/admin-ui/src/app", p), "utf8");
+
+  it("lets the table scroll inside its card instead of the whole document", () => {
+    // A flex child defaults to min-width: auto and grows to fit the table.
+    expect(read("dashboard/layout.tsx")).toContain("flex-1 min-w-0");
+  });
+
+  it("gives a failed settlement its own line, so the footer does not claim the read failed", () => {
+    const page = read("dashboard/refunds/page.tsx");
+    expect(page).toContain("setSettleError(");
+    expect(page).toContain("settleError &&");
+    // The read error is the only thing that sets `error` now.
+    const settleCatch = page.slice(page.indexOf("const settle = async"));
+    expect(settleCatch.slice(0, 1200)).not.toContain("setError(");
   });
 });

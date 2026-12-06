@@ -85,7 +85,11 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             <SidebarWrapper />
           </div>
         </aside>
-        <main className="flex-1">
+        {/* min-w-0: a flex child defaults to min-width: auto, so it grows to fit
+            the widest table inside it and the whole document scrolls sideways.
+            With this, a wide table scrolls inside its own card and the page
+            stays the width of the viewport. */}
+        <main className="flex-1 min-w-0">
           <div
             className="overflow-auto"
             style={{
