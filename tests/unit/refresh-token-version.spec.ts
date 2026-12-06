@@ -179,6 +179,40 @@ it("refreshes a current session, and the token it hands back refreshes again", a
   expect(second.next).not.toHaveBeenCalled();
 });
 
+it("refuses a replay of the same unversioned cookie, so the grace cannot renew itself", async () => {
+  // The grace ends because every refresh retires the key it used: a legacy token
+  // works once, and a replay of that same cookie finds a retired key. Without the
+  // retirement a legacy cookie would mint a fresh seven-day token on every use,
+  // and the grace would renew itself instead of expiring seven days after deploy.
+  const legacyJti = "legacy-replay";
+  const legacy = jwt.sign(
+    { id: account.id, role: "user", jti: legacyJti },
+    process.env.REFRESH_TOKEN_SECRET as string,
+    { expiresIn: "7d" },
+  );
+  mockKv.set(`${keysFor("user", account.id)}${legacyJti}`, "1");
+
+  jar.refresh_token = legacy;
+  const first = await refresh();
+  expect(first.res.status).toHaveBeenCalledWith(201);
+  const rotatedToken = jar.refresh_token;
+  expect(rotatedToken).not.toBe(legacy);
+
+  // The same cookie again, not the rotated one.
+  jar.refresh_token = legacy;
+  const replay = await refresh();
+
+  expect(replay.res.status).not.toHaveBeenCalledWith(201);
+  expect(replay.res.cookie).not.toHaveBeenCalled();
+  expect(replay.next).toHaveBeenCalledTimes(1);
+  // The rotated-replay path answers as a missing token: verifyRefreshToken
+  // returns null and the handler reports no refresh token (400), after revoking
+  // the account's sessions. The status is pre-existing behaviour; the outcome -
+  // nothing minted and every key of that account gone - is what this case pins.
+  expect(replay.next.mock.calls[0][0].statusCode).toBe(400);
+  expect(liveKeysFor("user", account.id)).toEqual([]);
+});
+
 it("accepts a token with no version once, and hands back a versioned one", async () => {
   // What a token issued before this shipped looks like: signed by us, no tv.
   const legacyJti = "legacy-jti";
