@@ -40,7 +40,20 @@ describe("csrfHeadersFor", () => {
     setCookie(`${CSRF_COOKIE_BY_ROLE.seller}=seller-token; ${CSRF_COOKIE_BY_ROLE.user}=user-token`);
     expect(csrfHeadersFor("seller", "put")).toEqual({ [CSRF_HEADER]: "seller-token" });
     expect(csrfHeadersFor("user", "put")).toEqual({ [CSRF_HEADER]: "user-token" });
-    expect(csrfHeadersFor("admin", "put")).toEqual({});
+    // No admin session: it falls back to another app's token rather than sending
+    // none, which is what the shared-browser refresh needs.
+    expect(csrfHeadersFor("admin", "put")).toEqual({ [CSRF_HEADER]: "user-token" });
+  });
+
+  it("falls back to another app's token when this app has no session", () => {
+    // A browser with a buyer signed in and no admin session: the admin app's
+    // refresh is presented with the buyer's session, so it must carry the buyer's
+    // token. The server still checks it against the sessions presented.
+    setCookie(`${CSRF_COOKIE_BY_ROLE.user}=buyer-token`);
+    expect(csrfHeadersFor("admin", "post")).toEqual({ [CSRF_HEADER]: "buyer-token" });
+    // ... but its own session's token wins when it has one.
+    setCookie(`${CSRF_COOKIE_BY_ROLE.user}=buyer-token; ${CSRF_COOKIE_BY_ROLE.admin}=admin-token`);
+    expect(csrfHeadersFor("admin", "post")).toEqual({ [CSRF_HEADER]: "admin-token" });
   });
 
   it("sends nothing when the tab has no token yet", () => {

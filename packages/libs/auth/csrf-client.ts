@@ -42,8 +42,22 @@ const readCookie = (name: string): string | null => {
   return null;
 };
 
-export const readCsrfToken = (role: CsrfClientRole): string | null =>
-  readCookie(CSRF_COOKIE_BY_ROLE[role]);
+// The token for this app's own session, and - when this app has no session of its
+// own but the browser holds another app's - that one. The fallback is what a
+// shared browser needs: the admin app on a machine where a buyer is signed in
+// sends no admin token, and the refresh route (anyCsrf) is presented with the
+// buyer's session, so the token it must carry is the buyer's. The server still
+// checks every value against the sessions the request actually presented, so
+// this only decides which of the browser's own tokens goes in the header.
+export const readCsrfToken = (role: CsrfClientRole): string | null => {
+  const own = readCookie(CSRF_COOKIE_BY_ROLE[role]);
+  if (own) return own;
+  for (const other of Object.keys(CSRF_COOKIE_BY_ROLE) as CsrfClientRole[]) {
+    const token = readCookie(CSRF_COOKIE_BY_ROLE[other]);
+    if (token) return token;
+  }
+  return null;
+};
 
 /** The header for a request, or an empty object for a read or a missing cookie. */
 export const csrfHeadersFor = (
