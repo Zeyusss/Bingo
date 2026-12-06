@@ -1,0 +1,9 @@
+// A write with no limiter of its own, bounded by the edge mount on /order.
+import express, {Router} from "express";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+
+const router: Router = express.Router();
+
+router.post("/limiter-probe", isAuthenticated, createThing);
+
+export default router;
