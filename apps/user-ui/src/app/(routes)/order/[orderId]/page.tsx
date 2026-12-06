@@ -32,6 +32,9 @@ const page = () => {
   // Null unless a card attempt on this order failed and the order is still
   // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
   const decline = order ? paymentDeclineOf(order) : null;
+  // The order is still waiting for its money: the status token is not for a
+  // buyer to read, and nothing on this page may say Paid while it waits.
+  const unpaid = order?.status === "pending_payment";
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -365,22 +368,30 @@ const page = () => {
         <div className="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">
           <p className="font-medium">{decline.line}</p>
           <p className="mt-1">
-            Nothing was charged for this order. It will close on its own if it
-            isn&apos;t paid, and you can try the payment again from your{" "}
+            No payment has gone through for this order. You can{" "}
             <Link href="/cart" className="underline">
-              cart
-            </Link>
-            .
+              try the payment again
+            </Link>{" "}
+            from your cart; if you don&apos;t, this order will close on its own.
           </p>
         </div>
       )}
       <div className="mb-6 space-y-1 text-sm text-gray-700">
         <p>
           <span className="font-semibold">Payment Status</span>{" "}
-          <span className="text-green-600 font-medium">{order.status}</span>
+          <span
+            className={
+              unpaid ? "text-amber-700 font-medium" : "text-green-600 font-medium"
+            }
+          >
+            {unpaid ? "Waiting for payment" : order.status}
+          </span>
         </p>
         <p>
-          <span className="font-semibold">Total Paid</span>{" "}
+          {/* Not "Total Paid" while nothing has been paid: the raw status token
+              said pending_payment and the total line said Paid under a message
+              saying the payment failed. */}
+          <span className="font-semibold">{unpaid ? "Order total" : "Total Paid"}</span>{" "}
           <span className="font-medium">{formatEgp(order.total)}</span>
         </p>
         {refundState && (

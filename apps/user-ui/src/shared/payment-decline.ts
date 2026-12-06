@@ -19,17 +19,29 @@ type DeclinedOrder = {
 // message. The code is Stripe's vocabulary, not the buyer's, so only the message
 // is shown when there is one: "card_declined: Your card was declined." reads
 // better as "Your card was declined."
+// The webhook writes this literal when Stripe sent no last_payment_error. It is
+// a placeholder, not a reason, so it gets the sentence that says so rather than
+// a fragment ("no reason given.") in the middle of another sentence.
+const NO_REASON_GIVEN = /^no reason given\.?$/i;
+
+export const isNoReasonGiven = (raw?: string | null): boolean =>
+  NO_REASON_GIVEN.test((raw ?? "").trim());
+
 export const declineReason = (raw?: string | null): string | null => {
   const value = (raw ?? "").trim();
-  if (!value) return null;
+  if (!value || isNoReasonGiven(value)) return null;
   const separator = value.indexOf(": ");
   const message = separator === -1 ? "" : value.slice(separator + 2).trim();
   const reason = message || value.replace(/_/g, " ");
   if (!reason) return null;
-  return reason.endsWith(".") ? reason : `${reason}.`;
+  // A code turned into words starts a sentence, so it gets a capital: the
+  // lowercase form read as a fragment mid-sentence. Stripe's own message is
+  // left exactly as it wrote it.
+  const sentence = message ? reason : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
+  return sentence.endsWith(".") ? sentence : `${sentence}.`;
 };
 
-export type PaymentDecline = { reason: string; line: string } | null;
+export type PaymentDecline = { reason: string | null; line: string } | null;
 
 /**
  * The line to show on the buyer's order, or null when there is nothing to say.
@@ -44,10 +56,13 @@ export const paymentDeclineOf = (order: DeclinedOrder): PaymentDecline => {
   const attempts = Number(order.paymentFailureCount ?? 0);
   if (!attempts) return null;
   const reason = declineReason(order.lastPaymentError);
-  if (!reason) return null;
-  const line =
-    attempts > 1
-      ? `Your card payment did not go through ${attempts} times. ${reason}`
-      : `Your card payment did not go through. ${reason}`;
+  // Nothing recorded at all is not the same as an attempt with no reason: the
+  // first is an order we cannot explain, the second is Stripe saying the bank
+  // gave none. Only the second gets a line.
+  if (!reason && !isNoReasonGiven(order.lastPaymentError)) return null;
+  const times = attempts > 1 ? ` ${attempts} times` : "";
+  const line = reason
+    ? `Your card payment did not go through${times}. ${reason}`
+    : `Your card payment did not go through${times}, and no reason was given.`;
   return { reason, line };
 };

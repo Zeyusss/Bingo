@@ -1,5 +1,6 @@
 import {
   declineReason,
+  isNoReasonGiven,
   paymentDeclineOf,
 } from "../../apps/user-ui/src/shared/payment-decline";
 
@@ -19,8 +20,10 @@ describe("declineReason", () => {
     );
   });
 
-  it("falls back to the code when there is no message, in plain words", () => {
-    expect(declineReason("insufficient_funds")).toBe("insufficient funds.");
+  it("falls back to the code when there is no message, in plain words and capitalised", () => {
+    // The fallback starts a sentence, so it is capitalised: lowercase read as a
+    // fragment in the middle of one.
+    expect(declineReason("insufficient_funds")).toBe("Insufficient funds.");
   });
 
   it("adds the full stop Stripe's message may not carry", () => {
@@ -33,6 +36,14 @@ describe("declineReason", () => {
     expect(declineReason(null)).toBe(null);
     expect(declineReason("")).toBe(null);
     expect(declineReason("   ")).toBe(null);
+  });
+
+  it("treats the webhook's placeholder as no reason, not as a reason", () => {
+    // payment_intent.payment_failed writes this literal when Stripe sent no
+    // last_payment_error. Rendering it produced "no reason given." as a fragment.
+    expect(declineReason("no reason given")).toBe(null);
+    expect(isNoReasonGiven("no reason given")).toBe(true);
+    expect(isNoReasonGiven("card_declined: Your card was declined.")).toBe(false);
   });
 });
 
@@ -66,5 +77,16 @@ describe("paymentDeclineOf", () => {
 
   it("says nothing when the reason is missing, rather than a line with no cause", () => {
     expect(paymentDeclineOf({ ...declined, lastPaymentError: null })).toBe(null);
+    expect(paymentDeclineOf({ ...declined, lastPaymentError: "" })).toBe(null);
+  });
+
+  it("gives an attempt with no reason its own sentence, not a fragment", () => {
+    expect(paymentDeclineOf({ ...declined, lastPaymentError: "no reason given" })?.line).toBe(
+      "Your card payment did not go through, and no reason was given.",
+    );
+    expect(
+      paymentDeclineOf({ ...declined, lastPaymentError: "no reason given", paymentFailureCount: 2 })
+        ?.line,
+    ).toBe("Your card payment did not go through 2 times, and no reason was given.");
   });
 });

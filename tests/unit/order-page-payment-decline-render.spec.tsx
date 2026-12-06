@@ -67,8 +67,19 @@ it("tells the buyer the card was declined and how to try again", async () => {
   // the cart is where a retry starts. Not that the items are still in it - the
   // cart is shared, so a second checkout that pays clears those rows while this
   // order is still waiting.
-  expect(screen.getByText("Nothing was charged for this order.", { exact: false })).toBeTruthy();
-  expect(screen.getByText("cart")).toBeTruthy();
+  expect(screen.getByText(/No payment has gone through for this order/)).toBeTruthy();
+  expect(screen.getByText("try the payment again")).toBeTruthy();
+});
+
+it("prints a human status and does not say Paid while the order waits", async () => {
+  getMock.mockResolvedValue({ data: { order: declinedOrder } });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Waiting for payment")).toBeTruthy());
+  expect(screen.queryByText("pending_payment")).toBeNull();
+  expect(screen.getByText("Order total")).toBeTruthy();
+  expect(screen.queryByText("Total Paid")).toBeNull();
 });
 
 it("says nothing about a decline once the order is paid", async () => {
