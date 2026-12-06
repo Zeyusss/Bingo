@@ -65,33 +65,38 @@ export const addUserAddress = async (
     // otherwise start with no default at all and the cart would fall back to
     // whichever address came first - a state nobody chose.
     const makeDefault = parseBoolean(isDefault) === true || count === 0;
-    if (makeDefault && count > 0) {
-      // Keyed on the user, not on `isDefault: true`: a row whose value is absent
-      // cannot be matched by a filter on true, and the schema default made it
-      // read as the default anyway - so two rows read as default and the cart
-      // preselected whichever came first.
-      await prisma.address.updateMany({
-        where: {
-          userId,
-        },
+    // One transaction: clearing the old default and writing the new one are two
+    // statements, and a failure between them would leave the account with no
+    // default at all.
+    const newAddress = await prisma.$transaction(async (tx: any) => {
+      if (makeDefault && count > 0) {
+        // Keyed on the user, not on `isDefault: true`: a row whose value is
+        // absent cannot be matched by a filter on true, and the schema default
+        // made it read as the default anyway - so two rows read as default and
+        // the cart preselected whichever came first.
+        await tx.address.updateMany({
+          where: {
+            userId,
+          },
+          data: {
+            isDefault: false,
+          },
+        });
+      }
+      return tx.address.create({
         data: {
-          isDefault: false,
+          userId,
+          label,
+          name,
+          phone: normalizePhone(phone) as string,
+          street,
+          city,
+          state,
+          zip,
+          country,
+          isDefault: makeDefault,
         },
       });
-    }
-    const newAddress = await prisma.address.create({
-      data: {
-        userId,
-        label,
-        name,
-        phone: normalizePhone(phone) as string,
-        street,
-        city,
-        state,
-        zip,
-        country,
-        isDefault: makeDefault,
-      },
     });
     res.status(200).json({
       success: true,
@@ -127,14 +132,7 @@ export const editUserAddress = async (
     if (!address)
       return next(new NotFoundError("Address not found or unauthorized"));
 
-    if (parseBoolean(isDefault) === true) {
-      // Keyed on the user for the same reason as the create above: an absent
-      // value cannot be matched by a filter on true.
-      await prisma.address.updateMany({
-        where: { userId },
-        data: { isDefault: false },
-      });
-    }
+    const clearsTheOldDefault = parseBoolean(isDefault) === true;
 
     // Only what the request actually carries is written. Sending every field
     // meant an edit that left one out blanked it, and isDefault was written as
@@ -157,9 +155,19 @@ export const editUserAddress = async (
       return next(new ValidationError("Nothing to update."));
     }
 
-    const updated = await prisma.address.update({
-      where: { id: addressId },
-      data,
+    // One transaction: clearing the old default and writing the new one are two
+    // statements, and a failure between them would leave the account with no
+    // default at all.
+    const updated = await prisma.$transaction(async (tx: any) => {
+      if (clearsTheOldDefault) {
+        // Keyed on the user for the same reason as the create above: an absent
+        // value cannot be matched by a filter on true.
+        await tx.address.updateMany({
+          where: { userId },
+          data: { isDefault: false },
+        });
+      }
+      return tx.address.update({ where: { id: addressId }, data });
     });
 
     res.status(200).json({ success: true, address: updated });
@@ -253,15 +261,19 @@ export const setDefaultUserAddress = async (
       return next(new NotFoundError("Address not found or unauthorized"));
     }
     // Keyed on the user, so an address whose value is absent is cleared too -
-    // otherwise setting a new default left the old one reading as default.
-    await prisma.address.updateMany({
-      where: { userId },
-      data: { isDefault: false },
-    });
-    await prisma.address.update({
-      where: { id: addressId },
-      data: { isDefault: true },
-    });
+    // otherwise setting a new default left the old one reading as default. One
+    // transaction, because a failure between the two writes leaves the account
+    // with no default at all.
+    await prisma.$transaction([
+      prisma.address.updateMany({
+        where: { userId },
+        data: { isDefault: false },
+      }),
+      prisma.address.update({
+        where: { id: addressId },
+        data: { isDefault: true },
+      }),
+    ]);
     res.status(200).json({
       success: true,
       message: "Default address set successfully",

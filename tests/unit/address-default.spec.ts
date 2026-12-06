@@ -12,6 +12,11 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    // The two writes are one transaction in the handler; the mock runs the
+    // callback against the same fakes so the assertions stay on the write shape.
+    $transaction: jest.fn(async (arg: any) =>
+      Array.isArray(arg) ? Promise.all(arg) : arg(prisma as any),
+    ),
     address: {
       count: jest.fn(),
       create: jest.fn(),
