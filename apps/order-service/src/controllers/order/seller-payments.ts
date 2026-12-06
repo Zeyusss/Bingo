@@ -175,9 +175,19 @@ export const getSellerPayments = async (
     let totalRevenue = 0;
     let platformFeeTotal = 0;
     let sellerEarnings = 0;
+    // Orders whose fee was never recorded, so the fee and the earning are not
+    // known for them. They are counted, not summed: printing 0.00 for one would
+    // claim the platform took nothing, and folding it into the total silently
+    // would make the total look complete. Their revenue still counts - that
+    // number does not need the fee.
+    let unrecordedFeePayments = 0;
     for (const order of matching) {
       const money = orderMoneyOf(order);
       totalRevenue += money.netRevenue;
+      if (money.platformFee === null || money.sellerEarning === null) {
+        unrecordedFeePayments += 1;
+        continue;
+      }
       platformFeeTotal += money.platformFee;
       sellerEarnings += money.sellerEarning;
     }
@@ -193,6 +203,10 @@ export const getSellerPayments = async (
           ...order,
           platformFee: money.platformFee,
           sellerEarning: money.sellerEarning,
+          // False says "the fee was never recorded", which the page prints as
+          // "Not recorded" instead of a number. It is not the same answer as a
+          // recorded zero, which is a cash order.
+          feeRecorded: money.feeRecorded,
         };
       }),
       pagination: {
@@ -208,6 +222,10 @@ export const getSellerPayments = async (
         platformFeeTotal: round2(platformFeeTotal),
         sellerEarnings: round2(sellerEarnings),
         totalPayments: total,
+        // How many of the rows above are left out of the fee and earning totals
+        // because their fee was never recorded. The page prints it beside the
+        // figures so a partial total cannot be read as a whole one.
+        unrecordedFeePayments,
       },
     });
   } catch (error) {

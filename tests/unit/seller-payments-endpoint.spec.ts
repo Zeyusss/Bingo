@@ -315,29 +315,47 @@ describe("the fee is the one recorded on the order, not the current rate", () =>
     expect(res.body.payments[0].sellerEarning).toBe(1000);
   });
 
-  it("reports no fee on an order that records none", async () => {
+  it("says the fee is not recorded rather than reporting it as none", async () => {
     // A row written before the column existed, or one whose write in payment.ts
-    // failed and was logged. The record says the platform took nothing, and this
-    // reports the record rather than applying a rate the order was never charged.
-    const rows = [{ ...pageOrder("legacy", 1000), platformFeeMinor: 0 }];
+    // failed and was logged. The column defaults to 0, so on a card order a 0
+    // cannot be told apart from "never written" - and reporting that as no fee
+    // would hand the platform's cut to the shop. The fee and the earning are
+    // unknown; the revenue is not, so it still counts.
+    const rows = [
+      { ...pageOrder("legacy", 1000), platformFeeMinor: 0 },
+      pageOrder("recorded", 1000),
+    ];
     db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
 
     const { res } = await call();
 
-    expect(res.body.payments[0].platformFee).toBe(0);
-    expect(res.body.payments[0].sellerEarning).toBe(1000);
+    const byId = (id: string) => res.body.payments.find((p: any) => p.id === id);
+    expect(byId("legacy").platformFee).toBeNull();
+    expect(byId("legacy").sellerEarning).toBeNull();
+    expect(byId("legacy").feeRecorded).toBe(false);
+    expect(byId("recorded").feeRecorded).toBe(true);
+
+    // The summary counts what it can: revenue over both rows, fee and earnings
+    // over the one whose fee is recorded, and the number it left out, so a
+    // partial total cannot be read as a whole one.
+    expect(res.body.summary.totalRevenue).toBe(2000);
+    expect(res.body.summary.platformFeeTotal).toBe(100);
+    expect(res.body.summary.sellerEarnings).toBe(900);
+    expect(res.body.summary.unrecordedFeePayments).toBe(1);
   });
 
   it("does not invent a fraction of a piastre", async () => {
     // 10% of 0.04 EGP is 0.4 piastres, and the intent never charged a fraction of
-    // a piastre: platformFeeMinorUnits floors it, so the recorded fee is 0.
+    // a piastre: platformFeeMinorUnits floors it, so what payment.ts records is 0
+    // - which this reports as not recorded, not as a fee of nothing.
     const rows = [pageOrder("c", 0.04)];
     db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
 
     const { res } = await call();
 
-    expect(res.body.payments[0].platformFee).toBe(0);
-    expect(res.body.payments[0].sellerEarning).toBe(0.04);
+    expect(res.body.payments[0].platformFee).toBeNull();
+    expect(res.body.payments[0].feeRecorded).toBe(false);
+    expect(res.body.summary.unrecordedFeePayments).toBe(1);
   });
 
   it("asks the database for the fee column it now depends on", async () => {
