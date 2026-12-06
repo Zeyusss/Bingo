@@ -41,8 +41,12 @@ describe('card delivery operational clock (row 13)', () => {
 
 describe('age filter shapes, not Mongo integration', () => {
   it('requires unresolved references at 48 hours, never null or missing references', () => {
-    expect(unresolvedIntentAgeWhere(now)).toEqual({ status: { in: ['pending_payment', 'abandoned'] }, isDeleted: false,
+    // No isDeleted predicate: a Prisma predicate on a required field cannot match
+    // a row written before that column existed, so filtering on it here would
+    // hide exactly the oldest rows this report exists to surface.
+    expect(unresolvedIntentAgeWhere(now)).toEqual({ status: { in: ['pending_payment', 'abandoned'] },
       createdAt: { lte: new Date(now - 2 * DAY) }, paymentIntentId: { not: null } });
+    expect(Object.keys(unresolvedIntentAgeWhere(now))).not.toContain('isDeleted');
   });
   it('includes absent or null delivery status and excludes delivered orders', () => {
     expect(undeliveredCardWhere(now)).toEqual({ status: 'Paid', paymentMethod: 'Credit Card', isDeleted: false,

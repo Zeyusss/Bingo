@@ -1,4 +1,4 @@
-import { unresolvedIntentAgeWhere, undeliveredCardWhere } from './lifecycle-alert-filters';
+import { ADMIN_ROLE_WHERE, isActiveAdmin, unresolvedIntentAgeWhere, undeliveredCardWhere } from './lifecycle-alert-filters';
 
 export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
 
@@ -18,6 +18,18 @@ const sentTodayWhere = (now: number, receiverId: string, title: string, extra: R
   receiverId, title, ...extra, createdAt: { gte: startOfUtcDay(now) },
 });
 
+// The recipients of an admin digest. The query names the role only and the two
+// flags are decided here, because a Prisma predicate cannot match an admin row
+// written before those columns existed - the connector will not return a
+// document missing a required field, whatever the operator. See isActiveAdmin.
+const findActiveAdmins = async (prisma: any): Promise<{ id: string }[]> => {
+  const admins = await prisma.users.findMany({
+    where: ADMIN_ROLE_WHERE,
+    select: { id: true, isDeleted: true, isBlocked: true },
+  });
+  return admins.filter(isActiveAdmin);
+};
+
 // A daily digest, not one notification per order. The total includes every
 // matching order; the oldest twenty are samples, so growth cannot hide behind
 // a fixed batch. No order or provider state is changed by this report.
@@ -29,9 +41,7 @@ export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => 
     where, select: { id: true, paymentIntentId: true },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 20,
   });
-  const admins = await prisma.users.findMany({
-    where: { role: 'admin', isDeleted: false, isBlocked: false }, select: { id: true },
-  });
+  const admins = await findActiveAdmins(prisma);
   for (const admin of admins) {
     const recent = await prisma.notifications.findFirst({
       where: sentTodayWhere(now, admin.id, UNRESOLVED_INTENT_ALERT_TITLE),
@@ -86,9 +96,7 @@ export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now())
   const where = undeliveredCardWhere(now, 7);
   const overdue = await prisma.orders.count({ where });
   if (overdue) {
-    const admins = await prisma.users.findMany({
-      where: { role: 'admin', isDeleted: false, isBlocked: false }, select: { id: true },
-    });
+    const admins = await findActiveAdmins(prisma);
     for (const admin of admins) {
       const recent = await prisma.notifications.findFirst({
         where: sentTodayWhere(now, admin.id, CARD_DELIVERY_ALERT_TITLE),

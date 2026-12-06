@@ -47,13 +47,15 @@ describe('unresolved intent age escape (row 184)', () => {
       receiverId: 'admin-2', redirect_link: '/dashboard/orders',
       message: expect.stringContaining('pi_unreadable'),
     }) });
-    expect(db.orders.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        status: { in: ['pending_payment', 'abandoned'] },
-        createdAt: { lte: new Date(Date.now() - 2 * DAY) },
-        paymentIntentId: { not: null }, isDeleted: false,
-      }),
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    expect(where).toEqual(expect.objectContaining({
+      status: { in: ['pending_payment', 'abandoned'] },
+      createdAt: { lte: new Date(Date.now() - 2 * DAY) },
+      paymentIntentId: { not: null },
     }));
+    // No isDeleted predicate: on a required field Prisma cannot match a row that
+    // predates the column, so filtering would hide the oldest unresolved intents.
+    expect(Object.keys(where)).not.toContain('isDeleted');
   });
   it('sends no digest when the unresolved backlog is empty', async () => {
     db.orders.count.mockResolvedValue(0);
