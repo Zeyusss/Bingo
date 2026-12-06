@@ -57,15 +57,37 @@ const ensureConnected = () => {
  */
 export const trackEvent = async (req: any, res: Response) => {
   const userId = req.user?.id;
-  if (!userId) return res.status(401).json({ status: "error" });
-  if (isLimited(String(userId))) return res.status(429).json({ status: "error" });
+  if (!userId) {
+    return res.status(401).json({
+      status: "error",
+      message: "Sign in to record storefront events.",
+      code: "unauthenticated",
+    });
+  }
+  if (isLimited(String(userId))) {
+    // The window is a fixed minute, so a minute is what the client should wait.
+    res.setHeader("Retry-After", String(Math.ceil(WINDOW_MS / 1000)));
+    return res.status(429).json({
+      status: "error",
+      message: "Too many events from this session. Please slow down.",
+      code: "rate_limited",
+    });
+  }
 
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return res.status(400).json({ status: "error" });
+    return res.status(400).json({
+      status: "error",
+      message: "The event body must be an object.",
+      code: "invalid_body",
+    });
   }
   if (typeof body.action !== "string" || !ALLOWED_ACTIONS.has(body.action)) {
-    return res.status(400).json({ status: "error" });
+    return res.status(400).json({
+      status: "error",
+      message: "That is not an event this endpoint records.",
+      code: "invalid_action",
+    });
   }
 
   const event: Record<string, string> = { action: body.action, userId: String(userId) };
@@ -73,7 +95,11 @@ export const trackEvent = async (req: any, res: Response) => {
     const value = body[field];
     if (value === undefined || value === null) continue;
     if (typeof value !== "string" || value.length > MAX_FIELD_LENGTH) {
-      return res.status(400).json({ status: "error" });
+      return res.status(400).json({
+        status: "error",
+        message: `"${field}" must be a string of at most ${MAX_FIELD_LENGTH} characters.`,
+        code: "invalid_field",
+      });
     }
     event[field] = value;
   }

@@ -189,7 +189,7 @@ const createRateLimiter = (name: string, windowMs: number, max: number, message:
       res.status(429).json({
         status: 'error',
         message: message,
-        details: { retryAfter, type: 'rate_limit_exceeded', timestamp: new Date().toISOString() }
+        code: 'rate_limited',
       });
     },
     skip: (req) => {
@@ -258,10 +258,14 @@ const authLimiter = rateLimit({
   keyGenerator: (req: Request) =>
     `${ipKeyGenerator(req.ip || req.socket.remoteAddress || 'anonymous')}:${normalizeRoutePath(req.path)}`,
   handler: (req: Request, res: Response) => {
+    // The body used to carry retryAfter and no header; the header is what every
+    // client in the tree reads, so the number goes there and the body keeps the
+    // envelope only.
+    res.set('Retry-After', '60');
     res.status(429).json({
       status: 'error',
       message: 'Too many auth attempts. Please wait before trying again.',
-      retryAfter: 60,
+      code: 'rate_limited',
     });
   },
 });
