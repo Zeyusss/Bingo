@@ -102,8 +102,8 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
         },
         processing: {
             icon: <Clock className='w-16 h-16 mx-auto text-amber-500' />,
-            title: 'Payment is processing',
-            text: 'Your bank has not confirmed the payment yet. Your cart is kept. Check My Orders in a few minutes before paying again.',
+            title: 'We are checking your payment',
+            text: 'We have not confirmed a placed order yet. Your payment may already have been taken. Your cart is kept. Do not pay again while we check. You can check My Orders or contact support.',
         },
         failed: {
             icon: <XCircle className='w-16 h-16 mx-auto text-red-500' />,
@@ -113,7 +113,7 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
         unconfirmed: {
             icon: <Clock className='w-16 h-16 mx-auto text-amber-500' />,
             title: 'We could not confirm this payment',
-            text: 'We did not find a placed order for this checkout. Your cart is kept. Check My Orders before paying again.',
+            text: 'We could not confirm a placed order for this checkout. This does not mean the payment failed. Your payment may already have been taken. Your cart is kept. Check My Orders and contact support with your checkout reference before paying again.',
         },
     };
     const shown = copy[view];
@@ -154,6 +154,14 @@ const copy: Record<View, { icon: React.ReactNode; title: string; text: string }>
           >
             Check again
           </button>
+        )}
+        {(view === 'processing' || view === 'unconfirmed') && (
+          <div className='mt-4 text-sm text-gray-600'>
+            <a href='/contact' className='underline'>Contact support</a>
+            {sessionId && (
+              <p className='mt-2 break-all'>Checkout reference: <span className='font-mono'>{sessionId}</span></p>
+            )}
+          </div>
         )}
         {view === 'failed' && (
           <p className='mt-3 text-sm'>
