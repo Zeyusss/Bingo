@@ -252,6 +252,8 @@ describe("the COD receipt sweep's page", () => {
     expect(where.AND).toEqual([unset('deliveryDisputedAt')]);
 });
 
+});
+
 describe("the case sweep's optional-column clauses", () => {
   it('claims an attempt against the absent column, not a null one', () => {
     // Every case written before the attempt count existed has the field absent, so
