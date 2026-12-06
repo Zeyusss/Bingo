@@ -31,7 +31,7 @@ let refreshRecoveryShown = false;
 // Row 323: each parked request keeps its own resolve AND reject, the way
 // user-ui's interceptor does. A resolve alone could not settle a request whose
 // refresh had already failed.
-type RefreshWaiter = { resolve: () => void; reject: (reason: unknown) => void };
+type RefreshWaiter = { resolve: () => void; reject: () => void };
 let refreshSubscribers: RefreshWaiter[] = [];
 let rateLimitCount = 0;
 let lastRateLimitTime = 0;
@@ -66,12 +66,12 @@ const onRefreshSuccess = () => {
 // Row 323: every request that joined the wait gets its own rejection. Clearing
 // the list without settling them left those requests on a spinner forever - the
 // lead request's error was correct and did not help, because the parked ones
-// never reached their own error path. The refresh's error is passed along for
-// the log; each waiter rejects with its own request's error instead.
-const onRefreshFailure = (refreshError: unknown) => {
+// never reached their own error path. Each waiter rejects with its own
+// request's error, so it lands in its own catch with its own status.
+const onRefreshFailure = () => {
   const parked = refreshSubscribers;
   refreshSubscribers = [];
-  parked.forEach((waiter) => waiter.reject(refreshError));
+  parked.forEach((waiter) => waiter.reject());
 };
 
 
@@ -182,7 +182,7 @@ axiosInstance.interceptors.response.use(
         isRefreshing = false;
         // Release everyone parked behind this refresh before anything else, or
         // they wait for a refresh that will never come.
-        onRefreshFailure(refreshError);
+        onRefreshFailure();
         // Only a refusal (400/401) ends the session; a 500, timeout or lost
         // connection keeps it and surfaces the failure (row 285).
         if (refreshWasRefused(refreshError)) {
