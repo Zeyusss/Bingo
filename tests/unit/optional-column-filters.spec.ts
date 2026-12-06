@@ -1,4 +1,5 @@
 import { undeliveredCardWhere } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
+import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/src/utils/receipt-reminder-filters';
 // A filter on an optional column that uses a plain null matches nothing on
 // Mongo, where an unwritten field is absent rather than null. The failure is
 // silent: the query runs, returns no rows, and the feature does nothing. Three
@@ -215,6 +216,26 @@ it('card delivery clock accepts null and absent delivery status as a paired unse
   expect(undeliveredCardWhere(0).AND).toEqual([
     { OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] },
   ]);
+});
+
+describe("the COD receipt sweep's page", () => {
+  it('reads the oldest delivery first, so a day-eight order cannot sit behind newer ones', () => {
+    // The work is in the age bands, and the bands are applied after the read, so
+    // the page has to arrive in age order. Without this the same hundred orders
+    // under five days could occupy every run.
+    expect(receiptSweepQuery().orderBy).toEqual({ deliveredAt: 'asc' });
+    expect(receiptSweepQuery().take).toBe(100);
+  });
+
+  it('keeps the COD conditions and both arms of the dispute clause', () => {
+    const where = receiptSweepWhere();
+    expect(where.paymentMethod).toBe('Cash on Delivery');
+    expect(where.status).toBe('Pending');
+    expect(where.deliveryStatus).toBe('Delivered');
+    expect(where.deliveredAt).toEqual({ not: null });
+    expect(where.AND).toEqual([unset('deliveryDisputedAt')]);
+    expect(bareNullArms(where)).toEqual([]);
+  });
 });
 
 describe("the claim a cart reminder sweep takes", () => {
