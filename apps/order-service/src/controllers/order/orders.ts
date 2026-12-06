@@ -8,7 +8,7 @@ import { adminRecipient } from "@packages/libs/notify/admins";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
+import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
@@ -136,6 +136,7 @@ const flagPaidOrdersWithoutStock = async (details: {
   orders: Array<any>;
   sessionId: string;
   paymentIntentId: string;
+  userId: string;
 }) => {
   const ids = details.orders.map((order: any) => order.id);
   const total = details.orders.reduce(
@@ -144,6 +145,11 @@ const flagPaidOrdersWithoutStock = async (details: {
   );
   const reason =
     "Payment captured for an order whose stock is no longer held. The order was not completed; refund or re-source it.";
+
+  // Only the orders this run actually stamped are the buyer's to hear about:
+  // one that left its status in between belongs to whatever moved it.
+  const stampedIds: string[] = [];
+  let stampedTotal = 0;
 
   for (const order of details.orders) {
     const stamped = await prisma.orders.updateMany({
@@ -160,6 +166,10 @@ const flagPaidOrdersWithoutStock = async (details: {
         paymentMethod: order.paymentMethod ?? "Credit Card",
       },
     });
+    if (stamped.count > 0) {
+      stampedIds.push(order.id);
+      stampedTotal += Number(order.total ?? 0);
+    }
     if (stamped.count === 0) {
       // The order left the status it was read in between the read and here, so
       // it carries no stamp. It is still named in the notification below, so say
@@ -191,6 +201,27 @@ const flagPaidOrdersWithoutStock = async (details: {
     logger.error(
       `Could not tell an admin about the released-stock payment ${details.paymentIntentId} for session ${details.sessionId}: ${(notifyError as Error)?.message}`,
     );
+  }
+
+  // The buyer paid for an order this path deliberately leaves alone, and they
+  // used to hear nothing at all: the stamp is on a row they cannot see and the
+  // admin notice is not theirs. They are told the part that is true - payment
+  // received, order being confirmed - and nothing about a date or a refund.
+  if (stampedIds.length > 0) {
+    try {
+      await tellBuyerThePaymentIsBeingConfirmed({
+        userId: details.userId,
+        orderIds: stampedIds,
+        amount: stampedTotal,
+      });
+    } catch (notifyError) {
+      // The stamp and the admin notice are the decision; the buyer's message is
+      // a courtesy on top of it. A mail server being down must not turn a
+      // settled webhook into a retry that stamps the order twice.
+      logger.error(
+        `Could not tell user ${details.userId} that their payment for session ${details.sessionId} is being confirmed: ${(notifyError as Error)?.message}`,
+      );
+    }
   }
 };
 
@@ -845,6 +876,7 @@ export const createOrder = async (
           orders: strandedOrders,
           sessionId,
           paymentIntentId: paymentIntent.id,
+          userId,
         });
       }
 
