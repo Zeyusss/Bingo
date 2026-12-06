@@ -94,12 +94,17 @@ it("bounds the provider calls each path actually makes inside the window it must
   const bodyStart = refundSrc.indexOf("const refundBody");
   const processStart = refundSrc.indexOf("export const processRefund");
   const repairStart = refundSrc.indexOf("export const refundAlreadyIssued");
+  const stateStart = refundSrc.indexOf("export const refundStateAtProvider");
   // refundBody reads the intent; processRefund creates the refund with it.
   const bodyCalls = awaitedStripeCalls(refundSrc.slice(bodyStart, processStart));
   const processRefundCalls = awaitedStripeCalls(refundSrc.slice(processStart, repairStart)) + bodyCalls;
-  const repairCalls = awaitedStripeCalls(refundSrc.slice(repairStart)) + bodyCalls;
+  const repairCalls = awaitedStripeCalls(refundSrc.slice(repairStart, stateStart)) + bodyCalls;
+  // The state read is the sweep's second question, not a webhook path: it lists
+  // refunds and nothing else.
+  const stateCalls = awaitedStripeCalls(refundSrc.slice(stateStart));
   expect(processRefundCalls).toBe(2);
   expect(repairCalls).toBe(3);
+  expect(stateCalls).toBe(1);
 
   // What the webhook handler itself awaits: nothing. Every provider call a
   // delivery makes goes through processRefund above, which is why the ceiling is

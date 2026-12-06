@@ -13,10 +13,18 @@ describe("backfill-legacy-defaults script", () => {
     expect(script).toContain('{ collection: "discount_codes", field: "usedCount", value: 0 }');
   });
 
+  it("backfills orders.isDeleted only on rows with no deletedAt either", () => {
+    // A row that carries deletedAt but lacks isDeleted must not be set to false:
+    // that would put a deleted order back into the admin list.
+    expect(script).toContain(
+      '{ collection: "orders", field: "isDeleted", value: false, also: { deletedAt: null } }',
+    );
+  });
+
   it("is a dry run unless --apply is passed, and only matches absent or null", () => {
     expect(script).toContain('process.argv.includes("--apply")');
     expect(script).toContain("if (apply && found.n > 0)");
-    expect(script).toContain("{ [field]: null }");
+    expect(script).toContain("{ [field]: null, ...(also ?? {}) }");
     expect(script).toContain("multi: true");
   });
 

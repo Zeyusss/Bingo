@@ -2,6 +2,7 @@ import crypto from "crypto";
 import * as jwt from "jsonwebtoken";
 import redis from "@packages/libs/redis";
 import { markSessionsRevoked } from "@packages/libs/auth/session-revocation";
+import { REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
 
 export type AuthRole = "user" | "seller" | "admin";
 
@@ -126,11 +127,10 @@ const hasLiveRefreshTokens = async (
   return false;
 };
 
-export const REFRESH_COOKIE_BY_ROLE: Record<AuthRole, string> = {
-  user: "refresh_token",
-  seller: "seller_refresh_token",
-  admin: "admin_refresh_token",
-};
+// The cookie names themselves live beside the cookie options, so the guards in
+// packages/middleware can read them without importing from an app. Re-exported
+// here because this module is where every existing caller imports them from.
+export { REFRESH_COOKIE_BY_ROLE };
 
 export const revokeRefreshTokensFromCookies = async (
   cookies: Record<string, string | undefined> | undefined,

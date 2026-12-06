@@ -28,7 +28,15 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
-    orders: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    orders: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      // The closed-session answer asks for a Paid order of the session, so the
+      // mock has to carry the method the real client has.
+      findFirst: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
     products: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -133,6 +141,9 @@ beforeEach(() => {
   mockedRedis.get.mockResolvedValue(JSON.stringify(session));
   mockedRedis.del.mockResolvedValue(1);
   mockedPrisma.orders.findMany.mockResolvedValue([pendingOrder]);
+  // No paid order by default: the closed-session cases below are about sessions
+  // nothing was paid for, and one case opts into a paid one.
+  mockedPrisma.orders.findFirst.mockResolvedValue(null);
   mockedPrisma.$transaction.mockImplementation((work: any) => work(mockedPrisma));
   mockedPrisma.orders.updateMany.mockResolvedValue({ count: 1 });
   mockedPrisma.products.updateMany.mockResolvedValue({ count: 1 });
@@ -177,11 +188,61 @@ describe("confirmCashOnDelivery", () => {
 
   it("rejects a session that does not exist", async () => {
     mockedRedis.get.mockResolvedValue(null);
+    mockedPrisma.orders.findFirst.mockResolvedValue(null);
 
     const { res } = await call(makeReq());
 
     expect(res.status).toHaveBeenCalledWith(404);
     expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+  });
+
+  it("answers a vanished session with the closed-checkout code the page keys on", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    mockedPrisma.orders.findFirst.mockResolvedValue(null);
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    const body = res.json.mock.calls[0][0];
+    // Without this code the page fell through to its inline red error and left
+    // the buyer on a pay button for a checkout that no longer exists.
+    expect(body.code).toBe("checkout_session_gone");
+    expect(body.message).toMatch(/no longer open/);
+    expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+  });
+
+  // Cash on delivery reaches the same answer by the same route: a buyer clicks
+  // pay on a checkout whose session has expired, and if that checkout was
+  // already paid for, the closed-checkout screen sends them to a cart that no
+  // longer holds anything. The Paid order is what they need instead.
+  it("sends a buyer whose paid session has expired to the order", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    mockedPrisma.orders.findFirst.mockResolvedValueOnce({ id: "order-paid" });
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const body = res.json.mock.calls[0][0];
+    expect(body.code).toBe("payment_already_succeeded");
+    expect(body.details).toEqual({ orderId: "order-paid" });
+    expect(mockedPrisma.orders.findMany).not.toHaveBeenCalled();
+  });
+
+  // The same shape for cash on delivery: the session expired and the order it
+  // left is unpaid, so the buyer is sent to the order and told nothing about
+  // money, because none moved.
+  it("sends a buyer with an unpaid order on an expired session to the order", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    mockedPrisma.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === "Paid" ? null : { id: "order-unpaid" },
+    );
+
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const body = res.json.mock.calls[0][0];
+    expect(body.code).toBe("checkout_closed_with_order");
+    expect(body.details).toEqual({ orderId: "order-unpaid" });
   });
 
   it("rejects a session that belongs to someone else", async () => {

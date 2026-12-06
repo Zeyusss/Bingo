@@ -8,6 +8,10 @@
 //    whose case is decided or closed is released, and an open case whose order was
 //    never frozen gets its freeze. That pair is what stops an order sitting frozen
 //    forever behind a closed case.
+// 3. A payment the webhook could not attach to an order is re-read at Stripe and
+//    escalated while it still holds money - see reconciliation-queue.ts. It is
+//    scheduled from this file because main.ts is held by another change tonight;
+//    when that lands, moving it to a job module of its own is an import swap.
 import { scheduleJob } from "@packages/libs/lifecycle";
 import { randomUUID } from "crypto";
 import prisma from "@packages/libs/prisma";
@@ -15,6 +19,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { decideCase, setFundsFrozen } from "../utils/case-decision";
+import { escalateReconciliation } from "../utils/reconciliation-queue";
 
 const logger = createLogger("order-service");
 
@@ -144,6 +149,34 @@ export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () =
   } catch (error) {
     logger.error(`[case-sweep] Sweep failed: ${error}`);
     await recordJobRun("case_sweep", {
+      status: "Failed",
+      startedAt,
+      durationMs: Date.now() - started,
+      error: String(error),
+    });
+  }
+});
+
+// Every hour. A queued payment is escalated once it is an hour old, and once a
+// day after that, until Stripe says the money is back or was never taken.
+export const reconciliationSweepJob = scheduleJob("reconciliation-sweep", "0 * * * *", async () => {
+  if (!(await acquireCronLock("reconciliation-sweep", LOCK_MS))) return;
+  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  try {
+    const result = await escalateReconciliation();
+    if (result.settled.length || result.escalated.length) {
+      logger.info(`[reconciliation-sweep] ${JSON.stringify(result)} in ${Date.now() - started}ms`);
+    }
+    await recordJobRun("reconciliation_sweep", {
+      status: "Success",
+      startedAt,
+      durationMs: Date.now() - started,
+      details: result,
+    });
+  } catch (error) {
+    logger.error(`[reconciliation-sweep] Sweep failed: ${error}`);
+    await recordJobRun("reconciliation_sweep", {
       status: "Failed",
       startedAt,
       durationMs: Date.now() - started,

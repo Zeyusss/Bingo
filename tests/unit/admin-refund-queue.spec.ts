@@ -26,10 +26,11 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn(),
   refundAlreadyIssued: jest.fn(),
+  refundStateAtProvider: jest.fn(),
 }));
 
 import prisma from "@packages/libs/prisma";
-import { refundAlreadyIssued } from "../../apps/order-service/src/utils/processRefund";
+import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
 import {
   getRefundsNeedingAttention,
   settleManualOrderRefund,
@@ -59,7 +60,7 @@ beforeEach(() => {
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);
   // The provider reports no refund on the order unless a test says otherwise.
-  (refundAlreadyIssued as jest.Mock).mockResolvedValue(false);
+  (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
 });
 
 describe("getRefundsNeedingAttention", () => {
@@ -568,16 +569,14 @@ describe("settleManualOrderRefund", () => {
     expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
     // "pending" means the provider took the refund, so the route asks before it
     // records a payout: the answer here is that no refund exists on the order.
-    expect(refundAlreadyIssued).toHaveBeenCalledWith(
-      {
-        id: "o1",
-        paymentMethod: "card",
-        paymentIntentId: "pi_1",
-        total: 400,
-      },
-      // Read-only: this question must never issue a refund of its own.
-      { repair: false }
-    );
+    // The state read, not the "may I issue another" check: this route records a
+    // payout, so it needs to know whether the money is back.
+    expect(refundStateAtProvider).toHaveBeenCalledWith({
+      id: "o1",
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+      total: 400,
+    });
     // Guarded on the state it read, which here is "pending".
     expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
       id: "o1",
@@ -606,7 +605,7 @@ describe("settleManualOrderRefund", () => {
       paymentMethod: "card",
       paymentIntentId: "pi_1",
     });
-    (refundAlreadyIssued as jest.Mock).mockResolvedValue(true);
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
     db.orders.updateMany.mockResolvedValue({ count: 1 });
 
     const { res } = await settle();
@@ -625,6 +624,34 @@ describe("settleManualOrderRefund", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
+  it("refuses a refund the provider has accepted but not paid out, and leaves the row in the queue", async () => {
+    // The defect this route had one layer out: a live refund that has not paid
+    // out yet was recorded as refunded and the row left the queue. It can still
+    // fail at the provider, and the confirm copy on this button already warns
+    // that the provider may still be sending it.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("inflight");
+    // Both answers are set, because the older question is the one that closed
+    // this row: "is a refund live" says yes to a refund the provider has not paid
+    // out, and that yes was enough to write "refunded" and return settled.
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(true);
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toMatch(/has not paid it out yet/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
   it("writes nothing, and says the provider could not be read, when the answer is unknown", async () => {
     // No payment intent, a Paymob order, a provider error, or live refunds
     // covering less than this order's share: all "cannot tell", and none of them
@@ -639,7 +666,7 @@ describe("settleManualOrderRefund", () => {
       paymentMethod: "card",
       paymentIntentId: "pi_1",
     });
-    (refundAlreadyIssued as jest.Mock).mockResolvedValue(null);
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("unknown");
 
     const { res } = await settle();
 
@@ -667,7 +694,7 @@ describe("settleManualOrderRefund", () => {
     const { res } = await settle();
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(refundAlreadyIssued).not.toHaveBeenCalled();
+    expect(refundStateAtProvider).not.toHaveBeenCalled();
   });
 
   it("asks the provider about a manual card refund, which the 24h flip makes", async () => {
@@ -683,11 +710,11 @@ describe("settleManualOrderRefund", () => {
       paymentMethod: "card",
       paymentIntentId: "pi_1",
     });
-    (refundAlreadyIssued as jest.Mock).mockResolvedValue(null);
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("unknown");
 
     const { res } = await settle();
 
-    expect(refundAlreadyIssued).toHaveBeenCalled();
+    expect(refundStateAtProvider).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(409);
     expect(body(res).message).toMatch(/could not be read/i);
     expect(db.orders.updateMany).not.toHaveBeenCalled();
@@ -704,7 +731,7 @@ describe("settleManualOrderRefund", () => {
       paymentMethod: "card",
       paymentIntentId: "pi_1",
     });
-    (refundAlreadyIssued as jest.Mock).mockResolvedValue(false);
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
     db.orders.updateMany.mockResolvedValue({ count: 1 });
 
     const { res } = await settle();

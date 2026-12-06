@@ -1,5 +1,6 @@
 import { scheduleJob } from '@packages/libs/lifecycle';
 import { acquireCronLock } from '@packages/libs/cron-lock';
+import { sweepOrphanedCartLines } from '../utils/cart-prune';
 import { processAbandonedCarts } from '../services/abandoned-cart.service';
 import prisma from '@packages/libs/prisma';
 import { recordJobRun } from '@packages/libs/job-runs';
@@ -165,12 +166,30 @@ const weeklyCleanupJob = scheduleJob('cart-weekly-cleanup', '0 3 * * 0', async (
           }
         });
     
+    // Cart lines whose product is deleted or gone. The cart GET used to delete
+    // these on read, which made a GET change state; the write paths now prune
+    // their own buyer's lines (pruneDeadCartLines) and this covers everyone who
+    // has not written since. Filtered out of the cart response meanwhile, so an
+    // orphaned line is invisible until it goes.
+    // The sweep must not take the audit row with it: the cart and abandoned-cart
+    // deletes above have already happened, and a throw here would lose the record
+    // of them. Its own failure goes into the same row instead.
+    let orphanedLinesDeleted: number | null = null;
+    let orphanSweepError: string | null = null;
+    try {
+      orphanedLinesDeleted = await sweepOrphanedCartLines();
+    } catch (error: any) {
+      orphanSweepError = error?.message ?? String(error);
+    }
+
     const processingTime = Date.now() - startTime;
     
     cronAuditLog('weekly_cleanup', 'completed', {
       jobId,
       abandonedCartsDeleted: deleteResult.count,
       cartItemsDeleted: cartItemsDeleteResult.count,
+      orphanedLinesDeleted,
+      orphanSweepError,
       cutoffDate: sevenDaysAgo.toISOString(),
       processingTimeMs: processingTime
     }, true);

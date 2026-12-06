@@ -99,7 +99,9 @@ it("escapes the term before it becomes a pattern", async () => {
 });
 
 it("finds the buyer from a term with + and ( in it, instead of erroring or missing", async () => {
-  db.orders.findMany.mockResolvedValue([{ id: "order-1", user: { name: "Buyer+Tag" } }]);
+  // `items` is on the row because the relation is always there: the projection
+  // maps it, and a fake without it tests a shape the database never returns.
+  db.orders.findMany.mockResolvedValue([{ id: "order-1", user: { name: "Buyer+Tag" }, items: [] }]);
   db.orders.count.mockResolvedValue(1);
 
   const { res, where } = await search("buyer+(tag");

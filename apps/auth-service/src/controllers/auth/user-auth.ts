@@ -8,7 +8,11 @@ import prisma from "@packages/libs/prisma";
 import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { hashPassword, rehashPasswordOnLogin } from "../../utils/password-hash";
-import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
+import {
+  clearAuthCookies,
+  setAccessCookie,
+  setRefreshCookie,
+} from "../../utils/cookies/setCookie";
 import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
@@ -299,8 +303,8 @@ export const userLogin = async (
       },
     );
 
-    setCookie(res, "access_token", accessToken);
-    setCookie(res, "refresh_token", refreshToken);
+    setAccessCookie(res, "user", accessToken);
+    setRefreshCookie(res, "user", refreshToken);
 
     await requestLogger.authSuccess(user.id, {
       metadata: {
@@ -437,16 +441,10 @@ export const refreshToken = async (
     const newRefreshToken = await issueRefreshToken(decoded.id, effectiveRole);
     await retireRefreshToken(decoded);
 
-    if (effectiveRole === "user") {
-      setCookie(res, "access_token", newAccessToken);
-      setCookie(res, "refresh_token", newRefreshToken);
-    } else if (effectiveRole === "seller") {
-      setCookie(res, "seller_access_token", newAccessToken);
-      setCookie(res, "seller_refresh_token", newRefreshToken);
-    } else {
-      setCookie(res, "admin_access_token", newAccessToken);
-      setCookie(res, "admin_refresh_token", newRefreshToken);
-    }
+    // The role decides the cookie names, not this branch: one call each, so a
+    // name cannot be written here that the guards do not read.
+    setAccessCookie(res, effectiveRole, newAccessToken);
+    setRefreshCookie(res, effectiveRole, newRefreshToken);
 
     req.role = effectiveRole;
     return res.status(201).json({ success: true });

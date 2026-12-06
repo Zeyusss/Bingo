@@ -267,3 +267,122 @@ export const refundAlreadyIssued = async (
     return null;
   }
 };
+
+/**
+ * Whether the buyer's money is actually back, which is a different question
+ * from "may I issue another refund".
+ *
+ * refundIsLive answers the second one and must keep counting a refund the
+ * provider is still moving: issuing another on top of it pays the buyer twice.
+ * It is the wrong answer for the first question. A pending or requires_action
+ * refund has not paid the buyer anything yet, and the refund sweep asked the
+ * second question and wrote "refunded" on the answer - so a refund that can
+ * still fail closed the order, told the buyer the money was returned, and left
+ * nothing looking at it.
+ *
+ * succeeded = the provider paid this order's share back.
+ * inflight  = a live refund exists for this order but the provider has not paid
+ *             it out yet; it can still succeed or fail, and the sweep keeps the
+ *             row pending until a person takes it at its day-long cutoff.
+ * none      = the provider holds no live refund for this order. Only this answer
+ *             may lead to another refund attempt.
+ * unknown   = the provider could not be read, or what it holds cannot be
+ *             attributed to this order (a partial refund, a refund without an
+ *             order id, an order with no total to compare against). Nothing is
+ *             written or issued on this.
+ *
+ * Kept separate from refundAlreadyIssued rather than shared with it: that
+ * function also repairs a set of failed attempts, and its callers are the cancel
+ * and case paths, which need that write. This one only reads.
+ */
+export type RefundProviderState = "succeeded" | "inflight" | "none" | "unknown";
+
+export const refundStateAtProvider = async (order: {
+  id?: string;
+  paymentMethod: string | null;
+  paymentIntentId: string | null;
+  total?: number;
+}): Promise<RefundProviderState> => {
+  if (isCashOnDelivery(order.paymentMethod)) {
+    return "none";
+  }
+  const method = order.paymentMethod?.toLowerCase() ?? "";
+  if (method === "paymob" || !order.paymentIntentId) {
+    return "unknown";
+  }
+
+  let refunds;
+  try {
+    refunds = await stripe.refunds.list({
+      payment_intent: order.paymentIntentId,
+      // The same page size the recovery check uses: a smaller one hid this
+      // order's refund behind the others' on a shared intent.
+      limit: 100,
+    });
+  } catch {
+    return "unknown";
+  }
+
+  const expected = toMinorUnits(order.total);
+  const refundsForOrder = refunds.data.filter(
+    (refund) => order.id && refund.metadata?.orderId === order.id,
+  );
+  const settledForOrder = refundsForOrder.filter((refund) => refund.status === "succeeded");
+  const liveForOrder = refundsForOrder.filter(refundIsLive);
+
+  // Money the provider has already paid comes first: a second refund still in
+  // flight does not make the buyer less paid.
+  if (settledForOrder.length > 0) {
+    const settled = settledForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
+    if (expected === undefined || settled >= expected) return "succeeded";
+  }
+
+  if (liveForOrder.length > 0) {
+    if (expected === undefined) return "inflight";
+    const covered = liveForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
+    // Everything the order is owed is covered, but not all of it by money the
+    // provider has paid: part of it is still moving, so it is not settled.
+    if (covered >= expected) return "inflight";
+    // Some of this order's money came back, but not the order's share. Neither
+    // paid nor on its way: a person has to look.
+    return "unknown";
+  }
+
+  // Refunds written before the metadata stamp carry no order id, so an exact
+  // amount match is the only way to attribute one.
+  if (expected !== undefined) {
+    const legacy = refunds.data.filter(
+      (refund) => refundIsLive(refund) && !refund.metadata?.orderId && refund.amount === expected,
+    );
+    if (legacy.length > 0) {
+      return legacy.some((refund) => refund.status === "succeeded") ? "succeeded" : "inflight";
+    }
+  }
+
+  // Nothing was ever attempted.
+  if (refunds.data.length === 0) return "none";
+
+  // Attempts exist but none carries this order's id or its exact amount, and
+  // there is no total to compare against: nothing here can be tied to this
+  // order, so no answer may be given.
+  if (expected === undefined) return "unknown";
+
+  // A live refund on this intent with no order id: this order's money paid by
+  // hand from the dashboard, or another legacy order's share. Not attributable,
+  // so not decided - and logged, because a person has to settle it.
+  const unattributedLive = refunds.data.filter(
+    (refund) => refundIsLive(refund) && !refund.metadata?.orderId,
+  );
+  if (unattributedLive.length > 0) {
+    logger.error(
+      `Refund state for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
+        `${unattributedLive.length} live refund(s) without an order id ` +
+        `(${unattributedLive.map((refund) => `${refund.id}:${refund.amount}:${refund.status}`).join(", ")}) ` +
+        `against this order's ${expected}. Cannot say whether this order is refunded.`,
+    );
+    return "unknown";
+  }
+
+  // Every attempt on this intent failed or was cancelled: nothing moved.
+  return "none";
+};

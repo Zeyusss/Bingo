@@ -134,6 +134,13 @@ describe("a paid order whose units are not held any more", () => {
         message: expect.stringContaining("o3"),
       }),
     });
+    // The invariant two other places now lean on: "stamped means the units are
+    // already back". It holds here because the stamping path writes nothing but
+    // the stamp - it leaves the status it read, and the only stock read is the
+    // held-rows comparison above. This mock has no stock write on the client at
+    // all, so a release from here would throw rather than pass quietly.
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.orders.updateMany.mock.calls[0][0].data.status).toBeUndefined();
     expect(res.status).toHaveBeenCalledWith(200);
   });
 

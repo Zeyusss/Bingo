@@ -1,0 +1,255 @@
+// The refund sweep asked the provider one question and acted on the answer as if
+// it were two. "Is a refund live?" counts one the provider is still moving,
+// which is the right answer for "may I issue another refund" and the wrong one
+// for "has the buyer's money come back". It wrote "refunded" on the second
+// answer, told the buyer their money had been returned, and closed the row - so
+// nothing looked again at a refund that can still fail at the provider.
+//
+// What is mocked here: the Stripe client (refund list and create, plus the
+// intent read the refund body makes), the prisma client, and the modules the
+// order-lifecycle job imports at load time. The functions under test -
+// refundAlreadyIssued, refundStateAtProvider and settlePendingRefund - are the
+// real ones, so the split runs here the way it runs in the sweep.
+
+jest.mock("stripe", () => {
+  const refunds = { list: jest.fn(), create: jest.fn() };
+  const paymentIntents = { retrieve: jest.fn() };
+  const Ctor: any = jest.fn(() => ({ refunds, paymentIntents }));
+  Ctor.__m = { refunds, paymentIntents };
+  return { __esModule: true, default: Ctor };
+});
+
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    users: { findFirst: jest.fn() },
+    notifications: { create: jest.fn(), findFirst: jest.fn() },
+  },
+}));
+
+jest.mock("@packages/libs/cron-lock", () => ({
+  acquireCronLock: jest.fn().mockResolvedValue(true),
+}));
+
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+
+jest.mock("@packages/utils/unsubscribe-token", () => ({
+  unsubscribeUrlFor: jest.fn().mockReturnValue("https://example.test/u"),
+}));
+
+jest.mock("@packages/libs/ratings/standing-reviews", () => ({
+  refreshRatingsForOrder: jest.fn(),
+}));
+
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+jest.mock("@packages/libs/stripe/client", () => ({ stripeClientOptions: () => ({}) }));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() } },
+}));
+
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  RESERVATION_MS: 15 * 60 * 1000,
+}));
+
+import Stripe from "stripe";
+import {
+  refundAlreadyIssued,
+  refundStateAtProvider,
+} from "../../apps/order-service/src/utils/processRefund";
+import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+
+process.env.STRIPE_SECRET_KEY = "sk_test_refund_state";
+
+const stripeRefunds = (Stripe as any).__m.refunds;
+const stripeIntents = (Stripe as any).__m.paymentIntents;
+
+const HOUR = 60 * 60 * 1000;
+const orderId = "order-1";
+const order = {
+  id: orderId,
+  userId: "user-1",
+  paymentMethod: "Credit Card",
+  paymentIntentId: "pi_refund_state",
+  total: 500,
+  updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+  refundAttempts: null,
+  refundLastAttemptAt: null,
+  refundedMinor: 500_00,
+  refundOwedMinor: 500_00,
+};
+
+const refundAt = (status: string) => ({
+  id: `re_${status}`,
+  amount: 500_00,
+  status,
+  metadata: { orderId },
+});
+
+const makeDeps = (overrides: any = {}) => {
+  const prisma = {
+    orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+    notifications: { create: jest.fn().mockResolvedValue({}) },
+  };
+  return {
+    prisma,
+    // The real checks, not mocks: the bug was in how the two answers were
+    // combined, so the combination is what these tests run.
+    refundAlreadyIssued,
+    refundStateAtProvider,
+    processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
+    logger: { info: jest.fn(), error: jest.fn() },
+    ...overrides,
+  };
+};
+
+const statusWrites = (deps: any) =>
+  deps.prisma.orders.updateMany.mock.calls
+    .map((call: any[]) => call[0])
+    .filter((arg: any) => arg.data?.refundStatus);
+
+const titles = (deps: any) =>
+  deps.prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.title);
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  stripeIntents.retrieve.mockResolvedValue({ transfer_data: null, application_fee_amount: 0 });
+  stripeRefunds.create.mockResolvedValue({ id: "re_repair", status: "pending" });
+});
+
+describe("refundAlreadyIssued keeps answering 'may I issue another'", () => {
+  it.each(["succeeded", "pending", "requires_action"])(
+    "counts a %s refund for this order as money already returned",
+    async (status) => {
+      // A second refund on top of any of these pays the buyer twice, so this
+      // question must keep counting a refund the provider is still moving.
+      stripeRefunds.list.mockResolvedValue({ data: [refundAt(status)] });
+      await expect(refundAlreadyIssued(order)).resolves.toBe(true);
+    },
+  );
+
+  it.each(["failed", "canceled"])(
+    "does not count a %s refund, and the repair path sends one",
+    async (status) => {
+      stripeRefunds.list.mockResolvedValue({ data: [refundAt(status)] });
+      await expect(refundAlreadyIssued(order, { repair: false })).resolves.toBe(false);
+      await expect(refundAlreadyIssued(order)).resolves.toBe(true);
+      expect(stripeRefunds.create).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("refundStateAtProvider answers 'is the money back'", () => {
+  it.each([
+    ["succeeded", "succeeded"],
+    ["pending", "inflight"],
+    ["requires_action", "inflight"],
+    ["failed", "none"],
+    ["canceled", "none"],
+  ])("reads a %s refund as %s", async (status, expected) => {
+    stripeRefunds.list.mockResolvedValue({ data: [refundAt(status)] });
+    await expect(refundStateAtProvider(order)).resolves.toBe(expected);
+  });
+
+  it("says none when the intent carries no refund at all", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [] });
+    await expect(refundStateAtProvider(order)).resolves.toBe("none");
+  });
+
+  it("says unknown when the provider cannot be read", async () => {
+    stripeRefunds.list.mockRejectedValue(new Error("stripe down"));
+    await expect(refundStateAtProvider(order)).resolves.toBe("unknown");
+  });
+
+  it("says unknown for a partial refund of the order's share", async () => {
+    // 200 of 500 back is neither paid nor on its way: a person has to look.
+    stripeRefunds.list.mockResolvedValue({
+      data: [{ id: "re_part", amount: 200_00, status: "succeeded", metadata: { orderId } }],
+    });
+    await expect(refundStateAtProvider(order)).resolves.toBe("unknown");
+  });
+});
+
+describe("settlePendingRefund only closes the order on money that is back", () => {
+  it("keeps the row pending while the provider has not paid the refund out", async () => {
+    // The bug: requires_action was live, so the sweep wrote "refunded", told the
+    // buyer their money had been returned, and took the row out of the sweep.
+    stripeRefunds.list.mockResolvedValue({ data: [refundAt("requires_action")] });
+    const deps = makeDeps();
+
+    const result = await settlePendingRefund(order as any, deps);
+
+    expect(result.state).toBe("pending");
+    expect(statusWrites(deps)).toEqual([]);
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+    // Nothing is issued on top of a refund that is already live.
+    expect(deps.processRefund).not.toHaveBeenCalled();
+  });
+
+  it("keeps the row pending for a pending refund too", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [refundAt("pending")] });
+    const deps = makeDeps();
+
+    const result = await settlePendingRefund(order as any, deps);
+
+    expect(result.state).toBe("pending");
+    expect(statusWrites(deps)).toEqual([]);
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("hands a refund that never paid out to a person after a day", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [refundAt("requires_action")] });
+    const deps = makeDeps();
+
+    const result = await settlePendingRefund(
+      { ...order, updatedAt: new Date(Date.now() - 25 * HOUR) } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    expect(statusWrites(deps)).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ refundStatus: "manual", refundOwedMinor: 500_00 }),
+      }),
+    ]);
+    expect(titles(deps)).toEqual([
+      "Cancelled order refund needs manual settling",
+      "We could not refund this order automatically",
+    ]);
+  });
+
+  it("still closes the order and tells the buyer when the provider has paid", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [refundAt("succeeded")] });
+    const deps = makeDeps();
+
+    const result = await settlePendingRefund(order as any, deps);
+
+    expect(result.state).toBe("refunded");
+    expect(statusWrites(deps)).toEqual([
+      { where: { id: orderId, refundStatus: "pending" }, data: { refundStatus: "refunded", refundedMinor: 500_00 } },
+    ]);
+    expect(titles(deps)).toEqual(["Your refund was issued"]);
+  });
+
+  it("does not close the order when the provider cannot say whether it paid", async () => {
+    stripeRefunds.list.mockRejectedValue(new Error("stripe down"));
+    const deps = makeDeps();
+
+    const result = await settlePendingRefund(order as any, deps);
+
+    expect(result.state).toBe("pending");
+    expect(statusWrites(deps)).toEqual([]);
+    expect(deps.processRefund).not.toHaveBeenCalled();
+  });
+});

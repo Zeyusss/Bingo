@@ -9,7 +9,8 @@ import {
 import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
-import { notDeletedOptional, withNotDeleted, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { publicShopAndClause } from "../../utils/shop-visibility-filters";
+import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // get All Products
@@ -542,11 +543,7 @@ export const getFilteredShops = async (
     }
 
     // soft-deleted shops stay out of the public listing
-    filters.AND = withNotDeleted({
-      AND: [
-        { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: false } } },
-      ],
-    }).AND;
+    filters.AND = publicShopAndClause();
 
     if (notFollowed === "true" && userId) {
       if (!/^[0-9a-fA-F]{24}$/.test(userId as string)) {

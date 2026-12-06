@@ -9,7 +9,7 @@ jest.mock("stripe", () => {
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), ttl: jest.fn().mockResolvedValue(58) },
 }));
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -76,6 +76,10 @@ const order = {
   shippingAddressSnapshot: null,
   items: [{ productId: "product-1", quantity: 2, price: 100, selectedOptions: {} }],
 };
+
+// The claim carries the time the attempt started, so a delivery that finds it
+// later can tell a live attempt from one that died holding the event.
+const claimValue = () => expect.stringMatching(/^\{"at":\d+\}$/);
 
 const makeRes = () => {
   const res: any = {};
@@ -263,15 +267,19 @@ describe("payment_intent.succeeded webhook", () => {
     // The claim was taken (that is what makes the delivery exclusive) and then
     // handed straight back, so Stripe's retry - which can arrive within seconds
     // - is handled again instead of being answered as a duplicate.
-    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processing", "EX", 60, "NX");
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", claimValue(), "EX", 60, "NX");
     expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
     expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
   });
 
   it("does nothing when another delivery already holds the event", async () => {
     // SET NX returns null when the key exists: a retry racing the first attempt
-    // used to run the whole handler twice.
+    // used to run the whole handler twice. The claim it finds is seconds old, so
+    // the first attempt is still working and the retry is a no-op.
     cache.set.mockResolvedValueOnce(null);
+    // Once, not for the rest of the file: the claim read gets this answer and
+    // every later get falls back to the beforeEach default.
+    cache.get.mockResolvedValueOnce(JSON.stringify({ at: Date.now() }));
     const { res } = await run();
     expect(res.status).toHaveBeenCalledWith(200);
     expect(db.orders.findMany).not.toHaveBeenCalled();
@@ -344,7 +352,7 @@ describe("payment_intent.succeeded webhook", () => {
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processing", "EX", 60, "NX");
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", claimValue(), "EX", 60, "NX");
     expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
     expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
   });
@@ -360,8 +368,12 @@ describe("payment_intent.succeeded webhook", () => {
 
   it("does nothing when another delivery already holds the event", async () => {
     // SET NX returns null when the key exists: a retry racing the first attempt
-    // used to run the whole handler twice.
+    // used to run the whole handler twice. The claim it finds is seconds old, so
+    // the first attempt is still working and the retry is a no-op.
     cache.set.mockResolvedValueOnce(null);
+    // Once, not for the rest of the file: the claim read gets this answer and
+    // every later get falls back to the beforeEach default.
+    cache.get.mockResolvedValueOnce(JSON.stringify({ at: Date.now() }));
     const { res } = await run();
     expect(res.status).toHaveBeenCalledWith(200);
     expect(db.orders.findMany).not.toHaveBeenCalled();

@@ -40,7 +40,9 @@ const buildCartForUser = (user: { id: string; email: string; name: string | null
     image: item.product.images?.[0]?.url || null,
   }));
   const totalAmount = cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const lastUpdated = items.reduce((latest, item) => (item.updatedAt > latest ? item.updatedAt : latest), items[0].updatedAt);
+  const lastUpdated = items.length === 0
+    ? new Date(0)
+    : items.reduce((latest, item) => (item.updatedAt > latest ? item.updatedAt : latest), items[0].updatedAt);
   return {
     userId: user.id,
     userEmail: user.email,
@@ -137,6 +139,12 @@ export const getAbandonedCartsPage = async ({
     const userById = new Map(users.map((u) => [u.id, u]));
     const itemsByUser = new Map<string, any[]>();
     for (const item of items) {
+      // A hard-deleted product leaves the relation null, and the admin list
+      // renders item.product.id/.title/.images straight off it, so a single
+      // such line threw the whole page. The email path already filters with
+      // withProductNotDeleted; this decouples the admin list from the sweep
+      // that clears the row.
+      if (!item.product) continue;
       if (!itemsByUser.has(item.userId)) itemsByUser.set(item.userId, []);
       itemsByUser.get(item.userId)!.push(item);
     }

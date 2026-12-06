@@ -15,19 +15,24 @@ import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationA
 import { formatEgp } from "@packages/utils/currency";
 
 const fetchPayments = async (queryString: string) => {
-  const paymentsQueryString = `${queryString}&status=Paid`;
-  
-  const res = await axiosInstance.get(`/order/api/get-seller-orders?${paymentsQueryString}`);
-  const orders = res.data.orders || [];
+  // The totals come from the server, over every order the filter matches. This
+  // page used to add up the ten rows it had been handed and call that Total
+  // Revenue, and to recompute the platform fee from a 0.1 literal the server
+  // never sent - so the seller read a number that was neither their revenue nor
+  // the fee they were charged.
+  const res = await axiosInstance.get(`/order/api/get-seller-payments?${queryString}`);
+  const payments = res.data.payments || [];
   const pagination = res.data.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false };
-  
+
   return {
-    payments: orders,
+    payments,
     pagination,
-    summary: {
-      totalRevenue: orders.reduce((sum: number, order: any) => sum + (order.total || 0), 0),
-      totalPayments: orders.length,
-    }
+    summary: res.data.summary || {
+      totalRevenue: 0,
+      totalPayments: 0,
+      platformFeeTotal: 0,
+      sellerEarnings: 0,
+    },
   };
 };
 
@@ -64,7 +69,7 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  const summary = data?.summary || { totalRevenue: 0, totalPayments: 0 }
+  const summary = data?.summary || { totalRevenue: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0 }
 
   const columns = useMemo(
     () => [
@@ -88,36 +93,25 @@ const SellerPayments = () => {
       },
       {
         header: 'Seller Earning',
-        cell: ({ row }: any) => {
-          // Cash on delivery pays you in cash, so the whole total is yours; a
-          // card order pays the 10% the payment intent charged, computed in
-          // minor units so it matches Stripe instead of drifting on floats.
-          const isCashOnDelivery = /cash on delivery|cod/i.test(
-            row.original.paymentMethod ?? ''
-          );
-          const adminFee = isCashOnDelivery
-            ? 0
-            : Math.floor(row.original.total * 100 * 0.1) / 100;
-          const sellerShare = row.original.total - adminFee;
-          return (
-            <span className="text-orange-600 font-semibold">
-              {formatEgp(sellerShare)}
-            </span>
-          );
-        },
+        // What the server says this order paid the shop. The page does not
+        // subtract anything itself: the fee is the platform's to know.
+        cell: ({ row }: any) => (
+          <span className="text-orange-600 font-semibold">
+            {formatEgp(row.original.sellerEarning)}
+          </span>
+        ),
       },
       {
-        header: 'Platform Fee (10%)',
+        header: 'Platform Fee',
         cell: ({ row }: any) => {
-          const isCashOnDelivery = /cash on delivery|cod/i.test(
-            row.original.paymentMethod ?? ''
-          );
-          const adminFee = isCashOnDelivery
-            ? 0
-            : Math.floor(row.original.total * 100 * 0.1) / 100;
-          return (
+          // A cash order carries no fee: nothing was charged online for it. The
+          // server reports zero, and the page says so in words rather than
+          // printing 0.00 EGP, which reads like a fee that came out to nothing.
+          return row.original.platformFee === 0 ? (
+            <span className="text-gray-600 font-semibold">None (cash)</span>
+          ) : (
             <span className="text-gray-600 font-semibold">
-              {isCashOnDelivery ? 'None (cash)' : formatEgp(adminFee)}
+              {formatEgp(row.original.platformFee)}
             </span>
           );
         },
@@ -161,6 +155,17 @@ const SellerPayments = () => {
         <div>
           <h1 className="text-3xl font-bold text-gray-900 font-[Poppins]">Payments Management</h1>
           <p className="text-lg text-gray-600 mt-2 font-[Work Sans]">Track your earnings and payment history</p>
+          {/* A seller paid in cash at the door looks here and does not see the
+              order: a cash sale is counted once it is confirmed collected. That
+              confirmation has more than one route - the buyer confirming
+              receipt, an admin resolving a delivery dispute as delivered, and
+              the lifecycle job 7 days after delivery - so the sentence below is
+              a summary ("usually") rather than a list. A list here would be the
+              same defect this row is about: a claim that reads as exhaustive and
+              is not. */}
+          <p className="text-sm text-gray-500 mt-1 font-[Work Sans]">
+            Card payments appear when they succeed. Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery.
+          </p>
         </div>
         <div className="flex items-center gap-6">
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
@@ -169,6 +174,16 @@ const SellerPayments = () => {
           <div className="bg-orange-50 px-4 py-2 rounded-full border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
               Total Revenue: {formatEgp(summary.totalRevenue)}
+            </span>
+          </div>
+          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+            <span className="text-sm text-gray-700 font-[Work Sans]">
+              Platform fees: {formatEgp(summary.platformFeeTotal)}
+            </span>
+          </div>
+          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+            <span className="text-sm text-gray-700 font-[Work Sans]">
+              Your earnings: {formatEgp(summary.sellerEarnings)}
             </span>
           </div>
         </div>
@@ -224,8 +239,10 @@ const SellerPayments = () => {
                       <span className="text-2xl">💰</span>
                     </div>
                     <div className="text-center">
-                      <p className="text-gray-600 font-semibold font-[Work Sans]">No payments found</p>
-                      <p className="text-sm text-gray-500 font-[Work Sans]">Your payment history will appear here once you receive orders</p>
+                      <p className="text-gray-600 font-semibold font-[Work Sans]">No confirmed payments yet</p>
+                      <p className="text-sm text-gray-500 font-[Work Sans]">
+                        A cash-on-delivery order appears here once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery. Card payments appear as soon as they succeed.
+                      </p>
                     </div>
                   </div>
                 </TableCell>

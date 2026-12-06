@@ -23,7 +23,7 @@ const makeRes = () => {
   return res;
 };
 
-const VERIFIED = { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: false } } };
+const VERIFIED = { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: { not: true } } } };
 
 beforeEach(() => {
   jest.clearAllMocks();

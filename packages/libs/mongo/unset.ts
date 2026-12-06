@@ -24,10 +24,47 @@ export const unset = (field: string) => ({
 // and `NOT: { isDeleted: true }` all skip those rows. Only this two-arm OR keeps
 // false and absent rows and drops true. Do not use unset("isDeleted") for it:
 // that matches null and absent but misses every row with a plain false.
-// Sellers, orders and users have a required isDeleted, where `{ not: true }` is
-// correct (Prisma refuses isSet on a required field).
+// Sellers, orders and users have a required isDeleted, where `isSet` is refused;
+// see notDeletedRequired below for what that costs.
 export const notDeletedOptional = {
   OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
+};
+
+// The clause every read of a required isDeleted shares (sellers, orders, users).
+//
+// It is NOT an absent-field test, and that was measured, not reasoned. Against
+// one raw collection holding a row with isDeleted:false, a row with the field
+// absent and a row with true:
+//
+//   Mongo  { isDeleted: { $ne: true } }        -> 2  (false and absent)
+//   Prisma where { isDeleted: { not: true } }  -> 1  (only the row with false)
+//   Prisma where { NOT: { isDeleted: true } }  -> 1  (only the row with false)
+//   Prisma where { isDeleted: null }           -> refused, "Argument isDeleted
+//                                                 is missing"
+//
+// On this client a required Boolean has no filter that matches an absent field:
+// `{ not: true }` is not `$ne` once Prisma compiles it, and the two-arm OR used
+// for optional columns (`notDeletedOptional` above) is refused on a non-optional
+// one, because `isSet` needs an optional field. An earlier version of this
+// comment claimed the opposite, that Mongo's $ne semantics carried through to
+// the client, and that is the sentence a reader would have trusted.
+//
+// So a row written before the column existed is invisible to every read that
+// uses this clause, and `{ isDeleted: false }` is no worse in that respect - it
+// is only less honest, because it says what it does. This constant exists so
+// the six sites agree on one definition. The rows themselves need a one-time
+// backfill that sets the field where it is absent (the shape of
+// scripts/backfill-legacy-defaults.mjs); that has not been run.
+export const notDeletedRequired = { isDeleted: { not: true } };
+
+// A seller a buyer may see: verified, not blocked, not deleted. Spread it into
+// `sellers: { is: { ...liveVerifiedSellerIs } }`. One definition because the same
+// three arms were written out by hand at four sites and one of them used an
+// equality.
+export const liveVerifiedSellerIs = {
+  isVerified: true,
+  isBlocked: false,
+  ...notDeletedRequired,
 };
 
 // Adds the not-deleted clause to a where, for any model whose isDeleted is

@@ -3,6 +3,7 @@ import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { pathParam } from "@packages/middleware/params";
+import { notDeletedRequired } from "@packages/libs/mongo/unset";
 
 // get all users
 export const getAllUsers = async (
@@ -15,7 +16,11 @@ export const getAllUsers = async (
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
     const skip = (page - 1) * limit;
     const showDeleted = req.query.showDeleted === "true";
-    const where = showDeleted ? { isDeleted: true } : { isDeleted: false };
+    // `isDeleted: false` is an equality, so a user row written before the
+    // column existed matched neither branch and was invisible in both lists.
+    // The live branch is the shared not-deleted predicate, which is $ne and
+    // matches an absent field; the deleted branch stays an equality on true.
+    const where = showDeleted ? { isDeleted: true } : { ...notDeletedRequired };
 
     const [users, totalUsers] = await Promise.all([
       prisma.users.findMany({

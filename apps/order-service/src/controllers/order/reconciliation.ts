@@ -13,6 +13,7 @@ import {
   type OrderLine,
 } from "../../utils/reconciliation-stock";
 import { completeOrders, OutOfStockError } from "./shared";
+import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 
 const logger = createLogger("order-service");
 
@@ -174,8 +175,9 @@ export const clearReconciliation = async (
         },
         order.paymentMethod ?? "Credit Card",
         // A stamped order is abandoned or still pending_payment, and both are
-        // this action's to complete.
-        ["abandoned", "pending_payment"],
+        // this action's to complete. The list is the writer's own, so a status
+        // the webhook starts stamping cannot go silently unclearable.
+        stampedOrderStatuses(),
         // Stock only: the response tells the admin the units came from what is
         // available now, so this caller does not get the reservedStock fallback.
         { claimStampedOrder: true, stockOnly: true },

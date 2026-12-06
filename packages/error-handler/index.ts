@@ -2,16 +2,22 @@ export class AppError extends Error {
 public readonly statusCode: number;
 public readonly isOperational: boolean; 
 public readonly details?: any;
+// Machine-readable reason, emitted next to the message so a client can act on
+// the specific case instead of matching message text. Optional: only errors that
+// need it set one.
+public readonly code?: string;
 constructor(
     message: string,
     statusCode: number,
     isOperational = true,
-    details?: any
+    details?: any,
+    code?: string
 ) {
     super(message);
     this.statusCode = statusCode;
     this.isOperational = isOperational;
     this.details = details;
+    this.code = code;
     Error.captureStackTrace(this, this.constructor);
 
 }}
@@ -35,9 +41,10 @@ export class ValidationError extends AppError {
 
 export class AuthError extends AppError {
     constructor(
-        message = 'Authentication failed'
+        message = 'Authentication failed',
+        code?: string
     ) {
-        super(message, 401);
+        super(message, 401, true, undefined, code);
     }
 }
 
