@@ -2951,6 +2951,10 @@ export const getReconciliationQueue = async (
           status: true,
           total: true,
           paymentMethod: true,
+          // The money, so the screen can stop offering a completion that the
+          // clear route would refuse anyway.
+          refundStatus: true,
+          refundedMinor: true,
           needsReconciliationAt: true,
           reconciliationReason: true,
           createdAt: true,

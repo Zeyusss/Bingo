@@ -172,6 +172,18 @@ describe("the reconciliation queue screen", () => {
     expect(shop.getAttribute("title")).toBe("The Very Long Named Cairo Bazaar And Lamp Studio");
   });
 
+  it("does not offer a completion for a row whose money has gone back", async () => {
+    respondWith([
+      row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700 }),
+      row({ id: "ord_01HZX9CLEAN1" }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Money refunded")).toBeTruthy());
+    // One row, one action: the refunded row offers none.
+    expect(screen.getAllByRole("button", { name: /Complete order/ })).toHaveLength(1);
+  });
+
   it("copies the full id from the row and says so", async () => {
     const writeText = jest.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
