@@ -78,6 +78,10 @@ const run = async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The real completeOrders answers with the orders it actually claimed, and the
+  // webhook compares that answer against the orders it asked to complete to find
+  // the ones whose claim was lost. The double has to answer the same way.
+  completeOrders.mockImplementation(async (candidates: any[]) => candidates ?? []);
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
