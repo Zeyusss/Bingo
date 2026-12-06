@@ -19,9 +19,9 @@ import { once } from "events";
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    users: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn(), findMany: jest.fn() },
     sellers: { findUnique: jest.fn() },
-    notifications: { findUnique: jest.fn(), update: jest.fn() },
+    notifications: { findUnique: jest.fn(), updateMany: jest.fn() },
   },
 }));
 
@@ -41,6 +41,10 @@ const adminRow = { id: "admin-1", role: "admin", tokenVersion: 0 };
 const buyerRow = { id: "buyer-1", role: "user", tokenVersion: 0 };
 
 const notificationId = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+// The row the two mocks agree on: `findUnique` returns it, `updateMany` decides
+// whether the filter matches it. One object, so a write that matched is visible.
+let currentRow: any = null;
 
 const app = express();
 app.use(express.json());
@@ -97,18 +101,31 @@ beforeEach(() => {
   db.users.findUnique.mockImplementation(async ({ where }: any) =>
     where.id === "admin-1" ? adminRow : where.id === "buyer-1" ? buyerRow : null
   );
-  db.notifications.update.mockResolvedValue({});
+  // The admin set the controller scopes the write to, and a write that matches
+  // the way Mongo does: an absent receiverId constrains nothing.
+  db.users.findMany.mockResolvedValue([{ id: "admin-1" }, { id: "admin-2" }]);
+  db.notifications.updateMany.mockImplementation(async ({ where, data }: any) => {
+    const row = currentRow;
+    const filter = where.receiverId;
+    const matched =
+      !!row &&
+      row.id === where.id &&
+      (filter === undefined
+        ? true
+        : filter && Array.isArray(filter.in)
+          ? filter.in.includes(row.receiverId)
+          : filter === row.receiverId);
+    if (matched && data) Object.assign(row, data);
+    return { count: matched ? 1 : 0 };
+  });
 });
 
 const markRead = (headers: Record<string, string>) =>
   fetch(`${base}/notifications/${notificationId}/read`, { method: "PATCH", headers });
 
 it("acts as the admin: the operator can mark their own notification read", async () => {
-  db.notifications.findUnique.mockResolvedValue({
-    id: notificationId,
-    receiverId: "admin-1",
-    status: "Unread",
-  });
+  currentRow = { id: notificationId, receiverId: "admin-1", status: "Unread" };
+  db.notifications.findUnique.mockImplementation(async () => currentRow);
 
   const res = await markRead({
     cookie: `access_token=${token("buyer-1", "user")}`,
@@ -116,24 +133,28 @@ it("acts as the admin: the operator can mark their own notification read", async
   });
 
   expect(res.status).toBe(200);
-  expect(db.notifications.update).toHaveBeenCalledTimes(1);
-  expect(db.notifications.update.mock.calls[0][0].where).toEqual({ id: notificationId });
+  expect(db.notifications.updateMany).toHaveBeenCalledTimes(1);
+  expect(db.notifications.updateMany.mock.calls[0][0].where).toEqual({
+    id: notificationId,
+    receiverId: { in: ["admin-1", "admin-2"] },
+  });
+  expect(currentRow.status).toBe("Read");
 });
 
 it("does not act as the buyer: a notification addressed to the buyer is refused", async () => {
-  db.notifications.findUnique.mockResolvedValue({
-    id: notificationId,
-    receiverId: "buyer-1",
-    status: "Unread",
-  });
+  currentRow = { id: notificationId, receiverId: "buyer-1", status: "Unread" };
+  db.notifications.findUnique.mockImplementation(async () => currentRow);
 
   const res = await markRead({
     cookie: `access_token=${token("buyer-1", "user")}`,
     authorization: `Bearer ${token("admin-1", "admin")}`,
   });
 
-  expect(res.status).toBe(403);
-  expect(db.notifications.update).not.toHaveBeenCalled();
+  // 404, not 403: the row is not one of the admin set's, and the admin UI has
+  // just shown the operator a list of their own. Both "not there" and "not yours"
+  // answer the same way, which is the shape the controller now has.
+  expect(res.status).toBe(404);
+  expect(currentRow.status).toBe("Unread");
 });
 
 it("refuses the route when no admin identity is presented", async () => {
@@ -141,5 +162,5 @@ it("refuses the route when no admin identity is presented", async () => {
   const res = await markRead({ cookie: `access_token=${token("buyer-1", "user")}` });
 
   expect(res.status).toBe(401);
-  expect(db.notifications.update).not.toHaveBeenCalled();
+  expect(db.notifications.updateMany).not.toHaveBeenCalled();
 });
