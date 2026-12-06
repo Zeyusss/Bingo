@@ -28,7 +28,42 @@ Only the gateway may be reachable from the internet. The services behind it (aut
 
 The auth service already requires the shared `INTERNAL_SERVICE_TOKEN` on everything except `GET /`, `/health` and `/ready`, so a client that reaches it directly without the token gets a 403. That makes the token the only thing between the internet and the service, and it is not built for that job: it is shared by every service and every operator, and auth-service trusts `X-Forwarded-For` from one hop (`trust proxy 1`). Anyone holding the token can therefore send their own client address, spend other clients' rate-limit budget as their own, and skip the gateway's limiters altogether. The token is an internal seam, not an internet-facing gate.
 
+## 1b. Before a schema push
+
+`prisma db push` is the only schema path this project has: `prisma migrate dev` is not supported on MongoDB, and `migrate diff --script` refuses to render a script, so there is no migrations directory, no history and no down migration. These three steps stand in for the review and the rollback a migration would give.
+
+**Read the change before it lands.**
+
+    npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma
+
+The human-readable form works on MongoDB (`--script` is the one that does not). Put the output in the release note and read it for three shapes:
+
+- **a drop or a rename.** MongoDB sees a rename as a drop plus a create, and the data does not follow. Ship it as its own release: code that reads both fields, then the push, then a backfill, then the removal.
+- **a new unique index on a collection that already has duplicates.** It fails, and a failed index leaves the push half applied. Section 2 lists the three to check.
+- **a new required field.** Documents written before it keep it missing, and Prisma does not match an absent required field in a `where`, so those rows drop out of filters and counters without an error. Section 2a is the backfill.
+
+One release is either additive, or it is a deliberate destructive change with its own release note. Never both.
+
+**Take a snapshot, because there is no down migration.**
+
+Atlas: an on-demand snapshot, with its id in the release note. Self-hosted:
+
+    mongodump --uri "$DATABASE_URL" --out /backup/$(date +%F-%H%M)
+
+That snapshot plus the previous image is the whole rollback. An additive release rolls back by redeploying the old image alone, with no restore at all, which is the real reason for the rule above.
+
+**Order of operations.**
+
+    npx prisma db push            # additive: safe while the old image is still serving
+    node scripts/backfill-*.mjs   # dry run, read it, then --apply
+    deploy the new image
+    node scripts/purge-public-verification-files.mjs --apply   # when the release needs it
+
+Additive first, code second, removal last. A release stopped halfway then still leaves the old image working.
+
 ## 2. Database
+
+If this release touches `prisma/schema.prisma`, do 1b first: it is the diff review and the snapshot, and the push below has no undo.
 
 After pulling, run:
 
@@ -163,6 +198,15 @@ Next.js 16 across all three apps. Build each:
 
 Run `npm ci` (not `npm install`) so the lockfile is respected.
 
+## 3a. Give the old process time to drain
+
+Every service drains in-flight work for 20 seconds on SIGTERM and then flushes its log producer for up to 3, so a process needs about 26 seconds before it is killed:
+
+- Kubernetes: `terminationGracePeriodSeconds: 30`, which is the default, so leave it.
+- Plain docker: `docker stop -t 30`. The default is 10 seconds, which SIGKILLs mid-drain.
+
+`Dockerfile.service` sets neither a `STOPSIGNAL` nor a grace period, so this is the operator's job until it does. A process killed at 10 seconds never finishes the drain and never prints the exit code that says whether it did, which is the point of the sequence.
+
 ## 4. Checks
 
     npm run test:unit
@@ -175,3 +219,30 @@ The e2e and UI browser workflows run on pull requests that touch `tests/e2e/**` 
 - Admin dashboard: database, disk and Kafka status show real values.
 - Place a cash-on-delivery order, then cancel it. Order status and `refundStatus` update once.
 - Stripe webhook endpoint receives events (Stripe dashboard, recent deliveries).
+
+## 5a. Confirm the scheduled jobs are still running
+
+Sixteen crons run inside three web processes: ten in order-service, five in product-service, one in seller-service. A schema change that breaks one throws inside the job, not on a page. Section 2 says it for the abandoned-order sweep: "the cleanup stops and the site looks fine". The pages are not the check; the jobs are.
+
+Each job records its last run in Redis (`packages/libs/job-runs/index.ts`): `cron:last:<jobId>` holds the latest, `cron:history:<jobId>` the last twenty. The admin dashboard reads the same records. After a release, confirm `startedAt` moved for all sixteen:
+
+    order_mark_abandoned
+    order_recovery_emails
+    order_confirm_delivered
+    order_reconcile_refunds
+    order_cleanup_abandoned
+    order_refresh_ratings
+    order_reconcile_coupon_usage
+    order_reconcile_reserved_stock
+    case_sweep
+    order_notifications
+    abandoned_cart_daily_reminder
+    abandoned_cart_followup_reminder
+    abandoned_cart_weekly_cleanup
+    abandoned_cart_monthly_cleanup
+    product_deletion_cleanup
+    shop_deletion_processing
+
+    redis-cli get cron:last:order_mark_abandoned
+
+A last run older than the release either has not ticked yet (check the interval) or is failing. An empty record is not a pass: with Redis down the dashboard shows "never ran" while every replica is running everything.
