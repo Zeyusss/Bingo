@@ -32,6 +32,14 @@ export const setAccessCookie = (res: Response, role: AuthRole, value: string) =>
 export const setRefreshCookie = (res: Response, role: AuthRole, value: string) =>
   setCookie(res, REFRESH_COOKIE_BY_ROLE[role], value);
 
+/** Clear one role's refresh cookie. A session the server has already refused is
+ * a token the browser will keep presenting on every later request, and the
+ * clients only redirect - none of them calls the logout endpoint - so the
+ * refusal is the one place that can stop it at the source. */
+export const clearRefreshCookie = (res: Response, role: AuthRole) => {
+  res.clearCookie(REFRESH_COOKIE_BY_ROLE[role], getAuthCookieOptions());
+};
+
 /** Must match setCookie options or browsers won't clear secure cookies in production. */
 export const clearAuthCookies = (res: Response) => {
   const options = getAuthCookieOptions();

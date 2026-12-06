@@ -17,6 +17,7 @@ import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
+import { clearRefreshCookie } from "../../utils/cookies/setCookie";
 
 // Register a new user
 export const userRegistration = async (
@@ -461,6 +462,12 @@ export const refreshToken = async (
       sessionVersion !== Number((account as any).tokenVersion ?? 0)
     ) {
       if (matchedToken) await revokeRefreshToken(matchedToken);
+      // The cookie is cleared here, not left to the client. Every client redirects
+      // when its refresh fails (the buyer only on a protected route), and none of
+      // them calls the logout endpoint, so without this the browser keeps
+      // presenting a token the server already knows it will refuse - one dead
+      // round trip per request until the next sign-in overwrites it.
+      clearRefreshCookie(res, decoded.role as "user" | "seller" | "admin");
       return next(
         new AuthError("Your session has ended. Please sign in again.", "SESSION_STALE"),
       );
