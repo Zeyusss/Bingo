@@ -11,6 +11,11 @@ import { Input, Button } from "packages/ui";
 
 
 import { Skeleton } from "apps/seller-ui/src/shared/components/ui/skeleton";
+import {
+  MAX_ACTIVE_DISCOUNT_CODES,
+  canCreateDiscountCode,
+  summarizeDiscountCodes,
+} from "@packages/utils/discount-code";
 
 const Page = () => {
   const [showModal, setShowModal] = useState(false);
@@ -84,14 +89,12 @@ const Page = () => {
     toast.success('Code copied to clipboard!');
   };
 
-  const getDiscountStats = () => {
-    const totalCodes = discountCodes.length;
-    const percentageCodes = discountCodes.filter((code: any) => code.discountType === 'percentage').length;
-    const flatCodes = discountCodes.filter((code: any) => code.discountType === 'flat').length;
-    return { totalCodes, percentageCodes, flatCodes };
-  };
-
-  const { totalCodes, percentageCodes, flatCodes } = getDiscountStats();
+  // "Active" is the checkout's own rule, not "a row came back": an expired code
+  // and one whose uses are spent are both refused at the door, and this page used
+  // to count them anyway - eight dead codes read as "8 active codes" and blocked
+  // the Create button (row 426).
+  const { totalCodes, activeCodes, percentageCodes, flatCodes } = summarizeDiscountCodes(discountCodes);
+  const canCreate = canCreateDiscountCode(discountCodes);
 
   return (
     <div className="min-h-screen bg-[#F3F1EE] p-6">
@@ -109,7 +112,7 @@ const Page = () => {
             <Button 
               onClick={() => setShowModal(true)} 
               className="bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white shadow-lg hover:shadow-xl transition-all duration-200 px-6 py-3"
-              disabled={totalCodes >= 8}
+              disabled={!canCreate}
             >
               <Plus className="w-5 h-5 mr-2" /> 
               Create New Discount
@@ -122,9 +125,15 @@ const Page = () => {
           <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-medium text-gray-600">Total Codes</p>
-                <p className="text-2xl font-bold text-gray-900">{totalCodes}</p>
-                <p className="text-xs text-gray-500 mt-1">of 8 maximum</p>
+                {/* The capped number, so the cap and the figure beside it are the
+                    same count: it used to show every code against "of 8 maximum"
+                    while the button counted the same total. */}
+                <p className="text-sm font-medium text-gray-600">Active Codes</p>
+                <p className="text-2xl font-bold text-gray-900">{activeCodes}</p>
+                <p className="text-xs text-gray-500 mt-1">
+                  of {MAX_ACTIVE_DISCOUNT_CODES} maximum
+                  {totalCodes > activeCodes ? ` · ${totalCodes} in total` : ''}
+                </p>
               </div>
               <div className="bg-blue-100 p-3 rounded-full">
                 <Tag className="w-6 h-6 text-blue-600" />
@@ -162,8 +171,14 @@ const Page = () => {
         {/* Discount Codes Section */}
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
           <div className="px-6 py-4 border-b border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-900">Active Discount Codes</h2>
-            <p className="text-sm text-gray-600 mt-1">{totalCodes} active codes</p>
+            {/* Every code is listed here, expired ones included - each row says so -
+                so the heading no longer claims they are all active, and the line
+                counts the ones that are. */}
+            <h2 className="text-lg font-semibold text-gray-900">Discount Codes</h2>
+            <p className="text-sm text-gray-600 mt-1">
+              {activeCodes} active {activeCodes === 1 ? 'code' : 'codes'}
+              {totalCodes > activeCodes ? ` · ${totalCodes} in total` : ''}
+            </p>
           </div>
           
           {isLoading ? (
