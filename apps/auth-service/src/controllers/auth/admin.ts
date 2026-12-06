@@ -70,7 +70,7 @@ export const loginAdmin = async (
     clearAuthCookies(res);
 
     const accessToken = signAccessToken(user.id, "admin", (user as any).tokenVersion);
-    const refreshToken = await issueRefreshToken(user.id, "admin");
+    const refreshToken = await issueRefreshToken(user.id, "admin", (user as any).tokenVersion);
     setRefreshCookie(res, "admin", refreshToken);
     setAccessCookie(res, "admin", accessToken);
 

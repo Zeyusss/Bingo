@@ -130,7 +130,7 @@ export const verifySeller = async (
     });
 
     const accessToken = signAccessToken(seller.id, "seller", (seller as any).tokenVersion);
-    const refreshToken = await issueRefreshToken(seller.id, "seller");
+    const refreshToken = await issueRefreshToken(seller.id, "seller", (seller as any).tokenVersion);
     setAccessCookie(res, "seller", accessToken);
     setRefreshCookie(res, "seller", refreshToken);
 
@@ -477,7 +477,7 @@ export const loginSeller = async (
 
     const accessToken = signAccessToken(seller.id, "seller", (seller as any).tokenVersion);
 
-    const refreshToken = await issueRefreshToken(seller.id, "seller");
+    const refreshToken = await issueRefreshToken(seller.id, "seller", (seller as any).tokenVersion);
     setAccessCookie(res, "seller", accessToken);
     setRefreshCookie(res, "seller", refreshToken);
     res.status(200).json({
