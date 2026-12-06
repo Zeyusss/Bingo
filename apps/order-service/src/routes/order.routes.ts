@@ -37,7 +37,7 @@ import {
   clearReconciliation,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
   ADMIN_CASE_LIMIT,
@@ -96,8 +96,13 @@ export const paymentRoutesRateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   // After isAuthenticatedFresh, so the account is what is counted, not the
-  // address: two buyers behind one carrier NAT must not share a bucket.
-  keyGenerator: (req: any) => `user-${(req as any).user?.id ?? String((req as any).ip ?? '')}`,
+  // address: two buyers behind one carrier NAT must not share a bucket. The
+  // address fallback goes through express-rate-limit's own ipKeyGenerator, the
+  // same as ADMIN_CASE_LIMIT.key, so an IPv6 client counts once rather than once
+  // per address in its /56 - and so the library's own check on a hand-rolled
+  // fallback stops reporting this limiter as misconfigured.
+  keyGenerator: (req: any) =>
+    `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
   message: {
     success: false,
     message: "Too many payment attempts. Please wait a minute before trying again.",
