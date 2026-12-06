@@ -1,3 +1,4 @@
+import { adminWriteLimiter } from "../middleware/write-limiter";
 import express, { Router } from "express";
 import {
   getRevenue,
@@ -92,32 +93,35 @@ router.get("/chats", isAuthenticated, isAdmin, getAdminChats);
 router.get("/chats/:conversationId/messages", isAuthenticated, isAdmin, getAdminChatMessages);
 router.get("/audit-logs", isAuthenticated, isAdmin, getAuditLogs);
 router.get("/reviews/hidden", isAuthenticated, isAdmin, getHiddenReviews);
-router.post("/reviews/hide", isAuthenticatedFresh, isAdmin, hideReview);
-router.post("/reviews/delete", isAuthenticatedFresh, isAdmin, deleteReviewAsAdmin);
+router.post("/reviews/hide", isAuthenticatedFresh, isAdmin, adminWriteLimiter, hideReview);
+router.post("/reviews/delete", isAuthenticatedFresh, isAdmin, adminWriteLimiter, deleteReviewAsAdmin);
 router.get("/get-all-events", isAuthenticated, isAdmin, getAllEvents);
 router.get("/get-all-admins", isAuthenticated, isAdmin, getAllAdmins);
-router.post("/add-new-admin", isAuthenticatedFresh, isAdmin, addNewAdmin);
+router.post("/add-new-admin", isAuthenticatedFresh, isAdmin, adminWriteLimiter, addNewAdmin);
 router.get("/get-all-users", isAuthenticated, isAdmin, getAllUsers);
 router.get("/get-all-sellers", isAuthenticated, isAdmin, getAllSellers);
-router.post("/sellers/:sellerId/block", isAuthenticatedFresh, isAdmin, blockSeller);
+router.post("/sellers/:sellerId/block", isAuthenticatedFresh, isAdmin, adminWriteLimiter, blockSeller);
 router.post(
   "/sellers/:sellerId/demote-to-user",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   demoteSellerToUser,
 );
 router.post(
   "/sellers/:sellerId/promote-to-admin",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   promoteSellerToAdmin,
 );
-router.delete("/sellers/:sellerId", isAuthenticatedFresh, isAdmin, deleteSeller);
-router.put("/sellers/:sellerId", isAuthenticatedFresh, isAdmin, updateSeller);
+router.delete("/sellers/:sellerId", isAuthenticatedFresh, isAdmin, adminWriteLimiter, deleteSeller);
+router.put("/sellers/:sellerId", isAuthenticatedFresh, isAdmin, adminWriteLimiter, updateSeller);
 router.patch(
   "/sellers/:sellerId/restore",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   restoreSeller,
 );
 // The customization list is admin data like every read above it; this route was
@@ -134,24 +138,28 @@ router.patch(
   "/notifications/mark-all-read",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   markAllNotificationsAsRead,
 );
 router.delete(
   "/notifications/delete-all-read",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   deleteAllReadAdminNotifications,
 );
 router.patch(
   "/notifications/:notificationId/read",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   markNotificationAsRead,
 );
 router.delete(
   "/notifications/:notificationId",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   deleteNotification,
 );
 
@@ -161,36 +169,41 @@ router.patch(
   "/user-notifications/mark-all-read",
   isAuthenticatedFresh,
   hasUserAccount,
+  adminWriteLimiter,
   markAllUserNotificationsAsRead,
 );
 router.delete(
   "/user-notifications/delete-all-read",
   isAuthenticatedFresh,
   hasUserAccount,
+  adminWriteLimiter,
   deleteAllReadUserNotifications,
 );
 router.patch(
   "/user-notifications/:id/read",
   isAuthenticatedFresh,
   hasUserAccount,
+  adminWriteLimiter,
   markUserNotificationAsRead,
 );
 router.delete(
   "/user-notifications/:id",
   isAuthenticatedFresh,
   hasUserAccount,
+  adminWriteLimiter,
   deleteUserNotification,
 );
-router.post("/users/:userId/block", isAuthenticatedFresh, isAdmin, blockUser);
-router.delete("/users/:userId", isAuthenticatedFresh, isAdmin, deleteUser);
-router.put("/users/:userId", isAuthenticatedFresh, isAdmin, updateUser);
+router.post("/users/:userId/block", isAuthenticatedFresh, isAdmin, adminWriteLimiter, blockUser);
+router.delete("/users/:userId", isAuthenticatedFresh, isAdmin, adminWriteLimiter, deleteUser);
+router.put("/users/:userId", isAuthenticatedFresh, isAdmin, adminWriteLimiter, updateUser);
 router.post(
   "/users/:userId/promote-to-seller",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   promoteUserToSeller,
 );
-router.patch("/users/:userId/restore", isAuthenticatedFresh, isAdmin, restoreUser);
+router.patch("/users/:userId/restore", isAuthenticatedFresh, isAdmin, adminWriteLimiter, restoreUser);
 router.get("/users/:userId/details", isAuthenticated, isAdmin, getUserDetails);
 router.get(
   "/sellers/:sellerId/details",
@@ -199,36 +212,41 @@ router.get(
   getSellerDetails,
 );
 router.get("/config", isAuthenticated, isAdmin, getConfig);
-router.post("/config/category", isAuthenticatedFresh, isAdmin, addCategory);
-router.post("/config/subcategory", isAuthenticatedFresh, isAdmin, addSubcategory);
+router.post("/config/category", isAuthenticatedFresh, isAdmin, adminWriteLimiter, addCategory);
+router.post("/config/subcategory", isAuthenticatedFresh, isAdmin, adminWriteLimiter, addSubcategory);
 router.delete(
   "/config/category/:name",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   deleteCategory,
 );
 router.delete(
   "/config/subcategory/:category/:name",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   deleteSubcategory,
 );
 router.put(
   "/config/categories/reorder",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   reorderCategories,
 );
 router.put(
   "/config/subcategories/reorder",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   reorderSubcategories,
 );
 router.put(
   "/config/subcategories/move",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   moveSubcategory,
 );
 
@@ -261,21 +279,23 @@ router.post(
   "/verifications/:sellerId/review",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   reviewVerification,
 );
 
 // Slider Management Routes
 router.get("/sliders", isAuthenticated, isAdmin, getAllSliders);
-router.post("/sliders", isAuthenticatedFresh, isAdmin, createSlider);
+router.post("/sliders", isAuthenticatedFresh, isAdmin, adminWriteLimiter, createSlider);
 // "/sliders/reorder" has to be registered before "/sliders/:sliderId", or the
 // parameter route takes "reorder" as a slider id and answers 400.
-router.put("/sliders/reorder", isAuthenticatedFresh, isAdmin, reorderSliders);
-router.put("/sliders/:sliderId", isAuthenticatedFresh, isAdmin, updateSlider);
-router.delete("/sliders/:sliderId", isAuthenticatedFresh, isAdmin, deleteSlider);
+router.put("/sliders/reorder", isAuthenticatedFresh, isAdmin, adminWriteLimiter, reorderSliders);
+router.put("/sliders/:sliderId", isAuthenticatedFresh, isAdmin, adminWriteLimiter, updateSlider);
+router.delete("/sliders/:sliderId", isAuthenticatedFresh, isAdmin, adminWriteLimiter, deleteSlider);
 router.post(
   "/sliders/upload-image",
   isAuthenticatedFresh,
   isAdmin,
+  adminWriteLimiter,
   uploadSliderImage,
 );
 
