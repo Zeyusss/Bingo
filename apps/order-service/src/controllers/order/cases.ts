@@ -17,9 +17,11 @@ import {
 } from "../../utils/case-rules";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
+import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
   isHelpAnswer,
+  isWriteConflict,
   orderRef,
   recordHelpAnswer,
 } from "../../utils/help-request-answer";
@@ -203,9 +205,11 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
  * The answer is a line in the pair's own conversation (see
  * utils/help-request-answer), and the stamp is the claim: updateMany with the
  * two conditions that made the row eligible, so two clicks - or a double submit -
- * write one line, not two. Declining is an answer too, and it stamps the same
- * field: silence is not an answer, and a request the seller never answered must
- * stay distinguishable from one they refused.
+ * write one line, not two. The claim, the line and the notice are one
+ * transaction, so a stamp never exists without the line it stands for.
+ * Declining is an answer too, and it stamps the same field: silence is not an
+ * answer, and a request the seller never answered must stay distinguishable
+ * from one they refused.
  */
 export const answerHelpRequest = async (req: any, res: Response, next: NextFunction) => {
   try {
@@ -231,14 +235,60 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     }
 
     const now = new Date();
-    const claim = await prisma.help_requests.updateMany({
-      where: {
-        id: helpRequest.id,
-        AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
-      },
-      data: { sellerFirstReplyAt: now },
+
+    // The conversation is found or made first, outside the transaction: the
+    // lookup creates one when the pair has none, an empty conversation left by a
+    // failed answer is harmless, and it is a second document to lock otherwise.
+    const { conversation } = await findOrCreatePairConversation(prisma, {
+      userId: helpRequest.userId,
+      sellerId: String(sellerId),
     });
-    if (claim.count === 0) {
+
+    // The claim, the line and the notice are one write. The claim used to be a
+    // write of its own, and the release below it existed to undo a stamp that
+    // had landed without the line - releasing it, retrying the release, and
+    // logging when the release failed and left a request nobody could answer.
+    // A stamp written in this transaction has no such state: a crash before the
+    // commit leaves the request untouched and answerable, and a crash after it
+    // leaves all three written, so a retry loses the claim and is refused.
+    //
+    // What makes one answer win is the claim's where clause - an updateMany
+    // whose condition is the field it sets. Two attempts in overlapping
+    // transactions cannot both match it, because the second is writing the
+    // document the first one holds, and Mongo aborts it as a write conflict.
+    // That is the same loss as a count of 0 and is answered the same way.
+    let written: { conversationId: string; messageId: string } | null = null;
+    try {
+      written = await prisma.$transaction(async (tx: any) => {
+        const claim = await tx.help_requests.updateMany({
+          where: {
+            id: helpRequest.id,
+            AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
+          },
+          data: { sellerFirstReplyAt: now },
+        });
+        if (claim.count === 0) return null;
+        return recordHelpAnswer(tx, {
+          helpRequest: {
+            id: helpRequest.id,
+            orderId: helpRequest.orderId,
+            userId: helpRequest.userId,
+            type: helpRequest.type,
+          },
+          sellerId: String(sellerId),
+          answer,
+          now,
+          conversation,
+        });
+      });
+    } catch (writeError: any) {
+      // A write conflict is a lost claim, not a failure: the other attempt's
+      // transaction committed the stamp this one was trying to take. Everything
+      // else is a real failure and belongs to the error middleware.
+      if (!isWriteConflict(writeError)) throw writeError;
+    }
+
+    if (!written) {
       // Two ways to lose the claim, and they are different sentences: another
       // answer got there first, or the buyer opened a case while this one was in
       // flight. Telling a seller "already answered" when they never answered is
@@ -247,47 +297,6 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       return after?.caseOpenedAt
         ? sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.")
         : sendApiError(res, 409, "This request was already answered.");
-    }
-
-    let written: { conversationId: string; messageId: string };
-    try {
-      written = await recordHelpAnswer(prisma, {
-        helpRequest: {
-          id: helpRequest.id,
-          orderId: helpRequest.orderId,
-          userId: helpRequest.userId,
-          type: helpRequest.type,
-        },
-        sellerId: String(sellerId),
-        answer,
-        now,
-      });
-    } catch (writeError: any) {
-      // The claim is the only thing that has happened, so it is the only thing
-      // to take back: a stamp with no line says the seller answered a buyer who
-      // was never told. Released, the request is answerable again.
-      //
-      // Retried, and then said out loud. A release that fails silently is the
-      // worst of the three outcomes: the stamp stays, the buyer has no line, and
-      // the request can never be answered again by anyone. It is logged at error
-      // with the request and the order so a person can clear the stamp by hand.
-      let released = false;
-      for (let attempt = 0; attempt < 3 && !released; attempt += 1) {
-        try {
-          const undone = await prisma.help_requests.updateMany({
-            where: { id: helpRequest.id, sellerFirstReplyAt: now },
-            data: { sellerFirstReplyAt: null },
-          });
-          released = undone.count > 0;
-        } catch (releaseError: any) {
-          if (attempt === 2) {
-            logger.error(
-              `Help request ${helpRequest.id} on order ${helpRequest.orderId} is stamped answered but has no line and no notice: the release failed (${releaseError?.message}). Clear sellerFirstReplyAt on that request so the seller can answer it.`,
-            );
-          }
-        }
-      }
-      throw writeError;
     }
 
     logger.info(
