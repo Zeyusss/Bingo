@@ -18,8 +18,12 @@ export const parseTrustProxy = (raw: string | undefined): boolean | number | str
   const env = (raw || "").trim();
   if (env === "") return "loopback, linklocal, uniquelocal";
   if (/^\d+$/.test(env)) return Number(env);
-  if (env === "false") return false;
-  if (env === "true") {
+  // Case-insensitive: someone writing TRUST_PROXY=TRUE is writing exactly the
+  // thing the refusal below exists for, and falling through to the address-list
+  // branch would match nothing and collapse the bucket in silence.
+  const lower = env.toLowerCase();
+  if (lower === "false") return false;
+  if (lower === "true") {
     throw new Error(
       "TRUST_PROXY=true trusts every hop, so req.ip becomes the leftmost x-forwarded-for entry and any client can choose its own rate-limit bucket. Set the proxy's address or range instead, for example TRUST_PROXY=10.0.0.0/8, or a hop count if there is exactly one proxy.",
     );
