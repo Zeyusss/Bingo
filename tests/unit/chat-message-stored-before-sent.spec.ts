@@ -61,11 +61,12 @@ jest.mock("@packages/libs/redis/message.redis", () => ({
 
 import prisma from "@packages/libs/prisma";
 import * as kafkaLib from "@packages/libs/kafka";
-import { incrementUnseenCount } from "@packages/libs/redis/message.redis";
+import { getUnseenCount, incrementUnseenCount } from "@packages/libs/redis/message.redis";
 import { createWebSocketServer } from "../../apps/chatting-service/src/websocket";
 
 const db = prisma as any;
 const unseen = incrementUnseenCount as jest.Mock;
+const unseenRead = getUnseenCount as jest.Mock;
 const kafka = kafkaLib as any;
 
 const conversation = { id: "c1", participantIds: ["u1", "s1"] };
@@ -393,4 +394,48 @@ it("treats a duplicate insert as stored, not as a failed send", async () => {
     clientMessageId: "temp-3",
   });
   expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
+});
+
+// Row 384: the badge read is allowed to fail without taking the message with
+// it, and a count it did not produce is never published.
+it("delivers the message but publishes no count when the badge read failed", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  unseenRead.mockResolvedValueOnce(undefined);
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+      clientMessageId: "temp-8",
+    }),
+  );
+
+  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  // The message is not held hostage to the badge.
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
+  // 0 here would say "nothing unread" about the message that just arrived.
+  expect(of(seller.frames, "UNSEEN_COUNT_UPDATE")).toHaveLength(0);
+
+  // The same send with a count that was actually read does publish it, so the
+  // assertion above is not vacuous.
+  unseenRead.mockResolvedValueOnce(4);
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "again",
+      senderType: "user",
+      clientMessageId: "temp-9",
+    }),
+  );
+  await waitUntil(() => of(seller.frames, "UNSEEN_COUNT_UPDATE").length === 1);
+  expect(of(seller.frames, "UNSEEN_COUNT_UPDATE")[0].payload).toMatchObject({
+    conversationId: "c1",
+    count: 4,
+  });
 });
