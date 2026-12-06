@@ -51,6 +51,27 @@ export type PaymentDecline = { reason: string | null; line: string } | null;
  * not need. An order the sweep has abandoned reads "abandoned", so this stops
  * on its own when the hold runs out.
  */
+// A number in this sentence reads like a machine counting, so it is spelled:
+// "did not go through twice", not "did not go through 2 times". Past ten the
+// count stops being worth spelling, and nobody has tried that many times.
+const NUMBER_WORDS: Record<number, string> = {
+  2: "twice",
+  3: "three",
+  4: "four",
+  5: "five",
+  6: "six",
+  7: "seven",
+  8: "eight",
+  9: "nine",
+  10: "ten",
+};
+
+const timesPhrase = (attempts: number): string => {
+  if (attempts < 2) return "";
+  if (attempts === 2) return " twice";
+  return ` ${NUMBER_WORDS[attempts] ?? String(attempts)} times`;
+};
+
 export const paymentDeclineOf = (order: DeclinedOrder): PaymentDecline => {
   if (order.status !== "pending_payment") return null;
   const attempts = Number(order.paymentFailureCount ?? 0);
@@ -59,7 +80,7 @@ export const paymentDeclineOf = (order: DeclinedOrder): PaymentDecline => {
   // tried to pay and failed has to be told even when Stripe recorded no reason;
   // the reason is the bonus, not the condition for being told.
   const reason = declineReason(order.lastPaymentError);
-  const times = attempts > 1 ? ` ${attempts} times` : "";
+  const times = timesPhrase(attempts);
   const line = reason
     ? `Your card payment did not go through${times}. ${reason}`
     : `Your card payment did not go through${times}, and no reason was given.`;

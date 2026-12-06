@@ -55,9 +55,13 @@ describe("paymentDeclineOf", () => {
     });
   });
 
-  it("counts the attempts when there was more than one", () => {
+  it("spells the attempt count rather than printing a number", () => {
+    // A digit reads like a machine counting at the buyer.
+    expect(paymentDeclineOf({ ...declined, paymentFailureCount: 2 })?.line).toBe(
+      "Your card payment did not go through twice. Your card was declined.",
+    );
     expect(paymentDeclineOf({ ...declined, paymentFailureCount: 3 })?.line).toBe(
-      "Your card payment did not go through 3 times. Your card was declined.",
+      "Your card payment did not go through three times. Your card was declined.",
     );
   });
 
@@ -93,6 +97,6 @@ describe("paymentDeclineOf", () => {
     expect(
       paymentDeclineOf({ ...declined, lastPaymentError: "no reason given", paymentFailureCount: 2 })
         ?.line,
-    ).toBe("Your card payment did not go through 2 times, and no reason was given.");
+    ).toBe("Your card payment did not go through twice, and no reason was given.");
   });
 });
