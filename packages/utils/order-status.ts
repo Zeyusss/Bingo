@@ -46,6 +46,15 @@ export const SALE_ORDER_STATUS = "Paid";
 // someone soft-deletes an order is worse than one that includes it - passes
 // { includeDeleted: true }, so the exception is visible at the call site instead
 // of living in a second spelling of this predicate.
+//
+// `isDeleted: false` and not `{ not: true }`: on this Prisma and Mongo client a
+// required Boolean has no filter that matches an absent field (measured in
+// packages/libs/mongo/unset.ts), so a row written before the column existed is
+// invisible either way - and `false` says what it does. That is also why the
+// in-memory twin below asks `=== false`: both sides have to answer for the same
+// population, or a count and a money figure built from the same rows disagree
+// about the same order. The remedy for such a row is
+// scripts/backfill-legacy-defaults.mjs, not a second definition of "not deleted".
 export const saleOrderWhere = ({
   includeDeleted = false,
 }: { includeDeleted?: boolean } = {}) => ({
@@ -53,17 +62,27 @@ export const saleOrderWhere = ({
   ...(includeDeleted ? {} : { isDeleted: false }),
 });
 
-/** The same question asked of a row already in memory, not of the database. */
+/**
+ * The same question asked of a row already in memory, not of the database.
+ *
+ * `isDeleted === false`, not `isDeleted !== true`, so it answers exactly what the
+ * where clause above can select. The two used to disagree on a row written before
+ * the column existed: the filter cannot match an absent field, so it dropped the
+ * row, while `!== true` kept it - a count that excluded a legacy order beside a
+ * money figure that included it. Neither can see such a row until
+ * scripts/backfill-legacy-defaults.mjs has run; this at least says so on both
+ * sides instead of only one.
+ */
 export const countsAsSale = (order: {
   status?: string | null;
   isDeleted?: boolean | null;
-}): boolean => order.status === SALE_ORDER_STATUS && order.isDeleted !== true;
+}): boolean => order.status === SALE_ORDER_STATUS && order.isDeleted === false;
 
 // The money figures use this, not saleOrderWhere, so "which orders count" and
 // "what a counted order is worth" can change independently. Today they are the
-// same filter: an order that took money is an order that took money. They are
-// two names because the next question - a disputed charge, a refund that has
-// not settled - is a money question and must not move a count.
+// same filter, down to the population: an order that took money is an order that
+// took money. They are two names because the next question - a disputed charge, a
+// refund that has not settled - is a money question and must not move a count.
 export const netSaleOrderWhere = ({
   includeDeleted = false,
 }: { includeDeleted?: boolean } = {}) => saleOrderWhere({ includeDeleted });
@@ -71,6 +90,12 @@ export const netSaleOrderWhere = ({
 /** The columns a money figure needs, in one place so no caller forgets one. */
 export const NET_MONEY_SELECT = {
   total: true,
+  // `isDeleted` is here because `countsAsSale` reads it, and it reads it
+  // strictly: a row whose column was not selected answers `undefined`, which is
+  // not `false`, so every row of the list came back as "no sale" - the whole
+  // admin Payments page said "Not paid" including the paid orders. A column the
+  // money test reads is selected by the money select.
+  isDeleted: true,
   // The fee is read off the order rather than recomputed from the rate:
   // `payment.ts` writes this column from the same number the payment intent
   // carries as `application_fee_amount`, so it is what the platform actually

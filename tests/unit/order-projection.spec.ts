@@ -589,7 +589,22 @@ describe("the admin order search", () => {
   it("carries the admin line fields, a buyer name and a shop name", async () => {
     const orders = await runAdminSearch();
 
-    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "shop", "user"].sort());
+    expect(Object.keys(orders[0]).sort()).toEqual(
+      [
+        ...LINE_KEYS,
+        "shop",
+        "user",
+        // The Payments page's two money columns, answered here from the same
+        // module the seller's page uses, and the three flags that let the screen
+        // say "not paid", "not recorded" and "refund pending" instead of
+        // computing a figure of its own (row 408).
+        "platformFee",
+        "sellerEarning",
+        "tookMoney",
+        "feeRecorded",
+        "refundReserved",
+      ].sort(),
+    );
     expect(orders[0].user).toEqual({ id: BUYER_ID, name: "Zeyad" });
     expect(orders[0].shop).toEqual({ id: "6512a1b2c3d4e5f60718293c", name: "Zeyad's shop" });
   });

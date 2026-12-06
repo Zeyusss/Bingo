@@ -7,7 +7,8 @@ import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
-import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
+import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus } from "@packages/utils/order-status";
+import { orderMoneyOf } from "@packages/utils/order-money";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
@@ -3012,6 +3013,13 @@ export const getAdminOrders = async (
         // role and flags and the shop's address, seller id and social links.
         select: {
           ...orderLineView("admin"),
+          // The two money columns this list feeds (the Payments page's "Seller
+          // Earning" and "Admin Fee") are answered here rather than in the
+          // browser, from the same module the seller's Payments page uses. The
+          // page used to recompute them from `total` for every row the list
+          // returned, which included checkouts nobody paid for and money that had
+          // been given back (row 408).
+          ...NET_MONEY_SELECT,
           user: { select: orderAdminBuyerSelect() },
           shop: { select: orderAdminShopSelect() },
         },
@@ -3024,11 +3032,33 @@ export const getAdminOrders = async (
     const totalPages = Math.ceil(total / limit);
     res.status(200).json({
       success: true,
-      orders: orders.map((order: any) => ({
-        ...pickFields(order, orderLineView("admin")),
-        user: order.user ? pickFields(order.user, ORDER_ADMIN_BUYER_VIEW) : null,
-        shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null,
-      })),
+      orders: orders.map((order: any) => {
+        // What the platform took and what the shop keeps, net of refunds, or null
+        // when the order took no money at all - a pending checkout, a cancelled
+        // order, an abandoned one. The screen prints the number when there is one
+        // and says so when there is not, instead of computing a fee out of a total
+        // nobody paid.
+        const money = countsAsSale(order) ? orderMoneyOf(order) : null;
+        return {
+          ...pickFields(order, orderLineView("admin")),
+          user: order.user ? pickFields(order.user, ORDER_ADMIN_BUYER_VIEW) : null,
+          shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null,
+          platformFee: money ? money.platformFee : null,
+          sellerEarning: money ? money.sellerEarning : null,
+          // Three states, and the screen needs all three: no money was taken
+          // (both figures null, tookMoney false), money was taken and its fee is
+          // recorded, and money was taken but no fee was ever recorded
+          // (feeRecorded false). Printing 0.00 for the third would claim the
+          // platform took nothing, which is a guess about someone's money.
+          tookMoney: money !== null,
+          feeRecorded: money ? money.feeRecorded : false,
+          // A refund that is committed but has not settled. The figures stay at
+          // full value - that is the reservation rule every dashboard uses - but
+          // this is the one screen where someone reconciles against Stripe, so it
+          // has to be able to say the money is on its way back.
+          refundReserved: money ? money.refundReserved : false,
+        };
+      }),
       currentPage: page,
       totalPages,
       total,
