@@ -41,6 +41,14 @@ export const registerDeliver = (deliver: Deliver) => {
   return () => delivers.delete(deliver);
 };
 
+// The sockets this process holds, and only those. A caller whose publish did not
+// reach Redis uses this, because no subscriber will bring the frame back.
+export const deliverLocal = (keys: string[], payload: string) => {
+  for (const key of keys) {
+    delivers.forEach((deliver) => deliver(key, payload));
+  }
+};
+
 export const onBusReconcile = (listener: () => void) => {
   reconciles.add(listener);
   return () => reconciles.delete(listener);
@@ -100,10 +108,10 @@ export const startLiveBus = async () => {
         return;
       }
       if (event?.v !== 1 || !Array.isArray(event.keys) || typeof event.payload !== "string") return;
-      for (const key of event.keys) {
-        if (typeof key !== "string") continue;
-        delivers.forEach((deliver) => deliver(key, event.payload));
-      }
+      deliverLocal(
+        event.keys.filter((key) => typeof key === "string"),
+        event.payload,
+      );
     });
     await sub.connect().catch((error: any) => {
       console.error("Live bus could not connect; delivery stays local:", error?.message);

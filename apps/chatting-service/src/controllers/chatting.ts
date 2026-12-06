@@ -553,7 +553,9 @@ export const deleteMessage = async (
         select: { participantIds: true },
       });
       if (conversation) {
-        pushToParticipants(conversation.participantIds, {
+        // Row 382: awaited, because the frame now goes out over the bus and a
+        // rejected publish would otherwise become an unhandled rejection.
+        await pushToParticipants(conversation.participantIds, {
           type: "MESSAGE_DELETED",
           payload: { conversationId: message.conversationId, messageId },
         });

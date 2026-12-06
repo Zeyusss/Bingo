@@ -1,135 +1,156 @@
 import { Request, Response } from "express";
-import { getJobHistory, getLastJobRun } from "@packages/libs/job-runs";
+import {
+  getJobHistory,
+  getJobRegistry,
+  getLastJobRun,
+  getRecordedJobIds,
+} from "@packages/libs/job-runs";
 import { pathParam } from "@packages/middleware/params";
 
-// Define cron job configurations
-const CRON_JOBS_CONFIG = [
-  {
-    id: "abandoned_cart_daily_reminder",
+// What a job id is called and how it is described to an operator. Display text
+// only: the list of jobs comes from the registry each service publishes at boot
+// (row 392), so an id with no entry here still appears - named by its raw id and
+// filed under "Undescribed". A job that shows as a raw id is a missing paragraph
+// someone will write; a job that shows as nothing is a job that vanished, which
+// is the failure this page existed to prevent.
+type JobDisplay = {
+  name: string;
+  description: string;
+  frequency: string;
+  category: string;
+};
+
+const JOB_DISPLAY: Record<string, JobDisplay> = {
+  // order-service
+  order_mark_abandoned: {
+    name: "Abandoned Order Sweep",
+    description: "Marks unpaid orders abandoned and restores the stock they held",
+    frequency: "Every 15 minutes",
+    category: "Order Lifecycle",
+  },
+  order_recovery_emails: {
+    name: "Abandoned Order Recovery Emails",
+    description: "Emails buyers whose order was abandoned before payment",
+    frequency: "Every 30 minutes",
+    category: "Email Marketing",
+  },
+  order_confirm_delivered: {
+    name: "Delivered Receipt Confirmation",
+    description: "Confirms orders the carrier reports delivered and opens the review window",
+    frequency: "Hourly at :17",
+    category: "Order Lifecycle",
+  },
+  order_reconcile_refunds: {
+    name: "Refund Reconciliation",
+    description: "Reconciles refunds against Stripe and finishes any left half-applied",
+    frequency: "Every 30 minutes",
+    category: "Payments",
+  },
+  order_cleanup_abandoned: {
+    name: "Abandoned Order Cleanup",
+    description: "Deletes abandoned orders older than the retention window",
+    frequency: "Daily at 03:00",
+    category: "Database Maintenance",
+  },
+  order_refresh_ratings: {
+    name: "Stale Rating Refresh",
+    description: "Recomputes product and shop ratings that changed since their last refresh",
+    frequency: "Every 15 minutes",
+    category: "Catalogue",
+  },
+  order_reconcile_coupon_usage: {
+    name: "Coupon Usage Reconciliation",
+    description: "Rebuilds coupon usage counts from the orders that actually used them",
+    frequency: "Hourly at :23",
+    category: "Payments",
+  },
+  order_reconcile_reserved_stock: {
+    name: "Reserved Stock Reconciliation",
+    description: "Releases stock reserved by orders that never completed",
+    frequency: "Hourly at :41",
+    category: "Catalogue",
+  },
+  order_card_delivery: {
+    name: "Paid Card Undelivered Follow-up",
+    description: "Finds orders paid by card with no delivery and escalates them",
+    frequency: "Hourly at :37",
+    category: "Payments",
+  },
+  case_sweep: {
+    name: "Case Sweep",
+    description: "Advances open buyer cases whose waiting period has passed",
+    frequency: "Every 15 minutes",
+    category: "Support",
+  },
+  reconciliation_sweep: {
+    name: "Payment Reconciliation Sweep",
+    description: "Compares recorded payments with the provider and reports the differences",
+    frequency: "Hourly",
+    category: "Payments",
+  },
+  order_notifications: {
+    name: "Order Notifications",
+    description: "Sends the order status notifications queued since the last run",
+    frequency: "Every 2 minutes",
+    category: "Email Marketing",
+  },
+  // product-service
+  abandoned_cart_daily_reminder: {
     name: "Abandoned Cart Daily Reminders",
     description: "Send daily reminder emails for recently abandoned carts",
-    schedule: "0 10 * * *",
     frequency: "Daily at 10:00 AM UTC",
-    service: "product-service",
     category: "Email Marketing",
-    isActive: true,
   },
-  {
-    id: "abandoned_cart_followup_reminder",
+  abandoned_cart_followup_reminder: {
     name: "Abandoned Cart Follow-up Reminders",
-    description:
-      "Send follow-up reminder emails every 3 days for abandoned carts",
-    schedule: "0 14 */3 * *",
+    description: "Send follow-up reminder emails every 3 days for abandoned carts",
     frequency: "Every 3 days at 2:00 PM UTC",
-    service: "product-service",
     category: "Email Marketing",
-    isActive: true,
   },
-  {
-    id: "abandoned_cart_weekly_cleanup",
+  abandoned_cart_weekly_cleanup: {
     name: "Abandoned Cart Weekly Cleanup",
     description: "Clean up abandoned carts and cart items older than 7 days",
-    schedule: "0 3 * * 0",
     frequency: "Weekly on Sunday at 3:00 AM UTC",
-    service: "product-service",
     category: "Database Maintenance",
-    isActive: true,
   },
-  {
-    id: "abandoned_cart_monthly_cleanup",
+  abandoned_cart_monthly_cleanup: {
     name: "Abandoned Cart Monthly Deep Cleanup",
-    description:
-      "Deep cleanup of carts, cart items, and orphaned records older than 30 days",
-    schedule: "0 4 1 * *",
-    frequency: "Monthly on 1st at 4:00 AM UTC",
-    service: "product-service",
+    description: "Deep cleanup of carts, cart items and orphaned records older than 30 days",
+    frequency: "Monthly on the 1st at 4:00 AM UTC",
     category: "Database Maintenance",
-    isActive: true,
   },
-  {
-    id: "product_deletion_cleanup",
+  product_deletion_cleanup: {
     name: "Product Deletion Cleanup",
-    description:
-      "Permanently delete products marked for deletion after grace period",
-    schedule: "0 * * * *",
+    description: "Permanently delete products marked for deletion after the grace period",
     frequency: "Every hour",
-    service: "product-service",
     category: "Database Maintenance",
-    isActive: true,
   },
-  {
-    id: "shop_deletion_processing",
+  // seller-service
+  shop_deletion_processing: {
     name: "Shop Deletion Processing",
-    description:
-      "Process shop deletions and block associated sellers after grace period",
-    schedule: "0 * * * *",
+    description: "Process shop deletions and block associated sellers after the grace period",
     frequency: "Every hour",
-    service: "seller-service",
     category: "Account Management",
-    isActive: true,
   },
-];
+};
 
-// Helper function to calculate accurate next run times based on cron schedules
-const getNextRunTime = (cronSchedule: string, jobId: string): Date => {
-  const now = new Date();
-  const nextRun = new Date(now);
+const UNDESCRIBED = "Undescribed";
+const UNREGISTERED = "not currently registered";
 
-  switch (jobId) {
-    case "abandoned_cart_daily_reminder": {
-      // Daily at 10:00 AM UTC
-      nextRun.setUTCHours(10, 0, 0, 0);
-      if (nextRun <= now) {
-        nextRun.setUTCDate(nextRun.getUTCDate() + 1);
-      }
-      break;
-    }
-
-    case "abandoned_cart_followup_reminder": {
-      // Every 3 days at 2:00 PM UTC
-      nextRun.setUTCHours(14, 0, 0, 0);
-      while (nextRun <= now) {
-        nextRun.setUTCDate(nextRun.getUTCDate() + 3);
-      }
-      break;
-    }
-
-    case "abandoned_cart_weekly_cleanup": {
-      // Weekly on Sunday at 3:00 AM UTC
-      nextRun.setUTCHours(3, 0, 0, 0);
-      // Find next Sunday
-      const daysUntilNextSunday = (7 - nextRun.getUTCDay()) % 7;
-      if (daysUntilNextSunday === 0 && nextRun <= now) {
-        nextRun.setUTCDate(nextRun.getUTCDate() + 7);
-      } else {
-        nextRun.setUTCDate(nextRun.getUTCDate() + daysUntilNextSunday);
-      }
-      break;
-    }
-
-    case "abandoned_cart_monthly_cleanup": {
-      // Monthly on 1st at 4:00 AM UTC
-      nextRun.setUTCDate(1);
-      nextRun.setUTCHours(4, 0, 0, 0);
-      if (nextRun <= now) {
-        nextRun.setUTCMonth(nextRun.getUTCMonth() + 1);
-      }
-      break;
-    }
-
-    case "product_deletion_cleanup":
-    case "shop_deletion_processing":
-      // Hourly jobs
-      nextRun.setUTCMinutes(0, 0, 0);
-      nextRun.setUTCHours(nextRun.getUTCHours() + 1);
-      break;
-
-    default:
-      // Default hourly
-      nextRun.setUTCHours(nextRun.getUTCHours() + 1, 0, 0, 0);
-  }
-
-  return nextRun;
+type CronJobRow = {
+  id: string;
+  name: string;
+  description: string;
+  schedule: string;
+  frequency: string;
+  service: string;
+  category: string;
+  isActive: boolean;
+  registered: boolean;
+  status: "Success" | "Failed" | "Pending" | "Running";
+  lastRun: Date | null;
+  lastDuration: number | null;
+  errorMessage?: string;
 };
 
 // Last run of a job, as recorded by the service that runs it. A job that has not
@@ -154,6 +175,41 @@ const getJobStatus = async (
   };
 };
 
+// The page's only source of truth for which jobs exist: the registry the running
+// services publish, unioned with every id that has ever recorded a run. The union
+// is deliberate - a job whose service stopped registering it must stay visible,
+// marked as not currently registered, or a deleted job and a broken job look the
+// same: absent.
+const buildCronJobs = async (): Promise<CronJobRow[]> => {
+  const [registry, recorded] = await Promise.all([
+    getJobRegistry(),
+    getRecordedJobIds(),
+  ]);
+  const registered = new Map(registry.map((entry) => [entry.id, entry]));
+  const ids = [...new Set([...registered.keys(), ...recorded])].sort();
+
+  return Promise.all(
+    ids.map(async (id) => {
+      const entry = registered.get(id);
+      const display = JOB_DISPLAY[id];
+      const statusInfo = await getJobStatus(id);
+      return {
+        id,
+        name: display?.name ?? id,
+        description: display?.description ?? "No description recorded for this job id yet.",
+        // The schedule is the expression the service registered, not a copy.
+        schedule: entry?.expression ?? "",
+        frequency: display?.frequency ?? "",
+        service: entry?.service ?? UNREGISTERED,
+        category: display?.category ?? UNDESCRIBED,
+        isActive: Boolean(entry),
+        registered: Boolean(entry),
+        ...statusInfo,
+      };
+    }),
+  );
+};
+
 // Get all cron jobs with their current status
 export const getAllCronJobs = async (req: Request, res: Response) => {
   try {
@@ -167,7 +223,7 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
       sortOrder = "asc",
     } = req.query;
 
-    let filteredJobs = [...CRON_JOBS_CONFIG];
+    let filteredJobs = await buildCronJobs();
 
     // Apply search filter
     if (search) {
@@ -176,7 +232,8 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
         (job) =>
           job.name.toLowerCase().includes(searchTerm) ||
           job.description.toLowerCase().includes(searchTerm) ||
-          job.service.toLowerCase().includes(searchTerm),
+          job.service.toLowerCase().includes(searchTerm) ||
+          job.id.toLowerCase().includes(searchTerm),
       );
     }
 
@@ -185,39 +242,24 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
       filteredJobs = filteredJobs.filter((job) => job.category === category);
     }
 
-    // Get status for each job and apply status filter
-    const jobsWithStatus = await Promise.all(
-      filteredJobs.map(async (job) => {
-        const statusInfo = await getJobStatus(job.id);
-        const nextRun = getNextRunTime(job.schedule, job.id);
-
-        return {
-          ...job,
-          ...statusInfo,
-          nextRun,
-        };
-      }),
-    );
-
     // Apply status filter
-    let finalJobs = jobsWithStatus;
     if (status && status !== "all") {
-      finalJobs = jobsWithStatus.filter(
+      filteredJobs = filteredJobs.filter(
         (job) => job.status.toLowerCase() === (status as string).toLowerCase(),
       );
     }
 
     // Apply sorting
-    finalJobs.sort((a, b) => {
+    filteredJobs.sort((a, b) => {
       let aValue: any = a[sortBy as keyof typeof a];
       let bValue: any = b[sortBy as keyof typeof b];
 
-      if (sortBy === "lastRun" || sortBy === "nextRun") {
+      if (sortBy === "lastRun") {
         aValue = aValue ? new Date(aValue).getTime() : 0;
         bValue = bValue ? new Date(bValue).getTime() : 0;
       } else if (typeof aValue === "string") {
         aValue = aValue.toLowerCase();
-        bValue = bValue.toLowerCase();
+        bValue = String(bValue).toLowerCase();
       }
 
       if (sortOrder === "desc") {
@@ -229,16 +271,17 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
     // Apply pagination
     const startIndex = (Number(page) - 1) * Number(limit);
     const endIndex = startIndex + Number(limit);
-    const paginatedJobs = finalJobs.slice(startIndex, endIndex);
+    const paginatedJobs = filteredJobs.slice(startIndex, endIndex);
 
     // Calculate statistics
     const stats = {
-      total: finalJobs.length,
-      active: finalJobs.filter((job) => job.isActive).length,
-      successful: finalJobs.filter((job) => job.status === "Success").length,
-      failed: finalJobs.filter((job) => job.status === "Failed").length,
-      running: finalJobs.filter((job) => job.status === "Running").length,
-      pending: finalJobs.filter((job) => job.status === "Pending").length,
+      total: filteredJobs.length,
+      active: filteredJobs.filter((job) => job.registered).length,
+      unregistered: filteredJobs.filter((job) => !job.registered).length,
+      successful: filteredJobs.filter((job) => job.status === "Success").length,
+      failed: filteredJobs.filter((job) => job.status === "Failed").length,
+      running: filteredJobs.filter((job) => job.status === "Running").length,
+      pending: filteredJobs.filter((job) => job.status === "Pending").length,
     };
 
     return res.status(200).json({
@@ -247,10 +290,10 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
         jobs: paginatedJobs,
         pagination: {
           currentPage: Number(page),
-          totalPages: Math.ceil(finalJobs.length / Number(limit)),
-          totalItems: finalJobs.length,
+          totalPages: Math.ceil(filteredJobs.length / Number(limit)),
+          totalItems: filteredJobs.length,
           itemsPerPage: Number(limit),
-          hasNext: endIndex < finalJobs.length,
+          hasNext: endIndex < filteredJobs.length,
           hasPrev: Number(page) > 1,
         },
         stats,
@@ -270,16 +313,13 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
   try {
     const jobId = pathParam(req, "jobId");
 
-    const job = CRON_JOBS_CONFIG.find((j) => j.id === jobId);
+    const job = (await buildCronJobs()).find((entry) => entry.id === jobId);
     if (!job) {
       return res.status(404).json({
         success: false,
         message: "Cron job not found",
       });
     }
-
-    const statusInfo = await getJobStatus(jobId);
-    const nextRun = getNextRunTime(job.schedule, job.id);
 
     // Real runs recorded by the job (most recent first, up to 20).
     const history = await getJobHistory(jobId);
@@ -297,11 +337,7 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
     return res.status(200).json({
       success: true,
       data: {
-        job: {
-          ...job,
-          ...statusInfo,
-          nextRun,
-        },
+        job,
         executionHistory,
         recentLogs: [],
         performance: {
@@ -330,9 +366,7 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
 // Get cron job categories for filtering
 export const getCronJobCategories = async (req: Request, res: Response) => {
   try {
-    const categories = [
-      ...new Set(CRON_JOBS_CONFIG.map((job) => job.category)),
-    ];
+    const categories = [...new Set((await buildCronJobs()).map((job) => job.category))].sort();
 
     return res.status(200).json({
       success: true,
@@ -350,33 +384,22 @@ export const getCronJobCategories = async (req: Request, res: Response) => {
 // Get cron jobs statistics
 export const getCronJobsStats = async (req: Request, res: Response) => {
   try {
-    const jobsWithStatus = await Promise.all(
-      CRON_JOBS_CONFIG.map(async (job) => {
-        const statusInfo = await getJobStatus(job.id);
-        return { ...job, ...statusInfo };
-      }),
-    );
+    const jobs = await buildCronJobs();
+
+    const categories: Record<string, number> = {};
+    for (const job of jobs) {
+      categories[job.category] = (categories[job.category] ?? 0) + 1;
+    }
 
     const stats = {
-      total: jobsWithStatus.length,
-      active: jobsWithStatus.filter((job) => job.isActive).length,
-      inactive: jobsWithStatus.filter((job) => !job.isActive).length,
-      successful: jobsWithStatus.filter((job) => job.status === "Success")
-        .length,
-      failed: jobsWithStatus.filter((job) => job.status === "Failed").length,
-      running: jobsWithStatus.filter((job) => job.status === "Running").length,
-      pending: jobsWithStatus.filter((job) => job.status === "Pending").length,
-      categories: {
-        "Email Marketing": jobsWithStatus.filter(
-          (job) => job.category === "Email Marketing",
-        ).length,
-        "Database Maintenance": jobsWithStatus.filter(
-          (job) => job.category === "Database Maintenance",
-        ).length,
-        "Account Management": jobsWithStatus.filter(
-          (job) => job.category === "Account Management",
-        ).length,
-      },
+      total: jobs.length,
+      active: jobs.filter((job) => job.registered).length,
+      inactive: jobs.filter((job) => !job.registered).length,
+      successful: jobs.filter((job) => job.status === "Success").length,
+      failed: jobs.filter((job) => job.status === "Failed").length,
+      running: jobs.filter((job) => job.status === "Running").length,
+      pending: jobs.filter((job) => job.status === "Pending").length,
+      categories,
     };
 
     return res.status(200).json({
