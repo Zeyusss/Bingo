@@ -122,7 +122,7 @@ export const getAllAbandonedCarts = async (req: Request, res: Response) => {
 
     // Paginate BEFORE loading: only the requested page's carts are read
     // with their products and users, not every stale cart in the database.
-    const { carts: paginatedCarts, totalItems } = await getAbandonedCartsPage({
+    const { carts: paginatedCarts, totalItems, excluded } = await getAbandonedCartsPage({
       hoursThreshold,
       page,
       limit,
@@ -135,6 +135,7 @@ export const getAllAbandonedCarts = async (req: Request, res: Response) => {
       success: true,
       data: paginatedCarts,
       totalItems,
+      excluded,
       totalPages,
       currentPage: page,
       itemsPerPage: limit,

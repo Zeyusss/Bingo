@@ -26,6 +26,15 @@ interface AbandonedCart {
   lastUpdated: string;
 }
 
+// Carts idle past the window that the recovery job would not mail, by reason.
+interface ExcludedCarts {
+  total: number;
+  outOfStock: number;
+  unpublishedProduct: number;
+  alreadyOrdered: number;
+  accountMissing: number;
+}
+
 interface PaginationData {
   currentPage: number;
   totalPages: number;
@@ -33,9 +42,15 @@ interface PaginationData {
   itemsPerPage: number;
 }
 
+// The one window this page reads, for the list and the cards alike. It is the
+// same 24 hours the recovery job uses; it had been 0.1 (six minutes) in both
+// fetches with nothing on screen saying so.
+const ABANDONED_WINDOW_HOURS = 24;
+
 export default function AbandonedCartsPage() {
   const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCart[]>([]);
   const [loading, setLoading] = useState(true);
+  const [excluded, setExcluded] = useState<ExcludedCarts | null>(null);
   const [selectedCart, setSelectedCart] = useState<AbandonedCart | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterValue, setFilterValue] = useState("all");
@@ -68,7 +83,7 @@ export default function AbandonedCartsPage() {
       const params = new URLSearchParams({
         page: pagination.currentPage.toString(),
         limit: pagination.itemsPerPage.toString(),
-        hours: "0.1"
+        hours: String(ABANDONED_WINDOW_HOURS)
       });
 
       if (searchTerm) {
@@ -81,7 +96,7 @@ export default function AbandonedCartsPage() {
 
       const [cartsResponse, statsResponse] = await Promise.all([
         fetch(`/product/api/abandoned-cart/all?${params.toString()}`),
-        fetch("/product/api/abandoned-cart/stats?hours=0.1")
+        fetch(`/product/api/abandoned-cart/stats?hours=${ABANDONED_WINDOW_HOURS}`)
       ]);
       
       const cartsData = await cartsResponse.json();
@@ -89,6 +104,7 @@ export default function AbandonedCartsPage() {
 
       if (cartsData.success) {
         setAbandonedCarts(cartsData.data || []);
+        setExcluded(cartsData.excluded || null);
         setPagination(prev => {
           const totalPages = cartsData.totalPages || 1;
           const currentPage = cartsData.currentPage || 1;
@@ -274,7 +290,7 @@ export default function AbandonedCartsPage() {
       <div className="px-6 py-6">
         <div className="mb-4">
         <h2 className="text-lg font-semibold text-gray-800">Cart Abandonment</h2>
-        <p className="text-sm text-gray-500">Users who added items to cart but never started checkout</p>
+        <p className="text-sm text-gray-500">Users who added items to cart but never started checkout. Showing carts idle for {ABANDONED_WINDOW_HOURS} hours or more.</p>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
           <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
@@ -359,7 +375,6 @@ export default function AbandonedCartsPage() {
               >
                 <option value="all">All Carts</option>
                 <option value="high-value">High Value ($100+)</option>
-                <option value="recent">Recent (Last 24h)</option>
                 <option value="multiple-items">Multiple Items</option>
               </select>
             </div>
@@ -509,6 +524,22 @@ export default function AbandonedCartsPage() {
                 </div>
               )}
             </>
+          )}
+          {excluded && excluded.total > 0 && (
+            <p className="px-6 py-3 border-t border-gray-200 text-xs text-gray-500">
+              {excluded.total} more {excluded.total === 1 ? "cart is" : "carts are"} not listed
+              because the recovery job will not mail {excluded.total === 1 ? "it" : "them"}:{" "}
+              {[
+                [excluded.outOfStock, "out of stock"],
+                [excluded.unpublishedProduct, "product unpublished or deleted"],
+                [excluded.alreadyOrdered, "buyer already ordered"],
+                [excluded.accountMissing, "buyer account missing"],
+              ]
+                .filter(([count]) => (count as number) > 0)
+                .map(([count, reason]) => `${count} ${reason}`)
+                .join(", ")}
+              .
+            </p>
           )}
         </div>
       </div>

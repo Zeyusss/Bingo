@@ -4,6 +4,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     cart_items: { findMany: jest.fn(), groupBy: jest.fn() },
     users: { findMany: jest.fn(), findUnique: jest.fn() },
+    orders: { findMany: jest.fn() },
   },
 }));
 
@@ -29,6 +30,7 @@ const call = (query: any) => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([]);
   db.cart_items.findMany.mockResolvedValue([]);
   db.cart_items.groupBy.mockResolvedValue([]);
   db.users.findMany.mockResolvedValue([]);
@@ -57,7 +59,7 @@ describe("getAllAbandonedCarts", () => {
     }));
     db.cart_items.groupBy.mockResolvedValueOnce(grouped); // the scan
     db.users.findMany.mockResolvedValue(
-      Array.from({ length: 10 }, (_, i) => ({ id: `user-${i}`, email: `u${i}@x.com`, name: `U${i}` })),
+      Array.from({ length: 30 }, (_, i) => ({ id: `user-${i}`, email: `u${i}@x.com`, name: `U${i}` })),
     );
     db.cart_items.findMany.mockResolvedValueOnce([]); // the page load
 

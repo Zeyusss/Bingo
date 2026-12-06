@@ -11,6 +11,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     cart_items: { groupBy: jest.fn(), findMany: jest.fn() },
     users: { findMany: jest.fn() },
+    orders: { findMany: jest.fn() },
   },
 }));
 
@@ -22,6 +23,7 @@ const now = new Date("2026-12-06T00:00:00Z");
 
 beforeEach(() => {
   jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([]);
   db.cart_items.groupBy.mockResolvedValue([
     { userId: "u1", _count: { _all: 2 }, _max: { updatedAt: now } },
     { userId: "u2", _count: { _all: 1 }, _max: { updatedAt: now } },
