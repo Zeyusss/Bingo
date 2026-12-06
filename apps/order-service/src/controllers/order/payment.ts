@@ -352,10 +352,44 @@ export const createPaymentSession = async (
           where: { sessionId: existingSessionId, status: "pending_payment" },
           select: {
             id: true,
+            paymentIntentId: true,
             items: { select: { productId: true, quantity: true } },
           },
         });
         closeReplacedSession = async () => {
+          // Money already moving on the old intent makes its orders the
+          // webhook's, not this path's. Abandoning them here would release the
+          // stock under a paid order and hand the webhook a closed order to
+          // reconcile, and the refund it owes the buyer would have to guess
+          // what was released. The cron's sweep leaves a live intent pending
+          // for the same reason. An intent Stripe cannot answer for counts as
+          // live: an order that may already be paid is not one to abandon on a
+          // guess.
+          const replacedIntents = [
+            ...new Set(
+              [session.paymentIntentId, ...replacedOrders.map((order) => order.paymentIntentId)].filter(
+                (intentId): intentId is string => Boolean(intentId),
+              ),
+            ),
+          ];
+          for (const intentId of replacedIntents) {
+            let status: string;
+            try {
+              status = (await stripe.paymentIntents.retrieve(intentId)).status;
+            } catch (error) {
+              console.error(
+                `Could not check payment intent ${intentId} of replaced session ${existingSessionId}; leaving its orders pending:`,
+                error,
+              );
+              return;
+            }
+            if (LIVE_INTENT_STATUSES.has(status)) {
+              console.error(
+                `Payment intent ${intentId} of replaced session ${existingSessionId} is ${status}; leaving its orders pending for the webhook.`,
+              );
+              return;
+            }
+          }
           // The replaced checkout's claim is already gone: the new checkout
           // deleted it in its own transaction and moved the use. This release is
           // for the claim the new checkout did not take over, which is the one

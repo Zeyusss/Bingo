@@ -654,6 +654,11 @@ describe("createPaymentSession", () => {
         return null;
       });
       db.orders.findMany.mockResolvedValueOnce([oldOrder]);
+      // An intent that is not moving money is the ordinary case: the replaced
+      // session is closed as before. The tests that care override this.
+      (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+        status: "requires_payment_method",
+      });
     });
 
     it("lets the buyer re-checkout the last unit their old session holds", async () => {
@@ -755,6 +760,47 @@ describe("createPaymentSession", () => {
         expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
       );
       expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session:old-session");
+    });
+
+    // The replaced session's intent can already have taken the buyer's money by
+    // the time this path runs: they paid the old checkout, then changed their
+    // cart. Abandoning the order there releases the stock under a paid order and
+    // leaves the webhook a closed order whose refund has to guess what happened.
+    it("leaves the old order pending when its intent has already been paid", async () => {
+      makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+      (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValueOnce({
+        status: "succeeded",
+      });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // The order the money is attached to is still waiting for payment, so the
+      // webhook still finds it and can refund it.
+      expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+      );
+      expect((globalThis as any).__stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    });
+
+    it("leaves the old order pending when its intent cannot be read", async () => {
+      makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+      (globalThis as any).__stripe.paymentIntents.retrieve.mockRejectedValueOnce(
+        new Error("stripe unreachable"),
+      );
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+      );
     });
   });
 });
