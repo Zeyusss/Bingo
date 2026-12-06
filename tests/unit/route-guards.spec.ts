@@ -23,7 +23,42 @@ import {
 } from "../../scripts/check-route-guards";
 
 const FIXTURES = path.join(__dirname, "fixtures/route-guards");
-const fixture = (name: string) => path.join(FIXTURES, name);
+
+// The fixture sources carry a .txt suffix on top of their real extension, so the
+// scanner never reads them: every tree here is deliberately wrong, and a CodeQL
+// finding inside one is the rule working rather than a defect. Renaming them back
+// is the only thing this helper does, and it does it once per case per run - the
+// copy is what makes the extension trick free, and a per-case copy was the reason
+// this looked like the wrong trade the first time.
+const MATERIALISED = new Map<string, string>();
+
+const materialise = (from: string, to: string) => {
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name);
+    if (entry.isDirectory()) {
+      fs.mkdirSync(path.join(to, entry.name), { recursive: true });
+      materialise(source, path.join(to, entry.name));
+    } else if (entry.name.endsWith(".ts.txt")) {
+      fs.copyFileSync(source, path.join(to, entry.name.slice(0, -4)));
+    } else {
+      fs.copyFileSync(source, path.join(to, entry.name));
+    }
+  }
+};
+
+const fixture = (name: string) => {
+  const ready = MATERIALISED.get(name);
+  if (ready) return ready;
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), `route-guards-${name}-`));
+  materialise(path.join(FIXTURES, name), target);
+  MATERIALISED.set(name, target);
+  return target;
+};
+
+afterAll(() => {
+  for (const dir of MATERIALISED.values()) fs.rmSync(dir, { recursive: true, force: true });
+  MATERIALISED.clear();
+});
 
 const explain = (violations: { route?: any; file?: string; message: string }[]) =>
   violations.map((v) => `${v.route?.file ?? v.file}:${v.route?.line ?? ""} ${v.message}`).join("\n");
@@ -521,5 +556,24 @@ describe("every state-changing route carries a limiter", () => {
     }
     // And every one of them is still a route with no limiter, which the main
     // "gives every handler the guard" test proves by passing.
+  });
+});
+
+describe("the fixture trees stay out of the scanner's reach", () => {
+  it("carries no file the scanner would read as code", () => {
+    // The trees under fixtures/route-guards are the inputs to this rule, and every
+    // one of them is wrong on purpose. A .ts file here is a route the scanner
+    // analyses and reports on, which costs an alert per case and has to be
+    // dismissed by hand. The convention is enforced here rather than remembered.
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx|js|mjs|jsx|cjs)$/.test(entry.name)) offenders.push(path.relative(FIXTURES, full));
+      }
+    };
+    walk(FIXTURES);
+    expect(offenders).toEqual([]);
   });
 });
