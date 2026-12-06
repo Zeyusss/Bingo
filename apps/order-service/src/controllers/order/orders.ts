@@ -1793,7 +1793,7 @@ export const updateDeliveryStatus = async (
             : isDelivered
               ? `Order ${orderId} was marked as delivered. If something is wrong with it, open the order and report a problem.`
               : `Order ${orderId} is now ${deliveryStatus}.`,
-          creatorId: asAdmin ? (req.admin?.id ?? req.user?.id) : req.seller.id,
+          creatorId: asAdmin ? req.user.id : req.seller.id,
           receiverId: existingOrder.userId,
           redirect_link: `/order/${orderId}`,
         },
@@ -3342,11 +3342,12 @@ export const cancelOrder = async (
             : "none";
 
     // Who is acting, for both records this handler writes: the seller's notice
-    // and the audit row below. `req.user` is the operator only when the admin
-    // identity is primary; an admin bearer behind a live buyer cookie leaves the
-    // buyer on `req.user` and the operator on `req.admin`, and both records then
-    // named the buyer - the notice its creator, the audit row its actor.
-    const actorId = req.admin?.id ?? req.user?.id;
+    // and the audit row below. `req.user` is the operator because isAdmin has
+    // already made it so, including the case this used to get wrong - an admin
+    // bearer behind a live buyer cookie, where the buyer is the primary identity
+    // until isAdmin fills `req.user` from `req.admin`. No fallback here: one would
+    // keep both records naming the buyer if that line ever regressed.
+    const actorId = req.user.id;
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.

@@ -62,21 +62,11 @@ const refuse = (req: any, res: any, next: any) => {
     return;
   }
   req.role = "admin";
-  if (req.headers["x-test-bearer-admin"]) {
-    // The bearer case, which is the only way this state is reachable: the
-    // candidate list is fixed with admin_access_token first, so with cookies
-    // alone the admin is primary and `req.user` is the admin. The buyer is on
-    // `req.user` only when the admin identity arrives as an Authorization bearer
-    // behind a live buyer cookie - isAuthenticated loads the buyer as `req.user`
-    // and sets `req.admin` beside it, and authorizeRoles only fills `req.user`
-    // from `req.admin` when it is still empty.
-    // What this test proves is the handler's behaviour given that state, not
-    // that a two-cookie browser can produce it.
-    req.user = { id: "buyer-1", role: "user" };
-    req.admin = { id: "admin-1", role: "admin" };
-  } else {
-    req.user = { id: "admin-1", role: "admin" };
-  }
+  // The state every admin handler runs in: isAdmin has already decided who is
+  // acting and put the operator on `req.user`, including when the admin arrived
+  // as a bearer behind a live buyer cookie. That resolution is proven where it
+  // happens, in admin-identity-middleware.spec.ts, through the real middleware.
+  req.user = { id: "admin-1", role: "admin" };
   next();
 };
 jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({ __esModule: true, default: refuse }));
@@ -160,12 +150,12 @@ it("cancels a paid order once, gives the stock back and refunds it", async () =>
   expect(db.audit_logs.create.mock.calls[0][0].data.action).toBe("order.cancelled_by_operator");
 });
 
-it("records the operator, not the buyer, when the admin arrives as a bearer behind a buyer cookie", async () => {
-  // Two records say who acted, and both used `req.user.id`. With the admin
-  // arriving as a bearer behind a buyer cookie, `req.user` is the buyer: the
-  // audit row named the buyer and no operator at all, and the seller's notice
-  // was created by the buyer too.
-  const res = await cancel({ reason: "buyer asked on WhatsApp" }, { "x-test-bearer-admin": "1" });
+it("records the operator who acted, not the buyer whose order it is", async () => {
+  // Two records say who acted - the seller's notice and the audit row - and both
+  // read `req.user`, the identity isAdmin settled on. The order belongs to
+  // buyer-1, so a record built from the order or from a second identity would
+  // name the buyer; these name the operator.
+  const res = await cancel({ reason: "buyer asked on WhatsApp" });
 
   expect(res.status).toBe(200);
   expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
