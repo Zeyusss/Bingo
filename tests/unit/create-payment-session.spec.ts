@@ -975,6 +975,60 @@ describe("createPaymentSession", () => {
       logged.mockRestore();
     });
 
+    it("does not take another buyer's hold when its only order was claimed elsewhere", async () => {
+      // The harm the gate closes. A session created before the reservation table
+      // existed has no rows, so a release on it falls to the product aggregate.
+      // Its one order was stamped by the reconciliation, which already gave the
+      // units back, so the claim misses - and the fallback release would then
+      // decrement reservedStock behind a `reservedStock >= quantity` guard. That
+      // guard does not mean "this session's units": after the sweep returned
+      // them, the counter only still covers the quantity because another buyer
+      // is holding the same product. So the release takes their units.
+      const logged = jest.spyOn(console, "error").mockImplementation(jest.fn());
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([
+        {
+          id: "order-stamped",
+          paymentIntentId: null,
+          needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+          items: [{ productId: "product-a", quantity: 1 }],
+        },
+      ]);
+      // No reservation row for old-session, and product-a's counter is held by
+      // somebody else: two units reserved, none of them this session's.
+      const { products } = makeStock([], {
+        "product-a": { stock: 0, reservedStock: 2 },
+        "product-b": { stock: 10, reservedStock: 0 },
+      });
+      db.orders.updateMany.mockImplementation(async (args: any) => {
+        const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
+        return guarded ? { count: 0 } : { count: 1 };
+      });
+      mockedResolveCart.mockResolvedValueOnce({
+        cart: [{ id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} }],
+        subtotal: 60,
+      });
+
+      const { res } = await call([
+        { id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
+      ]);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // The other buyer's hold is untouched: no unit went back to stock, and the
+      // counter did not move.
+      expect(products["product-a"]).toEqual({ stock: 0, reservedStock: 2 });
+      // And the withheld release is said out loud, so a stranded hold is not
+      // read as a release that went missing.
+      const said = logged.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(said).toContain("left its own hold alone");
+      expect(said).toContain("already accounted for");
+      db.orders.updateMany.mockReset();
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([]);
+      logged.mockRestore();
+    });
+
     it("still claims an unstamped replaced order and releases it once", async () => {
       // The control: no stamp, so the same claim matches, the order is closed and
       // its units go back exactly once.

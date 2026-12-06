@@ -850,17 +850,19 @@ export const createPaymentSession = async (
               reason: `session ${existingSessionId} replaced`,
             });
           }
-          if (releasedLines === 0) {
-            // No pending order to close (an older session, or one whose orders
-            // were already settled): release what the session itself holds.
-            // This also runs when every claim above was taken elsewhere, and it
-            // cannot tell the two apart: the skip log above is the only record
-            // of that case. The release itself is safe there for a session the
-            // reservation table tracks - releaseReservation only moves rows
-            // still in "held", and the sweep already moved them - but for a
-            // session with no rows it decrements the product aggregate, which
-            // the reservedStock guard in that write blocks unless another
-            // buyer's hold covers the quantity.
+          if (releasedLines === 0 && replacedOrders.length === 0) {
+            // No pending order to close at all (an older session that never
+            // produced one): release what the session itself holds.
+            //
+            // Not when there were orders and none of them was claimed. Every way
+            // a claim can miss leaves the units accounted for - the cron
+            // abandoned the order and gave them back, the webhook paid it and
+            // commitReservation converted the counter, or a reconciliation
+            // stamped it after taking them back - so a release here would be a
+            // second one. For a session the reservation table tracks that is a
+            // no-op; for a session with no rows it lands on the product
+            // aggregate, where the reservedStock guard lets it through when
+            // another buyer's hold covers the quantity, and takes their units.
             await releaseReservation({
               sessionId: existingSessionId,
               items: (session.cart ?? []).map((item: any) => ({
@@ -869,6 +871,13 @@ export const createPaymentSession = async (
               })),
               reason: `session ${existingSessionId} replaced`,
             });
+          } else if (releasedLines === 0) {
+            // The decision, not only the skip above: a hold with no release in
+            // the log reads as the bug, and this says the release was withheld
+            // on purpose.
+            console.error(
+              `Replaced session ${existingSessionId} left its own hold alone: none of its ${replacedOrders.length} order(s) was claimed, so their units are already accounted for.`,
+            );
           }
           await redis.del(existingKey);
           // The pointer still names this session unless a second tab started
