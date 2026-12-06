@@ -561,20 +561,14 @@ export const deleteComment = async (
      return next(error);
   }
 };
-// The public payload counts the people who liked a post; it does not name them.
-// `likes` is no longer selected by the public reads, and it is dropped here as
-// well, so a row that still arrives carrying the relation (an older include, a
-// test double) cannot put a liker's account id or name on the page. The count
-// comes from the relation's `_count`, which is a number and nothing else.
-//
-// A deleted account is not named on a public page: comments are masked, and a
-// like carries no name at all now.
 const formatBlogResponse = (blog: any) => {
   const { likes: _likes, ...rest } = withCleanContent(blog);
   return {
     ...rest,
     likesCount: blog._count?.likes ?? blog.likes?.length ?? 0,
-    commentsCount: blog.comments?.length || 0,
+    // Row 375: the list selects at most three comments, so its length is not the
+    // count. `_count` is, and the UI already prefers it when it is sent.
+    commentsCount: blog._count?.comments ?? blog.comments?.length ?? 0,
     comments: blog.comments ? maskDeletedAuthors(blog.comments) : blog.comments,
   };
 };
@@ -620,8 +614,12 @@ export const getAllPublishedBlogs = async (
         },
         // Row 376: the list needs how many people liked a post, not who they
         // are. Selecting the relation handed every liker's account id and name
-        // to an anonymous visitor.
-        _count: { select: { likes: true } },
+        // to an anonymous visitor. Row 375: the card prints a comment count, and
+        // the three comments below are only what it renders, so the total comes
+        // from the relation's own count under the same filter.
+        _count: {
+          select: { likes: true, comments: { where: { isDeleted: false } } },
+        },
         comments: {
           where: { isDeleted: false },
           select: {
@@ -659,6 +657,12 @@ export const getAllPublishedBlogs = async (
 };
 
 const blogDetailInclude = {
+  // Row 375: the detail's meta line prints a count too, and its comment list is
+  // not the whole set once it is paged, so the total rides with the row.
+  // Row 376: and the likes are a count here as well, never the people.
+  _count: {
+    select: { likes: true, comments: { where: { isDeleted: false } } },
+  },
   author: {
     select: {
       id: true,
@@ -677,8 +681,6 @@ const blogDetailInclude = {
       },
     },
   },
-  // Row 376: same as the list - the detail reports the count, never the people.
-  _count: { select: { likes: true } },
   comments: {
     where: { isDeleted: false },
     select: {

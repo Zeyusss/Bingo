@@ -161,7 +161,13 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
       prisma.message.findMany({
         // A message the sender took back is not the last message of a thread.
         where: { conversationId: { in: conversationIds }, AND: [unset("deletedAt")] },
-        orderBy: { createdAt: "desc" },
+        // Row 385: id breaks the tie, the same way the pager breaks it
+        // ([{ createdAt: "desc" }, { id: "desc" }]). Ordering by createdAt alone
+        // leaves two messages written in the same millisecond in no order of
+        // their own, so the preview could show the older line as the last
+        // message - and the buyer's query and the seller's could disagree about
+        // which one that is.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         distinct: ["conversationId"],
       }),
     ]);
@@ -233,7 +239,10 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
         // newest message that is still there instead of a line the seller
         // cannot open.
         where: { conversationId: { in: conversationIds }, AND: [unset("deletedAt")] },
-        orderBy: { createdAt: "desc" },
+        // Row 385: the same tiebreaker as the buyer's list above and as the
+        // pager, so both inboxes name the same message when two were written in
+        // the same millisecond.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         distinct: ["conversationId"],
       }),
     ]);
@@ -498,15 +507,33 @@ export const deleteMessage = async (
 ) => {
   try {
     const messageId = pathParam(req, "messageId");
-    // A signed-in person can carry both identities at once (the same account
-    // is a buyer and a seller), and the message's senderId is whichever one
-    // sent it. Taking only the first id refused that person their own message.
-    const actorIds = [req.user?.id, req.seller?.id].filter(Boolean) as string[];
 
     if (!/^[0-9a-fA-F]{24}$/.test(messageId || "")) {
       return next(new ValidationError("Invalid message id."));
     }
-    if (actorIds.length === 0) {
+
+    // The identity that may take a message back is the one the request is
+    // acting as, and it has to be the one the row says sent it.
+    //
+    // The guard here used to collect every identity the request carried -
+    // [req.user?.id, req.seller?.id] - and ask whether that set contained the
+    // sender. That answers a different question: whether the browser holds the
+    // sender's account, not whether this request is the sender. isAuthenticated
+    // loads the seller cookie and the user cookie together on purpose, so a
+    // device holding both sessions let one account's request take back the
+    // other account's message - a seller-role request on a message the buyer
+    // sent, because the buyer's cookie rode along. Measured, not read: that
+    // request returned 200 and performed the update.
+    //
+    // So the acting role picks the identity, and the row's senderType has to
+    // agree with it. An unknown senderType is refused rather than falling
+    // through to a match, and a co-cookie never stands in for the identity the
+    // request is not acting as.
+    const actingRole =
+      req.role === "user" ? "user" : req.role === "seller" ? "seller" : null;
+    const callerId =
+      actingRole === "user" ? req.user?.id : actingRole === "seller" ? req.seller?.id : null;
+    if (!actingRole || !callerId) {
       return next(new AuthError("Unauthorized."));
     }
 
@@ -514,7 +541,7 @@ export const deleteMessage = async (
     if (!message) {
       return next(new NotFoundError("Message not found."));
     }
-    if (!actorIds.includes(message.senderId)) {
+    if (message.senderType !== actingRole || message.senderId !== callerId) {
       return next(new ForbiddenError("You can only delete your own messages."));
     }
     if (message.deletedAt) {
@@ -524,8 +551,9 @@ export const deleteMessage = async (
 
     await prisma.message.update({
       where: { id: messageId },
-      // The sender as the row records it, not whichever identity this request
-      // happened to present.
+      // The sender as the row records it. This needs no new source: the guard
+      // above now requires the caller and the row's sender to be the same
+      // identity, so deletedBy is that identity by construction.
       data: { deletedAt: new Date(), deletedBy: message.senderId },
     });
 
