@@ -131,6 +131,13 @@ app.use(morgan("dev"));
 // what is bounded is an unauthenticated flood that would otherwise cost an HMAC
 // and a proxied body per request, forever.
 //
+// This is the backstop, not the control. It counts every request on the mount,
+// per IP, and never reads a header to decide: skipping on stripe-signature here
+// would only move the hole one layer out, because any client can set that header.
+// The ceiling is far above any rate one merchant's Stripe account produces, so a
+// legitimate delivery is refused only by a flood, and a flood is still bounded.
+// The control on the unsigned path is the route's own limiter in order-service.
+//
 // The ceiling is higher than the API one because a bulk event or a backlog
 // replay delivers a burst of events at once, and a 429 here is a retry Stripe
 // schedules rather than a lost event. No path is exempt: the skip list is passed
@@ -141,7 +148,8 @@ app.use(morgan("dev"));
 // Per IP - which depends on `trust proxy` resolving the real client. The default
 // trusts private and loopback peers, so a load balancer on the private network
 // is fine; behind a public-address proxy without TRUST_PROXY set, every caller
-// shares one bucket and the ceiling protects nothing. DEPLOY.md says so at the
+// shares one bucket, which turns the ceiling into a single global one - still far
+// above a real account's rate, but no longer per client. DEPLOY.md says so at the
 // TRUST_PROXY entry.
 // The health paths, exempt from the general limiters but not from the webhook
 // one: a health check never arrives on the webhook mount.
