@@ -7,6 +7,45 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderAfterCancel, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
+
+// The order status is a database token, not a sentence, and the buyer is the
+// one reading it. Only Paid is green: an order that has not been paid must not
+// look paid, whatever stage it is at.
+const statusLabel = (status?: string): string => {
+  switch (status) {
+    case "Paid":
+      return "Paid";
+    case "pending_payment":
+      return "Waiting for payment";
+    case "Pending":
+    case "pending":
+      return "Pending";
+    case "Ordered":
+      return "Ordered";
+    case "Delivered":
+      return "Delivered";
+    case "Cancelled":
+      return "Cancelled";
+    case "abandoned":
+      return "Closed without payment";
+    default:
+      return status ? status.replace(/_/g, " ") : "";
+  }
+};
+
+// Money still owed reads as waiting; a closed order reads as closed. Neither is
+// green.
+const statusTone = (status?: string): string => {
+  switch (status) {
+    case "pending_payment":
+    case "Pending":
+    case "pending":
+      return "text-amber-700 font-medium";
+    default:
+      return "text-gray-700 font-medium";
+  }
+};
 
 const page = () => {
   const params = useParams();
@@ -28,6 +67,15 @@ const page = () => {
   // Null unless this order is cancelled, was paid online, and carries a refund
   // state worth telling the buyer about.
   const refundState = order ? refundStatusOf(order) : null;
+  // Null unless a card attempt on this order failed and the order is still
+  // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
+  const decline = order ? paymentDeclineOf(order) : null;
+  // Paid is the only status that has had the money. Everything else - a card
+  // order still waiting, a cash order before the cash is collected, a cancelled
+  // or swept one - must not print the word Paid or wear the paid colour. Keyed
+  // on status === "Paid" rather than on pending_payment, so a status added later
+  // cannot start claiming it was paid.
+  const paid = order?.status === "Paid";
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -357,13 +405,30 @@ const page = () => {
           </button>
         </div>
       )}
+      {decline && (
+        <div className="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">
+          <p className="font-medium">{decline.line}</p>
+          <p className="mt-1">
+            We have no record of a payment for this order. You can{" "}
+            <Link href="/cart" className="underline">
+              try the payment again
+            </Link>{" "}
+            from your cart; if you don&apos;t, this order will close on its own.
+          </p>
+        </div>
+      )}
       <div className="mb-6 space-y-1 text-sm text-gray-700">
         <p>
           <span className="font-semibold">Payment Status</span>{" "}
-          <span className="text-green-600 font-medium">{order.status}</span>
+          <span className={paid ? "text-green-600 font-medium" : statusTone(order.status)}>
+            {statusLabel(order.status)}
+          </span>
         </p>
         <p>
-          <span className="font-semibold">Total Paid</span>{" "}
+          {/* Not "Total Paid" while nothing has been paid: the raw status token
+              said pending_payment and the total line said Paid under a message
+              saying the payment failed. */}
+          <span className="font-semibold">{paid ? "Total Paid" : "Order total"}</span>{" "}
           <span className="font-medium">{formatEgp(order.total)}</span>
         </p>
         {refundState && (
