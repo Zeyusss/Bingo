@@ -32,6 +32,35 @@ const perIpAndRoute = (req: any) => {
 };
 
 /**
+ * /refresh-token. The gateway limits this path per address (refreshLimiter, 30 a
+ * minute by default), and that was the only ceiling on it - the route is also
+ * reachable directly, where nothing in this service counted it.
+ *
+ * At least as generous as the gateway's default on purpose. Refresh is an
+ * ordinary client action - every 15 minutes per open tab - and a service bucket
+ * that binds before the gateway's would answer 429 to a normal burst, which for
+ * this route means a browser that cannot renew its session. Successful refreshes
+ * count too: the ceiling is on the work, not on the failures.
+ */
+const refreshMaxFromEnv = parseInt(process.env.RATE_LIMIT_REFRESH_SERVICE_MAX || "", 10);
+const refreshesAllowed = Number.isFinite(refreshMaxFromEnv) && refreshMaxFromEnv > 0
+  ? refreshMaxFromEnv
+  : 60;
+
+export const refreshRateLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-refresh"),
+  windowMs: 60 * 1000,
+  max: refreshesAllowed,
+  keyGenerator: perIpAndRoute,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many session refreshes. Please wait a moment before trying again.",
+  },
+});
+
+/**
  * Login routes: only failed attempts count (a 4xx/5xx response), so successful
  * logins from a shared IP never use the allowance up.
  */
