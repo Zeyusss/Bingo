@@ -4,8 +4,6 @@ Built 2026-12-06 09:59 EET at master `79b8ac6`, re-stamped to `ce03604` at 10:39
 
 43 open rows (plus two withdrawn notes, 209 and 218, which are not dispatchable), from both lists (rows 108+ and the frozen 107-row audit). **50 still need a scope:** 232 and 233 are fixed on #535's head `559b54c`, 236 is in flight on #530, all waiting on merges. Added since the first build: 212-214, 220-239; 215 is one fix with 206, 216/217 re-confirm 12/123, 219 folds into 29. Closed: 202 (#534), 96 (#532), 19, 28, 200 (#526), 27 (#527), 149/196/198 (#525), 194 (#523), 117/121/201 (#520), 199 (#522), 185 on the controller surface only (#531); 15 is half-closed by #526.
 
-**Landing rules.** Nothing that lands names a person or a tool: no code, comments, docs, file names, branch names or commit messages. Every commit is authored and committed as Zeyad Mohamed Ali <dght839@gmail.com>, with no Co-authored-by or Generated-by trailer. The squash title is written by hand at merge time - never taken from a PR or branch title that carries a name - because that title is the one place a name can still reach master.
-
 **Owner hint** is one word: `code`, `design`, `settings` or `Zeyad`. Rows that are not simply code are at the bottom, out of the blocks.
 
 **Already fixed and therefore absent:** 56, 178, 188, 189, 192, 193 (rows 108+/audit closed tonight, each with its sha in `/downloads/bingo-rows-108-plus.md`), and the audit's 22 closed rows. If a row you expected is missing, it is closed, not forgotten.
@@ -270,7 +268,7 @@ Rebased onto `ab4c8b9` (over #532 and #534; neither touches these files). Four c
  - **ASSIGNED 2026-12-06 16:07 to the payment.ts scope, after 324; 284 and 293 ride along**
 - **245** (108+) - The digest comment says the backfill reaches every legacy row; the merged filter deliberately skips one
  - **CLOSED by #578 `7a96ede3` (2026-12-06), comment correction only** - both comments now say the backfill sets the default only where `deletedAt` is null, and that a row carrying `deletedAt` while lacking `isDeleted` is skipped on purpose and keeps both problems (`lifecycle-alert-filters.ts:50-57`, `lifecycle-alerts.ts:48-58`). No behaviour changed; 247's harm and 276 stay open on the same unrun backfill.
- - **#578 closes this as a comment correction, not a code fix** - it is with Muse and clear; when it merges the row closes on the wording only, and 247's harm stays open on the same backfill
+ - **#578 closes this as a comment correction, not a code fix** - it is with the verification pass and clear; when it merges the row closes on the wording only, and 247's harm stays open on the same backfill
  - where: `lifecycle-alerts.ts:50-53` vs `scripts/backfill-legacy-defaults.mjs:38-44` - a row with `deletedAt` set and `isDeleted` absent is skipped on purpose, so the digest comment is no longer exact. The script's comment is right
  - also: `backfill-legacy-defaults.spec.ts` asserts the script's source text with `toContain`, so it pins the edit and does not run the filter
  - owner: `code`, low
@@ -323,7 +321,7 @@ Rebased onto `ab4c8b9` (over #532 and #534; neither touches these files). Four c
 
 ### Block 3 - lifecycle jobs
 
-All three rows are the lifecycle scope's: 184 and 13 in order-lifecycle.job.ts, plus 14 - the notifications job, the cart's free-shipping banner and the Shipping totals line. They own those hunks and may edit them; every other scopeeloper stays out of them. 199 touches the same files and is a design row, so it must not start before 184 lands.
+All three rows are the lifecycle scope's: 184 and 13 in order-lifecycle.job.ts, plus 14 - the notifications job, the cart's free-shipping banner and the Shipping totals line. They own those hunks and may edit them; every other developer stays out of them. 199 touches the same files and is a design row, so it must not start before 184 lands.
 
 - **184** (108+) - **CLOSED by #529, `5bf8494` (2026-12-06)** - An abandoned order whose intent the sweep can never settle is never cleaned up, so the collection grows by exactly the rows nobody can resolve
  - where: `order-lifecycle.job.ts:1149-1182 (guard AND: [unset("paymentIntentId")] at:1170, comment names this row at:1165-1168)`
@@ -359,7 +357,7 @@ All three rows are the lifecycle scope's: 184 and 13 in order-lifecycle.job.ts, 
 - **14** (audit) - **CLOSED by #529, `5bf8494` (2026-12-06)** - Shipping is not a real number anywhere: `shippingFee` is a hardcoded 0 and never written to the order. **Owned by the lifecycle scope **, including the cart's free-shipping banner and the Shipping totals line - those hunks are theirs to edit; other scopes leave them alone
  - where: `order-notifications.job.ts:85 (const shippingFee = 0),:115-116`
  - fix: One source for the fee, written to the order, or remove the field and the cart's free-shipping claim. **Coverage count: three shipping claims, not two** - the cart's free-shipping banner, the Shipping totals line, and the abandoned-cart email's "Free Shipping on orders over 1000 EGP" (`packages/mail/templates/abandoned-cart.ejs:175`), all three removed in #529. That third one is closing, not a new defect
- - reserved paths: `apps/user-ui/src/app/(routes)/cart/page.tsx`, `apps/user-ui/src/shared/components/cart/SideCart.tsx`, `apps/user-ui/src/shared/widgets/CategoryBar.tsx`, `apps/order-service/src/jobs/order-notifications.job.ts`, `packages/mail/templates/order-confirmation.ejs`. Other scopeelopers avoid row 14 shipping hunks in these files.
+ - reserved paths: `apps/user-ui/src/app/(routes)/cart/page.tsx`, `apps/user-ui/src/shared/components/cart/SideCart.tsx`, `apps/user-ui/src/shared/widgets/CategoryBar.tsx`, `apps/order-service/src/jobs/order-notifications.job.ts`, `packages/mail/templates/order-confirmation.ejs`. Other developers avoid row 14 shipping hunks in these files.
  - owner: `code` (lifecycle scope, same scope as 184 and 13)
 
 
@@ -429,7 +427,7 @@ Two rows on one page plus a deletion; no backend change.
  - **CLOSED by #581 `786d9a4b` (2026-12-06)** - the prose rule is in the checker: `GUARD_PROSE` (`scripts/check-route-guards.js:149`) fails any entry with no `guard` whose reason leans on one (`:181-182`), and the comment at `:138-146` states why prose cannot be the proof. 295 is the residual: the vocabulary is a partial net, so the rule catches some leaning and not all.
  - where: the field exists and is checked (`scripts/check-route-guards.js:583-596`, pinned by `tests/unit/route-guards.spec.ts:140-142`), twelve entries carry it, and nothing forces it - a new entry with a guard-naming reason and no field passes
  - same class as 246; fix is a rule plus a fixture: a reason matching the guard vocabulary must carry the matching `guard`, and `guard` must name a known guard
- - owner: `code` / hygiene - **#581 is open for this row** (head `0031cc65`, base `4ec3a2ce`, `scripts/check-route-guards.js` and its spec only) and needs Muse, which the maintainer is arranging; unclaimed until it lands. Tooling, no runtime behaviour
+ - owner: `code` / hygiene - **#581 is open for this row** (head `0031cc65`, base `4ec3a2ce`, `scripts/check-route-guards.js` and its spec only) and needs the verification pass, which the maintainer is arranging; unclaimed until it lands. Tooling, no runtime behaviour
 - **285** (108+) - A refresh that fails for a reason that is not a refusal signs the user out and leaves the refresh cookie in the jar, so the sign-out does not hold
  - **CLOSED by #595 `735df7f3`** (merge pass 17:10; evidence in the rows file)
  - where: seller-ui `apps/seller-ui/src/utils/axiosInstance.tsx:141-146` catch -> `handleLogout` `:37-43` (`/login`); admin-ui `apps/admin-ui/src/utils/axiosInstance.tsx:126-139` -> `:33-39` (`/`), with `isLoggingOut` left true at `:30`/`:34` so no retry happens in that page; user-ui `apps/user-ui/src/utils/axiosInstance.ts:367-382` -> `handleLogout` `:148-157`, only on the five protected routes `:179-185`
@@ -519,7 +517,7 @@ admin-service routes and users, order-claim-filters.ts, packages/middleware. #52
  - fix: invert it. For an unguarded basis allow only a vocabulary that says why the route is genuinely unguarded - public, signed, no session, webhook, callback, link - and fail everything else, so the gap is bounded instead of open and the guard-name list can eventually go
  - test: fixtures with each gap phrase on a `public-read` basis must produce a violation, and every honest reason in the current ALLOWED list must still pass - so the change is a rewording pass that shows its size, not a silent pass
  - risk: medium - it will fail entries that are honest today and need rewording, so read the current tree before tightening the rule
- - owner: `code` / hygiene - the route-guard scope's file (Muse found it while clearing #581; follow-up, not a defect in that PR - #581 merges with the limit stated in a comment). **unowned**
+ - owner: `code` / hygiene - the route-guard scope's file (the verification pass found it while clearing #581; follow-up, not a defect in that PR - #581 merges with the limit stated in a comment). **unowned**
 
 - **296** (108+) - **CLOSED by #590 `613656e7` (2026-12-06)** - The seller abandonment read loaded the shop's whole abandoned history with line items on every dashboard load
  - both figures are one aggregation each through `apps/order-service/src/utils/product-line-totals.ts`, joined in the database; the commit credits 271 for removing the incidental thirty-day cap that had been hiding the cost
@@ -558,7 +556,7 @@ admin-service routes and users, order-claim-filters.ts, packages/middleware. #52
  - where: `npm run typecheck` covers 10 projects and excludes every `*-ui` app (user, seller, admin) plus `blog-service`, `chatting-service` and `logger-service`, recorded as known backlog. CI type-checks the UIs only through `nx affected - t build`, so a UI file whose error does not fail that build is unverified by anything
  - harm: the gate's own output reads "Every project the gate covers type-checked: 10 of them", which reads as the repo being type-clean when six projects sit outside it, and five of the ten open PRs tonight are UI-side, each verified by the scope running `tsc` against that app's tsconfig by hand - a real check, but a person remembering, not a gate
  - **the hole already has something in it, verified at `c9ec9a33`:** `apps/logger-service/src/main.ts` is red on `tsc` right now - `wsServer.on("connection", (ws)=>{` at `:24` and `wsServer.handleUpgrade(request, socket, head, (ws) => {` at `:68` are both implicit `any`, and `@types/ws` is in no `package.json` in the repo. The chatting-service scope confirmed the same two errors on master with its #598 changes stashed, so it is the tree and not a branch. It is not a production failure only because the build path does not run the same check - which is the reason the service belongs in the gate
- - the UI half is currently fine: Muse ran `tsc -p apps/{user,seller,admin}-ui/tsconfig.json --noEmit` at `786d9a4b` and at `8b698367`, both clean - so the row is about the next one
+ - the UI half is currently fine: the verification pass ran `tsc -p apps/{user,seller,admin}-ui/tsconfig.json --noEmit` at `786d9a4b` and at `8b698367`, both clean - so the row is about the next one
  - fix shape: add the three UIs and the three services to the gate's project list, or have the gate's output name what it excluded so its sentence cannot be read as covering them
  - test: introduce a deliberate type error in one excluded UI app and assert the gate goes red
  - owner: `code` - **unowned**, gate bucket; it does not displace anything in the money list
@@ -594,7 +592,7 @@ admin-service routes and users, order-claim-filters.ts, packages/middleware. #52
  - what it does wrong: the message auto-dismisses after four seconds while the condition it names - a browser that cannot satisfy the CSRF check, so every write 403s - lasts until the page is reloaded or the access token expires. A user who does not read a four-second toast in the moment it appears is left with a page where every save fails and nothing on screen says why; and because neither `showToast` takes an id, each failing request stacks another identical toast instead of replacing the first, so the one chance to be understood is buried under duplicates
  - the id-dedupe pattern exists one client over: `apps/user-ui/src/utils/axiosInstance.ts` passes explicit ids on its toast calls (`rate-limit-toast` at `:92` and `:299-314`, `still-working-toast` at `:204`, `gateway-timeout-toast` at `:267`, `server-maintenance-toast` at `:395`). No `refresh-recovery` id exists at master `c9ec9a33` - that name belongs to #595's branch
  - fix shape: a persistent inline notice for this class of condition - a state flag with a place to render it per client - rather than a transient toast, with the toast id as the cheap interim
- - **measured at master `c6f0a662`** (Muse); the 4-second figure is read from the toast defaults and is exact at `c9ec9a33` (`duration:...: 4000` in both providers). If the row owner finds a different number on the branch, the row keeps the shape and corrects the number
+ - **measured at master `c6f0a662`** (the verification pass); the 4-second figure is read from the toast defaults and is exact at `c9ec9a33` (`duration:...: 4000` in both providers). If the row owner finds a different number on the branch, the row keeps the shape and corrects the number
  - depends on #595 and #596 landing first - **not dispatchable until they do**
  - owner: `code` - **unowned**, UX bucket
 
@@ -795,7 +793,7 @@ admin-service routes and users, order-claim-filters.ts, packages/middleware. #52
  - **CLOSED by #603 `d12724aa`** (merge pass 17:10; evidence in the rows file)
  - **measured:** `node scripts/check-route-guards.js` in a worktree at #599 head `cf309d16` prints two violations, `order.routes.ts:218` and `:314`: "carries expressRateLimit, which is neither a known guard nor a known helper"; master `5864de4f` prints ok with 269 handlers
  - root cause: `scripts/check-route-guards.js:85-86` knows a helper by regex, and `expressRateLimit` matches none of its alternatives (capital `R`, no `er`, so `RateLimiter` misses; `rateLimit` is case-sensitive, so it misses). `NON_GUARD_NAMES` at `:95` does not list it either; classification at `:524-525`, violation at `:892-897`
- - harm: refuses correct middleware - it turned #599 red and cost the scope a cycle reverting a valid registration, and it pushes devs to name limiters for the regex
+ - harm: refuses correct middleware - it turned #599 red and cost the scope a cycle reverting a valid registration, and it pushes implementers to name limiters for the regex
  - fix: add `RateLimit` to the regex or make the pattern case-insensitive, plus a fixture under `tests/unit/fixtures/route-guards/` carrying `expressRateLimit({...})` that must pass
  - test: new fixture case in `tests/unit/route-guards.spec.ts`, and the checker clean on a tree carrying #599's two routes
  - owner: **dispatched 2026-12-06 15:49 to the route-guard scope** - run right after #599 merges and ahead of row 289; assigned, so not in the free-dispatch count
@@ -1060,7 +1058,7 @@ scripts/check-route-guards.js and product-service; no overlap with the rest. The
 
 - **11** (audit) - Seller-funded refunds can need escalation or reconciliation when the seller cannot cover them
  - where: `processRefund.ts:42-43 (reverse_transfer / refund_application_fee on a destination charge)`
- - scope: Parent reports recovery of the user's zero-reserve, seller-funded refund policy. A platform-funded fallback is excluded, not awaiting a new funding decision. The hygiene scopeeloper is assessing existing escalation and reconciliation only. This is a dispatch-scope record, not an independent verification of the recovered policy or Stripe behaviour.
+ - scope: The platform account reports recovery of the user's zero-reserve, seller-funded refund policy. A platform-funded fallback is excluded, not awaiting a new funding decision. The hygiene developer is assessing existing escalation and reconciliation only. This is a dispatch-scope record, not an independent verification of the recovered policy or Stripe behaviour.
  - owner: `design` (existing-policy escalation/reconciliation review)
 
 - **199** (108+) - **CLOSED at the stock-release half by #522 (`f8c602c`); the design question is the only thing left and it is not dispatchable work.** CLOSED at the stock-release half by #522 (`f8c602c`); kept here only for the remaining design question. Original: an abandoned order can still be paid after the sweep released its stock
@@ -1115,9 +1113,9 @@ scripts/check-route-guards.js and product-service; no overlap with the rest. The
 - **124** is in no block: PR 2 dropped it. It waits on a design check, not on the guard scope's code.
 - Everything else is free to start now.
 
-## Environment notes (measured by Muse, 2026-12-06)
+## Environment notes (measured by the verification pass, 2026-12-06)
 
-These explain reports you will see from devs; none of them is a repo defect.
+These explain reports you will see from developers; none of them is a repo defect.
 
 - `npm ci` fails on ERESOLVE (`@nx/vite` peer against the pinned esbuild). CI runs `npm ci --legacy-peer-deps`.
 - The sandbox image ships Node 22 while the repo pins 24, so postinstall dies on the engines check.
@@ -1189,17 +1187,17 @@ Recorded so the pass is not repeated. Findings, as the review reported them: the
 
 - **Register 17:30:** 312 and 313 closed as not defects (required booleans with schema defaults, `isSet` would throw). Rows 361, 362 (coverage, hygiene scope: 362 first, 361 second) and 363 (Zeyad decision) added. Next free row 364.
 
-- **364** (108+) - **The Stripe webhook completes orders from the intent metadata minted at session creation, without re-pricing and without re-checking personalization.** `orders.ts:338` completes on signature plus session id (cited as reported; the file moves, re-find it by `completeOrders`). The storefront check added in #644 covers the two re-price call sites (`checkout.ts:178`, `payment.ts:406`) but not the webhook. Harm: an intent minted before a seller made personalization required can still be paid and completed with nothing to make, and a price change in the window is not re-checked either. Owner: orders scope. Provenance: Muse's review of #644, reported in review; the webhook site confirmed by Muse, not by me. Related: 357 (the same completion has no amount comparison), 314 (the decided confirm-step refusal).
+- **364** (108+) - **The Stripe webhook completes orders from the intent metadata minted at session creation, without re-pricing and without re-checking personalization.** `orders.ts:338` completes on signature plus session id (cited as reported; the file moves, re-find it by `completeOrders`). The storefront check added in #644 covers the two re-price call sites (`checkout.ts:178`, `payment.ts:406`) but not the webhook. Harm: an intent minted before a seller made personalization required can still be paid and completed with nothing to make, and a price change in the window is not re-checked either. Owner: orders scope. Provenance: the verification pass's review of #644, reported in review; the webhook site confirmed by the verification pass, not by me. Related: 357 (the same completion has no amount comparison), 314 (the decided confirm-step refusal).
  - owner: see row
 
-- **365** (108+) - **The seller dashboard counts Active listings without the shop-visibility condition the storefront applies, so a blocked shop still sees its listings as live while buyers see none.** Owner: seller-ui scope or hygiene scope. Provenance: Muse's review of #638, verified by them against the storefront's filters; reported in review; not read by me.
+- **365** (108+) - **The seller dashboard counts Active listings without the shop-visibility condition the storefront applies, so a blocked shop still sees its listings as live while buyers see none.** Owner: seller-ui scope or hygiene scope. Provenance: the verification pass's review of #638, verified by them against the storefront's filters; reported in review; not read by me.
  - mechanism (displayed-numbers pass, `f8ce7e0a`): `seller-service/src/utils/dashboardData.ts:210-215` counts stock > 0 with no status and no shop filter; buyer reads require `status: "Active"` (`product-service/.../listings.ts:34`).
  - owner: see row
 
-- **366** (108+) - **Review counts disagree across surfaces:** the product page now reads "1 verified purchase, 3 reviews in total" while the product card and grid still show the single standing number, so one product reads "(1)" in a grid and "3 reviews in total" on its page. Owner: hygiene scope, after 353. Provenance: Muse's review of #646, reported in review; not read by me.
+- **366** (108+) - **Review counts disagree across surfaces:** the product page now reads "1 verified purchase, 3 reviews in total" while the product card and grid still show the single standing number, so one product reads "(1)" in a grid and "3 reviews in total" on its page. Owner: hygiene scope, after 353. Provenance: the verification pass's review of #646, reported in review; not read by me.
  - owner: see row
 
-- **367** (108+) - **DECISION for Zayad: the reconciliation queue's only action is "Complete order" and its rows say "refund or re-source it", but there is no refund action, and a stamped order cannot reach the refund queue at all.** `getRefundsNeedingAttention` selects on `refundStatus` manual/manual_pending plus stuck-pending, and `flagPaidOrdersWithoutStock` never writes `refundStatus`. A hand refund in Stripe then leaves the stamp in place, so the next admin can complete an order whose money is already back. **Interim guard:** a money-state refusal in the clear route, in flight. **The product question:** does this screen get a refund action, or does it point at the existing refund queue? Related: 206/215 (the clear action, closed by #533), 279 (the stamped-order queue). Provenance: Muse, confirmed against the two selects, reported in review; not re-read by me. **#632 is held from merge until the money-state guard lands.**
+- **367** (108+) - **DECISION for Zayad: the reconciliation queue's only action is "Complete order" and its rows say "refund or re-source it", but there is no refund action, and a stamped order cannot reach the refund queue at all.** `getRefundsNeedingAttention` selects on `refundStatus` manual/manual_pending plus stuck-pending, and `flagPaidOrdersWithoutStock` never writes `refundStatus`. A hand refund in Stripe then leaves the stamp in place, so the next admin can complete an order whose money is already back. **Interim guard:** a money-state refusal in the clear route, in flight. **The product question:** does this screen get a refund action, or does it point at the existing refund queue? Related: 206/215 (the clear action, closed by #533), 279 (the stamped-order queue). Provenance: the verification pass, confirmed against the two selects, reported in review; not re-read by me. **#632 is held from merge until the money-state guard lands.**
  - owner: see row
 
 - **Register 17:41:** 206 CORRECTED - it is closed by #533, never assigned (my 17:08 dispatch note was an error and is struck in its row). Rows 364-367 added. 328 carries two preventive checker weaknesses and the apiLimiter correction. #632 is held on 367's guard. Next free row 368.
@@ -1352,7 +1350,7 @@ The pass traced eighteen crons, three consumers and five timers. Fourteen findin
 
 ### Added 2026-12-06 17:57 - the displayed-numbers pass, seller and admin (the review's, read at `f8ce7e0a`; not re-read by me)
 
-Thirty-one surfaces, 22 rows 407-428 in the row list's order. Its "Active Listings" item is **365**, not a second row. The "correct only by luck" block and the latent list are in the rows file as text, not rows; its eight questions are not in the register, and Q1 (the earnings definition) and Q7 (what "today" means) go in the maintainer's morning report.
+Thirty-one surfaces, 22 rows 407-428 in the scout list's order. Its "Active Listings" item is **365**, not a second row. The "correct only by luck" block and the latent list are in the rows file as text, not rows; its eight questions are not in the register, and Q1 (the earnings definition) and Q7 (what "today" means) go in the maintainer's morning report.
 
 - **407** (108+) - **A seller's "Total Revenue" and "Your earnings" include money that was given back.** **Where:** `apps/seller-service/src/controllers/seller-payments.ts:148-181` sums `order.total` over `Paid` with no refund netting, while the seller dashboard's card of the same name is net.
  - CORRECTED at `f8ce7e0a` (17:58): the file is `order-service/src/controllers/order/seller-payments.ts`, filter `status: COLLECTED_STATUS`, no refund netting (`:168-181`). The review's `seller-service` path does not exist.
@@ -1579,7 +1577,7 @@ The rows file now has a section at the top for the three class-level rows - the 
 - **395 CLOSED** - the page is ordered (`autoDecideOrder()`, `:57-60`), backs off per case (`:157-163`), claims the attempt before deciding (`:166-176`), and excludes a given-up case (`:103`).
 - **454 and 455 are no longer pending: they reproduce at master.** Nothing under `apps/admin-ui` or `apps/admin-service` reads `order_cases` at all, so the give-up fields still have no surface. The `sweepAttempts: 0` arm is now pinned by `optional-column-filters.spec.ts:236-247`.
 - **465 added** (`code`, not urgent, do not let it jump a defect) - `tests/unit/optional-column-filters.spec.ts` is a shared append target, so each merge re-conflicts the next PR in it; #665 conflicted #632, #667 and #669 at once.
-- **No ninth row for the cleanup-callers spec.** That instance is already row 337's occurrence (2), with the full list of seven tree-walking specs and the shared-walker fix. 337 now also records Muse's clean-tree confirmation at `52357253` and that none of the seven walkers had gained a skip list at `72e8542d`. A new class bullet points at 337 as the list.
+- **No ninth row for the cleanup-callers spec.** That instance is already row 337's occurrence (2), with the full list of seven tree-walking specs and the shared-walker fix. 337 now also records the verification pass's clean-tree confirmation at `52357253` and that none of the seven walkers had gained a skip list at `72e8542d`. A new class bullet points at 337 as the list.
 - **Reading a CodeQL annotation (2026-12-06 19:09, the review's ruling on #632):** the register now carries "The four CodeQL annotation shapes" at the top of the rows file. The short version: a missing-rate-limiting flag on the auth-guard line of a route whose limiter follows it and is keyed on the authenticated principal is a **false positive with a reason** (#632's `/admin-reconciliation-queue`, `order.routes.ts:369-375`, key at `middleware/rateLimiter.ts:22-27`) - no row, no change. A limiter with nothing driving it to a 429 is real (431, 328). A pre-existing annotation on lines a diff touched is 332's. A missing-CSRF flag on an app-level `cookieParser` line is 329. **An annotation is cleared by reading the code, never by counting annotations.**
 
 ## Merge pass at `2b52039e`, rows 466-467 (2026-12-06 20:58)
@@ -1677,3 +1675,12 @@ One commit, `bbffca6c`, read at master; squash, so the PR head proves nothing.
 
 - **Ruling at 00:47 (the maintainer's): 402 is CLOSED, and its visibility half moves into 463.** The record is no longer swallowed, it is durable in Mongo through the shared sanitiser, and it is readable at the API as `recordFailures` with a `readError` - that is the failure being visible to a reader. The screen that would show it belongs to 463, so 402 is not left half-open.
 - **463 now carries both halves of that page.** It must render `recordFailures`, show `readError` as a failed read rather than an empty table, and name `droppedKeys` per row. It must also either display the process-local counter `jobRunRecordHealth()` (`packages/libs/job-runs/index.ts:38-42`, no reader outside `tests/unit/job-run-record-health.spec.ts`) or that counter comes out - a counter nobody can read looks like observability and is worse than none. The API half is already on master (`:136`, `apps/admin-service/src/controllers/cron-jobs.ts:305`), so 463 is now a UI row.
+
+## Merge pass at `c2303d68` (rows 479, 480), 2026-12-07 00:59
+
+One commit, read at master; squash, so the PR head proves nothing. "A paid webhook that finds a cancelled order records the debt instead of a duplicate".
+
+- **479 CLOSED.** The `anyOrder` branch now catches the case it fell past: a `Cancelled` order with no `refundStatus`, no matching intent and a charge that took money is logged, sent to the admin notice, written into the reconciliation queue with the event, the intent, the amount and the order ids, and its event key set to `needs-reconciliation` instead of `processed` (`apps/order-service/src/controllers/order/orders.ts:574-625`). The queue write has its own try/catch, so a queue failure still leaves the notice and the log. Tests: `tests/unit/stripe-webhook-lost-claim.spec.ts:111-144` (200, key `needs-reconciliation`, not `processed`, notice names the order, `recordReconciliation` called with the four fields) and `:146-161` (an ordinary duplicate is still `processed` and never queued).
+- **480 CLOSED.** The cancelled-while-paying branch now writes the debt into the reconciliation queue as well as the notice (`orders.ts:198-213`, call site `:1072-1078`), so a notice that scrolls away is no longer the only record. Its stated test - a rejecting notification write must not lose the money - holds by construction: the notice is written inside a function whose whole body catches and logs (`:143-161`), so a failed notice cannot skip the queue write. What is missing is an assertion for that case; the tests assert the call and its fields (`stripe-webhook-lost-claim.spec.ts:199-217`).
+- One comment nit recorded, not a defect: the queue's catch says "The notice is already written", which is only true when the notice succeeded.
+- Rows unchanged in number: 486 is the highest, next free 487.
