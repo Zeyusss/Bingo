@@ -19,7 +19,7 @@ import { notFoundHandler } from '@packages/middleware/not-found';
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import { installGracefulShutdown, registeredJobSpecs } from "@packages/libs/lifecycle";
-import { publishJobRegistry } from "@packages/libs/job-runs";
+import { publishJobRegistry, publicJobRecordHealth } from "@packages/libs/job-runs";
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -52,7 +52,7 @@ applyExpress4Compat(app);
 app.use(cookieParser());
 
 
-mountHealthRoutes(app, "seller-service", { database: prisma });
+mountHealthRoutes(app, "seller-service", { database: prisma, details: () => ({ jobRecordHealth: publicJobRecordHealth() }) });
 app.use(createLoggingMiddleware('seller-service'));
 
 app.use(checkInternalToken);

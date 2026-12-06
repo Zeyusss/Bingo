@@ -40,6 +40,28 @@ export const jobRunRecordHealth = (): JobRunRecordHealth => ({
   lastWriteFailure,
 });
 
+export type JobRunRecordHealthPublic = {
+  writeFailures: number;
+  lastWriteFailure: { at: string; jobId: string } | null;
+};
+
+/**
+ * The counter in the shape it can be served: /health is mounted before the
+ * internal token check and the gateway proxies it, so it is readable without
+ * auth, and the failure message can carry an internal host and port from a Redis
+ * connect error. The message stays where it was recorded, in the audit row; what
+ * goes out is the count and which job was last lost.
+ */
+export const publicJobRecordHealth = (): JobRunRecordHealthPublic => {
+  const health = jobRunRecordHealth();
+  return {
+    writeFailures: health.writeFailures,
+    lastWriteFailure: health.lastWriteFailure
+      ? { at: health.lastWriteFailure.at, jobId: health.lastWriteFailure.jobId }
+      : null,
+  };
+};
+
 /** Test seam: the counters are module state and a suite shares one module. */
 export const resetJobRunRecordHealth = (): void => {
   writeFailures = 0;

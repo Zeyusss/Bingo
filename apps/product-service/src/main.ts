@@ -6,7 +6,7 @@ import { parseTrustProxy } from "@packages/utils/trust-proxy";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET");
 
 import { installGracefulShutdown, registeredJobSpecs } from "@packages/libs/lifecycle";
-import { publishJobRegistry } from "@packages/libs/job-runs";
+import { publishJobRegistry, publicJobRecordHealth } from "@packages/libs/job-runs";
 import express from 'express';
 import "./jobs/product-cron.job"
 import "./jobs/cart-abandonment.job"
@@ -56,7 +56,7 @@ app.use(cookieParser());
 app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 app.use(globalRateLimiter);
 
-mountHealthRoutes(app, "product-service", { database: prisma, redis });
+mountHealthRoutes(app, "product-service", { database: prisma, redis, details: () => ({ jobRecordHealth: publicJobRecordHealth() }) });
 app.use(createLoggingMiddleware('product-service'));
 
 app.use(checkInternalToken);

@@ -74,6 +74,21 @@ const nextConfig = {
         source: "/chatting/api/:path*",
         destination: `${API_GATEWAY_URL}/chatting/api/:path*`,
       },
+      // The cron jobs page reads each job-running service's /health for the one
+      // number only that process can answer: how many job records it failed to
+      // write since it started. The gateway already proxies these paths.
+      {
+        source: "/order/health",
+        destination: `${API_GATEWAY_URL}/order/health`,
+      },
+      {
+        source: "/product/health",
+        destination: `${API_GATEWAY_URL}/product/health`,
+      },
+      {
+        source: "/seller/health",
+        destination: `${API_GATEWAY_URL}/seller/health`,
+      },
     ];
   },
 };

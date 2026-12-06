@@ -69,3 +69,54 @@ describe("health.ts source", () => {
     expect(src).not.toMatch(/require\(\s*[a-zA-Z_]/);
   });
 });
+
+describe("/health", () => {
+  beforeEach(() => jest.spyOn(console, "error").mockImplementation(() => {}));
+  afterEach(() => jest.restoreAllMocks());
+
+  // A number only the process can answer, such as how many job records it
+  // failed to write since it booted (row 402/463). It rides on /health so the
+  // admin page can read it from the service that owns it.
+  it("carries the details the service passes", async () => {
+    const routes = mount({ details: () => ({ jobRecordHealth: { writeFailures: 2, lastWriteFailure: null } }) });
+    const { status, body } = await call(routes["/health"]);
+    expect(status).toBe(200);
+    expect(body.status).toBe("ok");
+    expect(body.service).toBe("svc");
+    expect(body.jobRecordHealth).toEqual({ writeFailures: 2, lastWriteFailure: null });
+  });
+
+  it("stays 200 when the details function throws, and logs it", async () => {
+    const routes = mount({
+      details: () => {
+        throw new Error("counter exploded");
+      },
+    });
+    const { status, body } = await call(routes["/health"]);
+    expect(status).toBe(200);
+    expect(body.status).toBe("ok");
+    expect(body.jobRecordHealth).toBeUndefined();
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it("answers without details when the service passes none", async () => {
+    const { status, body } = await call(mount({})["/health"]);
+    expect(status).toBe(200);
+    expect(Object.keys(body).sort()).toEqual(["service", "status", "uptimeSeconds"]);
+  });
+
+  // Shared middleware: a caller passing a key named status must not be able to
+  // turn a 200 into a body that says the service is down.
+  it("lets the liveness answer win over a details key with the same name", async () => {
+    const routes = mount({
+      details: () => ({ status: "down", service: "not-svc", uptimeSeconds: 999, extra: 1 }),
+    });
+    const { status, body } = await call(routes["/health"]);
+    expect(status).toBe(200);
+    expect(body.status).toBe("ok");
+    expect(body.service).toBe("svc");
+    expect(typeof body.uptimeSeconds).toBe("number");
+    expect(body.uptimeSeconds).not.toBe(999);
+    expect(body.extra).toBe(1);
+  });
+});
