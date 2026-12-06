@@ -145,7 +145,7 @@ export const accountAttemptGate = async (
         status: "error",
         message:
           "Too many failed attempts for this account. Please wait before trying again.",
-        retryAfter: ttl,
+        code: "rate_limited",
       });
     }
   } catch {

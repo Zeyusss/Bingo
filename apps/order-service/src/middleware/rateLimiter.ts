@@ -104,9 +104,9 @@ export const createRateLimiter = (options: RateLimitOptions) => {
           'Retry-After': resetTimeSeconds.toString(),
         });
         return res.status(429).json({
-          success: false,
+          status: "error",
           message,
-          retryAfter: resetTimeSeconds,
+          code: "rate_limited",
         });
       }
 

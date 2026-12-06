@@ -54,9 +54,9 @@ export const createRateLimiter = (options: RateLimitOptions) => {
         });
         
         return res.status(429).json({
-          success: false,
+          status: "error",
           message,
-          retryAfter: resetTimeSeconds
+          code: "rate_limited",
         });
       }
       
