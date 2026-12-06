@@ -8,6 +8,7 @@ import { normalizeRoutePath } from "./normalize-path";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
+import { createRateLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
@@ -122,8 +123,28 @@ app.use(morgan("dev"));
 // bodyParser.raw on its side). Mount it here even though the rest of /order
 // is proxied below: if the webhook endpoint ever points at the gateway, the
 // signature still verifies. No rate limiter - Stripe retries must get through.
+// The webhook path had no limiter at either end: this mount proxies straight to
+// /api/create-order, so the /order mount below - and its apiLimiter - never sees
+// it. Nothing else calls this path (order-service's handler rejects anything
+// without a stripe-signature header, orders.ts:133), so the only traffic to
+// bound is an unauthenticated flood that would otherwise cost an HMAC and a
+// proxied body per request, forever.
+//
+// Per IP, like every other limiter here, so Stripe's deliveries are counted
+// against Stripe's own addresses and cannot be throttled by browser traffic
+// anywhere else on the platform. The ceiling is higher than the API one because
+// a bulk event or a backlog replay can deliver a burst of events at once, and a
+// 429 here is a retry Stripe schedules rather than a lost event.
+const webhookLimiter = createRateLimiter(
+  "webhook",
+  60 * 1000,
+  limitFromEnv("RATE_LIMIT_WEBHOOK_MAX", 1000),
+  'Too many webhook deliveries. Stripe will retry.'
+);
+
 app.use(
   "/order/api/create-order",
+  webhookLimiter,
   proxy(process.env.ORDER_SERVICE_URL || "http://localhost:6004", {
     parseReqBody: false,
     timeout: WEBHOOK_TIMEOUT_MS,
@@ -170,54 +191,6 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('x-request-id', req.headers['x-request-id'] as string);
   next();
 });
-
-// sliding window rate limiting
-const createRateLimiter = (name: string, windowMs: number, max: number, message: string) => {
-  return rateLimit({
-    windowMs,
-    max,
-    // One counter for all replicas; the default in-memory store would give
-    // every replica its own full limit.
-    store: new RedisRateLimitStore(name),
-    message: { 
-      error: message,
-      retryAfter: Math.ceil(windowMs / 1000),
-      type: 'rate_limit_exceeded'
-    },
-    standardHeaders: true, 
-    legacyHeaders: false, 
-    keyGenerator: (req: Request) => {
-      // ipKeyGenerator folds an IPv6 address to its /56 so a client cannot
-      // dodge the limit by rotating addresses inside its own block
-      return ipKeyGenerator(req.ip || req.socket.remoteAddress || 'anonymous');
-    },
-    handler: (req, res) => {
-      const retryAfter = Math.ceil(windowMs / 1000);
-      res.set({
-        'Retry-After': retryAfter.toString(),
-        'X-RateLimit-Limit': max.toString(),
-        'X-RateLimit-Remaining': '0',
-        'X-RateLimit-Reset': new Date(Date.now() + windowMs).toISOString()
-      });
-      res.status(429).json({
-        status: 'error',
-        message: message,
-        code: 'rate_limited',
-      });
-    },
-    skip: (req) => {
-      return req.path === '/gateway-health' || req.path === '/health';
-    }
-  });
-};
-
-
-// Defaults are the production limits; environments (CI, staging) override
-// them with RATE_LIMIT_*_MAX instead of the code masking their 429s.
-const limitFromEnv = (name: string, dflt: number) => {
-  const v = parseInt(process.env[name] || "", 10);
-  return Number.isFinite(v) && v > 0 ? v : dflt;
-};
 
 const generalLimiter = createRateLimiter(
   "general",

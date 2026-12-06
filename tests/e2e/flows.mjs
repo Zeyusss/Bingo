@@ -793,6 +793,37 @@ const seedConfirmationOrder = async (suffix, over = {}) =>
     },
   });
 
+await check("the webhook path is rate limited, and a 429 carries the contract", async () => {
+  // The gateway mounts /order/api/create-order itself, ahead of the /order mount
+  // that carries apiLimiter, so this path used to have no limiter at all. This
+  // workflow sets RATE_LIMIT_WEBHOOK_MAX to 5 and the webhook check above has
+  // already spent two of them.
+  const statuses = [];
+  let limited = null;
+  for (let i = 0; i < 8; i += 1) {
+    const r = await fetch(`${GATEWAY}/order/api/create-order`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    statuses.push(r.status);
+    if (r.status === 429) {
+      limited = { retryAfter: r.headers.get("retry-after"), body: await r.text() };
+      break;
+    }
+  }
+
+  expect(limited !== null, `no 429 after ${statuses.length} posts: ${statuses.join(",")}`);
+  expect(limited.retryAfter === "60", `Retry-After is ${limited.retryAfter}`);
+  expect(JSON.parse(limited.body).code === "rate_limited", `body is ${limited.body}`);
+  // Every request before it was refused for the right reason - no signature -
+  // rather than throttled, and an unsigned request never reaches the handler.
+  expect(
+    statuses.slice(0, -1).every((status) => status === 400),
+    `statuses before the 429: ${statuses.join(",")}`,
+  );
+});
+
 await check("an admin resend sends the confirmation of a given-up order", async () => {
   const givenUpAt = new Date(Date.now() - 60_000);
   const order = await seedConfirmationOrder("resend", {
