@@ -44,6 +44,7 @@ import {
 } from "../controllers/product";
 import { trackEvent } from "../controllers/track";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
+import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import { cacheProductList, clearProductListCache } from "../middleware/response-cache";
 import { hasUserAccount, isAdmin, isVerifiedSeller } from "@packages/middleware/authorizeRoles";
 import {
@@ -141,21 +142,21 @@ router.put(
 // Restore used to 403 on every product. Same controllers, admin guard instead.
 router.delete(
   "/admin-delete-product/:productId",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isAdmin,
   clearProductListCache,
   adminDeleteProduct
 );
 router.put(
   "/admin-update-product/:productId",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isAdmin,
   clearProductListCache,
   adminUpdateProduct
 );
 router.put(
   "/admin-restore-product/:productId",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isAdmin,
   clearProductListCache,
   adminRestoreProduct
