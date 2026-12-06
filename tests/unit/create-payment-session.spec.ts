@@ -771,9 +771,11 @@ describe("createPaymentSession", () => {
         [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
         { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
       );
-      (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValueOnce({
-        status: "succeeded",
-      });
+      const stripeMock = (globalThis as any).__stripe;
+      stripeMock.paymentIntents.cancel.mockRejectedValueOnce(
+        new Error("You cannot cancel this PaymentIntent because it has a status of succeeded."),
+      );
+      stripeMock.paymentIntents.retrieve.mockResolvedValueOnce({ status: "succeeded" });
 
       const { res } = await call();
 
@@ -783,7 +785,6 @@ describe("createPaymentSession", () => {
       expect(db.orders.updateMany).not.toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
       );
-      expect((globalThis as any).__stripe.paymentIntents.cancel).not.toHaveBeenCalled();
     });
 
     it("leaves the old order pending when its intent cannot be read", async () => {
@@ -791,15 +792,103 @@ describe("createPaymentSession", () => {
         [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
         { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
       );
-      (globalThis as any).__stripe.paymentIntents.retrieve.mockRejectedValueOnce(
-        new Error("stripe unreachable"),
-      );
+      const stripeMock = (globalThis as any).__stripe;
+      stripeMock.paymentIntents.cancel.mockRejectedValueOnce(new Error("stripe unreachable"));
+      stripeMock.paymentIntents.retrieve.mockRejectedValueOnce(new Error("stripe unreachable"));
 
       const { res } = await call();
 
       expect(res.status).toHaveBeenCalledWith(201);
       expect(db.orders.updateMany).not.toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+      );
+    });
+
+    it("still closes the orders when the intent is already cancelled", async () => {
+      makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+      const stripeMock = (globalThis as any).__stripe;
+      stripeMock.paymentIntents.cancel.mockRejectedValueOnce(new Error("already canceled"));
+      stripeMock.paymentIntents.retrieve.mockResolvedValueOnce({ status: "canceled" });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // Provably dead: the ordinary path runs, so a replaced checkout whose
+      // intent was already cancelled does not leave its stock held forever.
+      expect(db.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+      );
+    });
+
+    // The session is not the only place an intent can live: an order carries its
+    // own, and a replaced checkout with two of them is two ways to pay. Every one
+    // is cancelled, once each, before anything is given up.
+    it("cancels every intent the replaced session could charge, once each", async () => {
+      // The old session holds exactly the cart the new one is checking out, so
+      // the transfer covers it and nothing comes up short.
+      makeStock(
+        [
+          { id: "row-a", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" },
+          { id: "row-b", sessionId: "old-session", productId: "product-b", quantity: 1, state: "held" },
+        ],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 0, reservedStock: 1 } },
+      );
+      db.orders.findMany.mockReset();
+      db.orders.findMany
+        .mockResolvedValueOnce([
+          // The session's own intent, repeated on the order that recorded it.
+          { id: "order-old", paymentIntentId: "pi_old", items: [{ productId: "product-a", quantity: 1 }] },
+          // A second intent, on an order the session record knows nothing about.
+          { id: "order-old-2", paymentIntentId: "pi_order", items: [{ productId: "product-b", quantity: 1 }] },
+        ])
+        .mockResolvedValue([]);
+      const stripeMock = (globalThis as any).__stripe;
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const cancelled = stripeMock.paymentIntents.cancel.mock.calls.map((args: any[]) => args[0]);
+      expect(cancelled).toEqual(["pi_old", "pi_order"]);
+    });
+
+    it("keeps the old orders when one of its intents may still charge", async () => {
+      // The old session holds exactly the cart the new one is checking out, so
+      // the transfer covers it and nothing comes up short.
+      makeStock(
+        [
+          { id: "row-a", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" },
+          { id: "row-b", sessionId: "old-session", productId: "product-b", quantity: 1, state: "held" },
+        ],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 0, reservedStock: 1 } },
+      );
+      db.orders.findMany.mockReset();
+      db.orders.findMany
+        .mockResolvedValueOnce([
+          { id: "order-old", paymentIntentId: "pi_old", items: [{ productId: "product-a", quantity: 1 }] },
+          { id: "order-old-2", paymentIntentId: "pi_order", items: [{ productId: "product-b", quantity: 1 }] },
+        ])
+        .mockResolvedValue([]);
+      const stripeMock = (globalThis as any).__stripe;
+      // The first cancels cleanly; the second is mid-challenge and still payable.
+      stripeMock.paymentIntents.cancel.mockImplementation(async (intentId: string) => {
+        if (intentId === "pi_order") throw new Error("requires_action");
+        return {};
+      });
+      stripeMock.paymentIntents.retrieve.mockResolvedValue({ status: "requires_action" });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // One intent that may still charge is enough: nothing of the old session is
+      // abandoned or released while it can pay.
+      expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "order-old", status: "pending_payment" } }),
+      );
+      expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "order-old-2", status: "pending_payment" } }),
       );
     });
   });

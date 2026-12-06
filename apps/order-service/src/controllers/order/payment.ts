@@ -357,14 +357,13 @@ export const createPaymentSession = async (
           },
         });
         closeReplacedSession = async () => {
-          // Money already moving on the old intent makes its orders the
-          // webhook's, not this path's. Abandoning them here would release the
-          // stock under a paid order and hand the webhook a closed order to
-          // reconcile, and the refund it owes the buyer would have to guess
-          // what was released. The cron's sweep leaves a live intent pending
-          // for the same reason. An intent Stripe cannot answer for counts as
-          // live: an order that may already be paid is not one to abandon on a
-          // guess.
+          // Money first, state second. The old checkout's intents are cancelled
+          // before anything this session holds is given up: a cancel that fails
+          // means the buyer's old tab can still pay, and abandoning the orders
+          // and releasing their stock first would leave a paid order with no
+          // stock and no owner. Every intent the session could charge is
+          // checked - its own, and any recorded on its orders - because an order
+          // carrying a different intent is a second way to pay.
           const replacedIntents = [
             ...new Set(
               [session.paymentIntentId, ...replacedOrders.map((order) => order.paymentIntentId)].filter(
@@ -373,19 +372,28 @@ export const createPaymentSession = async (
             ),
           ];
           for (const intentId of replacedIntents) {
-            let status: string;
             try {
-              status = (await stripe.paymentIntents.retrieve(intentId)).status;
-            } catch (error) {
+              await stripe.paymentIntents.cancel(intentId);
+              continue;
+            } catch (cancelError) {
+              // A failed cancel is only safe to walk away from when the intent
+              // is provably dead. A succeeded intent, one mid-challenge, one
+              // already processing, and a Stripe that cannot be read all may
+              // still take the money, so they leave the orders pending for the
+              // webhook or the sweep to settle. What counts as payable here is
+              // wider than LIVE_INTENT_STATUSES: requires_payment_method and
+              // requires_action are exactly what an old tab holds.
+              if ((cancelError as any)?.code === "resource_missing") continue;
+              let status: string | null = null;
+              try {
+                status = (await stripe.paymentIntents.retrieve(intentId)).status;
+              } catch (lookError) {
+                if ((lookError as any)?.code === "resource_missing") continue;
+                status = null;
+              }
+              if (status === "canceled") continue;
               console.error(
-                `Could not check payment intent ${intentId} of replaced session ${existingSessionId}; leaving its orders pending:`,
-                error,
-              );
-              return;
-            }
-            if (LIVE_INTENT_STATUSES.has(status)) {
-              console.error(
-                `Payment intent ${intentId} of replaced session ${existingSessionId} is ${status}; leaving its orders pending for the webhook.`,
+                `Replaced session ${existingSessionId} keeps its orders: payment intent ${intentId} is ${status ?? "unreadable"}, so it may still charge (${cancelError}).`,
               );
               return;
             }
@@ -438,17 +446,6 @@ export const createPaymentSession = async (
               })),
               reason: `session ${existingSessionId} replaced`,
             });
-          }
-          if (session.paymentIntentId) {
-            try {
-              await stripe.paymentIntents.cancel(session.paymentIntentId);
-            } catch (error) {
-              // Already succeeded or long gone: the webhook or the cron owns it.
-              console.error(
-                `Could not cancel payment intent ${session.paymentIntentId} of replaced session ${existingSessionId}:`,
-                error,
-              );
-            }
           }
           await redis.del(existingKey);
           // The pointer still names this session unless a second tab started
