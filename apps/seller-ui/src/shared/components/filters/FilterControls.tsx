@@ -150,10 +150,12 @@ const FilterControls: React.FC<FilterControlsProps> = ({
           )}
 
           {filters?.deliveryStatus && (
+            // w-48, not the w-40 the other selects use: "All Delivery Status"
+            // clipped to "All Delivery Stat" at 1440 in a 160px control.
             <select
               value={filters.deliveryStatus.value}
               onChange={(e) => filters.deliveryStatus!.onChange(e.target.value)}
-              className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-40"
+              className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-48"
             >
               {filters.deliveryStatus.options.map((option) => (
                 <option key={option.value} value={option.value}>

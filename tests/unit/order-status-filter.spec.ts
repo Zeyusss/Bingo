@@ -63,6 +63,59 @@ beforeEach(() => {
   db.orders.count.mockResolvedValue(0);
 });
 
+describe("the admin order search's id arm", () => {
+  // The tables print the last six characters of the id, so the search has to
+  // find an order from a prefix of it. The clause is an ObjectId range, not a
+  // regex: padding the prefix with zeros is the low end, bumping its last digit
+  // is the high end.
+  it("finds an order from an eight-character prefix, as an id range", async () => {
+    await admin({ q: "507f1f77" });
+
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    expect(where.AND[0].OR[0]).toEqual({
+      id: { gte: "507f1f770000000000000000", lt: "507f1f780000000000000000" },
+    });
+    // The count runs on the same where, or the total and the rows disagree.
+    expect(db.orders.count.mock.calls[0][0].where).toEqual(where);
+  });
+
+  it("carries past a trailing f instead of building a range that misses", async () => {
+    await admin({ q: "507f1f" });
+    expect(db.orders.findMany.mock.calls[0][0].where.AND[0].OR[0]).toEqual({
+      id: { gte: "507f1f000000000000000000", lt: "507f20000000000000000000" },
+    });
+
+    await admin({ q: "fffffe" });
+    expect(db.orders.findMany.mock.calls[1][0].where.AND[0].OR[0]).toEqual({
+      id: { gte: "fffffe000000000000000000", lt: "ffffff000000000000000000" },
+    });
+
+    // All f's has no end inside the id space, so the range is open at the top.
+    await admin({ q: "ffffff" });
+    expect(db.orders.findMany.mock.calls[2][0].where.AND[0].OR[0]).toEqual({
+      id: { gte: "ffffff000000000000000000" },
+    });
+  });
+
+  it("does not use the id arm for a five-character prefix or a non-hex term", async () => {
+    await admin({ q: "507f1" });
+    expect(db.orders.findMany.mock.calls[0][0].where.AND[0].OR).toHaveLength(3);
+
+    await admin({ q: "zeyad1" });
+    expect(db.orders.findMany.mock.calls[1][0].where.AND[0].OR).toHaveLength(3);
+
+    await admin({ q: "507f1f77" });
+    expect(db.orders.findMany.mock.calls[2][0].where.AND[0].OR).toHaveLength(4);
+  });
+
+  it("still matches a full id exactly, in either case", async () => {
+    await admin({ q: "507F1F77BCF86BCD1A23DEAD" });
+    expect(db.orders.findMany.mock.calls[0][0].where.AND[0].OR[0]).toEqual({
+      id: "507f1f77bcf86bcd1a23dead",
+    });
+  });
+});
+
 describe("order status filters", () => {
   it("pins the words an order can hold, including the two a checkout writes before money arrives", () => {
     expect(ORDER_STATUSES).toEqual(["pending_payment", "Pending", "Paid", "Cancelled", "abandoned"]);

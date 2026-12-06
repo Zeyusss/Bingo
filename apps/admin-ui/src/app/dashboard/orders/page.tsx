@@ -197,7 +197,8 @@ const OrdersPage = () => {
         </div>
         <div className="flex items-center gap-4">
           <div className="text-sm text-gray-500">
-            {safeData.total ?? filteredOrders.length} orders
+            {safeData.total ?? filteredOrders.length}{" "}
+            {(safeData.total ?? filteredOrders.length) === 1 ? "order" : "orders"}
           </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
@@ -233,7 +234,10 @@ const OrdersPage = () => {
             <option value="all">All</option>
             {/* Every word an order can hold, from the list the API accepts. The
                 list shows pending_payment and abandoned rows, so the filter has
-                to be able to select them and to hide them. */}
+                to be able to select them and to hide them - abandoned is offered
+                here on purpose, because the sweep soft-deletes those orders and
+                an operator needs to see them before it runs. The seller dropdown
+                leaves abandoned out; a seller has nothing to do with one. */}
             {ORDER_STATUSES.map((status) => (
               <option key={status} value={status}>
                 {status}
