@@ -200,7 +200,7 @@ Run `npm ci` (not `npm install`) so the lockfile is respected.
 
 ## 3a. Give the old process time to drain
 
-Every service drains in-flight work for 20 seconds on SIGTERM and then flushes its log producer for up to 3, so a process needs about 26 seconds before it is killed:
+Every service drains in-flight work for up to 20 seconds on SIGTERM. Two more bounded steps follow: tearing the server down, up to 3 seconds, and then flushing the log producer, up to 3. So a process needs about 26 seconds before it is killed - 20 + 3 + 3 - and a grace period of 25 is already too short, because it cuts the flush:
 
 - Kubernetes: `terminationGracePeriodSeconds: 30`, which is the default, so leave it.
 - Plain docker: `docker stop -t 30`. The default is 10 seconds, which SIGKILLs mid-drain.
@@ -245,4 +245,4 @@ Each job records its last run in Redis (`packages/libs/job-runs/index.ts`): `cro
 
     redis-cli get cron:last:order_mark_abandoned
 
-A last run older than the release either has not ticked yet (check the interval) or is failing. An empty record is not a pass: with Redis down the dashboard shows "never ran" while every replica is running everything.
+A last run older than the release either has not ticked yet (check the interval) or is failing. An empty record is not a pass: with Redis down the dashboard shows "Never" in the last-run column (admin-ui/src/app/dashboard/cron-jobs/page.tsx:191) while every replica is running everything.
