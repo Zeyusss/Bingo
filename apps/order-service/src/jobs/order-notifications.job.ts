@@ -114,17 +114,24 @@ const buildEmail = async (
         : "Each shop sends its own delivery.";
 
   // Only when every order in the message carries a date: a group can span shops,
-  // and the earliest commitment is the one that would be wrong to quote.
-  const estimates = group
-    .map((order) => order.estimatedDeliveryAt)
-    .filter((date): date is Date => Boolean(date));
-  const estimatedDeliveryAt =
-    estimates.length === group.length && estimates.length > 0
-      ? new Date(Math.max(...estimates.map((date) => new Date(date).getTime()))).toLocaleDateString(
-          "en-GB",
-          { day: "numeric", month: "short", year: "numeric" },
-        )
+  // and the earliest commitment is the one that would be wrong to quote. A date
+  // has to be readable too - a column holding something no calendar can parse
+  // would otherwise print "Invalid Date" where the promise goes, and a promise
+  // line with nothing in it is worse than no promise line at all.
+  const estimateTimes = group.map((order) =>
+    order.estimatedDeliveryAt ? new Date(order.estimatedDeliveryAt).getTime() : NaN,
+  );
+  const quotedEstimate =
+    estimateTimes.length > 0 && estimateTimes.every((time) => Number.isFinite(time))
+      ? new Date(Math.max(...estimateTimes))
       : null;
+  const estimatedDeliveryAt = quotedEstimate
+    ? quotedEstimate.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : null;
 
   const orderItems = group.flatMap((order) =>
     order.items.map((item) => ({

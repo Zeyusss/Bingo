@@ -64,6 +64,17 @@ describe("the order confirmation's delivery line (row 220)", () => {
     expect(html).not.toContain("Estimated delivery");
   });
 
+  // The line must be absent, not empty: "Estimated delivery:" followed by
+  // nothing reads as a promise that was made and lost.
+  it("renders no delivery line at all when the date is empty", () => {
+    for (const empty of ["", undefined, null]) {
+      const html = render({ estimatedDeliveryAt: empty, shipsFromNote: "This order ships from Cairo Bazaar." });
+
+      expect(html).not.toContain("Estimated delivery");
+      expect(html).toContain("This order ships from Cairo Bazaar.");
+    }
+  });
+
   it("still says how to track the order", () => {
     expect(render({ shipsFromNote: "Each shop sends its own delivery." })).toContain(
       "You can track your order status in your account dashboard",

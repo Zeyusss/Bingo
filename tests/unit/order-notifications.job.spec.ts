@@ -379,6 +379,21 @@ describe("the confirmation's delivery line", () => {
     expect(data.shipsFromNote).toBe("Each shop sends its own delivery: Cairo Bazaar, Nile Goods.");
   });
 
+  // A value no calendar can read must not become "Invalid Date" in the promise
+  // line: the mail says who ships instead.
+  it("treats a date it cannot read as no date at all", async () => {
+    const { deps } = makeDeps(
+      [{ id: "o1", sessionId: "sess-1" }],
+      [{ ...orderA, estimatedDeliveryAt: new Date("not a date") }],
+    );
+
+    await runOrderNotifications(deps);
+
+    const data = (deps.sendEmail as jest.Mock).mock.calls[0][3];
+    expect(data.estimatedDeliveryAt).toBeNull();
+    expect(data.shipsFromNote).toBe("This order ships from Cairo Bazaar.");
+  });
+
   // A group that spans shops must not quote the earlier commitment as if it
   // applied to both, so a partly-dated group falls back to the shop line.
   it("falls back to the shop line when only some of the orders carry a date", async () => {
