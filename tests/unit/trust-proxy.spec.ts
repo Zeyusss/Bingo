@@ -17,8 +17,10 @@ it("takes a hop count as a number, not a string", () => {
   expect(parseTrustProxy("2")).toBe(2);
 });
 
-it("takes false as false", () => {
+it("takes false as false, whatever its case", () => {
   expect(parseTrustProxy("false")).toBe(false);
+  expect(parseTrustProxy("FALSE")).toBe(false);
+  expect(parseTrustProxy("False")).toBe(false);
 });
 
 it("takes an address list as given", () => {
@@ -32,4 +34,13 @@ it("refuses true, which would let a client choose its own bucket", () => {
   // the value the caller wrote. Every per-address limit becomes per-header.
   expect(() => parseTrustProxy("true")).toThrow(/x-forwarded-for/);
   expect(() => parseTrustProxy("true")).toThrow(/TRUST_PROXY=10\.0\.0\.0\/8/);
+});
+
+it("refuses true in any case, rather than falling through to the address list", () => {
+  // "TRUE" matches no range, so a case-sensitive compare would return the string,
+  // Express would trust nothing, and the bucket would collapse silently - the
+  // opposite of what the refusal is for.
+  expect(() => parseTrustProxy("TRUE")).toThrow(/x-forwarded-for/);
+  expect(() => parseTrustProxy("True")).toThrow(/x-forwarded-for/);
+  expect(() => parseTrustProxy(" tRuE ")).toThrow(/x-forwarded-for/);
 });
