@@ -493,6 +493,12 @@ model orders {
   // Nullable: every order that completes normally leaves both unset.
   needsReconciliationAt DateTime?
   reconciliationReason   String?
+  // Who cleared that stamp, when, and why (row 206/215). Kept on the order so the
+  // record of the decision survives with the order it was made about; the reason
+  // is free text, which is why it is here and not in the audit row.
+  reconciliationClearedAt     DateTime?
+  reconciliationClearedBy     String?   @db.ObjectId
+  reconciliationClearedReason String?
 
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of

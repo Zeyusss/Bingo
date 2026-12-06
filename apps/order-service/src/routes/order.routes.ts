@@ -34,6 +34,7 @@ import {
   reopenCase,
   settleRefund,
   clearUnattributedRefund,
+  clearReconciliation,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import rateLimit from "express-rate-limit";
@@ -204,6 +205,30 @@ router.post(
   isAdmin,
   refundQueueAdminRateLimiter,
   settleManualOrderRefund
+);
+// The one action that clears a reconciliation stamp (row 206/215). It re-checks
+// the units at the moment of clearing, because clearing puts the order back in
+// front of the completion path, so a blind clear would complete an order whose
+// stock is not there. Admin-only, with a reason, and its own bucket on the same
+// per-account limiter the case and refund-queue routes use.
+router.post(
+  "/admin-clear-reconciliation/:orderId",
+  isAuthenticatedFresh,
+  isAdmin,
+  rateLimit({
+    windowMs: ADMIN_CASE_LIMIT.windowMs,
+    max: ADMIN_CASE_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-clear-reconciliation"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_LIMIT.key,
+    message: {
+      success: false,
+      message: "Too many reconciliation clears. Please wait a minute before trying again.",
+      retryAfter: 60,
+    },
+  }),
+  clearReconciliation
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);
