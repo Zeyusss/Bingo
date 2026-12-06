@@ -160,7 +160,7 @@ it("cancels a paid order once, gives the stock back and refunds it", async () =>
   expect(db.audit_logs.create.mock.calls[0][0].data.action).toBe("order.cancelled_by_operator");
 });
 
-it("records the operator, not the buyer, when the browser also holds a buyer session", async () => {
+it("records the operator, not the buyer, when the admin arrives as a bearer behind a buyer cookie", async () => {
   // The audit row answers "who cancelled this" when a refund is disputed. With
   // the admin arriving as a bearer behind a buyer cookie, `req.user` is the
   // buyer, so writing `req.user.id` names the buyer and no operator at all.
