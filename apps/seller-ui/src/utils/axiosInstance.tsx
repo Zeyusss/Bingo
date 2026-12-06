@@ -1,5 +1,6 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { requestManager, RequestOptions } from './requestManager';
+import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/refresh-outcome';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
 
 
@@ -26,6 +27,8 @@ const axiosInstance = axios.create({
 });
 
 let isRefreshing = false;
+// The recovery sentence is worth saying once, not once per failing request.
+let refreshRecoveryShown = false;
 let refreshSubscribers: (() => void)[] = [];
 let rateLimitCount = 0;
 let lastRateLimitTime = 0;
@@ -51,6 +54,8 @@ const subscribeTokenRefresh = (callback: () => void) => {
 const onRefreshSuccess = () => {
   refreshSubscribers.forEach((callback) => callback());
   refreshSubscribers = [];
+  // A refresh that worked clears the notice for the next time it is needed.
+  refreshRecoveryShown = false;
 };
 
 
@@ -163,7 +168,20 @@ axiosInstance.interceptors.response.use(
       } catch (refreshError) {
         isRefreshing = false;
         refreshSubscribers = [];
-        handleLogout();
+        // Only a refusal (400/401) ends the session; a 500, timeout or lost
+        // connection keeps it and surfaces the failure (row 285).
+        if (refreshWasRefused(refreshError)) {
+          handleLogout();
+        } else {
+          // Not a refusal, so the session stays. If the CSRF guard is what
+          // refused the refresh, say so with the one action that helps, rather
+          // than leaving every request to 401 in silence (row 285).
+          const recovery = refreshRecoveryMessage(refreshError);
+          if (recovery && showToast && !refreshRecoveryShown) {
+            refreshRecoveryShown = true;
+            showToast(recovery, 'error');
+          }
+        }
         return Promise.reject(refreshError);
       }
     }
