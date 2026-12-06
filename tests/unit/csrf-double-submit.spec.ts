@@ -214,6 +214,23 @@ describe("requireCsrf", () => {
     expect(res.status).toHaveBeenCalledWith(403);
   });
 
+  it("lets the handler answer a sessionless request where the route opted in", () => {
+    // Refresh and both logouts: with no session that verifies there is nothing a
+    // token could protect, and the handler is where "no refresh token" clears the
+    // cookies it was presented.
+    const { res, next } = run(requireCsrf(undefined, { skipWhenNoSession: true }), {});
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.status).not.toHaveBeenCalled();
+
+    // A session that does not verify is the same answer, not a CSRF failure.
+    const dead = run(
+      requireCsrf(undefined, { skipWhenNoSession: true }),
+      { [REFRESH_COOKIE_BY_ROLE.user]: signRefresh("user", "gone", { secret: "other" }) },
+      { [CSRF_HEADER]: userToken },
+    );
+    expect(dead.next).toHaveBeenCalledTimes(1);
+  });
+
   it("derives the token from the signed role, not the cookie it arrived in", () => {
     // A user session presented in the seller cookie: the role comes from the
     // payload, so the token is the user one and the seller route still refuses.

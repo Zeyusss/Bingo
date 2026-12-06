@@ -52,11 +52,26 @@ const issueCookies = (req: Request, res: Response, roles: readonly CsrfRole[]) =
   }
 };
 
-export const requireCsrf = (roles: readonly CsrfRole[] = ALL_CSRF_ROLES) =>
+export type CsrfOptions = {
+  /** For a route whose own answer to "you have no session" is the right one: when
+   * the request presents no refresh session that verifies at all, let the handler
+   * answer. Such a request cannot act as any identity, so there is nothing a token
+   * could protect - and the handler is where the refusal clears the cookies it was
+   * presented (refresh) or does nothing at all (logout). Without this a signed-out
+   * browser would get a CSRF error where it used to get "no refresh token", and a
+   * dead refresh cookie would never be cleared. */
+  skipWhenNoSession?: boolean;
+};
+
+export const requireCsrf = (
+  roles: readonly CsrfRole[] = ALL_CSRF_ROLES,
+  options: CsrfOptions = {},
+) =>
   (req: Request, res: Response, next: NextFunction) => {
     const sent = req.headers[CSRF_HEADER];
     const value = Array.isArray(sent) ? sent[0] : sent;
     const expected = expectedTokens(req, roles);
+    if (expected.length === 0 && options.skipWhenNoSession) return next();
     let ok = false;
     if (typeof value === "string" && value) {
       // Every candidate is compared, no early exit on the first match.

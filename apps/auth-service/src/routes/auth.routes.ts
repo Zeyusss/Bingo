@@ -60,7 +60,7 @@ const router: Router = express.Router();
 // token.
 const userCsrf = requireCsrf(["user"]);
 const sellerCsrf = requireCsrf(["seller"]);
-const anyCsrf = requireCsrf();
+const anyCsrf = requireCsrf(undefined, { skipWhenNoSession: true });
 
 
 router.post("/user-registration", sensitiveRouteLimiter, userRegistration);
