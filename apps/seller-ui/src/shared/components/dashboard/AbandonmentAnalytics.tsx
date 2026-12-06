@@ -97,7 +97,7 @@ export default function AbandonmentAnalytics() {
               Cart Abandonment Insights
             </CardTitle>
             <p className="text-sm text-gray-600">
-              {data.overallConversionRate}% of checkouts complete • {data.products.length} products tracked
+              {data.overallConversionRate}% of started checkouts completed • {data.products.length} products tracked
             </p>
           </div>
           <Button variant="ghost" size="sm" onClick={() => refetch()} className="h-8 w-8 p-0">
@@ -155,7 +155,13 @@ export default function AbandonmentAnalytics() {
               <div className="text-2xl font-bold text-orange-700">
                 {data.overallConversionRate}%
               </div>
-              <div className="text-xs text-orange-600 mt-1">Checkouts completed</div>
+              {/* The denominator is every checkout that started: completed,
+                  abandoned and still awaiting payment. It used to be completed
+                  plus abandoned only, so a cash-on-delivery order waiting at the
+                  door and an open cart were in neither term (row 410). */}
+              <div className="text-xs text-orange-600 mt-1">
+                Of {data.checkoutFunnel?.started ?? 0} started checkouts
+              </div>
             </motion.div>
           </div>
 
