@@ -95,7 +95,7 @@ describe("every route file is read", () => {
     // Skipping every use(path, XRouter) hid a router defined in this same file
     // twice: once at the mount, once at the scan, which only follows router.
     expect(fixtureRules("inline-router")).toContain("unsupported-construct");
-    expect(explain(fixtureViolations("inline-router"))).toContain("internalRouter");
+    expect(explain(fixtureViolations("inline-router"))).toContain("probeInner");
   });
 
   it("fails on a file in MOUNT that yields no route", () => {
