@@ -123,6 +123,73 @@ const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[
 };
 
 // create order
+// The one admin notice for a paid order a person has to decide about.
+//
+// Two branches need it - the released-stock one below and the cancelled-while-
+// paying one - and a second copy of the recipient lookup, the write and the
+// failure log is how one of them ends up silent. A notice that cannot be written
+// is logged, never thrown: it is the last thing the webhook does before it
+// answers Stripe, and a mail-side failure must not turn a settled payment into a
+// retry.
+const notifyAdminsAboutPaidOrders = async (details: {
+  orderIds: string[];
+  total: number;
+  sessionId: string;
+  paymentIntentId: string;
+  title: string;
+  message: string;
+}) => {
+  try {
+    const adminUser = await adminRecipient(logger);
+    if (adminUser) {
+      await prisma.notifications.create({
+        data: {
+          title: details.title,
+          message: details.message,
+          creatorId: adminUser.id,
+          receiverId: adminUser.id,
+          redirect_link: `/dashboard/orders`,
+        },
+      });
+    }
+  } catch (notifyError) {
+    logger.error(
+      `Could not tell an admin about the paid order(s) ${details.orderIds.join(", ")} on payment ${details.paymentIntentId} for session ${details.sessionId}: ${(notifyError as Error)?.message}`,
+    );
+  }
+};
+
+// A payment that landed on an order that was cancelled while it was in flight.
+//
+// Not the released-stock case below: that one stamps the order as waiting to be
+// completed, and this order is not going to be completed - it is cancelled, and
+// the buyer's money is with the platform. So there is no stamp here. The order's
+// own status is the record, the notice is what a person acts on, and a stamp
+// saying "needs reconciliation, stock was released" on a cancelled order would
+// describe a decision nobody has to make any more.
+const tellAdminsAPaidOrderWasCancelled = async (details: {
+  orders: Array<any>;
+  sessionId: string;
+  paymentIntentId: string;
+}) => {
+  const ids = details.orders.map((order: any) => order.id);
+  const total = details.orders.reduce(
+    (sum: number, order: any) => sum + Number(order.total ?? 0),
+    0,
+  );
+  logger.error(
+    `Payment ${details.paymentIntentId} succeeded for session ${details.sessionId}, but order(s) ${ids.join(", ")} were cancelled while it was in flight. Nothing was completed and nothing was refunded: needs a person.`,
+  );
+  await notifyAdminsAboutPaidOrders({
+    orderIds: ids,
+    total,
+    sessionId: details.sessionId,
+    paymentIntentId: details.paymentIntentId,
+    title: "Paid order was cancelled before it completed",
+    message: `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed on order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP) that were cancelled while the payment was in flight. Nothing was completed and nothing was refunded. Decide whether to refund the buyer.`,
+  });
+};
+
 // A paid order whose units were given back before the money landed.
 //
 // The sweep releases an order's stock when it abandons it, so by the time a late
@@ -184,24 +251,14 @@ const flagPaidOrdersWithoutStock = async (details: {
     `Payment ${details.paymentIntentId} succeeded for session ${details.sessionId}, but order(s) ${ids.join(", ")} were abandoned and their stock released. Nothing was completed and nothing was refunded: needs a person.`,
   );
 
-  try {
-    const adminUser = await adminRecipient(logger);
-    if (adminUser) {
-      await prisma.notifications.create({
-        data: {
-          title: "Paid order needs reconciliation: its stock was already released",
-          message: `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed after the sweep had released the stock of order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP). Nothing was completed or refunded. Decide whether to refund or re-source.`,
-          creatorId: adminUser.id,
-          receiverId: adminUser.id,
-          redirect_link: `/dashboard/orders`,
-        },
-      });
-    }
-  } catch (notifyError) {
-    logger.error(
-      `Could not tell an admin about the released-stock payment ${details.paymentIntentId} for session ${details.sessionId}: ${(notifyError as Error)?.message}`,
-    );
-  }
+  await notifyAdminsAboutPaidOrders({
+    orderIds: ids,
+    total,
+    sessionId: details.sessionId,
+    paymentIntentId: details.paymentIntentId,
+    title: "Paid order needs reconciliation: its stock was already released",
+    message: `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed after the sweep had released the stock of order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP). Nothing was completed or refunded. Decide whether to refund or re-source.`,
+  });
 
   // The buyer paid for an order this path deliberately leaves alone, and they
   // used to hear nothing at all: the stamp is on a row they cannot see and the
@@ -826,9 +883,10 @@ export const createOrder = async (
         completableOrders.push(order);
       }
 
+      let completedOrders: Array<any> = [];
       try {
         if (completableOrders.length > 0) {
-          await completeOrders(
+          completedOrders = await completeOrders(
             completableOrders,
             user,
             {
@@ -865,18 +923,81 @@ export const createOrder = async (
         throw error;
       }
 
+      // completeOrders answers with the orders it actually claimed. An order it
+      // skipped - the claim matched 0 rows inside the transaction - is not in
+      // that list, and until this existed it was acknowledged with nothing
+      // written anywhere: the session keys were deleted, the event was marked
+      // processed and Stripe was told 200, so no redelivery ever revisited it.
+      // The buyer had paid for an order that stayed pending_payment, or was
+      // cancelled, with no stamp, no name and no queue.
+      //
+      // A lost claim is not always a lost order, so the state decides. One read
+      // answers it for every order that lost its claim, and the same read is
+      // what the two branches below name:
+      //
+      //   pending_payment / abandoned  the race this is here for - the money
+      //                                landed and the order never completed.
+      //                                Stamped and named, through the same
+      //                                released-stock path as a short order.
+      //   Paid                         a replay, or another path completed it
+      //                                first. Nothing to reconcile: not flagged,
+      //                                or every redelivery would raise an alert.
+      //   anything else (Cancelled)    the money landed on an order that will
+      //                                not be fulfilled. Its own notice, and no
+      //                                stamp: the order's status is the record
+      //                                and a person decides about the money.
+      const completedIds = new Set(completedOrders.map((order: any) => order.id));
+      const lostClaims = completableOrders.filter(
+        (order: any) => !completedIds.has(order.id),
+      );
+      const unclaimed: Array<any> = [];
+      const cancelledWhilePaying: Array<any> = [];
+      if (lostClaims.length > 0) {
+        const currentRows = await prisma.orders.findMany({
+          where: { id: { in: lostClaims.map((order: any) => order.id) } },
+          select: { id: true, status: true },
+        });
+        const statusById = new Map(
+          currentRows.map((row: any) => [row.id, row.status]),
+        );
+        for (const order of lostClaims) {
+          const status = statusById.get(order.id);
+          if (status === "pending_payment" || status === "abandoned") {
+            // Claimed on the status just read, so an order that moves again
+            // before the stamp still loses the stamp and keeps the notice.
+            unclaimed.push({ ...order, status });
+            continue;
+          }
+          if (status === "Paid") {
+            logger.info(
+              `Order ${order.id} was already completed when this delivery reached it, so its claim was lost to a replay rather than to a dropped order; nothing to flag.`,
+            );
+            continue;
+          }
+          cancelledWhilePaying.push(order);
+        }
+      }
+
       // Flagged only once completion has succeeded or had nothing to do. Before
       // that, the out-of-stock branch reads every session order in
       // ["pending_payment", "abandoned"] and cancels and refunds them: a stamp
       // written first would survive that, leaving an order stamped
       // needs-reconciliation and cancelled-and-refunded at once, with a
       // notification that says nothing was refunded.
-      if (strandedOrders.length > 0) {
+      if (strandedOrders.length > 0 || unclaimed.length > 0) {
         await flagPaidOrdersWithoutStock({
-          orders: strandedOrders,
+          orders: [...strandedOrders, ...unclaimed],
           sessionId,
           paymentIntentId: paymentIntent.id,
           userId,
+        });
+      }
+
+      if (cancelledWhilePaying.length > 0) {
+        await tellAdminsAPaidOrderWasCancelled({
+          orders: cancelledWhilePaying,
+          sessionId,
+          paymentIntentId: paymentIntent.id,
         });
       }
 
