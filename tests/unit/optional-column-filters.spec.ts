@@ -17,6 +17,7 @@ import {
 } from "../../apps/order-service/src/utils/order-notify-filters";
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
 import { sellerDeliveryWhere } from "../../apps/order-service/src/utils/order-list-filters";
+import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -49,6 +50,25 @@ const bareNullArms = (node: any, path = "where"): string[] => {
   visit(node, path);
   return out;
 };
+
+describe("the claim completeOrders makes on an order it completes", () => {
+  it("refuses a stamped order, and asks for an absent stamp column as well as a null one", () => {
+    const where = claimableOrderWhere("order-1", ["pending_payment"]);
+
+    expect(where).toEqual({
+      id: "order-1",
+      status: { in: ["pending_payment"] },
+      AND: [unset("needsReconciliationAt")],
+    });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("claims only from the statuses the caller allows", () => {
+    expect(claimableOrderWhere("order-2", ["pending_payment", "abandoned"]).status).toEqual({
+      in: ["pending_payment", "abandoned"],
+    });
+  });
+});
 
 const now = new Date("2026-12-05T12:00:00.000Z");
 
