@@ -233,6 +233,18 @@ describe("every route carries its guard", () => {
     expect(rules).toContain("limiter-mount-target");
   });
 
+  it("fails closed when the mount does not name the service it proxies to", () => {
+    // A target held in a variable is the one shape the check cannot read, and
+    // going quiet there would credit the entry with no comparison at all. The
+    // rule fails instead, and says what to write (row 334).
+    const baseline = [
+      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker" },
+    ];
+    const { violations } = checkRouteGuards(fixture("limiter-unknown-target"), [], baseline);
+    expect(violations.map((v) => v.rule)).toContain("limiter-mount-target");
+    expect(explain(violations)).toMatch(/does not say which service it proxies to/);
+  });
+
   it("still refuses a name that only looks like a limiter", () => {
     // The other half of row 334: the helper list is exact names on purpose. A
     // substring rule would accept `rateLimitBypass` as a limiter and pass a route
@@ -532,7 +544,9 @@ describe("the mount table", () => {
 
 describe("every state-changing route carries a limiter", () => {
   // The mount every fixture route lives under, as the gateway would limit it.
-  const edge = [{ prefix: "/order/api", limiter: "apiLimiter" }];
+  // A mount now carries the service it proxies to, so a hand-built one has to
+  // name it: the rule fails closed when the target cannot be read (row 334).
+  const edge = [{ prefix: "/order/api", limiter: "apiLimiter", service: "order" }];
   const exemption = (path: string, extra: Record<string, unknown> = {}) => [
     { method: "POST", path, basis: "edge-limiter", reason: "a probe entry for the checker", ...extra },
   ];

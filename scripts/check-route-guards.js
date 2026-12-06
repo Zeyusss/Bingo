@@ -515,7 +515,16 @@ function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService =
   );
   if (!mount) {
     add("limiter-exemption-basis", `${where} is exempt because the edge limits its mount, but no limiter is mounted on that path in apps/api-gateway/src/main.ts; give the route its own limiter or restore the mount`);
-  } else if (owningService && mount.service && mount.service !== owningService) {
+  } else if (!mount.service) {
+    // Fail closed. A target this check cannot read is the one case it cannot
+    // prove, and staying quiet on it is how an unproven entry ships: the mount
+    // would be credited with no comparison at all. Both spellings are read -
+    // `services.x` and `process.env.X_SERVICE_URL` - so naming the target is
+    // cheap, and a mount that hides it in a variable is asked to stop.
+    add("limiter-mount-target", `${where} is exempt because the edge limits its mount, but the mount ${JSON.stringify(mount.prefix)} does not say which service it proxies to, so this check cannot tell whether that limiter bounds this route; name the target as services.x or process.env.X_SERVICE_URL`);
+  } else if (!owningService) {
+    add("limiter-mount-target", `${where} is credited to the mount ${JSON.stringify(mount.prefix)}, but its route file is not under apps/<service>/src, so this check cannot tell which service owns it`);
+  } else if (mount.service !== owningService) {
     // The limiter runs, but in front of another service: the request is bounded
     // by a mount that then proxies somewhere the route does not exist.
     add("limiter-mount-target", `${where} lives in ${owningService}-service but the mount ${JSON.stringify(mount.prefix)} it is credited to proxies to ${mount.service}; the limiter bounds a request that never reaches this route`);
