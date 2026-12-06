@@ -3466,17 +3466,26 @@ export const cancelOrder = async (
           data: {
             status: "Cancelled",
             deliveryStatus: "Cancelled",
-            refundStatus: "pending",
-            // Why it is pending, so a refund that gets stuck reaches the queue
-            // with a reason instead of a blank line.
-            refundNote: opts.asAdmin
-              ? `An operator cancelled this order: ${operatorReason}. The refund is with the payment provider and has not settled yet.`
-              : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
-            // What a person would owe if the retries stop helping.
-            refundOwedMinor: Math.max(
-              0,
-              orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-            ),
+            // Only an order that was paid owes anything. A cash on delivery
+            // order that is still Pending had nothing collected, so it gets no
+            // refund fields at all: written here, they left refundOwedMinor at
+            // the full total on a row that was never paid, and for the length of
+            // this request a "pending" refund the lifecycle job would act on.
+            ...(order.status === "Paid"
+              ? {
+                  refundStatus: "pending",
+                  // Why it is pending, so a refund that gets stuck reaches the
+                  // queue with a reason instead of a blank line.
+                  refundNote: opts.asAdmin
+                    ? `An operator cancelled this order: ${operatorReason}. The refund is with the payment provider and has not settled yet.`
+                    : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
+                  // What a person would owe if the retries stop helping.
+                  refundOwedMinor: Math.max(
+                    0,
+                    orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
+                  ),
+                }
+              : {}),
             updatedAt: new Date(),
           },
         });
