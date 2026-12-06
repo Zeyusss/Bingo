@@ -95,9 +95,12 @@ export const MetricsOverview: React.FC = () => {
       icon: <Store className="h-5 w-5" />,
     },
     {
+      // Cairo's day, named on the card: the count used to run over the server's
+      // local day, which is two hours behind Egypt, so an order paid at 00:30 in
+      // Cairo fell on the previous day's figure (row 418).
       title: "Paid orders today",
       value: stats?.ordersToday || 0,
-      description: "Orders that took money",
+      description: "Paid today, Cairo midnight to midnight",
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
