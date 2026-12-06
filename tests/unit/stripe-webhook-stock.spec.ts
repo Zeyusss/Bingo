@@ -273,12 +273,45 @@ describe("payment_intent.succeeded webhook", () => {
 
   it("acknowledges a duplicate when the session's orders were already handled", async () => {
     db.orders.findMany.mockResolvedValue([]);
-    db.orders.findFirst.mockResolvedValue({ id: "order-1", paymentIntentId: "pi_1" });
+    // The sweep-cancelled lookup asks for status Cancelled; this session has no
+    // such order, so the handler must fall through to the duplicate ack.
+    db.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === "Cancelled" ? null : { id: "order-1", paymentIntentId: "pi_1" },
+    );
 
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  });
+
+  // The paid-intent sweep cancels a charged order whose webhook never arrived and
+  // queues its refund. A webhook that lands afterwards must not reopen it: a paid
+  // order with a refund pending is worse than either outcome alone.
+  it("does not reopen an order the sweep already cancelled and queued for a refund", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+    const sweepCancelled = {
+      id: "order-1",
+      paymentIntentId: "pi_1",
+      status: "Cancelled",
+      refundStatus: "pending",
+    };
+    // The session holds a Paid sibling as well, so the unordered findFirst may
+    // hand back either one: the branch has to ask for the cancelled order itself.
+    db.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === "Cancelled"
+        ? sweepCancelled
+        : { id: "order-2", paymentIntentId: "pi_1", status: "Paid" },
+    );
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // Nothing was completed: the refund job owns this order's money.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // Marked apart from an ordinary duplicate, so the delivery that found a
+    // sweep-cancelled order can be told from a redelivery.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "refund-queued", "EX", 86400);
   });
 
   it("flags a second paid intent for reconciliation instead of marking it processed", async () => {

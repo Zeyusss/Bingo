@@ -38,7 +38,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   RESERVATION_MS: 15 * 60 * 1000,
 }));
 
-import { abandonOrder, sweepAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { abandonOrder, sweepAbandonedOrders, cleanupAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { unset } from "@packages/libs/mongo/unset";
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import prisma from "@packages/libs/prisma";
@@ -57,7 +57,7 @@ const makeDeps = (overrides: any = {}) => ({
       count: jest.fn().mockResolvedValue(0),
     },
   },
-  stripe: { paymentIntents: { cancel: jest.fn().mockResolvedValue({}) } },
+  stripe: { paymentIntents: { cancel: jest.fn().mockResolvedValue({}), retrieve: jest.fn() } },
   releaseReservation: jest.fn().mockResolvedValue(undefined),
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
   ...overrides,
@@ -212,6 +212,43 @@ describe("abandonOrder", () => {
     // again and its intent is left alone.
     expect(deps.releaseReservation).toHaveBeenCalledTimes(1);
     expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+  });
+
+  // Row 181: Stripe refuses to cancel an intent that has already succeeded, and
+  // that refusal is money landing on the order this run just abandoned. It used
+  // to be logged and left to a webhook that may never arrive. This pins the
+  // stamp, not a refund: the sweep queues the refund once the grace is up.
+  it("stamps the order so the sweep queues its refund after the grace", async () => {
+    const deps = makeDeps();
+    deps.stripe.paymentIntents.cancel.mockRejectedValue(
+      new Error("You cannot cancel this PaymentIntent because it has a status of succeeded."),
+    );
+    deps.stripe.paymentIntents.retrieve.mockResolvedValue({ status: "succeeded" });
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    expect(claimed).toBe(true);
+    expect(deps.stripe.paymentIntents.retrieve).toHaveBeenCalledWith("pi_1");
+    // First sighting of the charge: stamped, so the grace period runs from now.
+    expect(deps.prisma.orders.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: "order-1", status: "abandoned", AND: [unset("paidIntentSeenAt")] },
+      data: { paidIntentSeenAt: expect.any(Date) },
+    });
+  });
+
+  it("queues nothing when the intent cannot be read after the cancel failed", async () => {
+    const deps = makeDeps();
+    deps.stripe.paymentIntents.cancel.mockRejectedValue(new Error("network"));
+    deps.stripe.paymentIntents.retrieve.mockRejectedValue(new Error("stripe down"));
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    expect(claimed).toBe(true);
+    // No guess with money: the sweep looks again next run.
+    expect(deps.prisma.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(deps.logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("after its cancel failed"),
+    );
   });
 });
 
@@ -385,6 +422,98 @@ describe("sweepAbandonedOrders", () => {
     expect(orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-2" },
       data: { sweepAttemptedAt: expect.any(Date) },
+    });
+  });
+
+  // A charged order whose webhook never arrives used to sit abandoned forever:
+  // the sweep saw "succeeded", stamped the order and moved on, trusting a
+  // delivery that may never come.
+  it("stamps a charged order on the first sighting and leaves it for the webhook", async () => {
+    orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "order-1", paymentIntentId: "pi_1", sessionId: "session-1", paidIntentSeenAt: null },
+      ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "succeeded" });
+
+    await sweepAbandonedOrders();
+
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "abandoned", AND: [unset("paidIntentSeenAt")] },
+      data: { paidIntentSeenAt: expect.any(Date) },
+    });
+    expect(orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "Cancelled" }) }),
+    );
+  });
+
+  it("leaves a charged order alone while its grace period is running", async () => {
+    orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: "order-1",
+          paymentIntentId: "pi_1",
+          sessionId: "session-1",
+          paidIntentSeenAt: new Date(Date.now() - 5 * 60 * 1000),
+        },
+      ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "succeeded" });
+
+    await sweepAbandonedOrders();
+
+    expect(orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "Cancelled" }) }),
+    );
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { sweepAttemptedAt: expect.any(Date) },
+    });
+  });
+
+  it("cancels a charged order and queues its refund once the webhook is late", async () => {
+    orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: "order-2",
+          paymentIntentId: "pi_2",
+          sessionId: "session-2",
+          paidIntentSeenAt: new Date(Date.now() - 61 * 60 * 1000),
+        },
+      ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "succeeded" });
+
+    await sweepAbandonedOrders();
+
+    // The status write is the lock the webhook competes with, and the refund
+    // job picks the order up from here.
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-2", status: "abandoned" },
+      data: expect.objectContaining({ status: "Cancelled", refundStatus: "pending" }),
+    });
+  });
+});
+
+// Row 180: the daily cleanup is a soft delete, so an order it removes is gone
+// from every isDeleted-filtered read, the refund and reconcile paths included.
+// An abandoned order that still carries a payment intent is one whose money was
+// never settled, so the cleanup leaves it to the sweep.
+describe("cleanupAbandonedOrders", () => {
+  it("never soft-deletes an abandoned order that still carries a payment intent", async () => {
+    await cleanupAbandonedOrders();
+
+    expect((prisma as any).orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        status: "abandoned",
+        createdAt: { lt: expect.any(Date) },
+        isDeleted: false,
+        AND: [unset("paymentIntentId")],
+      },
+      data: { isDeleted: true, deletedAt: expect.any(Date) },
     });
   });
 });
