@@ -12,3 +12,13 @@ export const CASH_ON_DELIVERY = /cash[\s_-]*on[\s_-]*delivery|\bcod\b/i;
 
 export const isCashOnDelivery = (paymentMethod?: string | null): boolean =>
   CASH_ON_DELIVERY.test(paymentMethod ?? "");
+
+// What checkout can actually take: a card through Stripe, or cash on delivery
+// (see the checkout page's two paths). The cart panel advertises these, so the
+// list lives beside the cash test rather than in the copy of one screen - a
+// panel that names a method checkout cannot take is the same class of drift as
+// two regexes for the same question.
+export const CHECKOUT_PAYMENT_METHODS = [
+  { id: "card", label: "Card payment (Stripe)" },
+  { id: "cash", label: "Cash on delivery" },
+] as const;
