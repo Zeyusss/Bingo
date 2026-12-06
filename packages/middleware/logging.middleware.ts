@@ -2,14 +2,20 @@ import { Request, Response, NextFunction } from "express";
 import { sendLog } from "../libs/logs/send-logs";
 import { deepRedactSensitive, redactUrl } from "../libs/logs/redact-sensitive";
 
-interface AuthenticatedRequest extends Request {
+// Not `extends Request`: a service may widen Request.user to its own full user row
+// (blog-service does, in src/types/express/index.d.ts), and an interface that
+// redeclares `user` narrower than the augmentation it extends is a type error -
+// the only reason blog-service failed its type check. Omit drops the augmented
+// property so this view of the request is exactly what the logger reads, and the
+// rest of Request is untouched.
+type AuthenticatedRequest = Omit<Request, "user"> & {
   user?: {
     id: string;
     role?: string;
     email?: string;
   };
   requestId?: string;
-}
+};
 
 /**
  * Simple request logging middleware

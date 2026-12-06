@@ -14,6 +14,7 @@ import {
  
   getAllPublishedBlogs,
   getBlogById,
+  getBlogComments,
   addComment,
   toggleLike,
   getMyLike,
@@ -25,11 +26,15 @@ import {
   deleteBlogByAdmin,
   deleteCommentByAdmin,
   uploadBlogImage,
+  deleteBlogImage,
 } from "../controllers/blog"; 
 
 import { isSeller, isAdmin, isUser } from "@packages/middleware/authorizeRoles";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
-import { blogAuthenticatedRateLimiter } from "../middleware/rateLimiter";
+import {
+  blogAuthenticatedRateLimiter,
+  blogPublicRateLimiter,
+} from "../middleware/rateLimiter";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import { requireCsrf } from "@packages/middleware/csrf";
 
@@ -46,7 +51,12 @@ const sellerCsrf = requireCsrf(["seller"]);
 const adminCsrf = requireCsrf(["admin"]);
 
 // ==================== PUBLIC ROUTES ====================
-router.get("/", getAllPublishedBlogs);
+// Row 377: every public read carries the public limiter. The post list and the
+// single post had none, and CodeQL rates an unrated handler that performs
+// authorization - here the status and seller filters inside the handler - as a
+// high-severity finding. Same limiter, same key and same env override for all
+// three: a rule that depends on which route a caller lands on is not a rule.
+router.get("/", blogPublicRateLimiter, getAllPublishedBlogs);
 
 // ==================== AUTHENTICATED USER ROUTES ====================
 router.post("/:blogId/comments", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, addComment);
@@ -101,6 +111,15 @@ router.put("/admin/reports/:reportId/review", blogAuthenticatedRateLimiter, isAu
 // Image upload route
 router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, uploadBlogImage);
 
+// Row 380: an upload is recorded against the seller's shop and can be removed
+// again. A delete, so it carries the CSRF token like the other seller writes.
+router.delete("/images/:fileId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, deleteBlogImage);
+
 // public should be at the end i dont know why :)
-router.get("/:blogId", getBlogById);
+// Row 377: a page of comments at a time. Public, like the post it belongs to,
+// gated by the same "is this post visible" check, and the only public read here
+// that carries a limiter - a caller chooses the page, so the cost follows the
+// request rather than the row.
+router.get("/:blogId/comments", blogPublicRateLimiter, getBlogComments);
+router.get("/:blogId", blogPublicRateLimiter, getBlogById);
 export default router;

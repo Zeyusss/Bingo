@@ -1,4 +1,20 @@
+// The case sweep's clause builders live in a job module, which schedules its
+// crons when it loads and builds a prisma client. Mocked here so the shapes can be
+// asserted without either, the same way tests/unit/case-sweep.spec.ts does.
+jest.mock('node-cron', () => ({ __esModule: true, default: { schedule: jest.fn(() => ({ stop: jest.fn() })) } }));
+jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: {} }));
+jest.mock('@packages/libs/cron-lock', () => ({ acquireCronLock: jest.fn(async () => false) }));
+jest.mock('@packages/libs/job-runs', () => ({ recordJobRun: jest.fn() }));
+jest.mock('@packages/libs/logs/structured-logger', () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }),
+}));
+jest.mock('../../apps/order-service/src/utils/case-decision', () => ({
+  decideCase: jest.fn(),
+  setFundsFrozen: jest.fn(),
+}));
+
 import { undeliveredCardWhere } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
+import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/src/utils/receipt-reminder-filters';
 // A filter on an optional column that uses a plain null matches nothing on
 // Mongo, where an unwritten field is absent rather than null. The failure is
 // silent: the query runs, returns no rows, and the feature does nothing. Three
@@ -17,8 +33,10 @@ import {
   stillOwed,
 } from "../../apps/order-service/src/utils/order-notify-filters";
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
-import { sellerDeliveryWhere } from "../../apps/order-service/src/utils/order-list-filters";
+import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
+import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
+import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -214,4 +232,86 @@ it('card delivery clock accepts null and absent delivery status as a paired unse
   expect(undeliveredCardWhere(0).AND).toEqual([
     { OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] },
   ]);
+});
+
+describe("the COD receipt sweep's page", () => {
+  it('reads the oldest delivery first, so a day-eight order cannot sit behind newer ones', () => {
+    // The work is in the age bands, and the bands are applied after the read, so
+    // the page has to arrive in age order. Without this the same hundred orders
+    // under five days could occupy every run.
+    expect(receiptSweepQuery().orderBy).toEqual({ deliveredAt: 'asc' });
+    expect(receiptSweepQuery().take).toBe(100);
+  });
+
+  it('keeps the COD conditions and both arms of the dispute clause', () => {
+    const where = receiptSweepWhere();
+    expect(where.paymentMethod).toBe('Cash on Delivery');
+    expect(where.status).toBe('Pending');
+    expect(where.deliveryStatus).toBe('Delivered');
+    expect(where.deliveredAt).toEqual({ not: null });
+    expect(where.AND).toEqual([unset('deliveryDisputedAt')]);
+});
+});
+
+// The reconciliation queue's clause. The opposite of every other clause in this
+// file on purpose: `$ne: null` excludes a document that never carried the field,
+// which is exactly what "a stamp is waiting" means - an absent field is an
+// ordinary order. The assertion lives here because this is the file that would
+// catch it being "fixed" into an isSet arm, which would list every order.
+describe("the reconciliation queue filter", () => {
+  it("asks for orders that carry a stamp, and only live ones", () => {
+    expect(stampedOrderWhere()).toEqual({
+      isDeleted: false,
+      needsReconciliationAt: { not: null },
+    });
+  });
+
+  it("does not carry the unset() arms that would match an absent field", () => {
+    const where = stampedOrderWhere();
+    // An isSet: false arm, or a bare null, would match the orders that never
+    // carried a stamp - the exact inversion of what this queue is for.
+    expect(JSON.stringify(where)).not.toContain("isSet");
+    expect(where.needsReconciliationAt).not.toBeNull();
+});
+
+});
+
+describe("the case sweep's optional-column clauses", () => {
+  it('claims an attempt against the absent column, not a null one', () => {
+    // Every case written before the attempt count existed has the field absent, so
+    // a plain `sweepAttempts: 0` claim would match nothing and the first attempt
+    // would never be counted.
+    expect(sweepAttemptClaimWhere('case-1', 0)).toEqual({
+      id: 'case-1',
+      AND: [unset('sweepAttempts')],
+    });
+    expect(bareNullArms(sweepAttemptClaimWhere('case-1', 0))).toEqual([]);
+    // A case that has been tried claims on the count the run read.
+    expect(sweepAttemptClaimWhere('case-1', 2)).toEqual({ id: 'case-1', sweepAttempts: 2 });
+  });
+
+  it('leaves a given-up case out of the page through both arms', () => {
+    const where = autoDecideWhere(new Date('2026-03-05T09:00:00Z'));
+    expect(where.AND).toEqual([unset('decidedAt'), unset('sweepGaveUpAt')]);
+    expect(bareNullArms(where)).toEqual([]);
+  });
+});
+
+describe("the claim a cart reminder sweep takes", () => {
+  it("has no unpaired null arm on the columns it filters", () => {
+    const where = claimableCartWhere("user-1", new Date("2026-12-06T14:00:00Z"));
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("keeps the dedupe and the lease in the write that claims, not a read before it", () => {
+    const now = new Date("2026-12-06T14:00:00Z");
+    const where: any = claimableCartWhere("user-1", now);
+    const json = JSON.stringify(where);
+
+    // Never mailed, or mailed more than a day ago.
+    expect(json).toContain("2026-12-05T14:00:00.000Z");
+    // Never claimed, or claimed by a run that died.
+    expect(where.AND.some((clause: any) => JSON.stringify(clause).includes("emailLeaseUntil"))).toBe(true);
+    expect(where.emailOptOut).toBe(false);
+  });
 });

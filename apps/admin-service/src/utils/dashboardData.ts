@@ -4,13 +4,12 @@ import {
   startOfMonth,
   endOfMonth,
   format,
-  startOfDay,
-  endOfDay,
 } from "date-fns";
 import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
+import { businessDayWhere } from "@packages/utils/day-window";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -171,10 +170,10 @@ export async function fetchSystemStats() {
     prisma.sellers.count(),
     prisma.orders.count({
       where: {
-        createdAt: {
-          gte: startOfDay(new Date()),
-          lte: endOfDay(new Date()),
-        },
+        // Cairo midnight to Cairo midnight (row 418). It used to be the server's
+        // local day, so for the two hours between Cairo midnight and UTC midnight
+        // the card counted yesterday and today's first orders were invisible.
+        createdAt: businessDayWhere(),
         ...saleOrderWhere(),
       },
     }),

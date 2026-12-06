@@ -1,4 +1,5 @@
 import express, {Router} from "express";
+import cookieParser from "cookie-parser";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
@@ -18,8 +19,15 @@ const router: Router = express.Router();
 // bucket and a signed-in account cannot get a fresh one by changing network.
 // Written inline at the registration: static analysis only counts a limiter it can
 // see built where the route is registered.
+// Row 299: the cookie parser is mounted on this route rather than on the whole
+// app. isAuthenticated reads the refresh cookie out of req.cookies, so the parser
+// has to run before it - but nothing else this service serves reads a cookie, and
+// app-level parsing put every handler, including the root route and the health
+// routes, behind cookie middleware it did not need. Scoping it here is what the
+// service actually does.
 router.get(
   "/get-recommendation-products",
+  cookieParser(),
   isAuthenticated,
   hasUserAccount,
   requireBrowserOrigin,

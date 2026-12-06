@@ -1,4 +1,9 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import axiosInstance from "../utils/axiosInstance";
 import useUser from "../hooks/useUser";
 import { toast } from "react-hot-toast";
@@ -178,15 +183,41 @@ export const useToggleLike = (blogId: string) => {
 };
 
 
+export interface BlogCommentPage {
+  data: BlogComment[];
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  total: number;
+}
+
+// Row 377. This used to fetch the whole post and hand back the comments array,
+// which meant every comment on the post travelled with the page load and there
+// was no way to ask for another page. It now reads the comments endpoint, one
+// page at a time, so the page can show the first page and offer the rest.
+const fetchBlogComments = async (
+  blogId: string,
+  page: number
+): Promise<BlogCommentPage> => {
+  try {
+    const { data } = await axiosInstance.get<BlogCommentPage>(
+      `${API_BASE}/${blogId}/comments`,
+      { params: { page } }
+    );
+    return data;
+  } catch (error) {
+    throw handleApiError(error, "Failed to fetch comments");
+  }
+};
+
 export const useBlogComments = (blogId: string) => {
-  return useQuery<BlogComment[], Error>({
+  return useInfiniteQuery<BlogCommentPage, Error>({
     queryKey: ["blog", blogId, "comments"],
-    queryFn: async () => {
-      const blog = await fetchBlogById(blogId);
-      return blog.comments;
-    },
+    queryFn: ({ pageParam }) => fetchBlogComments(blogId, pageParam as number),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.page + 1 : undefined,
     enabled: !!blogId,
-    select: (comments) => comments.filter((comment) => !comment.isDeleted),
   });
 };
 

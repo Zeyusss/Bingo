@@ -24,7 +24,10 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import blogRoutes from "../../apps/blog-service/src/routes/blog.routes";
-import { blogAuthenticatedRateLimiter } from "../../apps/blog-service/src/middleware/rateLimiter";
+import {
+  blogAuthenticatedRateLimiter,
+  blogPublicRateLimiter,
+} from "../../apps/blog-service/src/middleware/rateLimiter";
 
 const layers: any[] = (blogRoutes as any).stack.filter((layer: any) => layer.route);
 const routes = layers.map((layer) => ({
@@ -33,9 +36,20 @@ const routes = layers.map((layer) => ({
   handlers: layer.route.stack.map((step: any) => step.handle) as unknown[],
 }));
 
+// The public reads, by path. All three carry the public limiter: the comments
+// page because it takes a page number, and the post list and post read because an
+// unrated handler that performs authorization is a high-severity finding.
+const PUBLIC_READS = ["/", "/:blogId", "/:blogId/comments"];
+
+// `/:blogId/comments` is both a public GET (row 377) and an authenticated POST,
+// so a route is identified by method and path, not by path alone.
+const isPublicRead = (route: { path: string; methods: string[] }) =>
+  route.methods.length === 1 &&
+  route.methods[0] === "get" &&
+  PUBLIC_READS.includes(route.path);
+
 it("rate-limits every authenticated blog route", () => {
-  const authenticated = routes.filter((route) => route.handlers.length > 1);
-  // Every route in the file except the two public reads.
+  const authenticated = routes.filter((route) => !isPublicRead(route));
   expect(authenticated.length).toBeGreaterThanOrEqual(18);
   for (const route of authenticated) {
     expect({ path: route.path, first: route.handlers[0] }).toEqual({
@@ -45,7 +59,22 @@ it("rate-limits every authenticated blog route", () => {
   }
 });
 
-it("leaves the public reads unlimited", () => {
-  const unguarded = routes.filter((route) => route.handlers.length === 1);
-  expect(unguarded.map((route) => route.path).sort()).toEqual(["/", "/:blogId"]);
+it("puts every public read behind the public limiter", () => {
+  for (const path of PUBLIC_READS) {
+    const route = routes.find(
+      (candidate) => candidate.path === path && candidate.methods.includes("get"),
+    );
+    expect({ path, methods: route?.methods }).toEqual({ path, methods: ["get"] });
+    expect({ path, handlers: route?.handlers }).toEqual({
+      path,
+      handlers: [blogPublicRateLimiter, expect.any(Function)],
+    });
+  }
+});
+
+it("leaves no blog route unguarded by one of the two limiters", () => {
+  // The property behind the test above: a route with a single handler has neither
+  // limiter, which is what CodeQL flags. There is no such route left.
+  const bare = routes.filter((route) => route.handlers.length === 1);
+  expect(bare.map((route) => route.path)).toEqual([]);
 });

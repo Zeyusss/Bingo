@@ -51,13 +51,26 @@ export const getSellerAbandonmentAnalytics = async (
     // money-side figure the flag keeps its meaning, and nothing soft-deletes a
     // paid order today, so it changes no number. The abandoned read does not
     // filter on it; see the note above this handler.
-    const [paidTotals, abandonedTotals, paidOrderCount, abandonedOrderCount] = await Promise.all([
+    const [paidTotals, abandonedTotals, paidOrderCount, abandonedOrderCount, awaitingPaymentOrderCount, cancelledOrderCount] = await Promise.all([
       fetchProductLineTotals(shopId, "Paid", { includeDeleted: false }),
       fetchProductLineTotals(shopId, "abandoned", { includeDeleted: true }),
-      // The conversion rate is per order rather than per product, so it is two
+      // The conversion rate is per order rather than per product, so it is
       // counts. `count` reads no documents.
       prisma.orders.count({ where: { shopId, status: "Paid", isDeleted: false } }),
       prisma.orders.count({ where: { shopId, status: "abandoned" } }),
+      // The third bucket, and the one this rate was missing: a checkout that
+      // started and has not finished. `pending_payment` is a session with no
+      // money behind it yet and `Pending` is cash on delivery waiting at the
+      // door - both were in neither term of "paid plus abandoned", so a COD-heavy
+      // shop read a completion rate over the orders that had already resolved and
+      // the drop-off before abandonment could not appear at all (row 410).
+      prisma.orders.count({
+        where: { shopId, status: { in: ["pending_payment", "Pending"] }, isDeleted: false },
+      }),
+      // A cancelled order started and has a row, so it belongs in the
+      // denominator. Dropping it raised the rate for the shops that cancel most.
+      // It has no card of its own: it is neither abandoned nor awaiting payment.
+      prisma.orders.count({ where: { shopId, status: "Cancelled", isDeleted: false } }),
     ]);
 
     // Build per-product stats
@@ -120,14 +133,27 @@ export const getSellerAbandonmentAnalytics = async (
     const totalRevenueEarned = stats.reduce((sum, s) => sum + s.revenueEarned, 0);
     const totalRevenueLost = stats.reduce((sum, s) => sum + s.revenueLost, 0);
 
+    // Every checkout that started, whatever became of it. The rate is over this
+    // denominator, not over paid plus abandoned, and the screen says so: a rate
+    // whose denominator is "the ones that already resolved" cannot show a
+    // drop-off, and it moves when a shop starts taking cash on delivery.
+    const started =
+      paidOrderCount + abandonedOrderCount + awaitingPaymentOrderCount + cancelledOrderCount;
+
     return res.status(200).json({
       success: true,
       shopId,
       totalRevenueEarned: Math.round(totalRevenueEarned * 100) / 100,
       totalRevenueLost: Math.round(totalRevenueLost * 100) / 100,
-      overallConversionRate: paidOrderCount + abandonedOrderCount > 0
-        ? Math.round((paidOrderCount / (paidOrderCount + abandonedOrderCount)) * 100)
-        : 0,
+      overallConversionRate: started > 0 ? Math.round((paidOrderCount / started) * 100) : 0,
+      checkoutFunnel: {
+        started,
+        completed: paidOrderCount,
+        abandoned: abandonedOrderCount,
+        awaitingPayment: awaitingPaymentOrderCount,
+        cancelled: cancelledOrderCount,
+        conversionRate: started > 0 ? Math.round((paidOrderCount / started) * 100) : 0,
+      },
       products: stats,
     });
   } catch (error) {
@@ -150,6 +176,8 @@ export const getAdminAbandonmentAnalytics = async (
     const [
       totalPaid,
       totalAbandoned,
+      totalAwaitingPayment,
+      totalCancelled,
       recentPaid,
       recentAbandoned,
     ] = await Promise.all([
@@ -159,6 +187,22 @@ export const getAdminAbandonmentAnalytics = async (
       prisma.orders.count({
         where: { status: 'abandoned', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
       }),
+      // The third bucket (row 410): a checkout that started and has not
+      // finished - a session with no money behind it, or cash on delivery
+      // waiting at the door. Both were outside "paid plus abandoned", so the
+      // funnel's first stage was defined by its last and the rate could not show
+      // a drop-off.
+      prisma.orders.count({
+        where: {
+          status: { in: ['pending_payment', 'Pending'] },
+          isDeleted: false,
+          createdAt: { gte: thirtyDaysAgo },
+        },
+      }),
+      // Cancelled started too, so it is in the denominator (row 410 review).
+      prisma.orders.count({
+        where: { status: 'Cancelled', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
+      }),
       prisma.orders.count({
         where: { status: 'Paid', isDeleted: false, createdAt: { gte: sevenDaysAgo } },
       }),
@@ -166,6 +210,8 @@ export const getAdminAbandonmentAnalytics = async (
         where: { status: 'abandoned', isDeleted: false, createdAt: { gte: sevenDaysAgo } },
       }),
     ]);
+
+    const started = totalPaid + totalAbandoned + totalAwaitingPayment + totalCancelled;
 
     // Revenue metrics (last 30 days)
     const [earnedRows, lostResult] = await Promise.all([
@@ -238,15 +284,19 @@ export const getAdminAbandonmentAnalytics = async (
       success: true,
       period: 'last_30_days',
       funnel: {
-        totalCheckoutsStarted: totalPaid + totalAbandoned,
+        // Every checkout that started: completed, abandoned, awaiting payment
+        // and cancelled. The four add up to the first stage, and both rates are
+        // over that same denominator (row 410). Abandoned rows are soft-deleted
+        // by the lifecycle sweep and this read filters isDeleted:false, so they
+        // leave the denominator as the sweep runs and the rate drifts up for
+        // unchanged behaviour; pre-existing, filed separately.
+        totalCheckoutsStarted: started,
         totalCompleted: totalPaid,
         totalAbandoned,
-        conversionRate: totalPaid + totalAbandoned > 0
-          ? Math.round((totalPaid / (totalPaid + totalAbandoned)) * 100)
-          : 0,
-        abandonmentRate: totalPaid + totalAbandoned > 0
-          ? Math.round((totalAbandoned / (totalPaid + totalAbandoned)) * 100)
-          : 0,
+        totalAwaitingPayment,
+        totalCancelled,
+        conversionRate: started > 0 ? Math.round((totalPaid / started) * 100) : 0,
+        abandonmentRate: started > 0 ? Math.round((totalAbandoned / started) * 100) : 0,
       },
       last7Days: {
         completed: recentPaid,

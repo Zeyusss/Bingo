@@ -656,6 +656,11 @@ export const getAllPublishedBlogs = async (
   }
 };
 
+// Row 377. One page of comments, the same shape the detail payload serves, so
+// the page that loads more and the page that arrives first agree on the fields.
+export const COMMENT_PAGE_SIZE = 10;
+export const MAX_COMMENT_PAGE_SIZE = 50;
+
 const blogDetailInclude = {
   // Row 375: the detail's meta line prints a count too, and its comment list is
   // not the whole set once it is paged, so the total rides with the row.
@@ -701,6 +706,10 @@ const blogDetailInclude = {
       },
     },
     orderBy: { createdAt: "desc" },
+    // Row 377: the first page only. The payload used to carry every comment on
+    // the post, which for a busy post is hundreds of rows on every page load,
+    // and there was no endpoint to ask for more because there was no endpoint.
+    take: COMMENT_PAGE_SIZE,
   },
 } satisfies Prisma.BlogInclude;
 
@@ -728,6 +737,90 @@ export const getMyBlogById = async (
     return res.json({
       success: true,
       data: formatBlogResponse(blog),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const commentPageSelect = {
+  id: true,
+  content: true,
+  createdAt: true,
+  user: {
+    select: {
+      id: true,
+      name: true,
+      isDeleted: true,
+      avatar: {
+        select: {
+          url: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.BlogCommentSelect;
+
+// The detail page used to receive every comment in one payload and had no way
+// to ask for another page, because there was no endpoint to ask. This serves
+// one page at a time under the same isDeleted:false filter the payload uses.
+export const getBlogComments = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const blogId = pathParam(req, "blogId");
+
+    if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
+      return res.status(400).json({ status: "error", message: "Invalid blogId format" });
+    }
+
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.max(
+      1,
+      Math.min(parseInt(req.query.limit as string) || COMMENT_PAGE_SIZE, MAX_COMMENT_PAGE_SIZE)
+    );
+
+    // The post has to be visible for its comments to be: same gate as the
+    // detail read, so comments on a post nobody may see are not served here.
+    const blog = await prisma.blog.findFirst({
+      where: {
+        id: blogId,
+        status: BlogStatus.Accepted,
+        isDeleted: false,
+        author: { isDeleted: false },
+      },
+      select: { id: true },
+    });
+    if (!blog) throw new NotFoundError("Blog not found.");
+
+    // One filter for the page, the total and the next-page flag. Three separate
+    // spellings of "not deleted" is how a total ends up counting comments the
+    // page will never show.
+    const where = { blogId, isDeleted: false };
+
+    const [rows, total] = await Promise.all([
+      prisma.blogComment.findMany({
+        where,
+        select: commentPageSelect,
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit + 1,
+      }),
+      prisma.blogComment.count({ where }),
+    ]);
+
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+
+    return res.json({
+      success: true,
+      data: maskDeletedAuthors(rows),
+      page,
+      limit,
+      hasMore,
+      total,
     });
   } catch (error) {
     return next(error);
@@ -1069,9 +1162,17 @@ export const reviewCommentReport = async (
     });
     if (!report) throw new NotFoundError("Report not found");
 
-    
-    await prisma.blogCommentReport.update({
-      where: { id: reportId },
+    // Row 381: only a report that is still waiting is decidable. Dismissing one
+    // was not final - a second pass over the queue could flip it to REVIEWED with
+    // `deleteComment`, and the comment the first pass cleared was deleted, with
+    // the response saying it worked. `deleteCommentByAdmin` settles a comment's
+    // open reports too, so this is reachable by working the queue in either order.
+    //
+    // The claim is the update itself, filtered on the state it expects: a read
+    // followed by an unconditional write would leave the same window between two
+    // admins working the queue at once.
+    const claimed = await prisma.blogCommentReport.updateMany({
+      where: { id: reportId, status: "PENDING" },
       data: {
         status: action,
         reviewedBy: adminId,
@@ -1079,7 +1180,21 @@ export const reviewCommentReport = async (
       },
     });
 
-    
+    if (claimed.count === 0) {
+      // Answer with the state it is actually in, so the queue can say why.
+      const settled = await prisma.blogCommentReport.findUnique({
+        where: { id: reportId },
+        select: { status: true },
+      });
+      if (!settled) throw new NotFoundError("Report not found");
+
+      return res.status(409).json({
+        success: false,
+        message: `This report is already ${settled.status.toLowerCase()}.`,
+        status: settled.status,
+      });
+    }
+
     if (deleteComment && action === "REVIEWED") {
       await prisma.blogComment.update({
         where: { id: report.commentId },
@@ -1105,30 +1220,51 @@ export const reviewCommentReport = async (
   }
 };
 
-// Upload image to ImageKit
+// Row 380: a blog image is recorded against the seller's shop, it goes into a
+// folder this service chose, and it can be removed again. Before this, every
+// blog image was owned by nobody: no row said who uploaded it, the folder came
+// from the request body, and nothing could ever clean it up, so the ImageKit
+// bill only grew. This is the class PR 152 fixed for product images.
+//
+// The folder is derived from the shop rather than taken from the caller. The
+// body's `folder` is still accepted so an older client does not break, and it is
+// ignored: a caller that chooses where its own files land is a caller that can
+// write into another shop's folder.
+const blogImageFolder = (shopId: string) => `/blogs/${shopId}`;
+
 export const uploadBlogImage = async (
   req: any,
   res: Response,
   next: NextFunction
 ) => {
   try {
-    const { file, fileName, folder } = req.body;
+    const { file, fileName } = req.body;
+    const sellerId = req.seller?.id;
+    const shopId = req.seller?.shop?.id;
 
-    if (!file || !fileName || !folder) {
+    if (!sellerId) {
+      throw new AuthError("Unauthorized: Not a seller");
+    }
+
+    // A file with no shop behind it has no owner and could never be deleted by
+    // anyone, so it is not accepted in the first place.
+    if (!shopId) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a seller with a shop can upload blog images.",
+      });
+    }
+
+    if (!file || !fileName) {
       return res
         .status(400)
         .json({ success: false, message: "Missing required fields." });
     }
 
-    if (
-      typeof file !== "string" ||
-      typeof fileName !== "string" ||
-      typeof folder !== "string" ||
-      !/^\/blogs(\/[A-Za-z0-9_-]+)*$/.test(folder)
-    ) {
+    if (typeof file !== "string" || typeof fileName !== "string") {
       return res
         .status(400)
-        .json({ success: false, message: "Images can only go in the blogs folder." });
+        .json({ success: false, message: "Missing required fields." });
     }
 
     if (!isValidImageBase64(file)) {
@@ -1142,8 +1278,31 @@ export const uploadBlogImage = async (
     const uploadResponse = await imagekit.upload({
       file,
       fileName: sanitizedFileName,
-      folder,
+      folder: blogImageFolder(shopId),
     });
+
+    // The file is on the CDN from here. A failure to record it would leave
+    // exactly the unowned upload this row is about, so the file is removed
+    // before the request fails.
+    try {
+      await prisma.images.create({
+        data: {
+          file_id: uploadResponse.fileId,
+          url: uploadResponse.url,
+          shopId,
+        },
+      });
+    } catch (error) {
+      try {
+        await imagekit.deleteFile(uploadResponse.fileId);
+      } catch (cleanupError) {
+        console.error(
+          `Could not remove an unrecorded blog image (${uploadResponse.fileId}) of shop ${shopId}; it needs removing by hand.`,
+          cleanupError
+        );
+      }
+      throw error;
+    }
 
     return res.status(201).json({
       success: true,
@@ -1152,6 +1311,96 @@ export const uploadBlogImage = async (
     });
   } catch (error) {
     console.error("Image Upload Failed:", error);
+    return next(error);
+  }
+};
+
+// Remove a blog image the caller's shop uploaded. The row is what makes this
+// possible at all, and it is also what makes the refusal possible: a file this
+// shop does not own is not this request's to delete, and a file nobody recorded
+// is not something a caller can claim.
+export const deleteBlogImage = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const sellerId = req.seller?.id;
+    const shopId = req.seller?.shop?.id;
+    const fileId = pathParam(req, "fileId");
+
+    if (!sellerId) {
+      throw new AuthError("Unauthorized: Not a seller");
+    }
+    if (!shopId) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a seller with a shop can delete blog images.",
+      });
+    }
+    if (!fileId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "fileId is required." });
+    }
+
+    const images = await prisma.images.findMany({
+      where: { file_id: fileId },
+      include: { products: { select: { shopId: true, isDeleted: true } } },
+    });
+
+    if (images.length === 0) {
+      return res.status(404).json({ success: false, message: "Image not found." });
+    }
+
+    // Every row for the file must belong to this shop. A row another shop wrote
+    // for the same file is not this shop's permission to delete it.
+    const owned = images.every(
+      (image: any) => (image.products?.shopId ?? image.shopId) === shopId
+    );
+    if (!owned) {
+      return res.status(403).json({ success: false, message: "Forbidden" });
+    }
+
+    // A live product still shows this file: deleting it would leave that product
+    // page with a broken image.
+    const stillInUse = images.some(
+      (image: any) => image.products != null && !image.products.isDeleted
+    );
+    if (stillInUse) {
+      return res.status(409).json({
+        success: false,
+        message: "This image is still used by a live product. Remove it from the product first.",
+      });
+    }
+
+    // A published post wearing this file as its cover would be left showing a
+    // broken image. The post's inline images are not checked: they are a string
+    // search over every post's content and this row's scope is ownership.
+    const asCover = await prisma.blog.findFirst({
+      where: { coverImage: images[0].url, isDeleted: false },
+      select: { id: true },
+    });
+    if (asCover) {
+      return res.status(409).json({
+        success: false,
+        message: "This image is the cover of a live post. Change the post's cover first.",
+      });
+    }
+
+    await imagekit.deleteFile(fileId);
+
+    // Only this shop's rows go: another shop's record of the same file id is not
+    // this request's to delete.
+    await prisma.images.deleteMany({
+      where: {
+        file_id: fileId,
+        OR: [{ shopId }, { products: { shopId } }],
+      },
+    });
+
+    return res.json({ success: true, message: "Image removed." });
+  } catch (error) {
     return next(error);
   }
 };
