@@ -452,12 +452,17 @@ await check("the CSRF token rotates with the session", async () => {
 
 await check("refresh rotates the token and a replayed old token revokes the family", async () => {
   const oldRefresh = userJar.c.refresh_token;
+  const oldCsrf = userJar.c.csrf_token;
   const r = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
   expectStatus(r, [200, 201], "refresh");
   expect(userJar.c.refresh_token && userJar.c.refresh_token !== oldRefresh, "refresh token was not rotated");
+  // The second browser holds the pair that existed before the refresh: the old
+  // refresh cookie and the token minted for it. Adopting after the refresh would
+  // hand it the new token and the replay would be refused for CSRF instead of
+  // being recognised as a replay - which is what the run showed.
   const second = new Jar();
   second.c.refresh_token = oldRefresh;
-  second.adopt(userJar);
+  second.c.csrf_token = oldCsrf;
   const r2 = await call("POST", "/api/refresh-token", { jar: second, body: { role: "user" } });
   expect(r2.status >= 400, `replayed rotated token returned ${r2.status}`);
   // the replay revoked the whole family, so the session minted a moment ago is dead too
