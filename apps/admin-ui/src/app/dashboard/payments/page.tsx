@@ -8,11 +8,14 @@ import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, Tab
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
+import { ORDER_STATUSES } from "@packages/utils/order-status";
 
 type OrdersApiResponse = {
   orders: any[];
   currentPage: number;
   totalPages: number;
+  // The server's count for the filter, not the count of the page on screen.
+  total?: number;
 };
 
 const PaymentsPage = () => {
@@ -129,10 +132,22 @@ const PaymentsPage = () => {
     Error,
     OrdersApiResponse
   >({
-    queryKey: ["admin-orders", page, limit],
+    // The status and the search are the server's, like the Orders page: filtering
+    // the ten rows of one page in the browser answered "no payments found" for
+    // anything on page two, and the count above the table was the count of the
+    // page rather than of the filter. A new filter is a new result set, so it
+    // starts from page one.
+    queryKey: ["admin-orders", page, limit, statusFilter, searchTerm],
     queryFn: async () => {
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+      });
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      const q = searchTerm.trim();
+      if (q) params.set("q", q);
       const res = await axiosInstance.get(
-        `/order/api/get-admin-orders?page=${page}&limit=${limit}`
+        `/order/api/get-admin-orders?${params.toString()}`
       );
       return res.data;
     },
@@ -143,13 +158,9 @@ const PaymentsPage = () => {
       ? data
       : { orders: [], currentPage: 1, totalPages: 1 };
   const orders = safeData.orders;
-  const filteredOrders = orders.filter(
-    (order: any) =>
-      (statusFilter === "all" || order.status === statusFilter) &&
-      (order.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        order.shop?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        order.user?.name?.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  // The server already applied the filter; filtering again here would only
+  // hide rows it returned.
+  const filteredOrders = orders;
   return (
     <div className="p-6 space-y-6">
 
@@ -162,7 +173,7 @@ const PaymentsPage = () => {
         </div>
         <div className="flex items-center gap-4">
           <div className="text-sm text-gray-500">
-            {filteredOrders.length} payments
+            {safeData.total ?? filteredOrders.length} payments
           </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
@@ -178,7 +189,10 @@ const PaymentsPage = () => {
           <Input
             placeholder="Search payments by order ID, shop, or buyer..."
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setPage(1);
+            }}
             className="pl-10"
           />
         </div>
@@ -189,13 +203,19 @@ const PaymentsPage = () => {
           <select
             id="status-filter"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
             className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="all">All</option>
-            <option value="Paid">Paid</option>
-            <option value="Pending">Pending</option>
-            <option value="Cancelled">Cancelled</option>
+            {/* Every word an order can hold, from the list the API accepts. */}
+            {ORDER_STATUSES.map((status) => (
+              <option key={status} value={status}>
+                {status}
+              </option>
+            ))}
           </select>
         </div>
       </div>

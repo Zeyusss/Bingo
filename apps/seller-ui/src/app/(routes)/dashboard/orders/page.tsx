@@ -203,12 +203,18 @@ const OrdersTable = () => {
             status: {
               value: filters.status,
               onChange: (value) => setFilter('status', value),
-              // Every word an order can hold, from the same list the API accepts.
-              // The list includes pending_payment and abandoned rows, so the
-              // filter can select them and hide them rather than only "all".
+              // Every word an order can hold, from the same list the API accepts -
+              // except abandoned. The lifecycle sweep soft-deletes abandoned
+              // orders and this list reads isDeleted:false, so that option would
+              // be empty except in the minutes before the sweep runs. The API
+              // still accepts it; the dropdown does not offer a filter that is
+              // almost always empty.
               options: [
                 { value: 'all', label: 'All Status' },
-                ...ORDER_STATUSES.map((status) => ({ value: status, label: status })),
+                ...ORDER_STATUSES.filter((status) => status !== 'abandoned').map((status) => ({
+                  value: status,
+                  label: status,
+                })),
               ],
             },
             deliveryStatus: {

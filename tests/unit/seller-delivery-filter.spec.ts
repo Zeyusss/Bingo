@@ -196,6 +196,26 @@ describe("getSellerOrders delivery filter", () => {
     expect(matches(where, orderedBob)).toBe(false);
   });
 
+  it("keeps a status filter and the Ordered delivery clause together", async () => {
+    const { where } = await call({ status: "pending_payment", deliveryStatus: "Ordered" });
+
+    expect(where.status).toBe("pending_payment");
+    expect(where.AND).toEqual([
+      {
+        OR: [
+          { deliveryStatus: "Ordered" },
+          { deliveryStatus: null },
+          { deliveryStatus: { isSet: false } },
+        ],
+      },
+    ]);
+    // Both clauses decide: a pending order with no delivery status is in, a paid
+    // one with no delivery status is out.
+    const base = { shopId: "shop-1", isDeleted: false };
+    expect(matches(where, { ...base, id: "a", status: "pending_payment" })).toBe(true);
+    expect(matches(where, { ...base, id: "b", status: "Paid" })).toBe(false);
+  });
+
   it("refuses an unknown delivery status instead of returning the unfiltered list", async () => {
     const { res, next } = await call({ deliveryStatus: "Processing" });
 

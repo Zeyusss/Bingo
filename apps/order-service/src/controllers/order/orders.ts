@@ -2278,8 +2278,9 @@ export const getRecentOrders = async (
 // the regex short.
 const MAX_ORDER_SEARCH = 80;
 
-// The statuses an order can hold. Anything else is refused rather than run as a
-// filter that matches nothing: a typo would otherwise look like "no orders".
+// Every order, one page at a time, with the search and the status filter in the
+// query. Anything outside ORDER_STATUSES is refused rather than run as a filter
+// that matches nothing: a typo would otherwise look like "no orders".
 
 export const getAdminOrders = async (
   req: any,
