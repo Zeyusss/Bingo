@@ -136,10 +136,10 @@ describe("the demote prompt", () => {
 
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(String(confirmSpy.mock.calls[0][0])).toContain("demote this seller to user");
-    // The seller prompt is exactly the pre-existing sentence: nobody has
-    // verified what a demoted seller loses, so it states no consequence.
+    // The seller prompt states the verified consequence and keeps the
+    // irreversibility (row 344: retireSeller + isAuthenticated's isDeleted 401).
     expect(String(confirmSpy.mock.calls[0][0])).toBe(
-      "Are you sure you want to demote this seller to user? This action cannot be undone."
+      "Are you sure you want to demote this seller to user? The account loses its seller access. This action cannot be undone."
     );
   });
 

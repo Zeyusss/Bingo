@@ -17,6 +17,7 @@ import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { orderTotalMinor } from '../utils/order-refund-record';
 import { buyerRefundCopy, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
 import type { RefundProviderState } from '../utils/processRefund';
+import { adminRecipient } from '@packages/libs/notify/admins';
 
 const logger = createLogger('order-service');
 
@@ -795,11 +796,16 @@ export const REFUND_JOB_ALERT_TITLE = 'Refund reconciliation job needs attention
 
 export const alertRefundJobFailure = async (message: string) => {
   try {
-    const adminUser = await prisma.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
+    const adminUser = await adminRecipient(logger);
+    if (!adminUser) {
+      // adminRecipient logged that there is no admin account. What that costs
+      // here is the whole alert: the failure it reports is now only in a log
+      // nobody reads, which is the thing this alert exists to stop.
+      logger.warning(
+        `[order-lifecycle] ${REFUND_JOB_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      return;
+    }
     const alreadyTold = await prisma.notifications.findFirst({
       where: {
         receiverId: adminUser.id,
@@ -818,6 +824,7 @@ export const alertRefundJobFailure = async (message: string) => {
         redirect_link: `/dashboard/orders`,
       },
     });
+    logger.info(`[order-lifecycle] Told admin ${adminUser.id}: ${REFUND_JOB_ALERT_TITLE}.`);
   } catch (notifyError) {
     logger.error(`[order-lifecycle] Could not alert the admin about the refund job: ${notifyError}`);
   }
@@ -862,7 +869,14 @@ export type SettleRefundDeps = {
     paymentIntentId: string | null;
     total: number;
   }) => Promise<{ refunded: boolean; pending?: boolean; message: string }>;
-  logger: { info: (message: string) => void; error: (message: string) => void };
+  // warning is optional: a caller that passes a two-method logger keeps working,
+  // and the line it would carry (an alert with no admin to send it to) is the
+  // one this job must not lose.
+  logger: {
+    info: (message: string) => void;
+    warning?: (message: string) => void;
+    error: (message: string) => void;
+  };
   now?: number;
 };
 
@@ -927,11 +941,15 @@ export const settlePendingRefund = async (
   // says the team has been told and that has to be true of every branch.
   const notifyAdminRefundNeedsManual = async (message: string) => {
     try {
-      const adminUser = await db.users.findFirst({
-        where: { role: 'admin' },
-        select: { id: true },
-      });
-      if (!adminUser) return;
+      // Through the injected client: this job's prisma is a dependency, and the
+      // recipient has to be resolved against the same one it writes with.
+      const adminUser = await adminRecipient(deps.logger, db);
+      if (!adminUser) {
+        deps.logger.warning?.(
+          `[order-lifecycle] Order ${order.id}: its refund needs manual settling, but no admin account exists to tell. Nothing was written, and the buyer was told the team has been told.`,
+        );
+        return;
+      }
       await db.notifications.create({
         data: {
           title: 'Cancelled order refund needs manual settling',
@@ -941,6 +959,7 @@ export const settlePendingRefund = async (
           redirect_link: `/dashboard/orders`,
         },
       });
+      deps.logger.info(`[order-lifecycle] Order ${order.id}: told admin ${adminUser.id} that its refund needs manual settling.`);
     } catch (notifyError) {
       deps.logger.error(
         `[order-lifecycle] Failed to notify admin about unsettled refund for order ${order.id}: ${notifyError}`,
@@ -1392,11 +1411,13 @@ export const COUPON_RECONCILE_ALERT_TITLE = 'Coupon usage reconcile stopped with
 // once an hour while it keeps stopping.
 export const alertCouponReconcileStopped = async (message: string) => {
   try {
-    const adminUser = await prisma.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
+    const adminUser = await adminRecipient(logger);
+    if (!adminUser) {
+      logger.warning(
+        `[order-lifecycle] ${COUPON_RECONCILE_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      return;
+    }
     const alreadyTold = await prisma.notifications.findFirst({
       where: {
         receiverId: adminUser.id,
@@ -1415,6 +1436,7 @@ export const alertCouponReconcileStopped = async (message: string) => {
         redirect_link: `/dashboard/cron-jobs`,
       },
     });
+    logger.info(`[order-lifecycle] Told admin ${adminUser.id}: ${COUPON_RECONCILE_ALERT_TITLE}.`);
   } catch (notifyError) {
     logger.error(`[order-lifecycle] Could not alert the admin about the coupon usage reconcile: ${notifyError}`);
   }
@@ -1477,14 +1499,53 @@ export const reconcileCouponUsageJob = scheduleJob('order-reconcile-coupon-usage
 //     --external:@prisma/client \
 //     --outfile=node_modules/.cache/stock-reconcile.cjs
 //   DATABASE_URL='mongodb://...' node node_modules/.cache/stock-reconcile.cjs
+export const STOCK_RECONCILE_ALERT_TITLE = 'Reserved stock reconcile stopped without writing';
+
+// The coupon side alerts on a stop and the stock side only logged. That was
+// defensible while a stop meant "the ceiling was hit and the backlog is being
+// worked off"; now one group key the job cannot read stops every product's
+// counter repair, and the only trace was a log line nobody reads. Same shape as
+// the coupon alert, once an hour while it keeps stopping.
+export const alertStockReconcileStopped = async (message: string) => {
+  try {
+    const adminUser = await prisma.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    const alreadyTold = await prisma.notifications.findFirst({
+      where: {
+        receiverId: adminUser.id,
+        title: STOCK_RECONCILE_ALERT_TITLE,
+        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (alreadyTold) return;
+    await prisma.notifications.create({
+      data: {
+        title: STOCK_RECONCILE_ALERT_TITLE,
+        message,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/cron-jobs`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(`[order-lifecycle] Could not alert the admin about the reserved stock reconcile: ${notifyError}`);
+  }
+};
+
 export const runReservedStockReconcile = async ({
   prisma: client,
   logger: log,
   reconcile = reconcileReservedStock,
+  alert = alertStockReconcileStopped,
 }: {
   prisma: any;
   logger: any;
   reconcile?: typeof reconcileReservedStock;
+  alert?: (message: string) => Promise<void>;
 }) => {
   const result = await reconcile({ prisma: client, logger: log, apply: true });
   if (result.stopped) {
@@ -1495,13 +1556,21 @@ export const runReservedStockReconcile = async ({
         `[order-lifecycle] Reserved stock reconcile raised ${result.fixed} of the ${result.differing} counters that were short; the rest wait for the next run (${result.stopped}).`,
       );
     } else {
-      // Nothing could be written: either every differing product has no
-      // reservedStock on its row, or the counters changed under the run. Both
-      // are visible on the admin job dashboard, and the message names the fix,
-      // so this is a log line rather than a notification.
-      log.error(
-        `[order-lifecycle] Reserved stock reconcile stopped without writing: ${result.stopped}. ${result.unwritable > 0 ? 'Products with no reservedStock need scripts/backfill-product-counters.mjs. ' : ''}Their counters stay short of their held rows until a run completes.`,
-      );
+      // Nothing could be written. The first sentence names every cause there
+      // is, because an operator reading it goes looking: a grouped row whose key
+      // could not be read (the whole run stops), every differing product having
+      // no reservedStock on its row, or the counters changing under the run.
+      // The counters stay short until a run completes, so this is a notification
+      // as well as a log line - one bad group key otherwise stops every
+      // product's repair with nothing but a log to show for it.
+      const message =
+        `[order-lifecycle] Reserved stock reconcile stopped without writing: ${result.stopped}. ` +
+        `Causes, in order: a grouped row whose key could not be read (the whole run stops until that data is fixed), ` +
+        `every differing product having no reservedStock on its row${result.unwritable > 0 ? ' (run scripts/backfill-product-counters.mjs)' : ''}, ` +
+        `or the counters changing under the run. ` +
+        `Their counters stay short of their held rows until a run completes.`;
+      log.error(message);
+      await alert(message);
     }
   }
   return result;

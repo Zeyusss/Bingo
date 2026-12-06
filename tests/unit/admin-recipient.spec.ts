@@ -48,3 +48,28 @@ describe("the admin an admin notification is written for", () => {
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("No admin account"));
   });
 });
+
+// Two admins is the case the old query could not answer the same way twice:
+// findFirst with no order is whichever document Mongo returns first, which can
+// differ between calls. The order is on the query, so the answer does not move.
+describe("with more than one admin account", () => {
+  it("picks the same admin on every call", async () => {
+    const admins = [
+      { id: "admin-old", createdAt: new Date("2025-01-01T00:00:00Z") },
+      { id: "admin-new", createdAt: new Date("2026-06-01T00:00:00Z") },
+    ];
+    // Mongo applies the order the query asks for; this applies the same rule.
+    db.users.findFirst.mockImplementation(async ({ orderBy }: any) => {
+      const sorted = [...admins].sort((a, b) =>
+        orderBy?.[0]?.createdAt === "asc" ? a.createdAt.getTime() - b.createdAt.getTime() : 0,
+      );
+      return sorted[0];
+    });
+
+    const first = await adminRecipientId();
+    const second = await adminRecipientId();
+
+    expect(first).toBe("admin-old");
+    expect(second).toBe(first);
+  });
+});

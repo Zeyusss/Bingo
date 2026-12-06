@@ -46,19 +46,32 @@ class Jar {
 }
 
 // Row 297: the double-submit token a real client sends on a cookie-authenticated
-// write. It reads its own role's cookie, exactly as the UIs do.
-const CSRF_COOKIES = ["csrf_token", "seller_csrf_token", "admin_csrf_token"];
-const csrfFor = (jar) => {
+// write. It reads the cookie of the role it is acting as, exactly as the UIs do
+// (libs/auth/csrf-client readCsrfToken), and falls back to another app's cookie
+// only when its own is missing - which is why most flows can pass no role: each
+// jar here holds one role's session.
+//
+// Row 326: the fallback is not a substitute for matching the role. One browser
+// can hold a buyer and a seller session at once, and the two tokens are not
+// interchangeable - each is the HMAC of that role's refresh session, so the
+// buyer's token is refused on a seller route even when it sits in the same jar.
+// A flow that models that shared browser passes csrfRole and gets the role's own
+// cookie, so the request carries what the UIs would carry.
+const CSRF_COOKIE_BY_ROLE = { user: "csrf_token", seller: "seller_csrf_token", admin: "admin_csrf_token" };
+const CSRF_COOKIES = Object.values(CSRF_COOKIE_BY_ROLE);
+const csrfFor = (jar, role) => {
   if (!jar) return undefined;
+  if (role) return jar.c[CSRF_COOKIE_BY_ROLE[role]];
   for (const name of CSRF_COOKIES) if (jar.c[name]) return jar.c[name];
   return undefined;
 };
 
-const call = async (method, path, { jar, body, ip, headers = {}, csrf = true, csrfToken } = {}) => {
+const call = async (method, path, { jar, body, ip, headers = {}, csrf = true, csrfToken, csrfRole } = {}) => {
   // The header a browser client would send, from the cookie the server set. A
-  // flow can opt out (csrf: false) to prove the check refuses, or pin an old
-  // value (csrfToken) to prove rotation.
-  const token = csrf === false ? undefined : csrfToken ?? csrfFor(jar);
+  // flow can opt out (csrf: false) to prove the check refuses, pin an old value
+  // (csrfToken) to prove rotation, or name the role it is acting as (csrfRole)
+  // when the jar holds more than one session.
+  const token = csrf === false ? undefined : csrfToken ?? csrfFor(jar, csrfRole);
   const res = await fetch(GATEWAY + path, {
     method,
     headers: {
@@ -478,6 +491,51 @@ await check("refresh asked for another role does not use the user cookie", async
   j.adopt(userJar);
   const r = await call("POST", "/api/refresh-token", { jar: j, body: { role: "admin" } });
   expect(r.status >= 400, `got ${r.status}, an admin refresh succeeded with a user cookie`);
+});
+
+// Row 326: the refusal a client can recover from is a 403 with a fresh token.
+// The other case is a browser holding an access cookie and no refresh session at
+// all: nothing is going to mint a token for it, so no retry helps, and a 403
+// there is a write the UI retries forever. It answers 401 SESSION_MISSING - the
+// status every client already treats as "sign in again" - and clears the dead
+// access cookie on the way out.
+await check("a write with no refresh session says the session is gone, not that the token is missing", async () => {
+  const orphan = new Jar();
+  orphan.c.access_token = userJar.c.access_token;
+  // The token is copied too: it cannot outlive the session it was minted for,
+  // and holding one must not turn the answer back into a 403.
+  orphan.c.csrf_token = userJar.c.csrf_token;
+  const r = await call("PUT", "/api/update-user-profile", { jar: orphan, body: { name: "Nobody" } });
+  expect(r.status === 401, `a write with no refresh session returned ${r.status}`);
+  expect(r.json?.code === "SESSION_MISSING", `code was ${JSON.stringify(r.json?.code)}`);
+  expect(!orphan.c.access_token, "the dead access cookie was left in the browser");
+});
+
+// Row 327: the three session-plumbing routes opt out of the CSRF refusal when the
+// browser presents no refresh session that verifies at all (skipWhenNoSession).
+// There is nothing to protect - the request cannot act as any identity - and the
+// handler's own answer is the right one: "no refresh token" for a refresh, which
+// also clears the cookie it was handed, and a logout that ends whatever the
+// browser still had. Without the opt-out a signed-out browser got a CSRF 403
+// where it used to get "no refresh token", and a dead refresh cookie was never
+// cleared, so the client kept presenting it.
+await check("refresh and both logouts answer for themselves when there is no session", async () => {
+  const empty = new Jar();
+  const refresh = await call("POST", "/api/refresh-token", { jar: empty, body: { role: "user" } });
+  expect(refresh.status === 400, `a refresh with no session returned ${refresh.status}`);
+  expect(refresh.json?.code !== "CSRF_TOKEN_MISSING", "a refresh with no session was refused as a CSRF failure");
+
+  // A cookie that no longer verifies: the handler clears what the browser sent.
+  const dead = new Jar();
+  dead.c.refresh_token = "not-a-token";
+  const stale = await call("POST", "/api/refresh-token", { jar: dead, body: { role: "user" } });
+  expect(stale.status === 400, `a refresh with a dead cookie returned ${stale.status}`);
+  expect(!dead.c.refresh_token, "the dead refresh cookie was left in the browser");
+
+  for (const route of ["/api/logout-user", "/api/logout-seller"]) {
+    const out = await call("POST", route, { jar: new Jar() });
+    expect(out.status === 200, `${route} with no session returned ${out.status}`);
+  }
 });
 
 await check("a token without an id (old format) is refused", async () => {
@@ -2287,6 +2345,30 @@ await check("malformed ids get a 400, not a 500, on the follow and unfollow rout
   }
 });
 
+
+// Row 326: the same browser holding a buyer and a seller session. The seller's
+// write has to carry the seller's token, not whichever CSRF cookie happens to be
+// first in the jar, and the buyer's token has to be refused on it.
+await check("a browser holding two sessions sends each route the token for its own role", async () => {
+  const shared = new Jar();
+  shared.c.seller_access_token = sellerJar.c.seller_access_token;
+  shared.c.seller_refresh_token = sellerJar.c.seller_refresh_token;
+  shared.c.seller_csrf_token = sellerJar.c.seller_csrf_token;
+  // The buyer's cookie is present in the jar too, as a browser that signed in as
+  // a buyer before the seller would hold it.
+  shared.c.csrf_token = userJar.c.csrf_token;
+  const body = { name: `Shared ${run}`, bio: "bio", address: "4 Test St", opening_hours: "9-5", category: ["home"] };
+
+  const asSeller = await call("POST", "/api/create-shop", { jar: shared, csrfRole: "seller", body });
+  // 409 is the shop this seller already has: the request got past the guard and
+  // the CSRF check and reached the handler, which is what the role's own token
+  // buys it.
+  expect(asSeller.status === 409, `the seller's own token got ${asSeller.status} instead of the handler's answer`);
+
+  const asBuyer = await call("POST", "/api/create-shop", { jar: shared, csrfToken: userJar.c.csrf_token, body });
+  expect(asBuyer.status === 403, `a buyer's token was accepted on a seller route: ${asBuyer.status}`);
+  expect(asBuyer.json?.code === "CSRF_TOKEN_MISSING", `code was ${JSON.stringify(asBuyer.json?.code)}`);
+});
 
 await check("creating a second shop answers 409, not a 500", async () => {
   const body = { name: `Second ${run}`, bio: "bio", address: "2 Test St", opening_hours: "9-5", category: ["home"] };

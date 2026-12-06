@@ -177,7 +177,10 @@ const CartPage = () => {
   
   useEffect(() => {
     if (addresses.length && !selectedAddressId) {
-      const defaultAddr = addresses.find((a) => a.isDefault);
+      // The default, and failing that the first saved address: an account whose
+      // only address predates the column has no default to find, and a cart with
+      // nothing selected is a buyer who has to notice.
+      const defaultAddr = addresses.find((a) => a.isDefault) ?? addresses[0];
       if (defaultAddr) setSelectedAddressId(defaultAddr.id);
     }
   }, [addresses, selectedAddressId]);

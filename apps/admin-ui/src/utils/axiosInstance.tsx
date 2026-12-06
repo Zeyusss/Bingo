@@ -1,5 +1,6 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { requestManager, RequestOptions } from './requestManager';
+import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/refresh-outcome';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
 
 declare module 'axios' {
@@ -25,6 +26,8 @@ const axiosInstance = axios.create({
 });
 
 let isRefreshing = false;
+// The recovery sentence is worth saying once, not once per failing request.
+let refreshRecoveryShown = false;
 // Row 323: each parked request keeps its own resolve AND reject, the way
 // user-ui's interceptor does. A resolve alone could not settle a request whose
 // refresh had already failed.
@@ -56,6 +59,8 @@ const onRefreshSuccess = () => {
   const parked = refreshSubscribers;
   refreshSubscribers = [];
   parked.forEach((waiter) => waiter.resolve());
+  // A refresh that worked clears the notice for the next time it is needed.
+  refreshRecoveryShown = false;
 };
 
 // Row 323: every request that joined the wait gets its own rejection. Clearing
@@ -178,13 +183,26 @@ axiosInstance.interceptors.response.use(
         // Release everyone parked behind this refresh before anything else, or
         // they wait for a refresh that will never come.
         onRefreshFailure(refreshError);
-        handleLogout();
+        // Only a refusal (400/401) ends the session; a 500, timeout or lost
+        // connection keeps it and surfaces the failure (row 285).
+        if (refreshWasRefused(refreshError)) {
+          handleLogout();
+        } else {
+          // Not a refusal, so the session stays. If the CSRF guard is what
+          // refused the refresh, say so with the one action that helps, rather
+          // than leaving every request to 401 in silence (row 285).
+          const recovery = refreshRecoveryMessage(refreshError);
+          if (recovery && showToast && !refreshRecoveryShown) {
+            refreshRecoveryShown = true;
+            showToast(recovery, 'error');
+          }
+        }
         // Row 323: reject with the ORIGINAL 401, not the refresh call's failure.
         // The refresh answers 400 when there is no refresh cookie and 403 when it
         // is refused, so a caller that switches on the status saw a number that
-        // says nothing about the request it made - and the same signed-out admin
-        // got a different status in the storefront than in this console. The
-        // refresh failure is still logged above.
+        // says nothing about the request it made - and the same signed-out
+        // person got a different status in the storefront than in this console.
+        // The refresh failure is still in the log above.
         return Promise.reject(error);
       }
     }

@@ -492,13 +492,20 @@ const UsersPage = () => {
         editFormData.role === "user" &&
         (isSellerRow(selectedEntity) || selectedEntity.role === "admin");
       if (demotingToUser) {
+        // What a demoted seller loses, verified: the demote route retires the
+        // seller (isDeleted set, shop and products hidden: admin-service
+        // controllers/admin/seller-retirement.ts), and isAuthenticated loads the
+        // seller row by the token's id and answers 401 "Account has been
+        // suspended or deleted." for a deleted one (packages/middleware/
+        // isAuthenticated.ts, the isDeleted branch near :215), so the token
+        // stops working on the next request, not at expiry. Row 344.
         const from = isSellerRow(selectedEntity) ? "seller" : "admin";
         if (
           !window.confirm(
             `Are you sure you want to demote this ${from} to user? ${
               from === "admin"
                 ? "The account loses access to the admin dashboard and every admin action. "
-                : ""
+                : "The account loses its seller access. "
             }This action cannot be undone.`
           )
         ) {

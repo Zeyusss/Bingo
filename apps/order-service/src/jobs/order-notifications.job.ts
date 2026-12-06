@@ -5,6 +5,7 @@ import { createLogger } from '@packages/libs/logs/structured-logger';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
 import { giveUpWhere, stillOwed } from '../utils/order-notify-filters';
+import { adminRecipient } from '@packages/libs/notify/admins';
 
 const logger = createLogger('order-service');
 
@@ -173,10 +174,7 @@ const notifyGroup = async (deps: NotifyDeps, group: OrderRow[]): Promise<boolean
       });
     }
 
-    const adminUser = await deps.prisma.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
+    const adminUser = await adminRecipient(deps.logger, deps.prisma);
     if (adminUser) {
       await deps.prisma.notifications.create({
         data: {
@@ -187,6 +185,11 @@ const notifyGroup = async (deps: NotifyDeps, group: OrderRow[]): Promise<boolean
           redirect_link: `/dashboard/orders`,
         },
       });
+      deps.logger.info(`[order-notify] Order ${orderId}: platform order alert written for admin ${adminUser.id}.`);
+    } else {
+      deps.logger.warning(
+        `[order-notify] Order ${orderId}: the platform order alert was not written, because no admin account exists to receive it.`,
+      );
     }
   } catch (error) {
     // The buyer already has their confirmation, so the orders are marked sent
@@ -228,11 +231,13 @@ const giveUp = async (
     `[order-notify] Order ${orderId} (orders ${ids.join(', ')}) has failed ${attempts} times; it is no longer retried. Send its confirmation by hand.`,
   );
   try {
-    const adminUser = await deps.prisma.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
+    const adminUser = await adminRecipient(deps.logger, deps.prisma);
+    if (!adminUser) {
+      deps.logger.warning(
+        `[order-notify] Order ${orderId}: the notice that its confirmation could not be sent was not written, because no admin account exists to receive it.`,
+      );
+      return;
+    }
     await deps.prisma.notifications.create({
       data: {
         title: 'Order confirmation could not be sent',
@@ -246,6 +251,7 @@ const giveUp = async (
         redirect_link: `/dashboard/orders`,
       },
     });
+    deps.logger.info(`[order-notify] Order ${orderId}: told admin ${adminUser.id} that its confirmation could not be sent.`);
   } catch (error) {
     deps.logger.error(
       `[order-notify] Could not raise an admin notification for order ${orderId} after ${attempts} failed attempts: ${error}`,
