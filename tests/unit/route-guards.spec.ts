@@ -80,6 +80,29 @@ describe("every route file is read", () => {
     expect(fixtureRules("route-chain")).toContain("unsupported-construct");
     expect(fixtureRules("non-literal-path")).toContain("unsupported-construct");
   });
+
+  it("reads a route file in a subdirectory of src/routes", () => {
+    // One level of readdir left apps/<app>/src/routes/v2/x.routes.ts invisible:
+    // not MOUNT-checked, not counted, no violation at all.
+    expect(fixtureRules("deep-route-file")).toContain("unmounted-route-file");
+  });
+
+  it('fails on router["get"](...) instead of skipping it', () => {
+    expect(fixtureRules("bracket-access")).toContain("unsupported-construct");
+  });
+
+  it("fails on a nested router that is not imported from its own route file", () => {
+    // Skipping every use(path, XRouter) hid a router defined in this same file
+    // twice: once at the mount, once at the scan, which only follows router.
+    expect(fixtureRules("inline-router")).toContain("unsupported-construct");
+    expect(explain(fixtureViolations("inline-router"))).toContain("internalRouter");
+  });
+
+  it("fails on a file in MOUNT that yields no route", () => {
+    // Renaming the router variable in cart.routes.ts took the count from 267 to
+    // 262 and the check still said ok.
+    expect(fixtureRules("mounted-no-routes")).toContain("mounted-file-no-routes");
+  });
 });
 
 describe("every route carries its guard", () => {
