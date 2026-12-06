@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { ipKeyGenerator } from 'express-rate-limit';
 import redis from '@packages/libs/redis';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 
@@ -17,8 +18,14 @@ export const ADMIN_CASE_LIMIT = {
   prefix: 'order-case-admin',
   windowMs: 60 * 1000,
   max: 20,
-  /** The key both count on: the signed-in account, after isAuthenticated. */
-  key: (req: any) => `user-${(req as any).user?.id ?? req.ip ?? 'unknown'}`,
+  /**
+   * The key both count on: the signed-in account, after isAuthenticated. The IP
+   * fallback goes through express-rate-limit's own ipKeyGenerator, which is what
+   * keeps a v6 address from counting as several: a raw `req.ip` there is the same
+   * client under every address in its /56.
+   */
+  key: (req: any) =>
+    `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
 };
 
 interface RateLimitOptions {
