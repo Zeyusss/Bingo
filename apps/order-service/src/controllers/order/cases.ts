@@ -17,16 +17,26 @@ import {
 } from "../../utils/case-rules";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
+import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
   isHelpAnswer,
+  isWriteConflict,
   orderRef,
+  readAnswerState,
   recordHelpAnswer,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const logger = createLogger("order-service");
+
+/**
+ * Another open took the request while this one was reading it. Not a failure:
+ * the answer is the same 409 a second open gets, and it is thrown inside the
+ * transaction so nothing this one created is left behind.
+ */
+class CaseAlreadyClaimed extends Error {}
 
 const isCashOrder = (order: any) => !order?.paymentIntentId;
 
@@ -203,9 +213,11 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
  * The answer is a line in the pair's own conversation (see
  * utils/help-request-answer), and the stamp is the claim: updateMany with the
  * two conditions that made the row eligible, so two clicks - or a double submit -
- * write one line, not two. Declining is an answer too, and it stamps the same
- * field: silence is not an answer, and a request the seller never answered must
- * stay distinguishable from one they refused.
+ * write one line, not two. The claim, the line and the notice are one
+ * transaction, so a stamp never exists without the line it stands for.
+ * Declining is an answer too, and it stamps the same field: silence is not an
+ * answer, and a request the seller never answered must stay distinguishable
+ * from one they refused.
  */
 export const answerHelpRequest = async (req: any, res: Response, next: NextFunction) => {
   try {
@@ -231,63 +243,90 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     }
 
     const now = new Date();
-    const claim = await prisma.help_requests.updateMany({
-      where: {
-        id: helpRequest.id,
-        AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
-      },
-      data: { sellerFirstReplyAt: now },
+
+    // The conversation is found or made first, outside the transaction: the
+    // lookup creates one when the pair has none, an empty conversation left by a
+    // failed answer is harmless, and it is a second document to lock otherwise.
+    const { conversation } = await findOrCreatePairConversation(prisma, {
+      userId: helpRequest.userId,
+      sellerId: String(sellerId),
     });
-    if (claim.count === 0) {
-      // Two ways to lose the claim, and they are different sentences: another
-      // answer got there first, or the buyer opened a case while this one was in
-      // flight. Telling a seller "already answered" when they never answered is
-      // the kind of refusal that reads as the product being broken.
-      const after = await prisma.help_requests.findUnique({ where: { id: helpRequest.id } });
-      return after?.caseOpenedAt
-        ? sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.")
-        : sendApiError(res, 409, "This request was already answered.");
+
+    // The claim, the line and the notice are one write. The claim used to be a
+    // write of its own, and the release below it existed to undo a stamp that
+    // had landed without the line - releasing it, retrying the release, and
+    // logging when the release failed and left a request nobody could answer.
+    // A stamp written in this transaction has no such state: a crash before the
+    // commit leaves the request untouched and answerable, and a crash after it
+    // leaves all three written, so a retry loses the claim and is refused.
+    //
+    // What makes one answer win is the claim's where clause - an updateMany
+    // whose condition is the field it sets. Two attempts in overlapping
+    // transactions cannot both match it, because the second is writing the
+    // document the first one holds, and Mongo aborts it as a write conflict.
+    // That is the same loss as a count of 0 and is answered the same way.
+    let written: { conversationId: string; messageId: string } | null = null;
+    let writeError: any = null;
+    try {
+      written = await prisma.$transaction(async (tx: any) => {
+        const claim = await tx.help_requests.updateMany({
+          where: {
+            id: helpRequest.id,
+            AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
+          },
+          data: { sellerFirstReplyAt: now },
+        });
+        if (claim.count === 0) return null;
+        return recordHelpAnswer(tx, {
+          helpRequest: {
+            id: helpRequest.id,
+            orderId: helpRequest.orderId,
+            userId: helpRequest.userId,
+            type: helpRequest.type,
+          },
+          sellerId: String(sellerId),
+          answer,
+          now,
+          conversation,
+        });
+      });
+    } catch (error: any) {
+      // A write conflict is a lost claim, not a failure. Everything else is a
+      // real failure and belongs to the error middleware.
+      if (!isWriteConflict(error)) throw error;
+      writeError = error;
     }
 
-    let written: { conversationId: string; messageId: string };
-    try {
-      written = await recordHelpAnswer(prisma, {
-        helpRequest: {
-          id: helpRequest.id,
-          orderId: helpRequest.orderId,
-          userId: helpRequest.userId,
-          type: helpRequest.type,
-        },
-        sellerId: String(sellerId),
-        answer,
-        now,
-      });
-    } catch (writeError: any) {
-      // The claim is the only thing that has happened, so it is the only thing
-      // to take back: a stamp with no line says the seller answered a buyer who
-      // was never told. Released, the request is answerable again.
+    if (!written) {
+      // The sentence is chosen from what the request records, not from the error.
+      // Two reasons, and both were a wrong sentence before:
       //
-      // Retried, and then said out loud. A release that fails silently is the
-      // worst of the three outcomes: the stamp stays, the buyer has no line, and
-      // the request can never be answered again by anyone. It is logged at error
-      // with the request and the order so a person can clear the stamp by hand.
-      let released = false;
-      for (let attempt = 0; attempt < 3 && !released; attempt += 1) {
-        try {
-          const undone = await prisma.help_requests.updateMany({
-            where: { id: helpRequest.id, sellerFirstReplyAt: now },
-            data: { sellerFirstReplyAt: null },
-          });
-          released = undone.count > 0;
-        } catch (releaseError: any) {
-          if (attempt === 2) {
-            logger.error(
-              `Help request ${helpRequest.id} on order ${helpRequest.orderId} is stamped answered but has no line and no notice: the release failed (${releaseError?.message}). Clear sellerFirstReplyAt on that request so the seller can answer it.`,
-            );
-          }
-        }
+      // A write conflict aborts the loser before the winner commits, so the first
+      // read after one can still show the request unclaimed. And the label Mongo
+      // puts on a retryable failure inside a transaction is on a step-down, an
+      // interrupted operation and a dropped connection too - each of which wrote
+      // nothing at all. Telling a seller "already answered" about a request they
+      // never answered reads as the product being broken, so nothing is refused
+      // on the strength of the error alone.
+      const after = await readAnswerState(prisma, helpRequest.id);
+      // Deleted between the read above and the claim: the request is gone, and
+      // that is the same answer the pre-read would have given.
+      if (!after) return sendApiError(res, 404, "Help request not found.");
+      if (after.caseOpenedAt) {
+        return sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.");
       }
-      throw writeError;
+      if (after.sellerFirstReplyAt) {
+        return sendApiError(res, 409, "This request was already answered.");
+      }
+      // Nothing is recorded, so nothing was written by anyone: this was not a
+      // lost claim. The failure stays a failure, and the seller's retry gets the
+      // truthful answer from whatever the request records by then.
+      throw (
+        writeError ??
+        new Error(
+          `Help request ${helpRequest.id} on order ${helpRequest.orderId}: the answer was neither written nor refused, and the request records no answer.`,
+        )
+      );
     }
 
     logger.info(
@@ -331,9 +370,23 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const now = new Date();
-    let created: any;
-    try {
-      created = await prisma.$transaction(async (tx: any) => {
+    const openOnce = () =>
+      prisma.$transaction(async (tx: any) => {
+        // The flag is the claim on the request, and it is taken before anything
+        // is created: the condition is the field it sets, so two opens cannot
+        // both match it and the loser leaves no case row and no freeze behind.
+        // The condition is caseOpenedAt alone - a seller who already answered
+        // does not stop the buyer opening a case, and that stays true.
+        //
+        // The request is read above and claimed here, so a flag set in between
+        // is what this refuses; the read is what makes the sentences friendly,
+        // not what makes the claim safe.
+        const claim = await tx.help_requests.updateMany({
+          where: { id: helpRequest!.id, AND: [unset("caseOpenedAt")] },
+          data: { caseOpenedAt: now },
+        });
+        if (claim.count === 0) throw new CaseAlreadyClaimed();
+
         const orderCase = await tx.order_cases.create({
           data: {
             orderId: order.id,
@@ -355,7 +408,6 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
                 : "seller_window_elapsed",
           },
         });
-        await tx.help_requests.update({ where: { id: helpRequest!.id }, data: { caseOpenedAt: now } });
         await tx.case_events.create({
           data: {
             caseId: orderCase.id,
@@ -373,7 +425,33 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         await setFundsFrozen({ orderId: order.id, caseId: orderCase.id, frozen: true, now, tx });
         return orderCase;
       });
+
+    let created: any;
+    try {
+      try {
+        created = await openOnce();
+      } catch (conflict: any) {
+        // The seller's answer and this open both write this request, and Mongo
+        // aborts one of the two as a write conflict. One retry settles it: the
+        // answer wrote a different field, so the claim is free to take and the
+        // case opens, which is the order the buyer's own sequence would give.
+        if (!isWriteConflict(conflict)) throw conflict;
+        created = await openOnce();
+      }
     } catch (error: any) {
+      if (error instanceof CaseAlreadyClaimed) {
+        return sendApiError(res, 409, "This order already has a case open.");
+      }
+      if (isWriteConflict(error)) {
+        // Conflicted twice, so the document is being written right now by
+        // someone else. If it is claimed, the case is theirs; if it is not,
+        // there is no answer here to give and the failure is a real one.
+        const after = await prisma.help_requests.findUnique({ where: { id: helpRequest!.id } });
+        if (after?.caseOpenedAt) {
+          return sendApiError(res, 409, "This order already has a case open.");
+        }
+        throw error;
+      }
       // helpRequestId is unique: a second open for the same ask is this, not a
       // second case.
       if (String(error?.code) === "P2002") {

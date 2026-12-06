@@ -10,7 +10,6 @@
 // The line is one string that both sides read, so it is written in the third
 // person. "You agreed" would be wrong on one side of the same row.
 import { HELP_TYPE_LABELS } from "./help-request-notify";
-import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 
 /** The senderType of a line the platform wrote. No client may send it. */
 export const SYSTEM_SENDER_TYPE = "system";
@@ -66,10 +65,69 @@ export const helpAnswerNotification = (input: {
 });
 
 /**
+ * Whether a write lost to another write rather than failing.
+ *
+ * Mongo aborts the losing side of two transactions writing the same document
+ * with a write conflict, and Prisma reports that as P2034. Both mean the same
+ * thing here: someone else's write got there first, so this attempt wrote
+ * nothing at all and the answer is to read the state that is now committed -
+ * not to answer the seller a 500 over a click they can safely repeat.
+ */
+export const isWriteConflict = (error: any): boolean =>
+  String(error?.code) === "P2034" ||
+  String(error?.code) === "112" ||
+  String(error?.codeName) === "WriteConflict" ||
+  (Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError"));
+
+/**
+ * What the request records, read after a failure rather than assumed from it.
+ *
+ * Three reads 15ms apart by default, because a write conflict aborts the loser
+ * before the winner commits: the first read after the conflict can still show
+ * the request unclaimed even though the answer was written. A caller that finds
+ * nothing here has proof that no answer exists, which is the only thing that
+ * makes a failure safe to report as one - and it is why the default is generous:
+ * a read that finds nothing rethrows, so waiting too little costs a 500 the
+ * seller can retry, never a wrong sentence.
+ *
+ * The reads are findUnique through Prisma, which goes to the primary, so a
+ * committed write is always visible to the next read. What the loop waits out is
+ * the winner's remaining work, not replication lag - an assumption that holds
+ * while Prisma points at the primary and would stop holding if it were ever
+ * pointed at a secondary.
+ */
+export async function readAnswerState(
+  client: any,
+  helpRequestId: string,
+  options: { attempts?: number; delayMs?: number } = {},
+): Promise<{ sellerFirstReplyAt?: Date | null; caseOpenedAt?: Date | null } | null> {
+  const attempts = options.attempts ?? 3;
+  const delayMs = options.delayMs ?? 15;
+  let row: any = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    row = await client.help_requests.findUnique({ where: { id: helpRequestId } });
+    if (row?.sellerFirstReplyAt || row?.caseOpenedAt) return row;
+    if (attempt < attempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return row;
+}
+
+/**
  * Write the answer: one system line in the pair's conversation, the stamp that
- * says the seller answered, and the buyer's notice. The stamp is taken by the
- * caller first (a claim only one answer can win), so this runs only for the
- * request whose claim succeeded.
+ * says the seller answered, and the buyer's notice. The caller owns the
+ * transaction and the claim (a conditional write only one answer can win), so
+ * this runs inside it and writes on the client it is handed.
+ *
+ * It opens no transaction of its own. One opened here would commit the line and
+ * the notice apart from the caller's claim, which is the state this function is
+ * called to prevent: a stamp committed without the line that says what it means.
+ *
+ * The conversation is required, not looked up here. The lookup creates a
+ * conversation when the pair has none, so it has to run outside the caller's
+ * transaction; a fallback here would put that create back inside it for any
+ * caller that forgot to pass one.
  */
 export async function recordHelpAnswer(
   client: any,
@@ -77,14 +135,13 @@ export async function recordHelpAnswer(
     helpRequest: { id: string; orderId: string; userId: string; type: string };
     sellerId: string;
     answer: HelpAnswer;
+    /** The pair's conversation, resolved by the caller before its transaction. */
+    conversation: { id: string };
     now?: Date;
   },
 ): Promise<{ conversationId: string; messageId: string }> {
   const now = input.now ?? new Date();
-  const { conversation } = await findOrCreatePairConversation(client, {
-    userId: input.helpRequest.userId,
-    sellerId: input.sellerId,
-  });
+  const { conversation } = input;
 
   const content = helpAnswerLine({
     orderId: input.helpRequest.orderId,
@@ -92,37 +149,34 @@ export async function recordHelpAnswer(
     answer: input.answer,
   });
 
-  // Both writes or neither. Apart, a line that landed with no notice left the
-  // buyer reading an answer the seller's retry would write again, and a notice
-  // that landed with no line told the buyer to open a chat with nothing in it.
-  const message = await client.$transaction(async (tx: any) => {
-    const written = await tx.message.create({
-      data: {
+  // Both writes or neither, because the caller's transaction is the boundary:
+  // apart, a line that landed with no notice left the buyer reading an answer
+  // the seller's retry would write again, and a notice that landed with no line
+  // told the buyer to open a chat with nothing in it.
+  const message = await client.message.create({
+    data: {
+      conversationId: conversation.id,
+      // Nobody's id: a system line attributed to the seller reads to the buyer
+      // as the seller having said it. Who answered is the stamp on the request.
+      senderId: SYSTEM_SENDER_ID,
+      senderType: SYSTEM_SENDER_TYPE,
+      kind: "system",
+      content,
+      createdAt: now,
+    },
+  });
+
+  await client.notifications.create({
+    data: {
+      ...helpAnswerNotification({
+        orderId: input.helpRequest.orderId,
+        type: input.helpRequest.type,
+        answer: input.answer,
         conversationId: conversation.id,
-        // Nobody's id: a system line attributed to the seller reads to the buyer
-        // as the seller having said it. Who answered is the stamp on the request.
-        senderId: SYSTEM_SENDER_ID,
-        senderType: SYSTEM_SENDER_TYPE,
-        kind: "system",
-        content,
-        createdAt: now,
-      },
-    });
-
-    await tx.notifications.create({
-      data: {
-        ...helpAnswerNotification({
-          orderId: input.helpRequest.orderId,
-          type: input.helpRequest.type,
-          answer: input.answer,
-          conversationId: conversation.id,
-        }),
-        creatorId: input.sellerId,
-        receiverId: input.helpRequest.userId,
-      },
-    });
-
-    return written;
+      }),
+      creatorId: input.sellerId,
+      receiverId: input.helpRequest.userId,
+    },
   });
 
   return { conversationId: conversation.id, messageId: message?.id ?? "" };

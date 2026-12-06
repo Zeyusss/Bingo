@@ -146,6 +146,7 @@ it("answers someone else's request as missing, and writes nothing", async () => 
 it("does not answer a request twice: the claim is what makes one line", async () => {
   // Another click, or another tab, already took the claim.
   prisma.help_requests.updateMany.mockResolvedValue({ count: 0 });
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, sellerFirstReplyAt: new Date() });
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
@@ -165,17 +166,94 @@ it("does not answer a request whose buyer has opened a case", async () => {
   expect(res.status).toHaveBeenCalledWith(409);
 });
 
-it("releases the stamp when the line cannot be written, so the request is answerable again", async () => {
-  prisma.message.create.mockRejectedValueOnce(new Error("mongo is down"));
+// The row is only written when its transaction commits, so a test can ask what
+// a crash at any point would leave behind - which is the whole question here.
+const durableRequest = () => {
+  const row: any = { id: "req-1" };
+  let pending: Record<string, any>[] = [];
+  let open = false;
+  const apply = (data: Record<string, any>) => {
+    for (const [field, value] of Object.entries(data)) {
+      if (value === null) delete row[field];
+      else row[field] = value;
+    }
+  };
+  const commit = () => {
+    apply(Object.assign({}, ...pending));
+    pending = [];
+  };
+  const begin = () => {
+    open = true;
+    pending = [];
+  };
+  const end = () => {
+    open = false;
+    pending = [];
+  };
+  // unset(field) is an OR of null and absent, so a clause is met when the field
+  // has a value. Every claim in this route is one of those.
+  const alreadySet = (where: any) =>
+    (where?.AND ?? []).some((clause: any) =>
+      (clause?.OR ?? []).some((arm: any) => {
+        const field = Object.keys(arm)[0];
+        return row[field] !== undefined && row[field] !== null;
+      })
+    );
+
+  prisma.help_requests.updateMany.mockImplementation(async ({ where, data }: any) => {
+    if (alreadySet(where)) return { count: 0 };
+    if (open) pending.push(data);
+    else apply(data);
+    return { count: 1 };
+  });
+  // The route reads the request twice - to find it, and again to decide what to
+  // say after a failure - and both reads see this row.
+  prisma.help_requests.findUnique.mockImplementation(async () => ({ ...helpRequest, ...row }));
+
+  prisma.$transaction.mockImplementation(async (fn: any) => {
+    begin();
+    try {
+      const result = await fn(prisma);
+      commit();
+      return result;
+    } finally {
+      end();
+    }
+  });
+
+  return { row, begin, commit, end };
+};
+
+it("a crash between the claim and the line leaves no stamp, so the request stays answerable", async () => {
+  const { row } = durableRequest();
+  // What the request looks like to anyone reading it at the moment the line is
+  // attempted. A crash here is the case the release loop could not cover: it
+  // never runs, so a stamp written before this point is permanent.
+  let stampedWhenTheLineWasAttempted: any;
+  prisma.message.create.mockImplementation(async () => {
+    stampedWhenTheLineWasAttempted = row.sellerFirstReplyAt;
+    throw new Error("mongo is down");
+  });
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
 
-  // A stamp with no line would say the seller answered a buyer who was never
-  // told, so the claim is taken back and the failure goes to the error middleware.
-  expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(2);
-  expect(prisma.help_requests.updateMany.mock.calls[1][0].data.sellerFirstReplyAt).toBeNull();
+  expect(stampedWhenTheLineWasAttempted).toBeUndefined();
+  expect(row.sellerFirstReplyAt).toBeUndefined();
+  // Nothing to take back, so nothing is taken back: one write, the claim, and
+  // the transaction it was in discarded it.
+  expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(1);
   expect(next).toHaveBeenCalledWith(expect.any(Error));
+
+  // And the seller can simply answer it: the request never left their list.
+  prisma.message.create.mockResolvedValueOnce({ id: "msg-1" });
+  const retry = makeRes();
+  const retryNext = jest.fn();
+  await answerHelpRequest(sellerReq(), retry, retryNext);
+
+  expect(retryNext).not.toHaveBeenCalled();
+  expect(retry.status).toHaveBeenCalledWith(200);
+  expect(row.sellerFirstReplyAt).toBeInstanceOf(Date);
 });
 
 it("lists only the seller's own unanswered requests, with the order reference", async () => {
@@ -219,54 +297,140 @@ describe("the seller limiter", () => {
     expect(block).toContain("req.seller?.id");
     expect(block).not.toContain("byUser: true");
   });
+});
 
 // The two writes are one transaction, so a half-written answer cannot exist: a
 // line with no notice leaves the buyer reading an answer the retry writes again,
 // and a notice with no line sends them to an empty chat.
-it("writes the line and the notice in one transaction", async () => {
+it("writes the claim, the line and the notice in one transaction", async () => {
+  const order: string[] = [];
+  prisma.$transaction.mockImplementationOnce(async (fn: any) => {
+    order.push("begin");
+    const result = await fn(prisma);
+    order.push("commit");
+    return result;
+  });
+  prisma.help_requests.updateMany.mockImplementation(async () => {
+    order.push("claim");
+    return { count: 1 };
+  });
+  prisma.message.create.mockImplementation(async () => {
+    order.push("line");
+    return { id: "msg-1" };
+  });
+  prisma.notifications.create.mockImplementation(async () => {
+    order.push("notice");
+    return { id: "note-1" };
+  });
+
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
 
+  // The claim is inside, between begin and commit. Written before the
+  // transaction it was a stamp nobody could undo if the process died next.
+  expect(order).toEqual(["begin", "claim", "line", "notice", "commit"]);
   expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  expect(res.status).toHaveBeenCalledWith(200);
+});
+
+it("a commit the seller never saw cannot be answered a second time", async () => {
+  const { row, begin, commit, end } = durableRequest();
+  // The writes landed, the answer to the seller did not: the connection dropped
+  // after the commit. The route cannot tell this from a failure, and the seller
+  // will click again.
+  prisma.$transaction.mockImplementationOnce(async (fn: any) => {
+    begin();
+    try {
+      const result = await fn(prisma);
+      commit();
+      throw new Error("the connection dropped after the commit");
+    } finally {
+      end();
+    }
+  });
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(next).toHaveBeenCalledWith(expect.any(Error));
+  expect(row.sellerFirstReplyAt).toBeInstanceOf(Date);
+  // Nothing was released: the stamp and the line it stands for are one commit,
+  // so there is no stamp to take back and no way to write the line twice.
+  expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(1);
+
+  const retry = makeRes();
+  const retryNext = jest.fn();
+  await answerHelpRequest(sellerReq(), retry, retryNext);
+
+  expect(retryNext).not.toHaveBeenCalled();
+  expect(retry.status).toHaveBeenCalledWith(409);
+  // One line, one notice, across both attempts.
   expect(prisma.message.create).toHaveBeenCalledTimes(1);
   expect(prisma.notifications.create).toHaveBeenCalledTimes(1);
 });
 
-it("releases the stamp when the notice fails after the line, because the line is rolled back with it", async () => {
-  // The transaction is what makes this "nothing was written": message.create
-  // succeeded inside it, the notice did not, so the line is gone too.
-  prisma.notifications.create.mockRejectedValueOnce(new Error("notifications are down"));
-  prisma.$transaction.mockImplementationOnce(async (fn: any) => {
-    throw new Error("transaction rolled back");
-  });
-
-  const res = makeRes();
-  await answerHelpRequest(sellerReq(), res, next);
-
-  expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(2);
-  expect(prisma.help_requests.updateMany.mock.calls[1][0].data.sellerFirstReplyAt).toBeNull();
-  expect(next).toHaveBeenCalledWith(expect.any(Error));
-  expect(res.status).not.toHaveBeenCalledWith(200);
-});
-
-it("says loudly when the release itself fails, instead of leaving a silent unanswerable request", async () => {
-  prisma.message.create.mockRejectedValueOnce(new Error("mongo is down"));
+it("answers 409 when the claim lost a write conflict, not 500", async () => {
+  // The other attempt's transaction committed the stamp while this one held the
+  // document; Mongo aborts the loser and Prisma reports it as P2034.
   prisma.$transaction.mockImplementationOnce(async () => {
-    throw new Error("mongo is down");
+    throw Object.assign(new Error("Transaction failed due to a write conflict or a deadlock."), { code: "P2034" });
   });
-  // The claim succeeded, so the first updateMany is the claim; every release
-  // attempt after it fails.
-  prisma.help_requests.updateMany
-    .mockResolvedValueOnce({ count: 1 })
-    .mockRejectedValue(new Error("mongo is still down"));
+  // And the winner's stamp is on the request by the time it is read.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, sellerFirstReplyAt: new Date() });
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
 
-  // Retried rather than given up on in one go.
-  expect(prisma.help_requests.updateMany.mock.calls.length).toBeGreaterThanOrEqual(4);
-  const logged = mockLoggerError.mock.calls.map((call) => String(call[0]));
-  expect(logged.some((line) => line.includes("the release failed") && line.includes("req-1"))).toBe(true);
-  expect(next).toHaveBeenCalledWith(expect.any(Error));
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json.mock.calls[0][0].message).toBe("This request was already answered.");
+  expect(prisma.message.create).not.toHaveBeenCalled();
 });
+
+it("does not call a transient failure an answer, because nothing was written", async () => {
+  // A step-down, an interrupted operation or a dropped connection carries the
+  // same retryable label a write conflict does, and wrote nothing at all. The
+  // request still records no answer, so the seller must not be told one exists.
+  prisma.$transaction.mockImplementationOnce(async () => {
+    throw Object.assign(new Error("connection reset"), { errorLabels: ["TransientTransactionError"] });
+  });
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(res.status).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: "connection reset" }));
+  const sentences = res.json.mock.calls.map((call) => JSON.stringify(call[0]));
+  expect(sentences.some((body) => body.includes("already answered"))).toBe(false);
+});
+
+it("answers 404 when the request was deleted between the read and the claim", async () => {
+  // The claim counts zero and the request is gone: that is the answer the
+  // pre-read would have given, not a failure.
+  prisma.help_requests.updateMany.mockResolvedValue({ count: 0 });
+  prisma.help_requests.findUnique
+    .mockResolvedValueOnce(helpRequest)
+    .mockResolvedValue(null);
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(404);
+  expect(prisma.message.create).not.toHaveBeenCalled();
+});
+
+it("re-reads the request before believing a failure, because the winner commits last", async () => {
+  // The conflict aborts the loser before the winner commits, so the first read
+  // can still show nothing. Two reads, a few milliseconds apart, and the stamp
+  // the second one finds is what decides the sentence.
+  const { readAnswerState } = require("../../apps/order-service/src/utils/help-request-answer");
+  prisma.help_requests.findUnique
+    .mockResolvedValueOnce({ ...helpRequest })
+    .mockResolvedValueOnce({ ...helpRequest, sellerFirstReplyAt: new Date() });
+
+  const row = await readAnswerState(prisma, "req-1", { attempts: 3, delayMs: 1 });
+
+  expect(row.sellerFirstReplyAt).toBeInstanceOf(Date);
+  expect(prisma.help_requests.findUnique).toHaveBeenCalledTimes(2);
 });

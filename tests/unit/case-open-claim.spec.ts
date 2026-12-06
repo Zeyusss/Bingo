@@ -1,0 +1,169 @@
+// Opening a case claims the help request.
+//
+// caseOpenedAt is written by this route and nowhere else, and it is never
+// cleared, so it is the request's permanent record that a case was opened on it.
+// The seller's answer reads it as one of the two conditions that make a request
+// answerable, which means two writers touch one document: the open writes this
+// field, the answer writes sellerFirstReplyAt.
+//
+// The write used to be an unconditional update, so it recorded a claim it had
+// not won: a second open whose read happened before the first one committed
+// still wrote the flag and still created a case row. It is an updateMany now,
+// with the flag unset as its condition, and the loser answers 409 without
+// creating anything.
+const prisma: any = {
+  orders: { findUnique: jest.fn() },
+  order_cases: { findFirst: jest.fn(), create: jest.fn() },
+  help_requests: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+  case_events: { create: jest.fn() },
+  $transaction: jest.fn(async (fn: any) => fn(prisma)),
+};
+
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
+jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
+  decideCase: jest.fn(),
+  settleManualRefund: jest.fn(),
+  setFundsFrozen: jest.fn(async () => {}),
+}));
+
+import { openCase } from "../../apps/order-service/src/controllers/order/cases";
+
+const { setFundsFrozen } = require("../../apps/order-service/src/utils/case-decision");
+
+const DAY = 24 * 60 * 60 * 1000;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const order = {
+  id: "order-1",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "Paid",
+  isDeleted: false,
+  estimatedDeliveryAt: null,
+  refundStatus: null,
+  fundsFrozenAt: null,
+  openCaseId: null,
+};
+
+// Unlocked: the seller's 48 hours are up.
+const helpRequest = {
+  id: "req-1",
+  orderId: "order-1",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  type: "damaged",
+  createdAt: new Date(Date.now() - 3 * DAY),
+  caseOpenedAt: null,
+};
+
+const conflict = () =>
+  Object.assign(new Error("Transaction failed due to a write conflict or a deadlock."), { code: "P2034" });
+
+let next: jest.Mock;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  next = jest.fn();
+  prisma.orders.findUnique.mockResolvedValue({ ...order });
+  prisma.order_cases.findFirst.mockResolvedValue(null);
+  prisma.help_requests.findFirst.mockResolvedValue({ ...helpRequest });
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
+  prisma.help_requests.updateMany.mockResolvedValue({ count: 1 });
+  prisma.order_cases.create.mockResolvedValue({ id: "case-1", unlockReason: "seller_window_elapsed" });
+  prisma.case_events.create.mockResolvedValue({ id: "event-1" });
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
+});
+
+it("opens the case and claims the request with it", async () => {
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(201);
+  expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(1);
+  expect(prisma.order_cases.create).toHaveBeenCalledTimes(1);
+  // The freeze is inside the same transaction, so an open case cannot exist
+  // without the order marked.
+  expect(setFundsFrozen).toHaveBeenCalledTimes(1);
+});
+
+it("claims on caseOpenedAt alone, so an answer does not stop the buyer opening a case", async () => {
+  // The seller answered and the buyer opens a case anyway: allowed, and it has to
+  // stay allowed. Only the case flag is a condition here.
+  prisma.help_requests.findFirst.mockResolvedValue({ ...helpRequest, sellerFirstReplyAt: new Date() });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+
+  const where = prisma.help_requests.updateMany.mock.calls[0][0].where;
+  expect(JSON.stringify(where)).toContain("caseOpenedAt");
+  expect(JSON.stringify(where)).not.toContain("sellerFirstReplyAt");
+  expect(res.status).toHaveBeenCalledWith(201);
+});
+
+it("refuses the open when another open claimed the request while this one was reading it", async () => {
+  // The read above saw an unclaimed request; by the time the transaction runs,
+  // the other open has committed the flag. This is the interleaving the
+  // unconditional write could not see: it wrote the flag again and went on to
+  // create a case row.
+  prisma.help_requests.updateMany.mockResolvedValue({ count: 0 });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  // Nothing was created and nothing was frozen: the loser leaves no trace.
+  expect(prisma.order_cases.create).not.toHaveBeenCalled();
+  expect(prisma.case_events.create).not.toHaveBeenCalled();
+  expect(setFundsFrozen).not.toHaveBeenCalled();
+});
+
+it("retries once when the seller's answer wrote the request at the same moment", async () => {
+  // Both writers touch one document, so Mongo aborts one of them as a write
+  // conflict. The answer wrote a different field, so the claim is still free:
+  // the case opens, which is the order the buyer's own sequence would give.
+  prisma.$transaction
+    .mockRejectedValueOnce(conflict())
+    .mockImplementationOnce(async (fn: any) => fn(prisma));
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(201);
+  expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+  // One case row, written by the attempt that committed.
+  expect(prisma.order_cases.create).toHaveBeenCalledTimes(1);
+});
+
+it("answers 409 when the retry conflicts too and the request is now claimed", async () => {
+  prisma.$transaction.mockRejectedValue(conflict());
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(prisma.order_cases.create).not.toHaveBeenCalled();
+});
+
+it("hands a second conflict on an unclaimed request to the error middleware", async () => {
+  // Conflicted twice with nothing claimed: this is not the buyer's answer to
+  // give, and pretending it is a refusal would hide a real failure.
+  prisma.$transaction.mockRejectedValue(conflict());
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: "P2034" }));
+  expect(res.status).not.toHaveBeenCalled();
+});
