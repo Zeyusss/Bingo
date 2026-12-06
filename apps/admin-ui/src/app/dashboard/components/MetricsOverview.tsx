@@ -77,9 +77,13 @@ export const MetricsOverview: React.FC = () => {
       icon: <Activity className="h-5 w-5" />,
     },
     {
-      title: "API Latency",
-      value: `${stats?.apiLatency || 0}ms`,
-      description: "Average response",
+      title: "Database Latency",
+      value:
+        stats?.databaseLatencyMs === undefined ||
+        stats.databaseLatencyMs === null
+          ? "Unknown"
+          : `${stats.databaseLatencyMs}ms`,
+      description: "Round trip, at last check",
       icon: <Zap className="h-5 w-5" />,
     },
   ];

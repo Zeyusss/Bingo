@@ -173,13 +173,14 @@ export async function fetchSystemStats() {
   ]);
   // One round trip, measured now. There is no history behind either number:
   // databaseReachable says whether the ping answered inside its 3s timeout, and
-  // apiLatency is that round trip in ms.
+  // databaseLatencyMs is that round trip - null when it did not answer, so a
+  // failure is not reported as a fast 0ms.
   return {
     totalUsers,
     activeSellers,
     ordersToday,
     databaseReachable: dbLatency !== null,
-    apiLatency: dbLatency ?? 0,
+    databaseLatencyMs: dbLatency,
   };
 }
 

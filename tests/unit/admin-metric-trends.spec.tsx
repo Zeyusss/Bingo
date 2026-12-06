@@ -13,7 +13,7 @@ const STATS = {
   activeSellers: 111,
   ordersToday: 313,
   databaseReachable: true,
-  apiLatency: 250,
+  databaseLatencyMs: 250,
 };
 
 jest.mock("apps/admin-ui/src/hooks/useDashboardData", () => ({
@@ -24,7 +24,7 @@ jest.mock("apps/admin-ui/src/hooks/useDashboardData", () => ({
       activeSellers: 111,
       ordersToday: 313,
       databaseReachable: true,
-      apiLatency: 250,
+      databaseLatencyMs: 250,
     },
     isLoading: false,
     error: null,
@@ -50,7 +50,7 @@ describe("admin metric strip", () => {
     expect(html).toContain(STATS.totalUsers.toLocaleString());
     expect(html).toContain(STATS.activeSellers.toLocaleString());
     expect(html).toContain(STATS.ordersToday.toLocaleString());
-    expect(html).toContain(`${STATS.apiLatency}ms`);
+    expect(html).toContain(`${STATS.databaseLatencyMs}ms`);
   });
 
   it("drops the health score that had no formula", () => {
@@ -68,8 +68,8 @@ describe("admin metric strip", () => {
     for (const value of FABRICATED_TRENDS) {
       expect(html).not.toContain(`${value}%`);
     }
-    // The database card reports reachability rather than a rate, so the strip
-    // has no percentage left to show.
+    // The two database cards report reachability and a round trip, not rates,
+    // so no percentage belongs on this strip at all.
     expect(percentTexts(html)).toEqual([]);
   });
 });

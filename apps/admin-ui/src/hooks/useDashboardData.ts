@@ -37,7 +37,9 @@ export interface SystemStatsData {
   // Whether the database answered the ping the server sends with this request.
   // Nothing records a history behind it, so it is not a percentage.
   databaseReachable: boolean;
-  apiLatency: number;
+  // The same round trip in ms, or null when the ping did not answer. A number
+  // here is one measurement, not an average over anything.
+  databaseLatencyMs: number | null;
 }
 
 export interface ResourceMonitorData {
