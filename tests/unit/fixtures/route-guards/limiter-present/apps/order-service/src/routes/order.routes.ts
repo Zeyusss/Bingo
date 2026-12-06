@@ -2,7 +2,7 @@
 // registration. This tree must pass the limiter rule; the pair is what proves the
 // rule reads the registration rather than a name it happens to find nearby.
 import express, {Router} from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 
 const router: Router = express.Router();
