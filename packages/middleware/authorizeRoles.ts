@@ -52,7 +52,27 @@ export const isUser = (req: any, res: Response, next: NextFunction) => {
 export const isAdmin = (req: any, res: Response, next: NextFunction) => {
   if (req.role !== "admin" && req.admin) {
     req.role = "admin";
-    req.user = req.user ?? req.admin;
+    // The operator, always - not only when `req.user` is empty.
+    //
+    // `req.user` is not always the admin on an admin route. isAuthenticated
+    // loads every live identity and makes the first one primary; the cookie list
+    // is fixed with admin_access_token first, so cookies alone always put the
+    // admin on `req.user` and this line changes nothing. But an admin token that
+    // arrives as an Authorization bearer behind a live buyer cookie is a later
+    // candidate: the buyer becomes primary on `req.user` and the admin lands on
+    // `req.admin`. Handlers on these routes read `req.user` as "who is acting"
+    // - an audit row, a reviewer id, a notification's creator - so filling it
+    // only when it was empty filed those records against the buyer and named no
+    // operator at all.
+    //
+    // One interaction to know about before chaining guards: isUser switches
+    // `req.role` to "user" for a non-admin `req.user`, so an isAdmin-then-isUser
+    // route would today fall through to the buyer and pass. With this line
+    // `req.user` is the admin, isUser leaves the role alone, and that route
+    // refuses with an AuthError (401). No route chains them (checked across every
+    // isAdmin registration), and refusing is the intended answer if one ever
+    // does.
+    req.user = req.admin;
   }
   if (req.role !== "admin") {
     return next(new AuthError("Access Denied ! You are not an admin."));
