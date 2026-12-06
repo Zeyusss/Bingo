@@ -7,8 +7,10 @@ import {
 import prisma from "@packages/libs/prisma";
 import { pushToParticipants } from "../live-events";
 import {
+  clearSeenMessages,
   isOnlineKey,
   getUnseenCount,
+  unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
 import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
@@ -468,6 +470,21 @@ export const deleteMessage = async (
       // happened to present.
       data: { deletedAt: new Date(), deletedBy: message.senderId },
     });
+
+    // The badge counted this message when it was sent, and a deleted message
+    // never appears in a rendered page - every read filters deletedAt - so no
+    // client can ever name its key. Left alone the member outlives the message:
+    // the thread opens empty and still says one, and every later message in the
+    // conversation refreshes the TTL that keeps it. The key is the one the write
+    // path built, and clearing both receivers is a no-op for whichever side
+    // never had it.
+    const deletedKey = unseenMessageKey(
+      message.senderType,
+      message.senderId,
+      new Date(message.createdAt).toISOString(),
+    );
+    await clearSeenMessages("user", message.conversationId, [deletedKey]);
+    await clearSeenMessages("seller", message.conversationId, [deletedKey]);
 
     // Tell any open thread to drop it now. Best effort: the database is
     // already right, and a failed push only means the message stays on screen

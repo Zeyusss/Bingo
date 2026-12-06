@@ -9,9 +9,12 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 jest.mock("@packages/libs/redis/message.redis", () => ({
+  clearSeenMessages: jest.fn(),
   clearUnseenCount: jest.fn(),
   isOnlineKey: jest.fn(),
   getUnseenCount: jest.fn(),
+  unseenMessageKey: (senderType: string, senderId: string, createdAt: string) =>
+    `${senderType}:${senderId}:${createdAt}`,
 }));
 
 jest.mock("@packages/error-handler", () => ({
@@ -22,6 +25,7 @@ jest.mock("@packages/error-handler", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { clearSeenMessages } from "@packages/libs/redis/message.redis";
 import { registerLiveSender } from "../../apps/chatting-service/src/live-events";
 import { deleteMessage } from "../../apps/chatting-service/src/controllers/chatting";
 
@@ -46,6 +50,9 @@ describe("deleteMessage", () => {
     db.message.findUnique.mockResolvedValue({
       id: messageId,
       senderId: "user-1",
+      senderType: "user",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
     const res = makeRes();
@@ -63,6 +70,9 @@ describe("deleteMessage", () => {
     db.message.findUnique.mockResolvedValue({
       id: messageId,
       senderId: "user-2",
+      senderType: "user",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
     const next = jest.fn();
@@ -88,6 +98,9 @@ describe("deleteMessage", () => {
     db.message.findUnique.mockResolvedValue({
       id: messageId,
       senderId: "user-1",
+      senderType: "user",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: new Date(),
     });
     const res = makeRes();
@@ -104,6 +117,9 @@ describe("deleteMessage", () => {
     db.message.findUnique.mockResolvedValue({
       id: messageId,
       senderId: "seller-1",
+      senderType: "seller",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
     const res = makeRes();
@@ -125,6 +141,9 @@ describe("deleteMessage", () => {
     db.message.findUnique.mockResolvedValue({
       id: messageId,
       senderId: "user-9",
+      senderType: "user",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
     const next = jest.fn();
@@ -143,6 +162,9 @@ describe("deleteMessage", () => {
     db.message.findUnique.mockResolvedValue({
       id: messageId,
       senderId: "seller-1",
+      senderType: "seller",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
     const res = makeRes();
@@ -160,6 +182,9 @@ describe("deleteMessage", () => {
       id: messageId,
       conversationId: "conv-1",
       senderId: "user-1",
+      senderType: "user",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
 
@@ -179,6 +204,9 @@ describe("deleteMessage", () => {
       id: messageId,
       conversationId: "conv-1",
       senderId: "user-1",
+      senderType: "user",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
     const res = makeRes();
@@ -186,5 +214,28 @@ describe("deleteMessage", () => {
     await deleteMessage({ params: { messageId }, user: { id: "user-1" } } as any, res, jest.fn());
 
     expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("clears the badge for a message deleted before anyone rendered it", async () => {
+    db.message.findUnique.mockResolvedValue({
+      id: messageId,
+      senderId: "user-1",
+      senderType: "user",
+      conversationId: "conv-1",
+      createdAt: new Date("2026-12-06T09:00:00.000Z"),
+      deletedAt: null,
+    });
+    const res = makeRes();
+
+    await deleteMessage({ params: { messageId }, user: { id: "user-1" } } as any, res, jest.fn());
+
+    // The member was added when the message was sent, and a deleted message
+    // never appears in a rendered page, so no client can ever name its key. The
+    // delete is the only place that can take it back out - without this the
+    // thread opens empty and still says one, for as long as later messages keep
+    // refreshing the set's TTL.
+    const key = "user:user-1:2026-12-06T09:00:00.000Z";
+    expect(clearSeenMessages).toHaveBeenCalledWith("user", "conv-1", [key]);
+    expect(clearSeenMessages).toHaveBeenCalledWith("seller", "conv-1", [key]);
   });
 });

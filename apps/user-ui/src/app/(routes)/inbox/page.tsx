@@ -298,6 +298,17 @@ const Page = () => {
     if (wsReady && !wasReady && sawCloseRef.current) {
       sawCloseRef.current = false;
       if (conversationId) {
+        // The thread on screen has to be marked again once it has refetched.
+        // The conversations above come back with their server counts, and the
+        // one mark this visit had for this conversation is already spent, so
+        // without this the open thread shows a badge next to messages that are
+        // on screen until something else happens to draw a zero.
+        setMarkedAsSeenConversations((prev) => {
+          if (!prev.has(conversationId)) return prev;
+          const next = new Set(prev);
+          next.delete(conversationId);
+          return next;
+        });
         queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
       }
       queryClient.invalidateQueries({ queryKey: ["conversations"] });

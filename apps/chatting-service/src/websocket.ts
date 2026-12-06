@@ -34,7 +34,11 @@ const reportOnce = (
   const marker = `${reason}:${userId}:${conversationId}`;
   if (reportedFrameProblems.has(marker)) return;
   if (reportedFrameProblems.size >= REPORTED_FRAME_PROBLEMS_MAX) {
-    reportedFrameProblems.clear();
+    // Evict the oldest, which is the one least likely to be asked about again.
+    // Clearing the whole set would forget every other user's marker and log
+    // their conversations a second time.
+    const oldest = reportedFrameProblems.values().next().value;
+    if (oldest !== undefined) reportedFrameProblems.delete(oldest);
   }
   reportedFrameProblems.add(marker);
   console.warn(line);
