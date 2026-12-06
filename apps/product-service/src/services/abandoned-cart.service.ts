@@ -3,6 +3,7 @@ import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { CART_EMAIL_LEASE_MS, claimableCartWhere } from '../utils/cart-claim-filters';
 
 
 
@@ -423,6 +424,8 @@ const updateAbandonedCartEmailSent = async (userId: string): Promise<void> => {
       where: { userId },
       update: {
         emailSentAt: new Date(),
+        // The stamp ends the claim, so the row is free for the next window.
+        emailLeaseUntil: null,
         emailCount: {
           increment: 1
         }
@@ -467,10 +470,58 @@ export const removeAbandonedCartRecord = async (userId: string) => {
   });
 };
 
-export const processAbandonedCarts = async (): Promise<{ sent: number; errors: number }> => {
+// The claim a reminder sweep takes on one cart before it sends.
+//
+// The cron lock cannot carry this: acquireCronLock fails open (a Redis command
+// timeout makes it return true), no job sets node-cron's noOverlap, and several
+// lock TTLs are shorter than the gap between their own ticks, so two copies of
+// the same sweep are normal rather than exceptional. A write that only one copy
+// can win is what keeps the buyer from being told twice.
+export const claimAbandonedCartEmail = async (userId: string, now = new Date()): Promise<boolean> => {
+  // The claim is a write on the cart record, so the record has to exist first.
+  // This creates it without a stamp; it is the same upsert trackAbandonedCart
+  // does, and it does not touch a row that is already there.
+  await prisma.abandoned_carts.upsert({
+    where: { userId },
+    update: {},
+    create: { userId },
+  });
+
+  const claimed = await prisma.abandoned_carts.updateMany({
+    where: claimableCartWhere(userId, now),
+    data: { emailLeaseUntil: new Date(now.getTime() + CART_EMAIL_LEASE_MS) },
+  });
+
+  return claimed.count === 1;
+};
+
+// A send that failed gives the row back, so the next sweep tries again instead
+// of waiting out the lease. It clears the lease only: nothing was stamped.
+export const releaseAbandonedCartClaim = async (userId: string): Promise<void> => {
+  await prisma.abandoned_carts.updateMany({
+    where: { userId },
+    data: { emailLeaseUntil: null },
+  });
+};
+
+export interface AbandonedCartRunDeps {
+  fetchCarts?: () => Promise<AbandonedCartData[]>;
+  claim?: (userId: string) => Promise<boolean>;
+  release?: (userId: string) => Promise<void>;
+  send?: (cart: AbandonedCartData) => Promise<void>;
+}
+
+export const processAbandonedCarts = async (
+  deps: AbandonedCartRunDeps = {}
+): Promise<{ sent: number; errors: number }> => {
+  const fetchCarts = deps.fetchCarts ?? (() => getAbandonedCarts(24));
+  const claim = deps.claim ?? ((userId: string) => claimAbandonedCartEmail(userId));
+  const release = deps.release ?? releaseAbandonedCartClaim;
+  const send = deps.send ?? sendAbandonedCartEmail;
+
   try {
     console.log('Starting abandoned cart processing...');
-    const abandonedCarts = await getAbandonedCarts(24); 
+    const abandonedCarts = await fetchCarts();
     console.log(`Found ${abandonedCarts.length} abandoned carts`);
 
     let sent = 0;
@@ -478,22 +529,30 @@ export const processAbandonedCarts = async (): Promise<{ sent: number; errors: n
 
     for (const cart of abandonedCarts) {
       try {
-        const existingRecord = await prisma.abandoned_carts.findUnique({
-          where: { userId: cart.userId }
-        });
-
-        if (existingRecord?.emailOptOut) continue;
-
-        if (existingRecord?.emailSentAt) {
-          const hoursSinceLastEmail = (Date.now() - existingRecord.emailSentAt.getTime()) / (1000 * 60 * 60);
-          if (hoursSinceLastEmail < 24) {
-            console.log(`Skipping user ${cart.userId} - email sent ${hoursSinceLastEmail.toFixed(1)} hours ago`);
-            continue;
-          }
+        // Claim before the send. The opt-out check and the 24-hour dedupe used to
+        // be a read here, and two runs that both read "not mailed yet" both sent.
+        // Both conditions now ride in the write that claims the row, so only one
+        // run can win it and the other moves on.
+        const mine = await claim(cart.userId);
+        if (!mine) {
+          console.log(`Skipping user ${cart.userId} - another run holds this cart or it was mailed in the last 24 hours`);
+          continue;
         }
 
-        await sendAbandonedCartEmail(cart);
-        sent++;
+        try {
+          await send(cart);
+          sent++;
+        } catch (error) {
+          // Nothing was stamped, so hand the row back rather than leaving the
+          // buyer to wait out the lease for a send that never happened.
+          try {
+            await release(cart.userId);
+          } catch (releaseError) {
+            console.error(`Could not release the reminder claim for user ${cart.userId}:`, releaseError);
+          }
+          throw error;
+        }
+
         await new Promise(resolve => setTimeout(resolve, 1000));
       } catch (error) {
         console.error(`Error processing cart for user ${cart.userId}:`, error);
