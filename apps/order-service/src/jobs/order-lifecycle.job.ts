@@ -193,6 +193,26 @@ export const abandonOrder = async (
         try {
           await deps.stripe.paymentIntents.cancel(order.paymentIntentId);
         } catch (cancelError) {
+          // A cancel that fails because the intent has already succeeded is
+          // money landing on the order this run just abandoned. It used to be
+          // logged and left to a webhook that may never arrive; the order is
+          // routed into the same grace-and-refund path the sweep uses instead.
+          let charged = false;
+          try {
+            const intent = await deps.stripe.paymentIntents.retrieve(order.paymentIntentId);
+            charged = intent?.status === 'succeeded';
+          } catch (lookError) {
+            deps.logger.warning(
+              `[order-lifecycle] Could not check payment intent ${order.paymentIntentId} of abandoned order ${orderId} after its cancel failed: ${lookError}`,
+            );
+          }
+          if (charged) {
+            await queueLostWebhookRefund(
+              deps.prisma as any,
+              { id: orderId, paymentIntentId: order.paymentIntentId },
+              deps.logger,
+            );
+          }
           deps.logger.warning(
             `[order-lifecycle] Could not cancel payment intent ${order.paymentIntentId} of abandoned order ${orderId}: ${cancelError}`,
           );
@@ -236,6 +256,63 @@ const sweepPage = async (
     take: SWEEP_PAGE - neverTried.length,
   } as any);
   return [...neverTried, ...tried];
+};
+
+// How long a charged order waits for its webhook before the sweep stops
+// trusting that it will arrive. Stripe retries a failed delivery for up to
+// three days, but the first attempt lands within seconds of the charge; an hour
+// is four sweeps, long enough for a retry to land and short enough that the
+// buyer hears about the refund the same day.
+const PAID_INTENT_GRACE_MS = 60 * 60 * 1000;
+
+// A charged order whose succeeded webhook has not arrived.
+//
+// The first sighting stamps the order and does nothing else: while a webhook may
+// still land it is the right owner, and it reopens an abandoned order and
+// completes it. After the grace period the order is claimed out of "abandoned"
+// in one compare-and-set and queued for the refund job.
+//
+// The status is the lock in both directions. The webhook claims with status in
+// [pending_payment, abandoned]; this claims with status "abandoned". Whichever
+// write lands first owns the order and the other finds its filter no longer
+// matches, so a webhook that arrives after this one wins completes nothing, and
+// the refund job settles the refund that is already queued.
+//
+// Returns true only when it queued the refund, so the caller knows it does not
+// have to stamp the order again.
+export const queueLostWebhookRefund = async (
+  db: any,
+  order: { id: string; paymentIntentId?: string | null; paidIntentSeenAt?: Date | null },
+  logger: { info: (message: string) => void; warning: (message: string) => void; error: (message: string) => void },
+): Promise<boolean> => {
+  const seenAt = order.paidIntentSeenAt ?? null;
+  if (!seenAt) {
+    // Stamped once, on the first sighting: the grace is measured from when this
+    // order was first seen charged, never from the latest look.
+    await db.orders.updateMany({
+      // unset(), not a bare null: an order that never carried the stamp has the
+      // field absent, and a null filter would match nothing and stamp nothing.
+      where: { id: order.id, status: 'abandoned', AND: [unset('paidIntentSeenAt')] },
+      data: { paidIntentSeenAt: new Date() },
+    });
+    return false;
+  }
+  if (Date.now() - new Date(seenAt).getTime() < PAID_INTENT_GRACE_MS) return false;
+
+  const claimed = await db.orders.updateMany({
+    where: { id: order.id, status: 'abandoned' },
+    data: {
+      status: 'Cancelled',
+      refundStatus: 'pending',
+      updatedAt: new Date(),
+      refundNote: `Payment ${order.paymentIntentId ?? 'on this order'} succeeded but its webhook never arrived, so the sweep cancelled the order and queued its refund.`,
+    },
+  });
+  if (claimed.count !== 1) return false;
+  logger.warning(
+    `[order-lifecycle] Order ${order.id} was charged (${order.paymentIntentId}) and no webhook arrived within the grace period; cancelled it and queued the refund.`,
+  );
+  return true;
 };
 
 export const sweepAbandonedOrders = async () => {
@@ -358,7 +435,7 @@ export const sweepAbandonedOrders = async () => {
     // the page forever.
     const staleIntentOrders = await sweepPage(
       { status: 'abandoned', paymentIntentId: { not: null } },
-      { id: true, paymentIntentId: true, sessionId: true, checkoutExpiresAt: true },
+      { id: true, paymentIntentId: true, sessionId: true, checkoutExpiresAt: true, paidIntentSeenAt: true },
       'updatedAt',
     );
     for (const stale of staleIntentOrders) {
@@ -366,8 +443,15 @@ export const sweepAbandonedOrders = async () => {
       try {
         const intent = await stripe.paymentIntents.retrieve(stale.paymentIntentId);
         if (LIVE_INTENT_STATUSES.has(intent.status)) {
-          // Money is moving or moved; the webhook owns this order and will
-          // reopen it. Leave the reference for refunds and reconciliation.
+          // Money is moving or moved. While a webhook may still arrive, this
+          // order is the webhook's: it reopens an abandoned order and completes
+          // it, so the reference is left alone. A webhook that never arrives is
+          // the case nothing else covers, so a success is watched from its first
+          // sighting and, once the grace period is up, claimed out of
+          // "abandoned" and queued for the refund job.
+          if (intent.status === 'succeeded') {
+            if (await queueLostWebhookRefund(prisma, stale, logger)) continue;
+          }
           await markSweepAttempt(stale.id);
           continue;
         }
@@ -1057,7 +1141,12 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
 // ─── Job 3: Clean up old abandoned orders ────────────────────────────────────
 // Runs once daily at 3am. Soft-deletes abandoned orders older than 30 days
 // to prevent DB bloat, while preserving the data for analytics via isDeleted flag.
-const cleanupAbandonedOrdersJob = scheduleJob('order-cleanup-abandoned', '0 3 * * *', trackedRun('order_cleanup_abandoned', async () => {
+//
+// It is a soft delete, and that is the whole risk: the document survives for
+// analytics, but every isDeleted-filtered read stops seeing it - including the
+// refund and reconcile paths - so an order deleted here is out of the money
+// system even though its rows are still on disk.
+export const cleanupAbandonedOrders = async () => {
   try {
     if (!(await acquireCronLock('order-cleanup-abandoned', 23 * 60 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - CLEANUP_AGE_DAYS * 24 * 60 * 60 * 1000);
@@ -1067,6 +1156,18 @@ const cleanupAbandonedOrdersJob = scheduleJob('order-cleanup-abandoned', '0 3 * 
         status: 'abandoned',
         createdAt: { lt: cutoff },
         isDeleted: false,
+        // Only orders that carry no payment intent reference at all: the sweep
+        // clears it once the intent is dead, and a charged order it queued for
+        // a refund leaves this status entirely. This does not prove an intent
+        // was settled, it proves there is no reference left that could still be
+        // charged. Deleting a row that still carries one is how a lost webhook
+        // became a lost record as well as lost money. Through unset(), because
+        // an order that never had a reference - cash on delivery, or written
+        // before the field existed - carries it absent rather than null.
+        //
+        // The cost, so it is not a surprise: an order whose intent never dies
+        // keeps its reference and is never cleaned up. That leak is row 184.
+        AND: [unset("paymentIntentId")],
       },
       data: {
         isDeleted: true,
@@ -1083,7 +1184,9 @@ const cleanupAbandonedOrdersJob = scheduleJob('order-cleanup-abandoned', '0 3 * 
     logger.error(`[order-lifecycle] cleanupAbandonedOrdersJob failed: ${error}`);
     throw error;
   }
-}));
+};
+
+const cleanupAbandonedOrdersJob = scheduleJob('order-cleanup-abandoned', '0 3 * * *', trackedRun('order_cleanup_abandoned', cleanupAbandonedOrders));
 
 
 // ─── Job 5: Take reviews off orders that stopped standing ────────────────────

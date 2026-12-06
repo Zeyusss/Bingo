@@ -36,6 +36,7 @@ describe("order filters on optional fields", () => {
     "notifyAbandonedAt",
     "notifyLeaseUntil",
     "notifyPendingAt",
+    "paidIntentSeenAt",
     "tokenVersion",
   ];
 
