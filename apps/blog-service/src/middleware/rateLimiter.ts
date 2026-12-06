@@ -61,9 +61,13 @@ export const createRateLimiter = (options: RateLimitOptions) => {
 // writing one are the same order of work for this service, and a single bucket
 // keeps the rule easy to reason about. RATE_LIMIT_BLOG_MAX overrides it for CI,
 // where one runner IP walks dozens of pages a minute.
+//
+// The default stays above the gateway's apiLimiter on /blogs (200 a minute): the
+// service must never be the tighter of the two, or it answers 429 to traffic the
+// gateway let through, and all 18 routes share this one bucket.
 const maxFromEnv = (() => {
   const v = parseInt(process.env.RATE_LIMIT_BLOG_MAX || "", 10);
-  return Number.isFinite(v) && v > 0 ? v : 120;
+  return Number.isFinite(v) && v > 0 ? v : 240;
 })();
 
 export const blogAuthenticatedRateLimiter = createRateLimiter({
