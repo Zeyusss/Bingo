@@ -64,12 +64,15 @@ const ownReason = (reason?: string | null) => {
 
 // How long the order has been waiting. The queue is oldest first, so this is the
 // number that says which row to look at next.
+// One unit per row, and the same three across the column: 12m, 7h, 2d. It used to
+// say "7 h" above "2 days", which reads as two different kinds of number.
 const waitingFor = (stamp: string) => {
   const ms = Date.now() - new Date(stamp).getTime();
-  const hours = Math.floor(ms / 3_600_000);
-  if (hours < 1) return `${Math.max(1, Math.floor(ms / 60_000))} min`;
-  if (hours < 48) return `${hours} h`;
-  return `${Math.floor(hours / 24)} days`;
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${Math.max(1, minutes)}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
 };
 
 const ReconciliationQueuePage = () => {
@@ -244,7 +247,7 @@ const ReconciliationQueuePage = () => {
                         <button
                           onClick={() => void clear(row)}
                           disabled={clearing === row.id}
-                          className="inline-flex items-center gap-2 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:opacity-50"
+                          className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:opacity-50"
                         >
                           <AlertTriangle size={14} />
                           {clearing === row.id ? "Completing..." : "Complete order"}
