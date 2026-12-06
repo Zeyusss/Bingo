@@ -270,6 +270,35 @@ const UsersPage = () => {
     });
   }, [entities, searchTerm, roleFilter, showDeleted, showBlocked]);
 
+  // The header count. `filteredEntities` is what this page is showing after the
+  // search box, so the total beside it has to come from the same population.
+  // It used to print the users total against the merged users+sellers list, and
+  // fall back to the page length when the total was missing, which invented a
+  // denominator out of ten rows.
+  const countLine = (() => {
+    const shown = filteredEntities.length;
+    const totalUsers =
+      typeof meta.totalUsers === "number" ? meta.totalUsers : null;
+    const totalSellers =
+      typeof meta.totalSellers === "number" ? meta.totalSellers : null;
+
+    if (roleFilter === "all") {
+      // With no total there is nothing the row count can honestly qualify, so
+      // the header says nothing rather than a number that reads as a population.
+      if (totalUsers === null && totalSellers === null) return null;
+      return `${shown} of ${(totalUsers ?? 0) + (totalSellers ?? 0)} users and sellers`;
+    }
+    if (roleFilter === "seller") {
+      return totalSellers === null ? null : `${shown} of ${totalSellers} sellers`;
+    }
+    // User and admin are client-side slices of the users collection, and the
+    // server sends no per-role count, so there is no total to put beside them.
+    // The words say "on this page" because that is all the number is: filtering
+    // to Admin over a page of buyers reads 0, which is the page, not the
+    // population.
+    return `${shown} shown on this page`;
+  })();
+
   const blockMutation = useMutation({
     mutationFn: async ({
       id,
@@ -530,10 +559,9 @@ const UsersPage = () => {
           </p>
         </div>
         <div className="flex items-center gap-4">
-          <div className="text-sm text-gray-500">
-            {filteredEntities.length} of {meta.totalUsers || entities.length}{" "}
-            users
-          </div>
+          {countLine && (
+            <div className="text-sm text-gray-500">{countLine}</div>
+          )}
           <HelpButton
             onClick={() => setShowHelpModal(true)}
             text="Users Help"
