@@ -67,10 +67,13 @@ const refuse = (req: any, res: any, next: any) => {
   // as a bearer behind a live buyer cookie. That resolution is proven where it
   // happens, in admin-identity-middleware.spec.ts, through the real middleware.
   req.user = { id: "admin-1", role: "admin" };
-  // A decoy: a second admin identity beside the operator, which is the state the
-  // bearer case leaves behind. The handler must file its records against
-  // `req.user`, so a reintroduced `req.admin?.id ?? req.user?.id` would name
-  // admin-2 and the assertions below would go red.
+  // A decoy: a second admin identity beside the operator. The reachable state
+  // this mirrors is two different admin tokens on one request - an admin cookie
+  // for A as primary, an admin bearer for B beside it - which is the one shape
+  // where a fallback to `req.admin` names the wrong admin. It is not the
+  // buyer-bearer case: there both identities point at the same account. The
+  // handler must file against `req.user`, so a reintroduced
+  // `req.admin?.id ?? req.user?.id` would name admin-2 and these assertions go red.
   if (req.headers["x-test-decoy-admin"]) {
     req.admin = { id: "admin-2", role: "admin" };
   }
