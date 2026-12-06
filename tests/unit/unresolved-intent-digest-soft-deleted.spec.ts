@@ -57,7 +57,11 @@ describe("unresolved intent digest names a soft-deleted order (row 240)", () => 
     // And the digest says what the marker means, so the click-through is not
     // read as an order that does not exist.
     expect(message).toContain("not in the order list");
-    expect(message).toContain("work it from its payment intent at the provider");
+    // No advice about how to resolve it: no admin route takes a payment intent
+    // id, and provider access is not something this code can promise. What it
+    // can say is that the reference is all the digest has.
+    expect(message).toContain("cannot be opened there");
+    expect(message).toContain("only reference this digest carries");
     // The live order carries no marker of its own.
     expect(message).toContain("live-order (pi_live)");
     expect(message).not.toContain("live-order (pi_live) [");

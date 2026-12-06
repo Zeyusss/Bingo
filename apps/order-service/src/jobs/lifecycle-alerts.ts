@@ -67,7 +67,7 @@ export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => 
     if (recent) continue;
     await prisma.notifications.create({ data: {
       title: UNRESOLVED_INTENT_ALERT_TITLE,
-      message: `${count} checkout order(s) still reference an unresolved payment intent at least 48 hours after creation. Check the provider and reconcile before changing or deleting anything. No order was changed. Oldest ${orders.length}: ${named}${softDeletedNamed > 0 ? ' An order marked soft-deleted is not in the order list: work it from its payment intent at the provider.' : ''}`,
+      message: `${count} checkout order(s) still reference an unresolved payment intent at least 48 hours after creation. Check the provider and reconcile before changing or deleting anything. No order was changed. Oldest ${orders.length}: ${named}${softDeletedNamed > 0 ? ' An order marked soft-deleted is not in the order list and cannot be opened there; its payment intent id is the only reference this digest carries for it.' : ''}`,
       creatorId: admin.id, receiverId: admin.id, redirect_link: '/dashboard/orders',
     } });
   }
