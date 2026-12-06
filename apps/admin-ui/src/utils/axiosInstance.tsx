@@ -31,7 +31,12 @@ let refreshRecoveryShown = false;
 // Row 323: each parked request keeps its own resolve AND reject, the way
 // user-ui's interceptor does. A resolve alone could not settle a request whose
 // refresh had already failed.
-type RefreshWaiter = { resolve: () => void; reject: () => void };
+type RefreshWaiter = {
+  resolve: () => void;
+  // Rejected with the reason the interceptor chose: the request's own 401 when
+  // the refresh was refused, the refresh's failure when it was not.
+  reject: (reason: unknown) => void;
+};
 let refreshSubscribers: RefreshWaiter[] = [];
 let rateLimitCount = 0;
 let lastRateLimitTime = 0;
@@ -68,10 +73,10 @@ const onRefreshSuccess = () => {
 // lead request's error was correct and did not help, because the parked ones
 // never reached their own error path. Each waiter rejects with its own
 // request's error, so it lands in its own catch with its own status.
-const onRefreshFailure = () => {
+const onRefreshFailure = (reason: unknown) => {
   const parked = refreshSubscribers;
   refreshSubscribers = [];
-  parked.forEach((waiter) => waiter.reject());
+  parked.forEach((waiter) => waiter.reject(reason));
 };
 
 
@@ -147,9 +152,9 @@ axiosInstance.interceptors.response.use(
         return new Promise<void>((resolve, reject) => {
           subscribeTokenRefresh({
             resolve: () => resolve(axiosInstance(originalRequest)),
-            // Its own 401, so this request fails the way it would have on its
-            // own rather than waiting for a refresh that already failed.
-            reject: () => reject(error),
+            // Its own reject, so this request settles the way it would have on
+            // its own rather than waiting for a refresh that already failed.
+            reject,
           });
         });
       }
@@ -180,30 +185,30 @@ axiosInstance.interceptors.response.use(
           console.error('Token refresh failed:', refreshError.message);
         }
         isRefreshing = false;
-        // Release everyone parked behind this refresh before anything else, or
-        // they wait for a refresh that will never come.
-        onRefreshFailure();
-        // Only a refusal (400/401) ends the session; a 500, timeout or lost
-        // connection keeps it and surfaces the failure (row 285).
+        // Row 323: a refusal ends the session, so the lead request and everything
+        // parked behind it fail as a 401 - the status a page signs someone out
+        // on. Every parked request is itself a 401, so the lead's error carries
+        // the status its own error would have.
         if (refreshWasRefused(refreshError)) {
+          onRefreshFailure(error);
           handleLogout();
-        } else {
-          // Not a refusal, so the session stays. If the CSRF guard is what
-          // refused the refresh, say so with the one action that helps, rather
-          // than leaving every request to 401 in silence (row 285).
-          const recovery = refreshRecoveryMessage(refreshError);
-          if (recovery && showToast && !refreshRecoveryShown) {
-            refreshRecoveryShown = true;
-            showToast(recovery, 'error');
-          }
+          return Promise.reject(error);
         }
-        // Row 323: reject with the ORIGINAL 401, not the refresh call's failure.
-        // The refresh answers 400 when there is no refresh cookie and 403 when it
-        // is refused, so a caller that switches on the status saw a number that
-        // says nothing about the request it made - and the same signed-out
-        // person got a different status in the storefront than in this console.
-        // The refresh failure is still in the log above.
-        return Promise.reject(error);
+        // Row 285: the refresh did not answer the question - a 500, a timeout, a
+        // lost connection - or the CSRF guard refused the call. The session
+        // stays, so nothing here may look like an authentication failure: the
+        // dashboard guard sends a 400/401 straight to /login, so rejecting with
+        // the request's own 401 would bounce a signed-in admin to the login
+        // screen mid-task over a blip. The request fails with the refresh's
+        // failure instead, which the page reports as a failure, and the parked
+        // ones fail the same way.
+        onRefreshFailure(refreshError);
+        const recovery = refreshRecoveryMessage(refreshError);
+        if (recovery && showToast && !refreshRecoveryShown) {
+          refreshRecoveryShown = true;
+          showToast(recovery, 'error');
+        }
+        return Promise.reject(refreshError);
       }
     }
     
