@@ -82,11 +82,19 @@ export const isWriteConflict = (error: any): boolean =>
 /**
  * What the request records, read after a failure rather than assumed from it.
  *
- * Two reads a few milliseconds apart, because a write conflict aborts the loser
+ * Three reads 15ms apart by default, because a write conflict aborts the loser
  * before the winner commits: the first read after the conflict can still show
  * the request unclaimed even though the answer was written. A caller that finds
  * nothing here has proof that no answer exists, which is the only thing that
- * makes a failure safe to report as one.
+ * makes a failure safe to report as one - and it is why the default is generous:
+ * a read that finds nothing rethrows, so waiting too little costs a 500 the
+ * seller can retry, never a wrong sentence.
+ *
+ * The reads are findUnique through Prisma, which goes to the primary, so a
+ * committed write is always visible to the next read. What the loop waits out is
+ * the winner's remaining work, not replication lag - an assumption that holds
+ * while Prisma points at the primary and would stop holding if it were ever
+ * pointed at a secondary.
  */
 export async function readAnswerState(
   client: any,

@@ -404,6 +404,22 @@ it("does not call a transient failure an answer, because nothing was written", a
   expect(sentences.some((body) => body.includes("already answered"))).toBe(false);
 });
 
+it("answers 404 when the request was deleted between the read and the claim", async () => {
+  // The claim counts zero and the request is gone: that is the answer the
+  // pre-read would have given, not a failure.
+  prisma.help_requests.updateMany.mockResolvedValue({ count: 0 });
+  prisma.help_requests.findUnique
+    .mockResolvedValueOnce(helpRequest)
+    .mockResolvedValue(null);
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(404);
+  expect(prisma.message.create).not.toHaveBeenCalled();
+});
+
 it("re-reads the request before believing a failure, because the winner commits last", async () => {
   // The conflict aborts the loser before the winner commits, so the first read
   // can still show nothing. Two reads, a few milliseconds apart, and the stamp

@@ -1,7 +1,11 @@
 // Row 316: a buyer's help request gave the seller 48 hours to answer and never
 // told the seller it existed. The row carried sellerNotifiedAt and
-// sellerFirstReplyAt, and nothing in the codebase ever wrote either, so the
-// seller learned about the ask only when it turned into a case against them.
+// sellerFirstReplyAt, and nothing in the codebase wrote either, so the seller
+// learned about the ask only when it turned into a case against them.
+//
+// sellerNotifiedAt is still written here, when the seller is told. Row 484 gave
+// sellerFirstReplyAt its writer: the seller's answer to the request, which is
+// why the last block in this file drives that route rather than skipping it.
 //
 // The notice and the stamp are one write: sellerNotifiedAt means "the seller was
 // told", so a stamp that failed after the notice landed must not be able to

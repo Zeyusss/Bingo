@@ -309,10 +309,13 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       // never answered reads as the product being broken, so nothing is refused
       // on the strength of the error alone.
       const after = await readAnswerState(prisma, helpRequest.id);
-      if (after?.caseOpenedAt) {
+      // Deleted between the read above and the claim: the request is gone, and
+      // that is the same answer the pre-read would have given.
+      if (!after) return sendApiError(res, 404, "Help request not found.");
+      if (after.caseOpenedAt) {
         return sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.");
       }
-      if (after?.sellerFirstReplyAt) {
+      if (after.sellerFirstReplyAt) {
         return sendApiError(res, 409, "This request was already answered.");
       }
       // Nothing is recorded, so nothing was written by anyone: this was not a
