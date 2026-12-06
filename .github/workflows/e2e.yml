@@ -63,6 +63,8 @@ jobs:
       REFRESH_TOKEN_SECRET: e2e-refresh-secret
       INTERNAL_SERVICE_TOKEN: e2e-internal-token
       RATE_LIMIT_REFRESH_MAX: "10000"
+      # Low enough that the webhook check can reach the 429 in a few requests.
+      RATE_LIMIT_WEBHOOK_MAX: "5"
       EMAIL_UNSUBSCRIBE_SECRET: e2e-unsubscribe-secret
       CORS_ORIGINS: http://localhost:3000
       ENABLE_COD: "true"
