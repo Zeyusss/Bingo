@@ -161,7 +161,13 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
       prisma.message.findMany({
         // A message the sender took back is not the last message of a thread.
         where: { conversationId: { in: conversationIds }, AND: [unset("deletedAt")] },
-        orderBy: { createdAt: "desc" },
+        // Row 385: id breaks the tie, the same way the pager breaks it
+        // ([{ createdAt: "desc" }, { id: "desc" }]). Ordering by createdAt alone
+        // leaves two messages written in the same millisecond in no order of
+        // their own, so the preview could show the older line as the last
+        // message - and the buyer's query and the seller's could disagree about
+        // which one that is.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         distinct: ["conversationId"],
       }),
     ]);
@@ -233,7 +239,10 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
         // newest message that is still there instead of a line the seller
         // cannot open.
         where: { conversationId: { in: conversationIds }, AND: [unset("deletedAt")] },
-        orderBy: { createdAt: "desc" },
+        // Row 385: the same tiebreaker as the buyer's list above and as the
+        // pager, so both inboxes name the same message when two were written in
+        // the same millisecond.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         distinct: ["conversationId"],
       }),
     ]);
