@@ -133,6 +133,28 @@ it("refuses to delete a file another shop recorded", async () => {
   expect(db.images.deleteMany).not.toHaveBeenCalled();
 });
 
+// The one-row case above cannot tell `every` from `some`: with a single row the
+// two operators agree. Two legacy rows for one file_id can, and the dedupe
+// script exists because two rows for one file really did happen. The seller's
+// row is listed first on purpose, so `some` would find it and allow the delete.
+it("refuses a file when any one of its rows belongs to another shop", async () => {
+  db.images.findMany.mockResolvedValue([
+    { file_id: "file-1", url: "https://img/file-1.webp", shopId },
+    { file_id: "file-1", url: "https://img/file-1.webp", shopId: "other-shop" },
+  ]);
+  const res = makeRes();
+
+  await deleteBlogImage(
+    { params: { fileId: "file-1" }, seller: seller() } as any,
+    res,
+    jest.fn(),
+  );
+
+  expect(res.status).toHaveBeenCalledWith(403);
+  expect(ik.deleteFile).not.toHaveBeenCalled();
+  expect(db.images.deleteMany).not.toHaveBeenCalled();
+});
+
 it("refuses a file nobody recorded", async () => {
   db.images.findMany.mockResolvedValue([]);
   const res = makeRes();
