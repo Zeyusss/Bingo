@@ -1,0 +1,75 @@
+// Row 169: COOKIE_SAME_SITE is passed to the cookie as-is, and with `none` the
+// gateway's Origin backstop is the only CSRF control left. The gateway refuses
+// to boot on a bad value; the deploy script says so earlier, and this keeps the
+// two saying the same thing.
+import { spawnSync } from "child_process";
+import path from "path";
+import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
+
+const { checkDeployEnv, sameSiteProblem } = require("../../scripts/check-deploy-env");
+
+const problemsOf = (env: Record<string, string>) => checkDeployEnv(env).problems.join("\n");
+
+it("accepts the ordinary deploy: unset SameSite, production", () => {
+  const { problems, effective } = checkDeployEnv({ NODE_ENV: "production" });
+
+  expect(problems).toEqual([]);
+  expect(effective.COOKIE_SAME_SITE).toBe("lax");
+  expect(effective.secure).toBe(true);
+});
+
+it("accepts SameSite=none when the deploy is genuinely cross-site", () => {
+  expect(problemsOf({ NODE_ENV: "production", COOKIE_SAME_SITE: "none" })).toBe("");
+});
+
+it("refuses SameSite=none on a deploy that is not Secure", () => {
+  expect(problemsOf({ NODE_ENV: "development", COOKIE_SAME_SITE: "none" })).toContain("needs Secure");
+});
+
+it("refuses a value every browser would drop", () => {
+  expect(problemsOf({ NODE_ENV: "production", COOKIE_SAME_SITE: "None" })).toContain("not one of");
+});
+
+it("exits 1 as a CLI when the environment is wrong, and 0 when it is right", () => {
+  const script = path.join(__dirname, "../../scripts/check-deploy-env.js");
+  const bad = spawnSync(process.execPath, [script], {
+    env: { NODE_ENV: "development", COOKIE_SAME_SITE: "none" },
+    encoding: "utf8",
+  });
+  const good = spawnSync(process.execPath, [script], {
+    env: { NODE_ENV: "production" },
+    encoding: "utf8",
+  });
+
+  expect(bad.status).toBe(1);
+  expect(bad.stderr).toContain("needs Secure");
+  expect(good.status).toBe(0);
+  expect(good.stdout).toContain("ok");
+});
+
+// The script runs without a TypeScript toolchain, so it mirrors the predicate
+// rather than importing it. This is the guard against the two drifting apart:
+// same inputs, same verdict.
+describe("the deploy script and the gateway's boot guard agree", () => {
+  const table: Array<{ sameSite?: string; secure?: string; nodeEnv?: string }> = [
+    {},
+    { sameSite: "lax" },
+    { sameSite: "strict" },
+    { sameSite: "none", nodeEnv: "production" },
+    { sameSite: "none", secure: "true", nodeEnv: "development" },
+    { sameSite: "none", nodeEnv: "development" },
+    { sameSite: "None", nodeEnv: "production" },
+    { sameSite: "Lax", nodeEnv: "production" },
+    { sameSite: " none ", nodeEnv: "production" },
+    { sameSite: "", nodeEnv: "production" },
+  ];
+
+  it.each(table)("agrees on %j", (row) => {
+    const secure = row.secure === "true" || row.nodeEnv === "production";
+    const guard = cookieSameSiteProblem(row.sameSite, row.secure, row.nodeEnv);
+    const script = sameSiteProblem(row.sameSite, secure);
+
+    expect(Boolean(script)).toBe(Boolean(guard));
+    if (guard && script) expect(script).toBe(guard);
+  });
+});

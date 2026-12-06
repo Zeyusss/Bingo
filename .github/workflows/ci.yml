@@ -48,6 +48,18 @@ jobs:
           cache: "npm"
 
       - run: npm ci --legacy-peer-deps
+
+      # Generate the Prisma client explicitly instead of relying on
+      # @prisma/client's postinstall. npm skips install scripts here - its own
+      # log says "N packages have install scripts not yet covered by
+      # allowScripts" and names @prisma/client - and that postinstall cannot
+      # resolve the Prisma CLI in this repo anyway, so it writes throw-stubs. The
+      # typecheck below then compiles against a client that knows no schema: every
+      # Prisma call is `any`, and a wrong field or a renamed column passes.
+      # Do not delete this line as redundant. It is what makes the check below
+      # mean anything, and the assertions inside that step fail if it is removed.
+      - run: npx prisma generate
+
       - run: npm run test:unit
 
       # Fails on ESLint errors only. Warnings stay visible: the summary prints
@@ -101,6 +113,26 @@ jobs:
             # program has to be shown to contain this project's own source.
             grep -q "/apps/$name/src/" "$RUNNER_TEMP/typecheck-$name.txt" || {
               echo "::error::$name type-check covered no source files"
+              exit 1
+            }
+            # ... and it has to contain the generated client. Without one, tsc
+            # reports no error at all - measured: exit 0, zero errors, the path
+            # absent from --listFiles - because @prisma/client's own permissive
+            # types stand in. So the generate line is load-bearing, and this is
+            # what proves it ran.
+            grep -q "node_modules/.prisma/client/index.d.ts" "$RUNNER_TEMP/typecheck-$name.txt" || {
+              echo "::error::$name type-checked without a generated Prisma client"
+              exit 1
+            }
+            # A client generated from an older schema has an index.d.ts too, so
+            # the file existing is not enough. This one is coarse: shopReviws is a
+            # model in prisma/schema.prisma, and its name only appears in a client
+            # built from a schema that has it. It catches a client old enough to
+            # predate that model, not one stale by a single recent change - a
+            # client from before #489 still contains shopReviws and passes. Rename
+            # the model and this canary moves with it.
+            grep -q "shopReviws" node_modules/.prisma/client/index.d.ts || {
+              echo "::error::the Prisma client was not generated from this schema (no shopReviws model); run npx prisma generate"
               exit 1
             }
           done

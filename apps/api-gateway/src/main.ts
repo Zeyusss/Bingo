@@ -5,6 +5,7 @@ import proxy from "express-http-proxy";
 import morgan from "morgan";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { normalizeRoutePath } from "./normalize-path";
+import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import cookieParser from "cookie-parser";
@@ -22,6 +23,17 @@ if (process.env.NODE_ENV === "production" && !process.env.CORS_ORIGINS) {
   process.exit(1);
 }
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS, process.env.NODE_ENV, { requiredInProduction: true });
+
+// COOKIE_SAME_SITE is the other setting whose wrong value is silent, so it is
+// asserted here rather than left to a runbook step: a typo goes into the cookie
+// as-is and every browser drops it, and `none` hands CSRF protection to the
+// Origin backstop below, which only means anything while CORS_ORIGINS is a real
+// list. Refuse to start instead of serving a login that never sticks.
+const sameSiteProblem = cookieSameSiteProblem();
+if (sameSiteProblem) {
+  console.error(`[api-gateway] ${sameSiteProblem}`);
+  process.exit(1);
+}
 const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
 
 // Services reject any request without this token, so without it nothing works.

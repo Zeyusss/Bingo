@@ -165,6 +165,12 @@ Run `npm ci` (not `npm install`) so the lockfile is respected.
 
 ## 4. Checks
 
+The deploy environment itself:
+
+    node scripts/check-deploy-env.js
+
+It asserts `COOKIE_SAME_SITE`: the value reaches the cookie as-is, so `None` with a capital is accepted by the code and dropped by every browser, and when the value is `none` it asserts the deploy is Secure, because a browser rejects SameSite=None without it. The gateway asserts the same thing at boot and refuses to start on a bad value, so this is the early warning rather than the enforcement. `CORS_ORIGINS` is left to the gateway, which parses it strictly and refuses to start in production without it.
+
     npm run test:unit
     npx nx run-many -t lint build
 
