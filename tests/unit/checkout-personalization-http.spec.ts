@@ -84,6 +84,7 @@ jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
 import express from "express";
 import type { Server } from "http";
 import prisma from "@packages/libs/prisma";
+import redis from "@packages/libs/redis";
 import { errorMiddleware } from "@packages/error-handler/error-middleware";
 import router from "../../apps/order-service/src/routes/order.routes";
 
@@ -159,19 +160,35 @@ describe("a crafted checkout request", () => {
     expect((await res.json()).message).toMatch(/personalization details/);
   });
 
-  it.skip("refuses the same cart at cash-on-delivery confirmation - the hole is open there, not closed", () => {
-    // Cash on delivery starts from this same session route (the cart page posts
-    // create-payment-session before the checkout page offers the cash button),
-    // so a crafted request is refused here. The confirmation step is a different
-    // story: confirmCashOnDelivery re-prices through revalidateSessionTotal,
-    // which passes skipPersonalizationCheck by design, so a session whose
-    // product had "required" switched on after the session was created still
-    // confirms as an order with nothing for the seller to make.
-    //
-    // Left as a document rather than an assertion: a passing test that the skip
-    // happens would lock the hole in and call it behaviour. Closing it is a
-    // decision - checking at confirm means a seller's change breaks a checkout
-    // already holding its stock, which is what the skip exists to avoid - and it
-    // is open with the reviewer.
+  it("refuses at cash-on-delivery confirmation when the session's product requires details it does not have", async () => {
+    // The hole this closes: the cart page creates the session, and the seller
+    // switches "required" on afterwards. Confirmation re-prices the session, and
+    // re-pricing used to skip the content check, so the order was placed with
+    // nothing for the seller to make. Both callers of the re-price are about to
+    // create an order, so the check belongs there.
+    (redis as any).get.mockResolvedValue(
+      JSON.stringify({
+        userId: "buyer-1",
+        shippingAddressId: "a".repeat(24),
+        cart: [{ id: "product-1", quantity: 1 }],
+        totalAmount: 50,
+      }),
+    );
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-1",
+        shop: { sellerId: "seller-1", sellers: { isBlocked: false, isDeleted: false } },
+        items: [],
+      },
+    ]);
+
+    const res = await post("/api/confirm-cod-order", { sessionId: "session-1" });
+
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.message).toMatch(/personalization details/);
+    // Nothing was placed: no order left pending_payment, nothing completed.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.orders.update).not.toHaveBeenCalled();
   });
 });

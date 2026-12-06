@@ -157,11 +157,6 @@ describe("resolveCartFromDb", () => {
       expect(cart[0].personalizationData).toEqual({ text: "Happy birthday" });
     });
 
-    it("does not re-check a session that already exists", async () => {
-      const { cart } = await resolveCartFromDb(line(null), { skipPersonalizationCheck: true, skipStockCheck: true });
-      expect(cart).toHaveLength(1);
-    });
-
     it("leaves a product that only offers personalization alone", async () => {
       db.products.findMany.mockResolvedValue([{ ...product, personalizationEnabled: true, personalizationRequired: false }]);
       await expect(resolveCartFromDb(line(null))).resolves.toBeDefined();
