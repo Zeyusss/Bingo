@@ -35,15 +35,19 @@ const targets = [
   { collection: "productReviews", field: "hidden", value: false },
   { collection: "shopReviws", field: "hidden", value: false },
   { collection: "discount_codes", field: "usedCount", value: 0 },
-  // The filter below matches absent or null only, never true or false, so an
-  // order that already says it was deleted stays deleted.
-  { collection: "orders", field: "isDeleted", value: false },
+  // The filter matches isDeleted absent or null only, never true or false, and
+  // `also` adds deletedAt: null so a row that carries deletedAt but lacks
+  // isDeleted is left alone: setting false there would put a deleted order back
+  // into the admin list. Raw on purpose: Prisma's builder cannot express
+  // isDeleted: null against a Boolean (it throws a validation error), so this is
+  // the only path that can name these rows.
+  { collection: "orders", field: "isDeleted", value: false, also: { deletedAt: null } },
 ];
 
 if (apply) console.log("--apply: writing. Make sure the database is backed up.");
 
-for (const { collection, field, value } of targets) {
-  const filter = { [field]: null };
+for (const { collection, field, value, also } of targets) {
+  const filter = { [field]: null, ...(also ?? {}) };
   const found = await prisma.$runCommandRaw({ count: collection, query: filter });
   console.log(`${collection}: ${found.n} rows have ${field} absent or null.`);
   if (apply && found.n > 0) {
