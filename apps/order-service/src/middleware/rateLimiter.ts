@@ -1,7 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import rateLimit from 'express-rate-limit';
 import redis from '@packages/libs/redis';
-import { RedisRateLimitStore } from '@packages/libs/redis/rate-limit-store';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 
 const logger = createLogger('order-service');
@@ -116,27 +114,10 @@ export const caseBuyerRateLimiter = createRateLimiter({
 
 // The admin's refund queue, as a direct express-rate-limit instance.
 //
-// It is the same limiter as caseAdminRateLimiter below - the same window, the
-// same 20 per minute, the same per-account key, and deliberately the same Redis
-// key prefix and key shape, so the two share one bucket: an admin working cases
-// and an admin paging the refund queue spend the same allowance. It is written
-// with express-rate-limit directly because static analysis only recognises that
-// shape; the hand-rolled limiter next to it reads as no limiter at all, and a
-// dismissal would hide a real one the day someone writes a route without it.
-export const refundQueueAdminRateLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 20,
-  store: new RedisRateLimitStore('order-case-admin'),
-  standardHeaders: true,
-  legacyHeaders: false,
-  // After isAuthenticated, so the account is what is counted, not the address.
-  keyGenerator: (req: any) => `user-${(req as any).user?.id ?? req.ip ?? 'unknown'}`,
-  message: {
-    success: false,
-    message: 'Too many case actions. Please wait a minute before trying again.',
-    retryAfter: 60,
-  },
-});
+// The admin refund queue's limiter lives in routes/order.routes.ts, beside the
+// routes that use it: static analysis only recognises a limiter constructed in
+// the file that registers the route, so importing it from here read as no
+// limiter at all.
 
 // The admin's case routes, including the two that move money: a decision and a
 // cash settlement each reach a payment provider, and an authenticated loop must
