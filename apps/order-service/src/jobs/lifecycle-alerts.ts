@@ -33,14 +33,31 @@ const findActiveAdmins = async (prisma: any): Promise<{ id: string }[]> => {
 // A daily digest, not one notification per order. The total includes every
 // matching order; the oldest twenty are samples, so growth cannot hide behind
 // a fixed batch. No order or provider state is changed by this report.
+//
+// A soft-deleted order is counted and named like any other, because an order
+// that still holds a payment intent is a person's problem whether or not the
+// row can be opened. What it gets is a marker. The admin order list starts from
+// { isDeleted: false } (controllers/order/orders.ts, getAdminOrders), so a
+// soft-deleted row is not in it, and an operator who clicks through from this
+// digest and searches the id finds nothing - which reads as "this order does
+// not exist". The marker says otherwise and says where to work it instead. A
+// row whose isDeleted is absent, written before the column existed, is left to
+// scripts/backfill-legacy-defaults.mjs, which is what brings it into those
+// reads at all.
+const SOFT_DELETED_ORDER_MARKER = '[soft-deleted: not in the order list]';
+
 export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => {
   const where = unresolvedIntentAgeWhere(now);
   const count = await prisma.orders.count({ where });
   if (!count) return 0;
   const orders = await prisma.orders.findMany({
-    where, select: { id: true, paymentIntentId: true },
+    where, select: { id: true, paymentIntentId: true, isDeleted: true },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 20,
   });
+  const named = orders
+    .map((order: any) => `${order.id} (${order.paymentIntentId})${order.isDeleted === true ? ` ${SOFT_DELETED_ORDER_MARKER}` : ''}`)
+    .join(', ');
+  const softDeletedNamed = orders.filter((order: any) => order.isDeleted === true).length;
   const admins = await findActiveAdmins(prisma);
   for (const admin of admins) {
     const recent = await prisma.notifications.findFirst({
@@ -50,7 +67,7 @@ export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => 
     if (recent) continue;
     await prisma.notifications.create({ data: {
       title: UNRESOLVED_INTENT_ALERT_TITLE,
-      message: `${count} checkout order(s) still reference an unresolved payment intent at least 48 hours after creation. Check the provider and reconcile before changing or deleting anything. No order was changed. Oldest ${orders.length}: ${orders.map((order: any) => `${order.id} (${order.paymentIntentId})`).join(', ')}`,
+      message: `${count} checkout order(s) still reference an unresolved payment intent at least 48 hours after creation. Check the provider and reconcile before changing or deleting anything. No order was changed. Oldest ${orders.length}: ${named}${softDeletedNamed > 0 ? ' An order marked soft-deleted is not in the order list: work it from its payment intent at the provider.' : ''}`,
       creatorId: admin.id, receiverId: admin.id, redirect_link: '/dashboard/orders',
     } });
   }
