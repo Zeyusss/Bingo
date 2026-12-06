@@ -561,13 +561,23 @@ export const deleteComment = async (
      return next(error);
   }
 };
-const formatBlogResponse = (blog: any) => ({
-  ...withCleanContent(blog),
-  likesCount: blog.likes?.length || 0,
-  commentsCount: blog.comments?.length || 0,
-  // A deleted account is not named on a public page.
-  comments: blog.comments ? maskDeletedAuthors(blog.comments) : blog.comments,
-});
+// The public payload counts the people who liked a post; it does not name them.
+// `likes` is no longer selected by the public reads, and it is dropped here as
+// well, so a row that still arrives carrying the relation (an older include, a
+// test double) cannot put a liker's account id or name on the page. The count
+// comes from the relation's `_count`, which is a number and nothing else.
+//
+// A deleted account is not named on a public page: comments are masked, and a
+// like carries no name at all now.
+const formatBlogResponse = (blog: any) => {
+  const { likes: _likes, ...rest } = withCleanContent(blog);
+  return {
+    ...rest,
+    likesCount: blog._count?.likes ?? blog.likes?.length ?? 0,
+    commentsCount: blog.comments?.length || 0,
+    comments: blog.comments ? maskDeletedAuthors(blog.comments) : blog.comments,
+  };
+};
 
 export const getAllPublishedBlogs = async (
   req: AuthRequest,
@@ -604,17 +614,10 @@ export const getAllPublishedBlogs = async (
             },
           },
         },
-        likes: {
-          select: {
-            id: true,
-            user: {
-              select: {
-                id: true,
-                name: true,
-              },
-            },
-          },
-        },
+        // Row 376: the list needs how many people liked a post, not who they
+        // are. Selecting the relation handed every liker's account id and name
+        // to an anonymous visitor.
+        _count: { select: { likes: true } },
         comments: {
           where: { isDeleted: false },
           select: {
@@ -667,17 +670,8 @@ const blogDetailInclude = {
       },
     },
   },
-  likes: {
-    select: {
-      id: true,
-      user: {
-        select: {
-          id: true,
-          name: true,
-        },
-      },
-    },
-  },
+  // Row 376: same as the list - the detail reports the count, never the people.
+  _count: { select: { likes: true } },
   comments: {
     where: { isDeleted: false },
     select: {
@@ -886,6 +880,42 @@ export const toggleLike = async (
     });
   } catch (error) {
      return next(error);
+  }
+};
+
+// Row 376: the public post payload no longer carries the people who liked it, so
+// the caller's own like state is read here, where the session is the only
+// identity involved. A signed-out visitor is refused rather than told "not
+// liked", which the server would be guessing.
+export const getMyLike = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const userId = req.user?.id;
+    const blogId = pathParam(req, "blogId");
+
+    if (!userId) throw new AuthError("Unauthorized: Not a user");
+    if (!OBJECT_ID.test(blogId)) throw new BadRequestError("Invalid blogId format");
+
+    const blog = await prisma.blog.findFirst({
+      where: { id: blogId, status: BlogStatus.Accepted, isDeleted: false },
+      select: { id: true },
+    });
+    if (!blog) throw new NotFoundError("Blog not found.");
+
+    const [like, likesCount] = await Promise.all([
+      prisma.blogLike.findUnique({
+        where: { blogId_userId: { blogId, userId } },
+        select: { id: true },
+      }),
+      prisma.blogLike.count({ where: { blogId } }),
+    ]);
+
+    return res.json({ success: true, liked: Boolean(like), likesCount });
+  } catch (error) {
+    return next(error);
   }
 };
 

@@ -16,6 +16,7 @@ import {
   getBlogById,
   addComment,
   toggleLike,
+  getMyLike,
   updateComment,
   deleteComment,
   reportComment,
@@ -50,6 +51,11 @@ router.get("/", getAllPublishedBlogs);
 // ==================== AUTHENTICATED USER ROUTES ====================
 router.post("/:blogId/comments", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, addComment);
 router.post("/:blogId/likes", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, toggleLike);
+
+// Row 376: the caller's own like state. The public post payload counts likes and
+// names nobody, so this is where a signed-in reader learns whether one of them is
+// theirs. A read, so no CSRF token.
+router.get("/:blogId/likes/me", blogAuthenticatedRateLimiter, isAuthenticated, isUser, getMyLike);
 
 // New comment management routes
 router.put("/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, updateComment);
