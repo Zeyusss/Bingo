@@ -83,19 +83,31 @@ export const MAX_PLAUSIBLE_HELD_UNITS = 100000;
 const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
 
-// Prisma cannot filter on an absent required field, so this is how the counter is
-// asked whether it is there at all. A failed lookup answers false, and the caller
-// reports the ordinary miss: a product whose counter reads 0 and is really 0 is
-// not a problem to chase.
-const counterIsAbsent = async (prisma: any, productId: string): Promise<boolean> => {
+// Prisma cannot filter on an absent required field, so this is how the counters
+// are asked whether they are there at all. One find for the whole set, not one
+// per product: on a mass zeroing - the drift this job exists for - a per-product
+// round trip would make an hourly run issue one raw call per product forever and
+// fix none of them. A failed lookup answers an empty set, and the caller reports
+// the ordinary miss: a product whose counter reads 0 and is really 0 is not a
+// problem to chase.
+const absentCounters = async (prisma: any, productIds: string[]): Promise<Set<string>> => {
+  if (productIds.length === 0) return new Set();
   try {
     const res = await prisma.$runCommandRaw({
-      count: 'products',
-      query: { _id: { $oid: productId }, reservedStock: null },
+      find: 'products',
+      filter: { _id: { $in: productIds.map((id) => ({ $oid: id })) }, reservedStock: null },
+      projection: { _id: 1 },
     });
-    return Number(res?.n ?? 0) > 0;
+    const batch = res?.cursor?.firstBatch ?? res?.cursor?.nextBatch ?? [];
+    const absent = new Set<string>();
+    for (const row of batch) {
+      const value = row?._id;
+      const id = typeof value === 'string' ? value : (value?.$oid ?? (value == null ? null : String(value)));
+      if (id) absent.add(id);
+    }
+    return absent;
   } catch {
-    return false;
+    return new Set();
   }
 };
 
@@ -204,7 +216,7 @@ export const reconcileReservedStock = async ({
       if (excessSamples.length < MAX_EXCESS_SAMPLES) {
         excessSamples.push({ id: product.id, title: product.title, stored, held });
         logger.warning(
-          `Reserved stock reconcile: product ${product.id} (${product.title}) stores reservedStock ${stored}, held rows say ${held}: ${stored - held} unit(s) beyond its rows. Left alone, because a checkout session from before the reservation table holds units with no row.`,
+          `Reserved stock reconcile: product ${product.id} (${product.title}) stores reservedStock ${stored}, held rows say ${held}: ${stored - held} unit(s) beyond its rows. Left alone: an excess is expected on the legacy path, and this job does not lower a counter.`,
         );
       }
     }
@@ -221,12 +233,16 @@ export const reconcileReservedStock = async ({
   // Every differing product is examined, not only the ones that fit in the
   // slice, because `unwritable` is a number an operator acts on: counting only
   // the ones reached before the slice filled would report a fraction of the
-  // products that need the backfill script on any run with a backlog. The check
-  // is one count per product whose counter reads 0, which is normally none or a
-  // handful, and it writes nothing.
+  // products that need the backfill script on any run with a backlog. One find
+  // answers for the whole set, so the count is exact and the run costs one round
+  // trip however large the backlog is.
+  const absent = await absentCounters(
+    prisma,
+    differing.filter((item) => item.stored === 0).map((item) => item.id),
+  );
   const fixable: Differing[] = [];
   for (const item of differing) {
-    if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+    if (item.stored === 0 && absent.has(item.id)) {
       result.unwritable += 1;
       logger.error(
         `Reserved stock reconcile: product ${item.id} (${item.title}) has no reservedStock on its row, so the ${item.held} held units could not be written. Run scripts/backfill-product-counters.mjs.`,
@@ -271,7 +287,7 @@ export const reconcileReservedStock = async ({
       logger.warning(
         `Reserved stock reconcile: product ${item.id} (${item.title}) stored reservedStock ${item.stored}, held rows said ${item.held}. Raised by ${item.held - item.stored}.`,
       );
-    } else if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+    } else if (item.stored === 0 && (await absentCounters(prisma, [item.id])).has(item.id)) {
       logger.error(
         `Reserved stock reconcile: product ${item.id} (${item.title}) lost its reservedStock while the run was working; left for the next run.`,
       );

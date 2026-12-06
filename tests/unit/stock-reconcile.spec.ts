@@ -43,12 +43,19 @@ const makePrisma = (
       }),
     },
     $runCommandRaw: jest.fn(async (command: any) => {
-      if (command?.count === "products") {
-        const id = command?.query?._id?.$oid;
+      // One find for the whole set of products whose counter reads 0, answering
+      // the way Mongo does: a cursor whose first batch carries the ids.
+      if (command?.find === "products") {
+        const ids: string[] = (command?.filter?._id?.$in ?? []).map((entry: any) => entry?.$oid);
+        if (command?.filter?.reservedStock !== null) {
+          throw new Error("the absent-counter find must filter on a null reservedStock");
+        }
         const absent = Array.isArray(counterAbsent)
-          ? counterAbsent.includes(id)
-          : Boolean(counterAbsent);
-        return { n: absent ? 1 : 0 };
+          ? ids.filter((id) => counterAbsent.includes(id))
+          : counterAbsent
+            ? ids
+            : [];
+        return { cursor: { firstBatch: absent.map((id) => ({ _id: { $oid: id } })) } };
       }
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     }),
@@ -123,7 +130,7 @@ describe("reconcileReservedStock", () => {
     expect(products[0].reservedStock).toBe(2);
   });
 
-  it("reports a counter above its held rows and never writes it, because a pre-table session holds units with no row", async () => {
+  it("reports a counter above its held rows and never writes it, because an excess is expected on the legacy path", async () => {
     const { prisma, writes } = makePrisma(
       [{ id: "p1", title: "Lamp", reservedStock: 7 }],
       { p1: 2 },
@@ -285,6 +292,24 @@ describe("reconcileReservedStock", () => {
     expect(writes).toHaveLength(0);
     expect(result).toMatchObject({ differing: 1, fixed: 0 });
     expect(result.stopped).toContain("more than the 0 a run may rewrite");
+  });
+
+  it("asks about every absent counter in one round trip, however many there are", async () => {
+    const products: Product[] = Array.from({ length: 5 }, (_, index) => ({
+      id: `p${index}`,
+      title: `Product ${index}`,
+    }));
+    const held: Record<string, number> = {};
+    for (const product of products) held[product.id] = 2;
+    const { prisma, writes } = makePrisma(products, held, {
+      counterAbsent: products.map((product) => product.id),
+    });
+
+    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(prisma.$runCommandRaw).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ differing: 5, unwritable: 5, fixed: 0 });
+    expect(writes).toHaveLength(0);
   });
 
   it("leaves a product with no held rows and a zero counter alone", async () => {
