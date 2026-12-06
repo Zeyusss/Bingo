@@ -64,6 +64,20 @@ function boundedExtras(
   return value as Record<string, unknown>;
 }
 
+// Is there anything on this line for the seller to make? The web storefront
+// sends { text }, but the field is free-form JSON, so the check is for any
+// non-blank string anywhere in it rather than for a particular key. A value
+// that trims to nothing is the same as none: it prints nothing.
+function hasPersonalizationContent(value: unknown, depth = 0): boolean {
+  if (depth > 4) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  if (value == null || typeof value !== "object") return false;
+  const entries = Array.isArray(value)
+    ? value
+    : Object.values(value as Record<string, unknown>);
+  return entries.some((entry) => hasPersonalizationContent(entry, depth + 1));
+}
+
 /** Replace client prices with DB prices; keep qty / options / personalization from request. */
 export async function resolveCartFromDb(
   cartInput: CartLineInput[],
@@ -118,6 +132,12 @@ export async function resolveCartFromDb(
       // offers before any of it reaches the order line.
       sizes: true,
       colors: true,
+      // The storefront refuses to add a product whose personalization is
+      // required until the buyer types the text, but checkout takes the cart
+      // from the request body, so the rule has to be re-read here or a
+      // crafted request places an order the seller cannot make.
+      personalizationEnabled: true,
+      personalizationRequired: true,
     },
   });
 
@@ -166,6 +186,27 @@ export async function resolveCartFromDb(
     }
     seenLines.add(`${product.id}|${variantKey}`);
 
+    const personalizationData = item.personalizationData == null
+      ? null
+      : boundedExtras(
+          item.personalizationData,
+          MAX_PERSONALIZATION_BYTES,
+          "personalizationData",
+        );
+
+    // Required only while personalization is switched on. A seller who ticked
+    // "required" and then turned personalization off never shows the box, so
+    // demanding it here would block every sale of the item.
+    if (
+      product.personalizationEnabled === true &&
+      product.personalizationRequired === true &&
+      !hasPersonalizationContent(personalizationData)
+    ) {
+      throw new ValidationError(
+        `${product.title} needs personalization details before it can be ordered.`,
+      );
+    }
+
     const price = unitPrice(product);
     resolved.push({
       id: product.id,
@@ -176,13 +217,7 @@ export async function resolveCartFromDb(
       regular_price: product.regular_price,
       discount_codes: product.discount_codes,
       selectedOptions,
-      personalizationData: item.personalizationData == null
-        ? null
-        : boundedExtras(
-            item.personalizationData,
-            MAX_PERSONALIZATION_BYTES,
-            "personalizationData",
-          ),
+      personalizationData,
       variantKey,
     });
   }
