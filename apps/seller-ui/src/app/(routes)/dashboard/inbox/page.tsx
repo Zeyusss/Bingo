@@ -286,6 +286,14 @@ const ChatPageInner = () => {
           setChats((prev) => withoutUnread(prev, conversationId));
           setMarkedAsSeenConversations((prev) => new Set(prev).add(conversationId));
         }
+        // Page one starts at the newest message, so a thread the reader had
+        // scrolled back through comes back opening at the top of what arrived -
+        // the message the strip promised is below the fold, and by now the strip
+        // and the count are both gone, so nothing else points at it. Take them
+        // to it rather than leaving them to find it. This is here, on a reload
+        // that landed, and not on every change of the thread: loading an older
+        // page must not drag the reader to the bottom of the thread.
+        scrollToBottom();
         // After the mark, not before: the list read back here then carries the
         // count the server has already been told to clear, rather than restoring
         // the badge that was just dropped.
