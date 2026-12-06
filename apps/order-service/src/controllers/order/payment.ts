@@ -9,7 +9,12 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 
 import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
-import { CLAIM_GRACE_MS, claimCouponForCheckout, releaseCouponClaim } from "../../utils/coupon-claim";
+import {
+  CLAIM_GRACE_MS,
+  claimCouponForCheckout,
+  ensureCouponUsageDocument,
+  releaseCouponClaim,
+} from "../../utils/coupon-claim";
 import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldRows, MAX_CHECKOUT_MS, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
@@ -346,9 +351,11 @@ export const createPaymentSession = async (
           },
         });
         closeReplacedSession = async () => {
-          // The replaced checkout's coupon use goes back once this one has
-          // committed. It was excluded from this checkout's limit check, so this
-          // only keeps the row from outliving the session it belongs to.
+          // The replaced checkout's claim is already gone: the new checkout
+          // deleted it in its own transaction and moved the use. This release is
+          // for the claim the new checkout did not take over, which is the one
+          // holding a different code, and it keeps a row from outliving the
+          // session it belongs to either way.
           try {
             await releaseCouponClaim({ prisma, sessionId: existingSessionId });
           } catch (error) {
@@ -510,6 +517,37 @@ export const createPaymentSession = async (
         String(error?.message ?? error),
       );
 
+    // The coupon row is read before the transaction, and the buyer's allowance
+    // document is created before it too. An insert inside a MongoDB transaction
+    // aborts the transaction when it collides, and the insert is the one write
+    // the per-user limit cannot do without: two checkouts that both see no
+    // document each insert their own and both are allowed. Out here a duplicate
+    // key is an ordinary error, so the document exists before anyone races on it
+    // and the transaction only ever does the conditional update.
+    const couponForCheckout =
+      validatedCoupon?.code && validatedCoupon.discountAmount > 0
+        ? await prisma.discount_codes.findUnique({
+            where: { discountCode: validatedCoupon.code },
+            select: {
+              id: true,
+              perUserLimit: true,
+              maxUses: true,
+              usedCount: true,
+            },
+          })
+        : null;
+    if (couponForCheckout) {
+      await ensureCouponUsageDocument({
+        prisma,
+        couponId: couponForCheckout.id,
+        userId,
+        perUserLimit: couponForCheckout.perUserLimit,
+        ownSessions: [sessionId, existingSessionId].filter(
+          (id): id is string => Boolean(id),
+        ),
+      });
+    }
+
     const placeOrders = async () =>
       prisma.$transaction(
         async (tx) => {
@@ -532,35 +570,30 @@ export const createPaymentSession = async (
           // would belong to carries no coupon code (the shop's discount is 0), so
           // a claim here would spend the buyer's allowance on a discount that
           // never applied, and keep it spent for the claim's whole life.
-          if (validatedCoupon?.code && validatedCoupon.discountAmount > 0) {
-            const coupon = await tx.discount_codes.findUnique({
-              where: { discountCode: validatedCoupon.code },
-              select: { id: true, perUserLimit: true, maxUses: true, usedCount: true },
-            });
-            if (coupon) {
-              const claim = await claimCouponForCheckout({
+          if (couponForCheckout) {
+            const claim = await claimCouponForCheckout({
                 prisma: tx,
-                couponId: coupon.id,
+                couponId: couponForCheckout.id,
                 userId,
                 sessionId,
                 // The checkout this one replaces is the buyer's own: its claim
-                // is excluded from both counts rather than released here, so a
-                // rollback cannot lose the hold the old session still owns.
+                // is excluded from both counts, and the claim moves to this
+                // session inside the same transaction, so a rollback cannot lose
+                // the hold the old session still owns.
                 replacedSessionId: existingSessionId,
-                perUserLimit: coupon.perUserLimit,
-                maxUses: coupon.maxUses,
-                usedCount: coupon.usedCount,
+                perUserLimit: couponForCheckout.perUserLimit,
+                maxUses: couponForCheckout.maxUses,
+                usedCount: couponForCheckout.usedCount,
                 // Held for as long as this checkout can still be paid, not for
                 // a fixed window that a long checkout would outlive.
                 expiresAt: new Date(Date.now() + MAX_CHECKOUT_MS + CLAIM_GRACE_MS),
               });
-              if (!claim.ok) {
-                throw new ValidationError(
-                  claim.reason === "per-user"
-                    ? "You have already used this coupon."
-                    : "This coupon has been fully used.",
-                );
-              }
+            if (!claim.ok) {
+              throw new ValidationError(
+                claim.reason === "per-user"
+                  ? "You have already used this coupon."
+                  : "This coupon has been fully used.",
+              );
             }
           }
 

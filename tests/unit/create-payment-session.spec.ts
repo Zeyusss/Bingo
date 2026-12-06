@@ -162,9 +162,11 @@ describe("createPaymentSession", () => {
       upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
     };
     (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
-    // The buyer has no allowance document yet, so the use has to create it.
+    // The buyer has no allowance document yet, so the checkout creates it before
+    // its transaction opens and then takes the use with the conditional update.
     (db as any).coupon_user_usage = {
-      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: "usage-1" }),
     };
 
@@ -177,9 +179,14 @@ describe("createPaymentSession", () => {
         create: expect.objectContaining({ couponId: "code-1", userId: "user-1" }),
       }),
     );
-    // The use is taken against the buyer's allowance document, not counted.
+    // The document is created before the transaction, at what the buyer already
+    // holds, and the use is taken inside it with the conditional update.
     expect((db as any).coupon_user_usage.create).toHaveBeenCalledWith({
-      data: { couponId: "code-1", userId: "user-1", count: 1 },
+      data: { couponId: "code-1", userId: "user-1", count: 0 },
+    });
+    expect((db as any).coupon_user_usage.updateMany).toHaveBeenCalledWith({
+      where: { couponId: "code-1", userId: "user-1", count: { lt: 1 } },
+      data: { count: { increment: 1 } },
     });
     delete (db as any).discount_codes;
     delete (db as any).coupon_claims;
@@ -233,6 +240,13 @@ describe("createPaymentSession", () => {
       upsert: jest.fn(),
     };
     (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    // The allowance document is created before the transaction, seeded with the
+    // claim the other session is holding.
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
 
     const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
 
@@ -240,6 +254,11 @@ describe("createPaymentSession", () => {
     expect(res.json).toHaveBeenCalledWith({
       success: false,
       message: "You have already used this coupon.",
+    });
+    // Seeded with the use the other session holds, so the refusal is on the
+    // document rather than on a count of rows that may be stale.
+    expect((db as any).coupon_user_usage.create).toHaveBeenCalledWith({
+      data: { couponId: "code-1", userId: "user-1", count: 1 },
     });
     expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
     // Nothing was stored, so there is no session for the claim to belong to.

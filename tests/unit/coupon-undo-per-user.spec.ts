@@ -19,6 +19,7 @@ const tx = {
       return {};
     }),
   },
+  coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   discount_codes: {
     findUnique: jest.fn(),
     updateMany: jest.fn(),
@@ -120,6 +121,12 @@ it("closes the per-user reuse with the row the undo puts back", async () => {
 
   expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
     data: expect.objectContaining({ couponId: "code-1", userId: "user-1", orderId: oid }),
+  });
+  // The row is back, so the allowance holds the use again: the next claim reads
+  // the allowance, not the rows.
+  expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
+    where: { couponId: "code-1", userId: "user-1" },
+    data: { count: { increment: 1 } },
   });
   // With the row back, the per-user limit sees the use and refuses this buyer
   // on the order that was just restored.
