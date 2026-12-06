@@ -339,18 +339,19 @@ function readFile(file, prefix, root = ROOT) {
       continue;
     }
     // A nested router mount is only readable when its routes live in a file
-    // MOUNT names. Skipping it on the name alone would hide a router defined in
-    // this same file twice over: once here, and once because the scan above
-    // only follows `router.` and `app.`.
+    // MOUNT names. Keying that on the variable's name was not enough: a router
+    // called probeInner escaped the /Router$/ test and its routes were read by
+    // nothing, twice over - once at this mount and once at the scan above,
+    // which only follows `router.` and `app.`.
     if (m[2] === "use" && args.length === 2) {
       const mounted = args[1].trim();
-      if (/^[A-Za-z_$][\w$]*$/.test(mounted) && /Router$/.test(mounted)) {
+      if (/^[A-Za-z_$][\w$]*$/.test(mounted)) {
         const importedFrom = routerImports.get(mounted);
         if (importedFrom !== undefined && MOUNT[importedFrom] !== undefined) continue;
         unsupported.push({
           file: rel,
           line: lineOf(src, m.index),
-          message: `${mounted} is mounted here but is not imported from a route file in MOUNT, so nothing reads the routes it carries; import it from its own route file or register its routes here`,
+          message: `${mounted} is mounted at ${pathLit[1]} but is not imported from a route file in MOUNT, so nothing reads the routes it carries; import it from its own route file or register its routes here`,
         });
         continue;
       }
