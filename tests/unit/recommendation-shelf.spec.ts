@@ -108,7 +108,13 @@ describe("row 370: the shelf keeps the order the scorer produced", () => {
 });
 
 describe("row 371: every empty path falls back to the same shelf", () => {
-  it("cached ids that all went inactive answer with the newest products, not an empty list", async () => {
+  // Row 430 changed which non-empty shelf this case gets: a cache whose ids all
+  // resolve to nothing is now recomputed instead of answered with the fallback,
+  // so this buyer sees their own picks rather than the generic newest-first
+  // shelf. What row 371 asked for - that this path is never empty - still holds,
+  // and the fallback is still pinned by the case below, where the computation
+  // itself has nothing to offer.
+  it("cached ids that all went inactive answer with the recomputed shelf, not an empty list", async () => {
     state.products.push({
       id: "p-delisted",
       shopId: "shop-live",
@@ -126,9 +132,8 @@ describe("row 371: every empty path falls back to the same shelf", () => {
     const res = makeRes();
     await getRecommendedProducts({ user: { id: "user-1" } } as any, res, next);
 
-    // The newest ten active products, which is what the low-activity branch
-    // serves - and p-delisted is not one of them.
-    expect(ids(res)).toEqual(["p-low", "p-mid", "p-best", "p-seed"]);
+    // Recomputed, in score order, and p-delisted is not in it.
+    expect(ids(res)).toEqual(["p-best", "p-mid", "p-low"]);
   });
 
   it("a computation with no candidates answers with the newest products, not an empty list", async () => {
