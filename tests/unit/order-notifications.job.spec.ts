@@ -113,6 +113,7 @@ describe("order notifications sweep", () => {
     expect(data.orderItems).toHaveLength(2);
     expect(data.orderIds).toEqual(["o1", "o2"]);
     expect(data.total).toBe(150);
+    expect(data).not.toHaveProperty("shippingFee");
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ["o1", "o2"] } },

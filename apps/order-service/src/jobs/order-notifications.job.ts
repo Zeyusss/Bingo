@@ -82,7 +82,6 @@ const buildEmail = async (
 
   const discountAmount = group.reduce((sum, order) => sum + (order.discountAmount || 0), 0);
   const subtotal = group.reduce((sum, order) => sum + order.total, 0) + discountAmount;
-  const shippingFee = 0;
 
   const productIds = group.flatMap((order) => order.items.map((item) => item.productId));
   const products = await deps.prisma.products.findMany({
@@ -112,8 +111,7 @@ const buildEmail = async (
       couponCode: first.couponCode || null,
       subtotal,
       discountAmount,
-      shippingFee,
-      total: subtotal - discountAmount + shippingFee,
+      total: group.reduce((sum, order) => sum + order.total, 0),
       orderItems,
       orderTrackingUrl: `${userUiUrl}/order/${first.id}`,
       orderIds,

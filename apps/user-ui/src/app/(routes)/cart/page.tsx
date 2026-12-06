@@ -13,7 +13,7 @@ import toast from "react-hot-toast";
 import InterestedInCard from "./InterestedInCard";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
-import { formatEgp, FREE_SHIPPING_THRESHOLD_EGP } from "@packages/utils/currency";
+import { formatEgp } from "@packages/utils/currency";
 import { isLine, lineKeyOf } from "apps/user-ui/src/utils/variant-key";
 import { cartLineTotal, cartSubtotal, cartUnitPrice } from "apps/user-ui/src/utils/cart-price";
 import {
@@ -422,46 +422,6 @@ const CartPage = () => {
         <div className="lg:flex gap-8">
           {/* Left side */}
           <div className="w-full lg:w-[70%]">
-            {/* Free Shipping Indicator */}
-            <div className={`border rounded-md p-4 mb-6 ${
-              subtotal >= 5000 
-                ? "bg-green-50 border-green-200" 
-                : "bg-orange-50 border-orange-200"
-            } ${cartUnknown ? "opacity-50" : ""}`}>
-              {subtotal >= 5000 ? (
-                <>
-                  <div className="flex items-center gap-2 mb-2">
-                    <div className="w-3 h-3 bg-green-500 rounded-full"></div>
-                    <p className="text-sm font-medium text-green-700">
-                      🎉 Your order qualifies for free shipping!
-                    </p>
-                  </div>
-                  <div className="h-2 bg-green-100 rounded-full overflow-hidden">
-                    <div className="h-full w-full bg-green-500 rounded-full" />
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="flex justify-between items-center mb-2">
-                    <p className="text-sm font-medium text-orange-600">
-                      Free shipping at {formatEgp(FREE_SHIPPING_THRESHOLD_EGP)}
-                    </p>
-                    <p className="text-sm font-medium text-orange-800">
-                      {formatEgp(FREE_SHIPPING_THRESHOLD_EGP - subtotal)} to go
-                    </p>
-                  </div>
-                  <div className="h-2 bg-orange-100 rounded-full overflow-hidden">
-                    <div 
-                      className="h-full bg-orange-400 rounded-full transition-all duration-300"
-                      style={{ width: `${Math.min((subtotal / FREE_SHIPPING_THRESHOLD_EGP) * 100, 100)}%` }}
-                    />
-                  </div>
-                  <p className="text-xs text-orange-600 mt-2">
-                    Add {formatEgp(FREE_SHIPPING_THRESHOLD_EGP - subtotal)} more to your cart for free shipping
-                  </p>
-                </>
-              )}
-            </div>
             {cartLoadFailed && (
               <div
                 role="status"
@@ -766,16 +726,6 @@ const CartPage = () => {
               <div className="flex justify-between mb-2">
                 <span>Subtotal</span>
                 <span>{cartUnknown ? "—" : formatEgp(subtotal)}</span>
-              </div>
-              <div className="flex justify-between mb-2">
-                <span>Shipping</span>
-                <span className={subtotal >= FREE_SHIPPING_THRESHOLD_EGP ? "text-green-600 font-medium" : ""}>
-                  {cartUnknown
-                    ? "—"
-                    : subtotal >= FREE_SHIPPING_THRESHOLD_EGP
-                      ? "Free shipping"
-                      : "Calculated at checkout"}
-                </span>
               </div>
               <div className="text-sm text-gray-500 mb-2">
                 Shipping to:{" "}
