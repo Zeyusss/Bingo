@@ -76,7 +76,13 @@ it("leaves no second copy of the rule in the page", () => {
   // The three decision sites that used to spell it out again.
   expect(source).toMatch(/isSellerRow\(selectedEntity\)/);
   expect(source).toMatch(/isSellerRow\(confirmAction\?\.entity\)/);
-  expect(source).toMatch(/isSellerRow\(selectedEntity\) && editFormData\.role/);
+  // The demote guard is the one place that decides the prompt, and it asks the
+  // same rule plus the admin row, because a demotion to user is irreversible
+  // from either side.
+  expect(source).toMatch(/const demotingToUser =/);
+  expect(source).toMatch(
+    /isSellerRow\(selectedEntity\) \|\| selectedEntity\.role === "admin"/
+  );
 });
 
 describe("the demote prompt", () => {
@@ -130,6 +136,28 @@ describe("the demote prompt", () => {
 
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(String(confirmSpy.mock.calls[0][0])).toContain("demote this seller to user");
+    // The seller prompt is exactly the pre-existing sentence: nobody has
+    // verified what a demoted seller loses, so it states no consequence.
+    expect(String(confirmSpy.mock.calls[0][0])).toBe(
+      "Are you sure you want to demote this seller to user? This action cannot be undone."
+    );
+  });
+
+  it("warns before demoting an admin row to user", () => {
+    const adminRow = { id: "a1", name: "Zeyad", email: "z@example.com", role: "admin", isDeleted: false };
+    withRows([adminRow], []);
+    render(React.createElement(UsersPage));
+
+    openEdit();
+    chooseRole("user");
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(String(confirmSpy.mock.calls[0][0])).toContain("demote this admin to user");
+    // The prompt says what is lost, and keeps the irreversibility.
+    expect(String(confirmSpy.mock.calls[0][0])).toContain(
+      "loses access to the admin dashboard and every admin action"
+    );
+    expect(String(confirmSpy.mock.calls[0][0])).toContain("cannot be undone");
   });
 
   it("does not warn when a user row is promoted to admin", () => {
