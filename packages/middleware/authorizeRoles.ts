@@ -6,20 +6,33 @@
 // mid-task, and the server logged a permissions mistake as an authentication
 // failure.
 import { NextFunction, Response } from "express";
+import { REFRESH_COOKIE_BY_ROLE } from "../libs/auth/cookie-options";
 import { AuthError, ForbiddenError } from "../error-handler";
 
 // The refusal a role guard returns. 403 by default: the caller is authenticated
 // and lacks the role, which no retry can change.
 //
-// The exception is narrow on purpose. isAuthenticated records the roles the
-// browser still holds an *expired* access token for, verifying the signature with
-// the access secret pinned to HS256, ignoring only the expiry, and reading the
-// expiry off the verified payload. A token for a different role, a forged one,
-// one signed with the refresh secret, `alg: none`, or one with no expiry at all
-// is not recorded, so a genuinely wrong-role caller still gets 403 and its client
-// never refreshes. The classification is not an identity: it never becomes
-// `req.user`, `req.seller` or `req.admin`, never touches `req.tokenVersions`, and
-// only this refusal branch reads it.
+// Two exceptions, and both mean the same thing to a client - you can still get
+// this role, so refresh and retry - which is why both answer 401: it is the only
+// status the clients refresh on.
+//
+//  1. The browser holds an access token for exactly this role that has merely
+//     expired. isAuthenticated records those in `req.expiredRoles`, verifying the
+//     signature with the access secret pinned to HS256, ignoring only the expiry
+//     and reading the expiry off the verified payload. A forged token, one signed
+//     with the refresh secret, `alg: none`, one with no expiry, or one for another
+//     role is not recorded.
+//  2. The browser holds this role's refresh cookie and no usable access token for
+//     it. Presence, not liveness: a read of the refresh key would have to decide
+//     what a rotated marker means and what to do when Redis is down, and getting
+//     either wrong turns an outage into a refresh loop. A stale cookie costs one
+//     refresh attempt, which fails and ends where the 403 would have, one round
+//     trip later.
+//
+// Neither is an identity. `req.expiredRoles` and the cookie never become
+// `req.user`, `req.seller` or `req.admin`, never write `req.tokenVersions`, never
+// load an account row and never satisfy a guard; refresh stays the only thing that
+// mints a session. Only this refusal branch reads either of them.
 const denyRole = (
   req: any,
   role: "user" | "seller" | "admin",
@@ -30,6 +43,12 @@ const denyRole = (
     return new AuthError(
       `${message} Your session for this role has expired.`,
       "ACCESS_EXPIRED",
+    );
+  }
+  if (req?.cookies?.[REFRESH_COOKIE_BY_ROLE[role]]) {
+    return new AuthError(
+      `${message} Your session for this role needs to be refreshed.`,
+      "SESSION_REFRESHABLE",
     );
   }
   return new ForbiddenError(message);

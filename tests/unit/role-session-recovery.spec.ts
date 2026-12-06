@@ -211,6 +211,41 @@ describe('a requested role whose session has expired', () => {
     expect((await guardStatus(hasUserAccount)).status).toBe(403);
   });
 
+  it('recovers a seller session the browser holds only a refresh cookie for', async () => {
+    // The state seller signup leaves behind: the buyer pair stays, the seller's
+    // access token is gone, and its refresh cookie is still there. There is no
+    // expired token to classify, and the caller can still obtain the role.
+    jar.access_token = signAccessToken(buyer.id, 'user', 0);
+    jar.refresh_token = await issueRefreshToken(buyer.id, 'user');
+    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller');
+
+    const { status, body, req } = await guardStatus(isSeller);
+    expect(req.seller).toBeUndefined();
+    expect(req.role).toBe('user');
+    expect(req.tokenVersions[seller.id]).toBeUndefined();
+    expect(status).toBe(401);
+    expect(body.code).toBe('SESSION_REFRESHABLE');
+
+    await refresh('seller');
+    expect((await guardStatus(isSeller)).status).toBe(200);
+  });
+
+  it('answers on the cookie being there at all, and the refresh is what refuses a dead one', async () => {
+    // Presence, not liveness: deciding liveness here would mean reading the
+    // refresh key and deciding what a rotated marker and a Redis outage mean.
+    // A stale cookie costs one attempt, which fails, which is where the 403
+    // would have left the caller anyway.
+    jar.access_token = signAccessToken(buyer.id, 'user', 0);
+    jar.seller_refresh_token = 'not-a-token-we-ever-issued';
+
+    const { status, body } = await guardStatus(isSeller);
+    expect(status).toBe(401);
+    expect(body.code).toBe('SESSION_REFRESHABLE');
+
+    const refused = await refreshRefused('seller');
+    expect(refused.statusCode).toBe(400);
+  });
+
   it('lets the real seller client refresh and retry the expired seller session', async () => {
     jar.seller_access_token = signAccessToken(seller.id, 'seller', 0);
     jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller');

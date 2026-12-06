@@ -1,3 +1,14 @@
+// Which cookie each role's refresh session lives in. Kept beside the options
+// because the two halves of a cookie - its name and how it is set - have to
+// agree; refresh-tokens.ts re-exports this so its own importers are unchanged.
+// The role guards read it to answer "can this caller obtain that role by
+// refreshing" without importing anything from an app.
+export const REFRESH_COOKIE_BY_ROLE = {
+  user: "refresh_token",
+  seller: "seller_refresh_token",
+  admin: "admin_refresh_token",
+} as const;
+
 export function getAuthCookieOptions() {
   const nodeEnv = process.env.NODE_ENV || "development";
   const envSecure = process.env.COOKIE_SECURE;
