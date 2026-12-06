@@ -168,9 +168,20 @@ export const markAllNotificationsAsRead = async (
   next: NextFunction,
 ) => {
   try {
+    // The rows this route marks have to be the rows the list shows. The admin
+    // list is every admin's notifications (getAllNotifications scopes to the
+    // admin ids, and so do both deletes), because a notification is written for
+    // one admin and the others still see it. This one scoped to `req.user.id`,
+    // so "mark all read" cleared one admin's unread count while the list it was
+    // pressed on kept showing the rest as unread.
+    const adminUsers = await prisma.users.findMany({
+      where: { role: "admin" },
+      select: { id: true },
+    });
+
     await prisma.notifications.updateMany({
       where: {
-        receiverId: req.user.id,
+        receiverId: { in: adminUsers.map((admin) => admin.id) },
         status: "Unread",
       },
       data: { status: "Read" },
