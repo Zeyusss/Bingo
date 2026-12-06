@@ -195,6 +195,35 @@ describe("row 114: the seller inbox can reach messages older than the first page
   });
 });
 
+describe("row 204 meets row 114: a reader who paged back keeps their pages", () => {
+  it("does not re-read page one for a thread the reader had paged back", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    const { rerender } = render(<SellerInbox />);
+    await settle();
+
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+    // Eleven through fourteen and the older four are all on screen.
+    expect(screen.getByText("message 1")).toBeTruthy();
+    expect(screen.getByText("message 14")).toBeTruthy();
+
+    // The socket blips and comes back. Re-reading page one here would drop the
+    // older rows the reader loaded and snap the thread to the newest ten; the
+    // reconnect banner is the honest signal instead.
+    context.wsReady = false;
+    rerender(<SellerInbox />);
+    await settle();
+    context.wsReady = true;
+    rerender(<SellerInbox />);
+    await settle();
+
+    expect(client.invalidateQueries).not.toHaveBeenCalledWith({ queryKey: ["messages", "c1"] });
+    expect(screen.getByText("message 1")).toBeTruthy();
+    expect(screen.getByText("message 14")).toBeTruthy();
+  });
+});
+
 describe("the visible stale state, on both inboxes", () => {
   for (const [side, Inbox] of [
     ["buyer", BuyerInbox],
@@ -207,11 +236,11 @@ describe("the visible stale state, on both inboxes", () => {
       await settle();
 
       expect(
-        screen.getByText("Chat is reconnecting. Messages may be out of date until it does."),
+        screen.getByText("Chat is reconnecting. Messages may be out of date until it reconnects."),
       ).toBeTruthy();
       // The header cannot know the other side is online while our own socket is
       // down, so it stops claiming it.
-      expect(screen.getByText("Presence may be out of date")).toBeTruthy();
+      expect(screen.getByText("Online status may be out of date")).toBeTruthy();
       expect(screen.queryByText("Online")).toBeNull();
 
       context.wsReady = true;
@@ -219,10 +248,10 @@ describe("the visible stale state, on both inboxes", () => {
       await settle();
 
       expect(
-        screen.queryByText("Chat is reconnecting. Messages may be out of date until it does."),
+        screen.queryByText("Chat is reconnecting. Messages may be out of date until it reconnects."),
       ).toBeNull();
       expect(screen.getByText("Online")).toBeTruthy();
-      expect(screen.queryByText("Presence may be out of date")).toBeNull();
+      expect(screen.queryByText("Online status may be out of date")).toBeNull();
     });
 
     // The invalidation is the wiring this pins: react-query owns whether the
