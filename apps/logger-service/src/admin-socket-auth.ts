@@ -1,4 +1,5 @@
 import * as jwt from "jsonwebtoken";
+import { ACCESS_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
 
 type AdminLookup = (id: string) => Promise<
   {
@@ -48,7 +49,10 @@ export const adminSocketIdentity = async (
   if (headers.origin && !allowedOrigins.includes(headers.origin)) return null;
 
   const secret = process.env.ACCESS_TOKEN_SECRET;
-  const token = readCookie(headers.cookie, "admin_access_token");
+  // The name comes from the map: a rename there has to reach this reader, and
+  // a hand-spelled name here is how the admin stream would go quiet instead of
+  // refusing. The name is the whole point of row 275.
+  const token = readCookie(headers.cookie, ACCESS_COOKIE_BY_ROLE.admin);
   if (!secret || !token) return null;
 
   let payload: { id?: string; role?: string; exp?: number; tv?: number };
