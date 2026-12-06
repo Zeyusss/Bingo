@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
 import { NextFunction, Request, Response } from "express";
 import { NotFoundError, AuthError, ForbiddenError, ValidationError } from "@packages/error-handler";
@@ -5,6 +6,7 @@ import prisma from "@packages/libs/prisma";
 import { isValidSlug } from "@packages/utils/slug";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { pathParam } from "@packages/middleware/params";
 
 // An order the shop still has to deliver: paid, or cash on delivery that is still
@@ -251,6 +253,52 @@ export const getSellerInfo = async (
         is: { isVerified: true, isBlocked: false, isDeleted: false },
       },
     };
+    // Typed against the generated Prisma select, so a field the model does not
+    // have fails the typecheck instead of failing the query at runtime.
+    const shopSelect = {
+      id: true,
+      name: true,
+      slug: true,
+      bio: true,
+      category: true,
+      address: true,
+      opening_hours: true,
+      website: true,
+      socialLinks: true,
+      ratings: true,
+      coverBanner: true,
+      createdAt: true,
+      // Dead code on the client today (a sellers.id is never a users.id), but it
+      // is the field that comparison reads, so it stays until that comparison is
+      // replaced by a real ownership signal.
+      sellerId: true,
+      avatar: { select: { id: true, url: true } },
+      reviews: {
+        // A shop's public page shows only the reviews an admin has not hidden.
+        // Without this filter a hidden review came back with its text, its
+        // hiddenReason and the reviewer's id on a route anyone can call.
+        where: PUBLIC_REVIEW_WHERE,
+        // An explicit shape rather than a spread: the review row carries the
+        // moderation fields and the reviewer's id, and neither belongs in a
+        // public read.
+        select: {
+          id: true,
+          rating: true,
+          reviews: true,
+          createdAt: true,
+          user: {
+            select: {
+              id: true,
+              name: true,
+              avatar: { select: { id: true, url: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      },
+    } satisfies Prisma.shopsSelect;
+
     const shop = await prisma.shops.findFirst({
       where: {
         AND: [
@@ -259,29 +307,7 @@ export const getSellerInfo = async (
           verifiedSeller,
         ],
       },
-      include: {
-        avatar: true,
-        reviews: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                name: true,
-                avatar: {
-                  select: {
-                    id: true,
-                    url: true,
-                  },
-                },
-              },
-            },
-          },
-          orderBy: {
-            createdAt: "desc",
-          },
-          take: 5,
-        },
-      },
+      select: shopSelect,
     });
 
     if (!shop) {
@@ -326,7 +352,7 @@ export const getSellerInfo = async (
         })) || [],
     };
 
-    res.status(201).json({
+    res.status(200).json({
       success: true,
       shop: shopWithDefaults,
       followersCount,

@@ -120,6 +120,6 @@ it("refreshes every product in an order and its shop when the order changes", as
     "p2",
   ]);
   expect(db.shopReviws.findMany).toHaveBeenCalledWith(
-    expect.objectContaining({ where: { shopsId: "s1", hidden: { not: true } } }),
+    expect.objectContaining({ where: { shopsId: "s1", ...{ OR: [{ hidden: { not: true } }, { hidden: { isSet: false } }] } } }),
   );
 });

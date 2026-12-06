@@ -1,4 +1,5 @@
 import { unset } from "../mongo/unset";
+import { PUBLIC_REVIEW_WHERE } from "../reviews/moderation";
 
 // A review only counts while the order behind it still stands.
 //
@@ -60,7 +61,7 @@ export const standingProductReviews = async (
 ): Promise<Array<{ userId: string; rating: number }>> => {
   const reviews = await prisma.productReviews.findMany({
     // An admin-hidden review never counts, whatever its order says.
-    where: { productsId, hidden: { not: true } },
+    where: { productsId, ...PUBLIC_REVIEW_WHERE },
     select: { userId: true, rating: true },
   });
   if (reviews.length === 0) return [];
@@ -84,7 +85,7 @@ export const standingShopReviews = async (
   shopsId: string,
 ): Promise<Array<{ userId: string; rating: number }>> => {
   const reviews = await prisma.shopReviws.findMany({
-    where: { shopsId, hidden: { not: true } },
+    where: { shopsId, ...PUBLIC_REVIEW_WHERE },
     select: { userId: true, rating: true },
   });
   if (reviews.length === 0) return [];
