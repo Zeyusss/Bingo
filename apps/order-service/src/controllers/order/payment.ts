@@ -159,8 +159,11 @@ export const createPaymentIntent = async (
       return sendApiError(res, 403, "Forbidden");
     }
 
-    // The buyer is at the payment step; keep the hold alive while they are.
-    if ((await slideCheckoutWindow(sessionId, session)) === 0) {
+    // The buyer is at the payment step; keep the hold alive while they are. The
+    // seconds it returns are the checkout's remaining window, and they are the
+    // TTL the session write below carries.
+    const checkoutSeconds = await slideCheckoutWindow(sessionId, session);
+    if (checkoutSeconds === 0) {
       return sendApiError(
         res,
         404,
@@ -400,8 +403,19 @@ export const createPaymentIntent = async (
     // Remember the intent on the session: retries reuse it, and the webhook
     // can tell its own delivery apart from a second intent paid for the
     // same checkout.
+    //
+    // The write carries the window's remaining seconds, not KEEPTTL. KEEPTTL
+    // leaves the key's expiry alone - and when the key is already gone it
+    // creates one with no expiry at all. This lands after the Stripe call, so
+    // the session can have expired in between, or a replaced checkout can have
+    // deleted it; either way the buyer's session then lived forever, pointing
+    // at orders the sweep was about to abandon, and a payment on it was still
+    // completed because the webhook claims abandoned orders too. XX keeps the
+    // same write from re-creating a key that is no longer there: a session that
+    // is gone stays gone instead of being resurrected by a request that started
+    // before it died.
     session.paymentIntentId = paymentIntent.id;
-    await redis.set(sessionKey, JSON.stringify(session), "KEEPTTL");
+    await redis.set(sessionKey, JSON.stringify(session), "EX", checkoutSeconds, "XX");
 
     // Stamp the intent on the session's pending orders too: the redis session
     // expires after 10 minutes, but the cron, the recovery job and the webhook

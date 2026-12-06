@@ -86,6 +86,7 @@ import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
 import { createPaymentIntent } from "../../apps/order-service/src/controllers/order";
 import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
 
 const mockedRedis = redis as any;
 const db = prisma as any;
@@ -290,11 +291,7 @@ describe("createPaymentIntent", () => {
       code: "checkout_closed",
     });
     // The dead intent is not written onto the session as the one to charge.
-    expect(mockedRedis.set).not.toHaveBeenCalledWith(
-      "payment-session:session-1",
-      expect.stringContaining("pi_1"),
-      "KEEPTTL",
-    );
+    expect(mockedRedis.set).not.toHaveBeenCalled();
   });
 
   // The common ordering: the webhook already completed the order, so nothing is
@@ -450,12 +447,34 @@ describe("createPaymentIntent", () => {
       },
       { idempotencyKey: "pi-session-1-20000" },
     );
-    // the session remembers the intent so retries and the webhook can match it
+    // the session remembers the intent so retries and the webhook can match it,
+    // and it keeps the checkout window as its expiry rather than losing it
     expect(mockedRedis.set).toHaveBeenCalledWith(
       "payment-session:session-1",
       expect.stringContaining('"paymentIntentId":"pi_1"'),
-      "KEEPTTL",
+      "EX",
+      RESERVATION_MINUTES * 60,
+      "XX",
     );
+  });
+
+  // The write lands after the Stripe call, so the key can be gone by then: it
+  // expired, or a replaced checkout deleted it. KEEPTTL on a missing key creates
+  // one with no expiry at all, which left the session alive forever, pointing at
+  // orders the sweep was about to abandon. The write carries the window's
+  // remaining seconds, and XX keeps it from re-creating a key that is gone.
+  it("writes the session back with the checkout window's TTL, and never re-creates it", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, startedAt: new Date().toISOString() }),
+    );
+
+    await call(validBody);
+
+    const [, , flag, seconds, onlyIfPresent] = mockedRedis.set.mock.calls.at(-1);
+    expect(flag).toBe("EX");
+    // A full reservation window, because the session was started just now.
+    expect(seconds).toBe(RESERVATION_MINUTES * 60);
+    expect(onlyIfPresent).toBe("XX");
   });
 
   it("reuses the session's open intent instead of minting a second one", async () => {
