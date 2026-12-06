@@ -1,0 +1,10 @@
+// Two mounts reach /order/api/limiter-probe. The service mount is registered
+// first, so Express runs it and the longer mount below never sees the request.
+// The checker has to credit the service mount: crediting the longest one would
+// let a mount that never executes decide whether the route is bounded, and here
+// that mount proxies to a service the route does not live in.
+app.use("/order", apiLimiter, proxy(services.order, makeProxyOptions("/order")));
+app.use("/order/api/limiter-probe", productLimiter, proxy(services.product, makeProxyOptions("/order/api/limiter-probe")));
+
+app.use(notFoundHandler);
+app.use(errorMiddleware);

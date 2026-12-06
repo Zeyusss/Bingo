@@ -207,6 +207,32 @@ describe("every route carries its guard", () => {
     expect(carriesLimiter({ middleware: ["rateLimitBypass"] })).toBe(false);
   });
 
+  it("credits the mount Express runs, not the longest one registered below it", () => {
+    // Express matches app.use in registration order, so a longer mount added
+    // below a service mount never sees the request. Crediting it would let a
+    // mount that does not run decide whether the route is bounded - and in this
+    // fixture that mount proxies to a service the route does not live in, so
+    // longest-prefix would fail a route that is in fact covered (row 334).
+    const baseline = [
+      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker" },
+    ];
+    const { violations } = checkRouteGuards(fixture("limiter-first-match"), [], baseline);
+    expect(explain(violations)).toBe("");
+  });
+
+  it("fails when the mount it is credited to proxies to another service", () => {
+    // The limiter is on the path, but the request it counts is answered by
+    // product-service, where this route does not exist: the entry's claim that
+    // the edge bounds this handler is false even though a limiter is present.
+    const baseline = [
+      { method: "POST", path: "/order/api/limiter-probe", basis: "edge-limiter", reason: "a probe entry for the checker" },
+    ];
+    const rules = checkRouteGuards(fixture("limiter-wrong-target"), [], baseline).violations.map(
+      (v) => v.rule,
+    );
+    expect(rules).toContain("limiter-mount-target");
+  });
+
   it("still refuses a name that only looks like a limiter", () => {
     // The other half of row 334: the helper list is exact names on purpose. A
     // substring rule would accept `rateLimitBypass` as a limiter and pass a route
@@ -560,8 +586,8 @@ describe("every state-changing route carries a limiter", () => {
 
   it("reads the gateway's own mounts rather than a list kept here", () => {
     const mounts = gatewayLimiterMounts();
-    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiLimiter" });
-    expect(mounts).toContainEqual({ prefix: "/api", limiter: "authRouteLimiter" });
+    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiLimiter", service: "order" });
+    expect(mounts).toContainEqual({ prefix: "/api", limiter: "authRouteLimiter", service: "auth" });
   });
 
   it("holds every entry in the register it ships with to the edge basis", () => {
