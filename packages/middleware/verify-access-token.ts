@@ -62,8 +62,15 @@ export function verifyAccessToken(
   }
 
   // A bearer token is the fallback for a client that sends no cookies at all,
-  // which is how it worked before: a browser holding a cookie that fails to
-  // verify is refused rather than re-identified by a header.
+  // and it stays exactly that. The header can be set by script and the cookie
+  // cannot, so letting a valid bearer re-identify a browser whose cookies all
+  // failed would change what the socket's authentication means: it would become
+  // whatever the page's JS chose to send, for a browser that is still holding a
+  // session. The cost of keeping it is real and is the price of that guarantee -
+  // a webview that stores a token and sends it as a header will refuse silently
+  // whenever a stale cookie is also present - and it is the right way round,
+  // because the failure is a session that does not connect rather than one that
+  // connects as somebody else.
   if (candidates.length === 0 && authHeader?.startsWith("Bearer ")) {
     candidates.push(authHeader.slice(7));
   }
