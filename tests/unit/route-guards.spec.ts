@@ -15,6 +15,9 @@ import {
   checkRouteGuards,
   checkNotFoundHandlers,
   entryProblems,
+  carriesLimiter,
+  gatewayLimiterMounts,
+  LIMITER_BASELINE,
   ALLOWED,
   MOUNT,
 } from "../../scripts/check-route-guards";
@@ -25,7 +28,9 @@ const fixture = (name: string) => path.join(FIXTURES, name);
 const explain = (violations: { route?: any; file?: string; message: string }[]) =>
   violations.map((v) => `${v.route?.file ?? v.file}:${v.route?.line ?? ""} ${v.message}`).join("\n");
 
-const fixtureViolations = (name: string) => checkRouteGuards(fixture(name)).violations;
+// The register is passed empty: a fixture tree is not the real tree, so every
+// entry in LIMITER_BASELINE would be a dead one there.
+const fixtureViolations = (name: string) => checkRouteGuards(fixture(name), ALLOWED, []).violations;
 const fixtureRules = (name: string) => fixtureViolations(name).map((v) => v.rule);
 
 describe("route guards", () => {
@@ -146,7 +151,7 @@ describe("every route carries its guard", () => {
     // `rateLimit` nor `RateLimiter`, so a correctly limited route failed closed as
     // "neither a known guard nor a known helper" and the route never reached the
     // rules that matter (row 334). This fixture is a tree the checker must accept.
-    const { routes, violations } = checkRouteGuards(fixture("express-rate-limit-helper"), []);
+    const { routes, violations } = checkRouteGuards(fixture("express-rate-limit-helper"), [], []);
     expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /order/api/get-user-orders"]);
     expect(explain(violations)).toBe("");
   });
@@ -178,7 +183,7 @@ describe("every route carries its guard", () => {
   });
 
   it("accepts the same write when the route carries the per-handler origin check", () => {
-    const { routes, violations } = checkRouteGuards(fixture("state-changing-get-allowed"), []);
+    const { routes, violations } = checkRouteGuards(fixture("state-changing-get-allowed"), [], []);
     expect(routes).toHaveLength(1);
     expect(explain(violations)).toBe("");
   });
@@ -189,7 +194,7 @@ describe("every route carries its guard", () => {
 
   describe("an allowlist entry waives only what its basis proves", () => {
     const rulesWith = (name: string, allowed: object[]) =>
-      checkRouteGuards(fixture(name), allowed as any).violations.map((v) => v.rule);
+      checkRouteGuards(fixture(name), allowed as any, []).violations.map((v) => v.rule);
 
     it("holds every real entry to its basis", () => {
       const problems = ALLOWED.flatMap((e) => entryProblems(e as any));
@@ -445,5 +450,76 @@ describe("the mount table", () => {
     const { violations } = checkRouteGuards();
     expect(violations.filter((v) => v.rule === "unmounted-route-file")).toEqual([]);
     expect(Object.keys(MOUNT).length).toBeGreaterThanOrEqual(13);
+  });
+});
+
+describe("every state-changing route carries a limiter", () => {
+  // The mount every fixture route lives under, as the gateway would limit it.
+  const edge = [{ prefix: "/order/api", limiter: "apiLimiter" }];
+  const exemption = (path: string, extra: Record<string, unknown> = {}) => [
+    { method: "POST", path, basis: "edge-limiter", reason: "a probe entry for the checker", ...extra },
+  ];
+  const rulesWith = (name: string, baseline: object[], mounts = edge) =>
+    checkRouteGuards(fixture(name), [], baseline as any, mounts).violations.map((v) => v.rule);
+
+  it("fails on a write with no limiter", () => {
+    expect(fixtureRules("missing-limiter")).toContain("missing-limiter");
+  });
+
+  it("passes the same write when it carries one (positive control)", () => {
+    expect(checkRouteGuards(fixture("limiter-present"), [], []).violations).toEqual([]);
+  });
+
+  it("accepts a write on the register while the edge limits its mount", () => {
+    expect(rulesWith("missing-limiter", exemption("/order/api/limiter-probe"))).toEqual([]);
+  });
+
+  it("fails when the mount an exemption rests on carries no limiter", () => {
+    // The exemption is a claim about the edge, so removing the edge's limiter has
+    // to break it. Without this the register would outlive the thing it cites.
+    expect(rulesWith("missing-limiter", exemption("/order/api/limiter-probe"), [])).toContain(
+      "limiter-exemption-basis",
+    );
+  });
+
+  it("fails on an exemption for a route that no longer exists", () => {
+    expect(rulesWith("missing-limiter", exemption("/order/api/gone"))).toContain("dead-limiter-exemption");
+  });
+
+  it("fails on an exemption whose route carries a limiter now", () => {
+    // Left in place, the entry would cover the route again the moment someone
+    // deleted the limiter, and nothing would notice.
+    expect(rulesWith("limiter-present", exemption("/order/api/limiter-probe"))).toContain(
+      "stale-limiter-exemption",
+    );
+  });
+
+  it("refuses an exemption basis it cannot prove", () => {
+    const rules = rulesWith("missing-limiter", exemption("/order/api/limiter-probe", { basis: "guarded" }));
+    expect(rules).toContain("limiter-exemption-basis");
+  });
+
+  it("reads a limiter by name, anchored, not by the substring the guard filter uses", () => {
+    expect(carriesLimiter({ middleware: ["adminWriteLimiter"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["rateLimit"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["expressRateLimit"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["rateLimitBypass"] })).toBe(false);
+    expect(carriesLimiter({ middleware: ["isAuthenticated"] })).toBe(false);
+  });
+
+  it("reads the gateway's own mounts rather than a list kept here", () => {
+    const mounts = gatewayLimiterMounts();
+    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiLimiter" });
+    expect(mounts).toContainEqual({ prefix: "/api", limiter: "authRouteLimiter" });
+  });
+
+  it("holds every entry in the register it ships with to the edge basis", () => {
+    expect(LIMITER_BASELINE.length).toBeGreaterThan(60);
+    for (const entry of LIMITER_BASELINE) {
+      expect(entry.basis).toBe("edge-limiter");
+      expect(entry.reason.length).toBeGreaterThan(12);
+    }
+    // And every one of them is still a route with no limiter, which the main
+    // "gives every handler the guard" test proves by passing.
   });
 });

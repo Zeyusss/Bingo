@@ -107,6 +107,20 @@ const NON_GUARD_NAMES = new Set([
   "requireBrowserOrigin",
 ]);
 
+// A rate limiter, by name. Anchored at the end of the identifier, unlike the
+// NON_GUARD regex above: `adminWriteLimiter` and `rateLimit` are limiters,
+// `rateLimitBypass` is not. The regex above answers "is this something other than
+// an identity guard", which is a different question, and an unanchored `limit`
+// alternative there is why this rule keeps its own matcher instead of reusing it.
+//
+// What this can see: a middleware on the registration whose name has a limiter
+// shape. What it cannot: the ceiling, the store, the key, or whether the limiter
+// ever refuses anything. A limiter built with `max: 0`, or one backed by a
+// MemoryStore behind three replicas, passes this exactly as a real one does.
+const LIMITER_NAME = /(?:Limiter|RateLimiter|RateLimit|rateLimit|expressRateLimit)$/;
+
+const carriesLimiter = (route) => (route.middleware ?? []).some((name) => LIMITER_NAME.test(name));
+
 // The writes a GET must not make quietly: a row created, changed or removed, or a
 // cache key set or dropped. Selects are not in here - a GET that only reads is
 // what a GET is for.
@@ -303,6 +317,135 @@ const ALLOWED = [
     proof: { file: "apps/order-service/src/main.ts", method: "post", route: "/api/create-order", handler: "createOrder", rawBody: true, mustCall: "\\.webhooks\\.constructEvent(?:Async)?\\s*\\(" },
     reason: "the Stripe webhook: the signature is verified in the handler and Stripe carries no session; the route limits the unsigned path per address and never refuses a signed delivery (utils/create-order-limiter.ts)" },
 ];
+
+// ---------------------------------------------------------------------------
+// Routes that change state and carry no limiter of their own
+// ---------------------------------------------------------------------------
+// The register of state-changing routes whose only bound is the edge. The basis
+// is the same for every entry and it is proved rather than asserted: the mount
+// this path lives under carries a limiter in apps/api-gateway/src/main.ts, so the
+// request is counted per client before any service sees it. What that does not
+// give, and what an entry here admits: no bucket per account, no ceiling chosen
+// for this handler, and nothing at all for a caller already inside the network.
+// A route here wants its own limiter the next time someone touches it; the list
+// is meant to shrink, and adding to it is a decision someone writes down.
+//
+// A route can be in ALLOWED and here at once. ALLOWED answers who may call it;
+// this answers what bounds it.
+//
+// Generated from the tree in the commit that added the rule, so it describes
+// what exists rather than what should.
+const LIMITER_BASELINE = [
+  { method: "POST", path: "/api/add-address", basis: "edge-limiter", reason: "adds an address to the caller's own address book" },
+  { method: "POST", path: "/api/create-shop", basis: "edge-limiter", reason: "creates the caller's shop record at sign-up completion" },
+  { method: "POST", path: "/api/create-stripe-link", basis: "edge-limiter", reason: "mints the seller's Stripe onboarding link" },
+  { method: "DELETE", path: "/api/delete-address/:addressId", basis: "edge-limiter", reason: "removes one of the caller's own addresses" },
+  { method: "PUT", path: "/api/edit-address/:addressId", basis: "edge-limiter", reason: "edits one of the caller's own addresses" },
+  { method: "POST", path: "/api/follow-shop", basis: "edge-limiter", reason: "records a buyer following a shop" },
+  { method: "PUT", path: "/api/set-default-address/:addressId", basis: "edge-limiter", reason: "moves the caller's default-address flag" },
+  { method: "POST", path: "/api/unfollow-shop", basis: "edge-limiter", reason: "removes a buyer's follow of a shop" },
+  { method: "PUT", path: "/api/update-profile-phone", basis: "edge-limiter", reason: "changes the caller's own phone number" },
+  { method: "PUT", path: "/api/update-profile-picture", basis: "edge-limiter", reason: "changes the caller's own avatar" },
+  { method: "PUT", path: "/api/update-user-profile", basis: "edge-limiter", reason: "changes the caller's own profile fields" },
+  { method: "POST", path: "/api/upload-user-image", basis: "edge-limiter", reason: "stores one avatar upload for the caller" },
+  { method: "POST", path: "/chatting/api/create-user-conversationGroup", basis: "edge-limiter", reason: "opens a conversation with the seller of the product being viewed" },
+  { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes the caller's own message" },
+  { method: "PUT", path: "/order/api/admin-update-status/:orderId", basis: "edge-limiter", reason: "an operator moves an order's delivery status" },
+  { method: "PUT", path: "/order/api/cancel-order/:orderId", basis: "edge-limiter", reason: "the buyer cancels their own order" },
+  { method: "POST", path: "/order/api/confirm-delivery/:orderId", basis: "edge-limiter", reason: "the buyer confirms receipt" },
+  { method: "POST", path: "/order/api/dispute-delivery/:orderId", basis: "edge-limiter", reason: "the buyer opens a delivery dispute" },
+  { method: "POST", path: "/order/api/resolve-delivery-dispute/:orderId", basis: "edge-limiter", reason: "an operator resolves a delivery dispute" },
+  { method: "PUT", path: "/order/api/update-status/:orderId", basis: "edge-limiter", reason: "the seller moves a status on their own order" },
+  { method: "POST", path: "/product/api/abandoned-cart/admin/force-trigger/:userId", basis: "edge-limiter", reason: "an operator forces one reminder email for one buyer" },
+  { method: "PUT", path: "/product/api/abandoned-cart/opt-out", basis: "edge-limiter", reason: "the buyer turns reminder emails off" },
+  { method: "POST", path: "/product/api/abandoned-cart/process", basis: "edge-limiter", reason: "an operator runs the reminder batch" },
+  { method: "DELETE", path: "/product/api/abandoned-cart/remove", basis: "edge-limiter", reason: "the buyer clears their own abandoned-cart row" },
+  { method: "POST", path: "/product/api/abandoned-cart/test-email", basis: "edge-limiter", reason: "an operator sends one test reminder to themselves" },
+  { method: "POST", path: "/product/api/abandoned-cart/test-processing", basis: "edge-limiter", reason: "an operator dry-runs the reminder batch" },
+  { method: "POST", path: "/product/api/abandoned-cart/track", basis: "edge-limiter", reason: "records the buyer's own cart activity" },
+  { method: "POST", path: "/product/api/abandoned-cart/trigger/:userId", basis: "edge-limiter", reason: "an operator triggers one buyer's reminder" },
+  { method: "DELETE", path: "/product/api/admin-delete-product/:productId", basis: "edge-limiter", reason: "an operator removes a listing" },
+  { method: "PUT", path: "/product/api/admin-restore-product/:productId", basis: "edge-limiter", reason: "an operator restores a listing" },
+  { method: "PUT", path: "/product/api/admin-update-product/:productId", basis: "edge-limiter", reason: "an operator edits a listing" },
+  { method: "POST", path: "/product/api/cart/add", basis: "edge-limiter", reason: "adds an item to the caller's cart" },
+  { method: "DELETE", path: "/product/api/cart/clear", basis: "edge-limiter", reason: "empties the caller's cart" },
+  { method: "DELETE", path: "/product/api/cart/remove/:productId", basis: "edge-limiter", reason: "removes one item from the caller's cart" },
+  { method: "PUT", path: "/product/api/cart/update", basis: "edge-limiter", reason: "changes a quantity in the caller's cart" },
+  { method: "POST", path: "/product/api/create-discount-code", basis: "edge-limiter", reason: "a seller mints a discount code for their own shop" },
+  { method: "POST", path: "/product/api/create-product", basis: "edge-limiter", reason: "a seller creates a listing" },
+  { method: "POST", path: "/product/api/create-review", basis: "edge-limiter", reason: "a buyer reviews a product" },
+  { method: "DELETE", path: "/product/api/delete-discount-code/:id", basis: "edge-limiter", reason: "a seller deletes their own discount code" },
+  { method: "DELETE", path: "/product/api/delete-product-image", basis: "edge-limiter", reason: "a seller deletes one of their listing images" },
+  { method: "DELETE", path: "/product/api/delete-product/:productId", basis: "edge-limiter", reason: "a seller removes their own listing" },
+  { method: "DELETE", path: "/product/api/delete-review", basis: "edge-limiter", reason: "a buyer deletes their own review" },
+  { method: "PUT", path: "/product/api/restore-product/:productId", basis: "edge-limiter", reason: "a seller restores their own listing" },
+  { method: "POST", path: "/product/api/track-event", basis: "edge-limiter", reason: "records the caller's own product-view event" },
+  { method: "PUT", path: "/product/api/update-product-images/:productId", basis: "edge-limiter", reason: "a seller replaces their listing images" },
+  { method: "PUT", path: "/product/api/update-product/:productId", basis: "edge-limiter", reason: "a seller edits their own listing" },
+  { method: "POST", path: "/product/api/upload-product-image", basis: "edge-limiter", reason: "a seller stores one listing image" },
+  { method: "POST", path: "/product/api/wishlist/add", basis: "edge-limiter", reason: "adds an item to the caller's wishlist" },
+  { method: "DELETE", path: "/product/api/wishlist/clear", basis: "edge-limiter", reason: "empties the caller's wishlist" },
+  { method: "DELETE", path: "/product/api/wishlist/remove/:productId", basis: "edge-limiter", reason: "removes one item from the caller's wishlist" },
+  { method: "POST", path: "/seller/api/create-event/:id", basis: "edge-limiter", reason: "a seller posts a shop event" },
+  { method: "POST", path: "/seller/api/create-review", basis: "edge-limiter", reason: "a buyer reviews a shop" },
+  { method: "DELETE", path: "/seller/api/delete", basis: "edge-limiter", reason: "a seller deletes their own shop" },
+  { method: "DELETE", path: "/seller/api/delete-review", basis: "edge-limiter", reason: "a buyer deletes their own shop review" },
+  { method: "PUT", path: "/seller/api/edit-profile", basis: "edge-limiter", reason: "a seller edits their own shop profile" },
+  { method: "POST", path: "/seller/api/follow-shop", basis: "edge-limiter", reason: "records a buyer following a shop" },
+  { method: "DELETE", path: "/seller/api/notifications/:notificationId", basis: "edge-limiter", reason: "a seller deletes their own notification" },
+  { method: "PATCH", path: "/seller/api/notifications/:notificationId/read", basis: "edge-limiter", reason: "a seller marks their own notification read" },
+  { method: "DELETE", path: "/seller/api/notifications/bulk-delete-read", basis: "edge-limiter", reason: "a seller clears their own read notifications" },
+  { method: "PATCH", path: "/seller/api/notifications/mark-all-read", basis: "edge-limiter", reason: "a seller marks their own notifications read" },
+  { method: "DELETE", path: "/seller/api/remove-event/:id", basis: "edge-limiter", reason: "a seller deletes their own event" },
+  { method: "POST", path: "/seller/api/report-review", basis: "edge-limiter", reason: "a seller reports a review of their shop" },
+  { method: "PUT", path: "/seller/api/restore", basis: "edge-limiter", reason: "a seller restores their own shop" },
+  { method: "POST", path: "/seller/api/track-visitor", basis: "edge-limiter", reason: "records the caller's own shop-visit ping" },
+  { method: "POST", path: "/seller/api/unfollow-shop", basis: "edge-limiter", reason: "removes a buyer's follow of a shop" },
+  { method: "PUT", path: "/seller/api/update-event/:id", basis: "edge-limiter", reason: "a seller edits their own event" },
+  { method: "PUT", path: "/seller/api/update-image", basis: "edge-limiter", reason: "a seller replaces their shop images" },
+  { method: "PUT", path: "/seller/api/update-shop-slug", basis: "edge-limiter", reason: "a seller changes their shop slug" },
+  { method: "POST", path: "/seller/api/upload-image", basis: "edge-limiter", reason: "a seller stores one shop image" },
+  { method: "POST", path: "/seller/api/verification/accept-terms", basis: "edge-limiter", reason: "a seller accepts the verification terms" },
+  { method: "POST", path: "/seller/api/verification/submit", basis: "edge-limiter", reason: "a seller submits verification for review" },
+  { method: "POST", path: "/seller/api/verification/upload-document", basis: "edge-limiter", reason: "a seller stores one verification document" },
+];
+
+const LIMITER_BASES = new Set(["edge-limiter"]);
+
+// The gateway's mounts and the limiter on each. Read from the file rather than
+// copied into a list here: `app.use("/order", apiLimiter, proxy(...))` is the
+// fact an exemption rests on, and a mount that loses its limiter has to take the
+// exemptions down with it.
+function gatewayLimiterMounts(root = ROOT) {
+  const file = path.join(root, "apps/api-gateway/src/main.ts");
+  if (!fs.existsSync(file)) return [];
+  const src = fs.readFileSync(file, "utf8");
+  const out = [];
+  const re = /app\.use\(\s*["'`]([^"'`]+)["'`]\s*,\s*([A-Za-z_$][\w$]*)\s*,/g;
+  let m;
+  while ((m = re.exec(src))) {
+    if (LIMITER_NAME.test(m[2])) out.push({ prefix: m[1], limiter: m[2] });
+  }
+  return out;
+}
+
+function limiterProblems(entry, mounts = gatewayLimiterMounts()) {
+  const out = [];
+  const where = `${entry.method} ${entry.path}`;
+  if (!LIMITER_BASES.has(entry.basis)) {
+    out.push(`${where} has basis ${JSON.stringify(entry.basis)}, which this check cannot prove; the only basis it proves is edge-limiter`);
+  }
+  if (!entry.reason || entry.reason.trim().length < 12) {
+    out.push(`${where} needs a reason naming what the route writes`);
+  }
+  const mount = mounts
+    .filter((m) => entry.path === m.prefix || entry.path.startsWith(`${m.prefix}/`))
+    .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+  if (!mount) {
+    out.push(`${where} is exempt because the edge limits its mount, but no limiter is mounted on that path in apps/api-gateway/src/main.ts; give the route its own limiter or restore the mount`);
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Reading the route files
@@ -887,7 +1030,12 @@ function matches(entry, route) {
   return entry.path === route.path;
 }
 
-function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
+function checkRouteGuards(
+  root = ROOT,
+  allowed = ALLOWED,
+  limiterBaseline = LIMITER_BASELINE,
+  edgeMounts = gatewayLimiterMounts(root),
+) {
   const { routes, violations } = collectRoutes(root);
   const usedAllow = new Set();
 
@@ -988,6 +1136,52 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
     }
   }
 
+  // 6. Every route that changes state carries a limiter, or sits in
+  //    LIMITER_BASELINE saying what bounds it instead. GETs are out of scope on
+  //    purpose: the harm this is aimed at is a write, and the reads already sit
+  //    behind the same edge.
+  const usedLimiterExemption = new Set();
+  for (const route of routes) {
+    if (route.method === "GET" || route.method === "HEAD") continue;
+    const at = limiterBaseline.findIndex(
+      (entry) => entry.method === route.method && entry.path === route.path,
+    );
+    if (at >= 0) usedLimiterExemption.add(at);
+    if (carriesLimiter(route)) {
+      if (at >= 0) {
+        violations.push({
+          rule: "stale-limiter-exemption",
+          route,
+          message: `${route.method} ${route.path} carries a limiter now, so its LIMITER_BASELINE entry would hide that limiter being removed again; delete the entry`,
+        });
+      }
+      continue;
+    }
+    if (at >= 0) continue;
+    violations.push({
+      rule: "missing-limiter",
+      route,
+      message: `${route.method} ${route.path} changes state and carries no rate limiter; put one on the registration, or add it to LIMITER_BASELINE with the reason the edge's limiter is enough`,
+    });
+  }
+
+  limiterBaseline.forEach((entry, i) => {
+    for (const problem of limiterProblems(entry, edgeMounts)) {
+      violations.push({
+        rule: "limiter-exemption-basis",
+        route: { method: entry.method, path: entry.path, file: "LIMITER_BASELINE", line: 0 },
+        message: problem,
+      });
+    }
+    if (!usedLimiterExemption.has(i)) {
+      violations.push({
+        rule: "dead-limiter-exemption",
+        route: { method: entry.method, path: entry.path, file: "LIMITER_BASELINE", line: 0 },
+        message: `${entry.method} ${entry.path} is in LIMITER_BASELINE but no route matches it; delete the entry`,
+      });
+    }
+  });
+
   // 5. Every ALLOWED entry must still describe a route that exists.
   allowed.forEach((entry, i) => {
     if (!usedAllow.has(i)) {
@@ -1069,6 +1263,10 @@ function checkNotFoundHandlers(root = ROOT) {
 
 module.exports = {
   entryProblems,
+  carriesLimiter,
+  gatewayLimiterMounts,
+  limiterProblems,
+  LIMITER_BASELINE,
   collectRoutes,
   checkRouteGuards,
   checkNotFoundHandlers,
@@ -1084,6 +1282,7 @@ if (require.main === module) {
   const notFound = checkNotFoundHandlers();
   const all = [...violations.map((v) => `${v.route.file}:${v.route.line} ${v.message}`), ...notFound.map((v) => `${v.file} ${v.message}`)];
   console.log(`route guards: ${routes.length} handlers read, ${ALLOWED.length} public entries`);
+  console.log(`limiter register: ${LIMITER_BASELINE.length} state-changing routes with no limiter of their own, ${gatewayLimiterMounts().length} limited mounts at the edge`);
   console.log(`not-found contract: ${SERVICES.length} services checked`);
   if (all.length) {
     console.error(`\n${all.length} violation(s):`);
