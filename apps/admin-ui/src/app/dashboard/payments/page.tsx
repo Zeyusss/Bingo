@@ -191,7 +191,8 @@ const PaymentsPage = () => {
         </div>
         <div className="flex items-center gap-4">
           <div className="text-sm text-gray-500">
-            {safeData.total ?? orders.length} payments
+            {safeData.total ?? orders.length}{" "}
+            {(safeData.total ?? orders.length) === 1 ? "payment" : "payments"}
           </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
