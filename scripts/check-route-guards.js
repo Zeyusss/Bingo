@@ -118,9 +118,31 @@ const NON_GUARD_NAMES = new Set([
 // shape. What it cannot: the ceiling, the store, the key, or whether the limiter
 // ever refuses anything. A limiter built with `max: 0`, or one backed by a
 // MemoryStore behind three replicas, passes this exactly as a real one does.
+//
+// Because middlewareNames() cuts each argument at its first bracket, a wrapped
+// limiter is named by its wrapper: `rateLimit(accountWriteLimit("shop"))` arrives
+// as `rateLimit`. So this rule proves a limiter-shaped wrapper is on the route,
+// and nothing more - `rateLimit(anything())` reads the same here. What proves a
+// route refuses is a spec that drives it and asserts the 429, which is why
+// tests/unit/auth-write-limits.spec.ts exists next to this rule.
 const LIMITER_NAME = /(?:Limiter|RateLimiter|RateLimit|rateLimit|expressRateLimit)$/;
 
-const carriesLimiter = (route) => (route.middleware ?? []).some((name) => LIMITER_NAME.test(name));
+// The local factories that build a limiter, by exact name, for the case where one
+// is mounted directly instead of being wrapped. `accountWriteLimit` returns the
+// options object rather than a middleware, so it cannot be mounted as it stands;
+// naming it here is a guard for the next person who changes that, so the route
+// they add is read as limited rather than reported as unguarded.
+const LIMITER_FACTORIES = new Set([
+  "accountWriteLimit",
+  "createRateLimiter",
+  "createAdminWriteLimiter",
+  "refreshLimiterOptions",
+]);
+
+const carriesLimiter = (route) =>
+  (route.middleware ?? []).some(
+    (name) => LIMITER_NAME.test(name) || LIMITER_FACTORIES.has(name),
+  );
 
 // The writes a GET must not make quietly: a row created, changed or removed, or a
 // cache key set or dropped. Selects are not in here - a GET that only reads is
@@ -197,13 +219,28 @@ const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
 // renamed or added without one fails here rather than shipping the gap quietly.
 // The no-session routes are exempt because there is no cookie to ride yet - but
 // refresh and both logouts read the cookies with no guard, so they are not.
-// The three checks that actually verify something, by exact name.
-const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "anyCsrf"];
+// Row 299: which route files this rule reads. It grows with the mounts - one
+// file per service PR, added in the same commit that mounts that service's
+// writes - so main is green at every step and coverage only ever increases. A
+// service is not listed before it is mounted: a rule that is red for work not yet
+// done either blocks everyone else or gets an allowlist, and an allowlist of
+// services still to be done is a to-do list nobody closes once the row is marked
+// done. The last service to land leaves every cookie-reading write in the repo
+// read by this rule, with nothing exempt.
+const CSRF_SCOPED_FILES = [
+  "apps/auth-service/src/routes/auth.routes.ts",
+  "apps/blog-service/src/routes/blog.routes.ts",
+  "apps/seller-service/src/routes/seller.routes.ts",
+];
+
+// The checks that actually verify something, by exact name.
+const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "adminCsrf", "anyCsrf"];
 const CSRF_ISSUER = /^issueCsrfCookie\b/;
 // Which identity guard each role-scoped check needs on the route.
 const CSRF_ROLE_GUARDS = {
   userCsrf: ["user-account", "user"],
   sellerCsrf: ["seller", "seller+verified"],
+  adminCsrf: ["admin"],
 };
 // anyCsrf accepts a token for any of the browser's sessions, so it belongs only
 // where the route serves whichever session the cookie holds.
@@ -354,9 +391,12 @@ const ALLOWED = [
 // The register of state-changing routes whose only bound is the edge. The basis
 // is the same for every entry and it is proved rather than asserted: the mount
 // this path lives under carries a limiter in apps/api-gateway/src/main.ts, so the
-// request is counted per client before any service sees it. What that does not
-// give, and what an entry here admits: no bucket per account, no ceiling chosen
-// for this handler, and nothing at all for a caller already inside the network.
+// request is counted per client before any service sees it. What that coverage
+// actually is, measured rather than implied: one service-wide address bucket -
+// apiLimiter, 200 requests a minute per client address with IPv6 folded to /56 -
+// shared by every route on that service prefix. It is not a ceiling chosen for
+// any handler here, it is not per account, and it gives nothing at all to a caller
+// already inside the network.
 // A route here wants its own limiter the next time someone touches it; the list
 // is meant to shrink, and adding to it is a decision someone writes down.
 //
@@ -442,25 +482,53 @@ function gatewayLimiterMounts(root = ROOT) {
   const re = /app\.use\(\s*["'`]([^"'`]+)["'`]\s*,\s*([A-Za-z_$][\w$]*)\s*,/g;
   let m;
   while ((m = re.exec(src))) {
-    if (LIMITER_NAME.test(m[2])) out.push({ prefix: m[1], limiter: m[2] });
+    if (!LIMITER_NAME.test(m[2])) continue;
+    // Which service this mount proxies to, so an entry cannot be covered by a
+    // limiter sitting in front of a different service. `services.order` and
+    // `process.env.ORDER_SERVICE_URL` are the two spellings in this file.
+    const tail = src.slice(m.index, src.indexOf(");", m.index) + 2);
+    const viaObject = /services\.([A-Za-z_$][\w$]*)/.exec(tail);
+    const viaEnv = /process\.env\.([A-Z0-9_]+)_SERVICE_URL/.exec(tail);
+    out.push({
+      prefix: m[1],
+      limiter: m[2],
+      service: viaObject ? viaObject[1] : viaEnv ? viaEnv[1].toLowerCase().replace(/_/g, "-") : null,
+    });
   }
   return out;
 }
 
-function limiterProblems(entry, mounts = gatewayLimiterMounts()) {
+function limiterProblems(entry, mounts = gatewayLimiterMounts(), owningService = null) {
   const out = [];
   const where = `${entry.method} ${entry.path}`;
+  const add = (rule, message) => out.push({ rule, message });
   if (!LIMITER_BASES.has(entry.basis)) {
-    out.push(`${where} has basis ${JSON.stringify(entry.basis)}, which this check cannot prove; the only basis it proves is edge-limiter`);
+    add("limiter-exemption-basis", `${where} has basis ${JSON.stringify(entry.basis)}, which this check cannot prove; the only basis it proves is edge-limiter`);
   }
   if (!entry.reason || entry.reason.trim().length < 12) {
-    out.push(`${where} needs a reason naming what the route writes`);
+    add("limiter-exemption-basis", `${where} needs a reason naming what the route writes`);
   }
-  const mount = mounts
-    .filter((m) => entry.path === m.prefix || entry.path.startsWith(`${m.prefix}/`))
-    .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+  // The mount Express actually reaches is the FIRST one whose path matches, in
+  // file order. Longest-prefix would credit a mount registered below one that
+  // already answered, which is coverage that never runs.
+  const mount = mounts.find(
+    (m) => entry.path === m.prefix || entry.path.startsWith(`${m.prefix}/`),
+  );
   if (!mount) {
-    out.push(`${where} is exempt because the edge limits its mount, but no limiter is mounted on that path in apps/api-gateway/src/main.ts; give the route its own limiter or restore the mount`);
+    add("limiter-exemption-basis", `${where} is exempt because the edge limits its mount, but no limiter is mounted on that path in apps/api-gateway/src/main.ts; give the route its own limiter or restore the mount`);
+  } else if (!mount.service) {
+    // Fail closed. A target this check cannot read is the one case it cannot
+    // prove, and staying quiet on it is how an unproven entry ships: the mount
+    // would be credited with no comparison at all. Both spellings are read -
+    // `services.x` and `process.env.X_SERVICE_URL` - so naming the target is
+    // cheap, and a mount that hides it in a variable is asked to stop.
+    add("limiter-mount-target", `${where} is exempt because the edge limits its mount, but the mount ${JSON.stringify(mount.prefix)} does not say which service it proxies to, so this check cannot tell whether that limiter bounds this route; name the target as services.x or process.env.X_SERVICE_URL`);
+  } else if (!owningService) {
+    add("limiter-mount-target", `${where} is credited to the mount ${JSON.stringify(mount.prefix)}, but its route file is not under apps/<service>/src, so this check cannot tell which service owns it`);
+  } else if (mount.service !== owningService) {
+    // The limiter runs, but in front of another service: the request is bounded
+    // by a mount that then proxies somewhere the route does not exist.
+    add("limiter-mount-target", `${where} lives in ${owningService}-service but the mount ${JSON.stringify(mount.prefix)} it is credited to proxies to ${mount.service}; the limiter bounds a request that never reaches this route`);
   }
   return out;
 }
@@ -1137,7 +1205,7 @@ function checkRouteGuards(
     // nothing, so a route that carried it alone would read as covered while every
     // request through it went unchecked.
     if (
-      route.file.startsWith("apps/auth-service/") &&
+      CSRF_SCOPED_FILES.includes(route.file) &&
       ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
       !CSRF_EXEMPT.has(`${route.method} ${route.path}`)
     ) {
@@ -1255,12 +1323,22 @@ function checkRouteGuards(
     });
   }
 
+  // A route's owning service comes from the file it is registered in, so an entry
+  // can be checked against the service its mount actually proxies to.
+  const serviceOf = (file) => {
+    const m = /^apps\/([^/]+)\/src\//.exec(file || "");
+    return m ? m[1].replace(/-service$/, "") : null;
+  };
+  const routeService = new Map(
+    routes.map((r) => [`${r.method} ${r.path}`, serviceOf(r.file)]),
+  );
   limiterBaseline.forEach((entry, i) => {
-    for (const problem of limiterProblems(entry, edgeMounts)) {
+    const owning = routeService.get(`${entry.method} ${entry.path}`) ?? null;
+    for (const problem of limiterProblems(entry, edgeMounts, owning)) {
       violations.push({
-        rule: "limiter-exemption-basis",
+        rule: problem.rule,
         route: { method: entry.method, path: entry.path, file: "LIMITER_BASELINE", line: 0 },
-        message: problem,
+        message: problem.message,
       });
     }
     if (!usedLimiterExemption.has(i)) {

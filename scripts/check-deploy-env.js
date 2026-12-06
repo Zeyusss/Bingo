@@ -49,14 +49,28 @@ const sameSiteProblem = (sameSite, secure, corsOrigins, cookieDomain, nodeEnv, s
   return null;
 };
 
+// Row 299: the CSRF check verifies its token with an HMAC keyed from
+// REFRESH_TOKEN_SECRET, so a service that mounts it refuses to boot without the
+// variable rather than 403ing every write it guards. The mount lands service by
+// service, and this list grows with it; the boot refusal is what cannot be
+// skipped, this is the warning that arrives before a deploy instead of during one.
+const CSRF_CHECKING_SERVICES = ["auth-service", "blog-service", "seller-service"];
+
+const csrfSecretProblem = (env) => {
+  if ((env.REFRESH_TOKEN_SECRET ?? "").trim()) return null;
+  return `REFRESH_TOKEN_SECRET is not set. The CSRF check verifies its token with an HMAC keyed from this value, so ${CSRF_CHECKING_SERVICES.join(", ")} refuse to start without it, and every write they guard fails when it is missing.`;
+};
+
 const checkDeployEnv = (env = process.env) => {
   const sameSite = (env.COOKIE_SAME_SITE ?? "").trim();
   const nodeEnv = env.NODE_ENV || "development";
   const secure = env.COOKIE_SECURE === "true" || nodeEnv === "production";
   const problem = sameSiteProblem(sameSite, secure, env.CORS_ORIGINS, env.COOKIE_DOMAIN, nodeEnv, env.COOKIE_SAME_HOST);
 
+  const csrf = csrfSecretProblem(env);
+
   return {
-    problems: problem ? [problem] : [],
+    problems: [...(problem ? [problem] : []), ...(csrf ? [csrf] : [])],
     effective: { COOKIE_SAME_SITE: sameSite || "lax", secure },
   };
 };
@@ -72,4 +86,4 @@ if (require.main === module) {
   console.log("ok");
 }
 
-module.exports = { checkDeployEnv, sameSiteProblem, VALID_SAME_SITE };
+module.exports = { checkDeployEnv, sameSiteProblem, csrfSecretProblem, VALID_SAME_SITE };

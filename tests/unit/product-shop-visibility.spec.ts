@@ -16,6 +16,9 @@ jest.mock("@packages/libs/prisma", () => ({
     },
     sellers: { findMany: jest.fn() },
     shops: { findMany: jest.fn() },
+    // getProductDetails reads the reviews to count them (row 321).
+    productReviews: { findMany: jest.fn(), count: jest.fn() },
+    orders: { findMany: jest.fn() },
     order_items: { findMany: jest.fn() },
     site_config: { findFirst: jest.fn() },
   },

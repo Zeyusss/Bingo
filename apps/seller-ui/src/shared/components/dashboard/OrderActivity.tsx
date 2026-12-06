@@ -20,6 +20,7 @@ import {
   useShopStats,
 } from "../../../hooks/useDashboardData";
 import { Button } from "./ui/Button";
+import { summariseWorldActivity, countLabel, deviceName } from "./world-activity-totals";
 import "leaflet/dist/leaflet.css";
 
 interface WorldActivityData {
@@ -28,8 +29,11 @@ interface WorldActivityData {
   visitors: number;
   cities: string[];
   conversionRate: number;
-  lat: number;
-  lng: number;
+  // Null when the map has no coordinate for the country. The row still counts
+  // toward the totals below; it just cannot be plotted (row 266).
+  lat: number | null;
+  lng: number | null;
+  placeable: boolean;
 }
 
 export default function OrderActivity() {
@@ -130,21 +134,27 @@ export default function OrderActivity() {
   } = require("react-leaflet");
 
   const worldActivityData = worldData as WorldActivityData[];
-  const totalOrders =
-    worldActivityData?.reduce(
-      (sum: number, item: WorldActivityData) => sum + item.orders,
-      0
-    ) || 0;
-  const totalVisitors =
-    worldActivityData?.reduce(
-      (sum: number, item: WorldActivityData) => sum + item.visitors,
-      0
-    ) || 0;
+  // Every country the server sent, placed or not. The label says global, so the
+  // numbers are global; what the map cannot plot is named under the header
+  // instead of being left out of the total (row 266).
+  const {
+    totalOrders,
+    totalVisitors,
+    placeableRows,
+    unplacedRows,
+    unplacedOrders,
+    unplacedVisitors,
+  } = summariseWorldActivity(worldActivityData);
   const topCountry = worldActivityData?.[0];
   const topDevice = deviceData?.reduce(
     (max: any, device: any) => (device.value > max.value ? device : max),
     deviceData[0]
   );
+  // The card named the same device two ways: the row's id ("mobile") in the big
+  // line and its label ("Mobile") in the breakdown under it. One name, the label
+  // the breakdown uses, and the icons key off it so a lowercase id still gets one.
+  const topDeviceName = deviceName(topDevice);
+  const topDeviceKind = topDeviceName.toLowerCase();
 
   if (totalOrders === 0 && totalVisitors === 0) {
     return (
@@ -193,8 +203,8 @@ export default function OrderActivity() {
             </CardTitle>
             <p className="text-sm text-gray-600">
               Global order activity & conversion rates •{" "}
-              {totalOrders.toLocaleString()} orders from{" "}
-              {totalVisitors.toLocaleString()} visitors
+              {countLabel(totalOrders, "order", "orders")} from{" "}
+              {countLabel(totalVisitors, "visitor", "visitors")}
             </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-purple-600">
@@ -205,6 +215,15 @@ export default function OrderActivity() {
       </CardHeader>
       <CardContent>
         <div className="space-y-6">
+          {unplacedRows && unplacedRows.length > 0 && (
+            <p className="text-xs text-gray-500">
+              {countLabel(unplacedOrders, "order", "orders")} from{" "}
+              {countLabel(unplacedVisitors, "visitor", "visitors")} in{" "}
+              {countLabel(unplacedRows.length, "country", "countries")} the map cannot
+              place, counted above:{" "}
+              {unplacedRows.map((row: WorldActivityData) => row.country).join(", ")}
+            </p>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {topCountry && (
               <motion.div
@@ -226,8 +245,8 @@ export default function OrderActivity() {
                   {topCountry.orders.toLocaleString()} orders
                 </div>
                 <div className="flex items-center gap-4 text-xs text-gray-500">
-                  <span>{topCountry.visitors.toLocaleString()} visitors</span>
-                  <span>{topCountry.cities.length} cities</span>
+                  <span>{countLabel(topCountry.visitors, "visitor", "visitors")}</span>
+                  <span>{countLabel(topCountry.cities.length, "city", "cities")}</span>
                   <span>{topCountry.conversionRate}% conversion</span>
                 </div>
               </motion.div>
@@ -240,13 +259,13 @@ export default function OrderActivity() {
                 transition={{ delay: 0.2 }}
               >
                 <div className="flex items-center gap-2 mb-2">
-                  {topDevice?.id === "Phone" && (
+                  {(topDeviceKind.includes("phone") || topDeviceKind.includes("mobile")) && (
                     <Smartphone className="h-4 w-4 text-gray-600" />
                   )}
-                  {topDevice?.id === "Computer" && (
+                  {(topDeviceKind.includes("computer") || topDeviceKind.includes("desktop")) && (
                     <Monitor className="h-4 w-4 text-gray-600" />
                   )}
-                  {topDevice?.id === "Tablet" && (
+                  {topDeviceKind.includes("tablet") && (
                     <Tablet className="h-4 w-4 text-gray-600" />
                   )}
                   <span className="font-semibold text-gray-900">
@@ -254,7 +273,7 @@ export default function OrderActivity() {
                   </span>
                 </div>
                 <div className="text-xl font-bold text-gray-900 mb-1">
-                  {topDevice?.id}
+                  {topDeviceName}
                 </div>
                 <div className="text-sm text-gray-600 mb-2">
                   {topDevice?.value}% of users
@@ -295,12 +314,12 @@ export default function OrderActivity() {
                 {totalOrders.toLocaleString()} orders
               </div>
               <div className="text-xs text-gray-500">
-                from {totalVisitors.toLocaleString()} visitors
+                from {countLabel(totalVisitors, "visitor", "visitors")}
               </div>
             </motion.div>
           </div>
 
-          {worldActivityData && worldActivityData.length > 0 && (
+          {placeableRows && placeableRows.length > 0 && (
             <div className="h-64 w-full rounded-lg overflow-hidden border">
               <MapContainer
                 center={[20, 0]}
@@ -310,10 +329,10 @@ export default function OrderActivity() {
                 attributionControl={false}
               >
                 <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-                {worldActivityData?.map((loc: WorldActivityData, i: number) => (
+                {placeableRows?.map((loc: WorldActivityData, i: number) => (
                   <CircleMarker
                     key={i}
-                    center={[loc.lat, loc.lng]}
+                    center={[loc.lat ?? 0, loc.lng ?? 0]}
                     radius={Math.max(
                       8,
                       Math.min(25, 8 + Math.log(loc.orders) * 3)
@@ -349,7 +368,7 @@ export default function OrderActivity() {
                           Conversion: {loc.conversionRate}%
                         </div>
                         <div className="text-xs text-gray-500">
-                          {loc.cities.length} cities
+                          {countLabel(loc.cities.length, "city", "cities")}
                         </div>
                       </div>
                     </Tooltip>
@@ -387,8 +406,8 @@ export default function OrderActivity() {
                           {item.country}
                         </div>
                         <div className="text-sm text-gray-500">
-                          {item.visitors.toLocaleString()} visitors •{" "}
-                          {item.cities.length} cities
+                          {countLabel(item.visitors, "visitor", "visitors")} •{" "}
+                          {countLabel(item.cities.length, "city", "cities")}
                         </div>
                       </div>
                     </div>

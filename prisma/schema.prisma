@@ -488,6 +488,14 @@ model orders {
   // a charge.refunded webhook and the admin clear above all write it, so a later
   // decision is capped at what is left rather than at the order total.
   refundedMinor           Int?
+  // The platform's cut of this order's card payment, in minor units, as it was
+  // put on the Stripe intent (application_fee_amount) - the number, not the
+  // rule. Zero is the true value for an order with no fee: cash on delivery
+  // takes none, and a card order holds zero only until its intent is created,
+  // which is where the fee is computed and written. A card checkout has one
+  // order (multi-shop card carts are refused), so the intent's fee is this
+  // order's fee.
+  platformFeeMinor        Int           @default(0)
   // Set when a paid order could not be completed because the units it was
   // holding had already been given back - the sweep released them when it
   // abandoned the order. The stamp records that; it does not change the status
@@ -748,6 +756,10 @@ model abandoned_carts {
   id          String    @id @default(auto()) @map("_id") @db.ObjectId
   userId      String    @unique @db.ObjectId
   emailSentAt DateTime?
+  // The claim a reminder sweep takes before it sends and clears after it stamps.
+  // The cron lock fails open (a Redis timeout makes acquireCronLock return true),
+  // so this is what stops a second copy of the same sweep mailing the same buyer.
+  emailLeaseUntil DateTime?
   emailCount  Int       @default(0)
   emailOptOut Boolean   @default(false)
   createdAt   DateTime  @default(now())

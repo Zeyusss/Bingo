@@ -4,7 +4,16 @@ require("dotenv").config({
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
+// Row 299: REFRESH_TOKEN_SECRET is what the CSRF check verifies with - the token
+// is an HMAC of the refresh session keyed from it - so a service without it
+// would refuse every write it guards. Missing is a boot failure, not a runtime
+// 403 nobody can explain.
+requireEnv(
+  "DATABASE_URL",
+  "ACCESS_TOKEN_SECRET",
+  "REFRESH_TOKEN_SECRET",
+  "INTERNAL_SERVICE_TOKEN",
+);
 
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from "express";
@@ -36,7 +45,9 @@ app.use(
   cors({
     origin: corsOrigins,
     credentials: true,
-    allowedHeaders: ["Content-Type", "Authorization"],
+    // Row 299: the CSRF header the UIs send on every write. Without it in the
+    // allowlist the preflight drops the request before the service sees it.
+    allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token"],
   })
 );
 

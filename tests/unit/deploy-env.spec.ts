@@ -11,7 +11,7 @@ const { checkDeployEnv, sameSiteProblem } = require("../../scripts/check-deploy-
 const problemsOf = (env: Record<string, string>) => checkDeployEnv(env).problems.join("\n");
 
 it("accepts the ordinary deploy: unset SameSite, production", () => {
-  const { problems, effective } = checkDeployEnv({ NODE_ENV: "production" });
+  const { problems, effective } = checkDeployEnv({ NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret" });
 
   expect(problems).toEqual([]);
   expect(effective.COOKIE_SAME_SITE).toBe("lax");
@@ -25,6 +25,7 @@ it("accepts SameSite=none when the deploy is genuinely cross-site and names its 
       COOKIE_SAME_SITE: "none",
       CORS_ORIGINS: "https://shop.example.com",
       COOKIE_DOMAIN: ".example.com",
+      REFRESH_TOKEN_SECRET: "secret",
     }),
   ).toBe("");
 });
@@ -63,7 +64,7 @@ it("exits 1 as a CLI when the environment is wrong, and 0 when it is right", () 
     encoding: "utf8",
   });
   const good = spawnSync(process.execPath, [script], {
-    env: { NODE_ENV: "production" },
+    env: { NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret" },
     encoding: "utf8",
   });
 
@@ -71,6 +72,23 @@ it("exits 1 as a CLI when the environment is wrong, and 0 when it is right", () 
   expect(bad.stderr).toContain("needs Secure");
   expect(good.status).toBe(0);
   expect(good.stdout).toContain("ok");
+});
+
+// Row 299: the CSRF check verifies its token with an HMAC keyed from
+// REFRESH_TOKEN_SECRET, and a service that mounts it refuses to boot without the
+// variable. The script warns about the missing secret before the deploy instead
+// of leaving the operator with a service that 403s every write.
+it("refuses a deploy with no REFRESH_TOKEN_SECRET, naming the services that refuse to boot", () => {
+  const problem = problemsOf({ NODE_ENV: "production" });
+
+  expect(problem).toContain("REFRESH_TOKEN_SECRET");
+  expect(problem).toContain("auth-service");
+  expect(problem).toContain("blog-service");
+  expect(problem).toContain("seller-service");
+});
+
+it("takes a whitespace-only secret as missing, the same way requireEnv does", () => {
+  expect(problemsOf({ NODE_ENV: "production", REFRESH_TOKEN_SECRET: "   " })).toContain("REFRESH_TOKEN_SECRET");
 });
 
 // The script runs without a TypeScript toolchain, so it mirrors the predicate

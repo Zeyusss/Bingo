@@ -180,10 +180,43 @@ export async function fetchShopRevenueData(
   ];
 }
 
+// Why the storefront does not show this shop, in words the seller can act on.
+// Null when it is visible.
+//
+// The three arms are the storefront's own: product-service's visibleShopIds keeps
+// a shop only when its seller is verified, not blocked and not deleted, and the
+// shop itself is not deleted (liveVerifiedSellerIs + notDeletedOptional in
+// @packages/libs/mongo/unset). Written out here because the dashboard needs to
+// name the reason, not just the boolean - and
+// tests/unit/seller-active-listings-status.spec.ts asserts this agrees with the
+// shared clause on every combination.
+export type ShopHiddenReason = "blocked" | "unverified" | "deleted" | null;
+
+export const shopHiddenReasonOf = (shop: {
+  isDeleted?: boolean | null;
+  sellers?: {
+    isVerified?: boolean | null;
+    isBlocked?: boolean | null;
+    isDeleted?: boolean | null;
+  } | null;
+}): ShopHiddenReason => {
+  const seller = shop.sellers;
+  if (shop.isDeleted === true || seller?.isDeleted === true) return "deleted";
+  if (seller?.isBlocked === true) return "blocked";
+  if (seller?.isVerified !== true) return "unverified";
+  return null;
+};
+
 export async function fetchShopStats(sellerId: string) {
   const shop = await prisma.shops.findUnique({
     where: { sellerId },
-    select: { id: true },
+    select: {
+      id: true,
+      isDeleted: true,
+      // The seller's own arms of the storefront's visibility test, read in the
+      // same query that finds the shop so a hidden shop costs nothing extra.
+      sellers: { select: { isVerified: true, isBlocked: true, isDeleted: true } },
+    },
   });
 
   if (!shop) {
@@ -193,8 +226,11 @@ export async function fetchShopStats(sellerId: string) {
       ordersToday: 0,
       totalRevenue: 0,
       conversionRate: 0,
+      shopHiddenReason: null,
     };
   }
+
+  const hiddenReason = shopHiddenReasonOf(shop);
 
   const [
     totalProducts,
@@ -207,12 +243,27 @@ export async function fetchShopStats(sellerId: string) {
     prisma.products.count({
       where: withProductNotDeleted({ shopId: shop.id, }),
     }),
-    prisma.products.count({
-      where: withProductNotDeleted({
-        shopId: shop.id,
-        stock: { gt: 0 },
-      }),
-    }),
+    // "Active listings" is what a buyer can see, so it is the storefront's own
+    // definition: status Active and not deleted (product-service's listings filter
+    // exactly that). It used to be "has stock and is not deleted", which counted
+    // Draft and Pending products as live - a seller read twelve and buyers saw
+    // eight (row 320). Stock is not part of it either way: an Active product with
+    // nothing left is still on the storefront.
+    //
+    // A shop the storefront does not show has no live listings whatever is in its
+    // catalogue, because the storefront filters the shop before it filters the
+    // products. Counting them anyway made the card's "Live on your storefront" a
+    // lie for a blocked or unverified shop: it reported listings buyers could not
+    // reach. The reason travels back with the count so the card can say why it is
+    // zero instead of leaving the seller to wonder where their listings went.
+    hiddenReason
+      ? Promise.resolve(0)
+      : prisma.products.count({
+          where: withProductNotDeleted({
+            shopId: shop.id,
+            status: "Active",
+          }),
+        }),
     prisma.orders.count({
       where: {
         shopId: shop.id,
@@ -263,6 +314,7 @@ export async function fetchShopStats(sellerId: string) {
     totalRevenue: revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0),
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,
+    shopHiddenReason: hiddenReason,
   };
 }
 
@@ -314,10 +366,6 @@ export async function fetchShopWorldActivity(sellerId: string) {
     where: { shopId: shop.id },
   });
 
-  if (!shopAnalytics || !shopAnalytics.countryStats) {
-    return [];
-  }
-
   const ordersData = await prisma.orders.findMany({
     where: {
       shopId: shop.id,
@@ -356,20 +404,32 @@ export async function fetchShopWorldActivity(sellerId: string) {
     }
   });
 
-  const worldActivity = Object.entries(
-    shopAnalytics.countryStats as Record<string, number>,
-  )
-    .filter(([country]) => COUNTRY_COORDS[country])
-    .map(([country, visitors]) => {
+  // Every country that has a visitor or an order, not only the ones the map can
+  // place (row 266). The card's headline is the shop's global order activity, and
+  // this used to keep only the countries present in COUNTRY_COORDS: a country
+  // missing from that table lost its visitors and its orders from the total and
+  // from the list, and nothing said so, so the total read as complete. The
+  // countries the map cannot place come back with `placeable: false` and null
+  // coordinates, and the card names them rather than dropping them.
+  const stats = (shopAnalytics?.countryStats ?? {}) as Record<string, number>;
+  const countries = [
+    ...new Set([...Object.keys(stats), ...Object.keys(countryOrdersMap)]),
+  ];
+
+  const worldActivity = countries
+    .map((country) => {
+      const visitors = stats[country] ?? 0;
       const countryOrders = countryOrdersMap[country] || 0;
-      const cities = Array.from(countryCitiesMap[country] || new Set());
+      const coords = COUNTRY_COORDS[country];
 
       return {
-        lat: COUNTRY_COORDS[country].lat,
-        lng: COUNTRY_COORDS[country].lng,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
+        // The map can plot this country. Everything else still counts.
+        placeable: Boolean(coords),
         orders: countryOrders,
         visitors: visitors,
-        cities: cities,
+        cities: Array.from(countryCitiesMap[country] || new Set()),
         country,
         conversionRate:
           visitors > 0
@@ -379,7 +439,12 @@ export async function fetchShopWorldActivity(sellerId: string) {
             : 0,
       };
     })
-    .sort((a, b) => b.visitors - a.visitors);
+    .sort(
+      (a, b) =>
+        b.visitors - a.visitors ||
+        b.orders - a.orders ||
+        a.country.localeCompare(b.country),
+    );
 
   return worldActivity;
 }

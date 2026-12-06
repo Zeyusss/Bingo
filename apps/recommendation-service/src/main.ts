@@ -14,9 +14,17 @@ import prisma from "@packages/libs/prisma";
 import { createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import router from './routes/recommendation.routes';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
+import { parseTrustProxy } from "@packages/utils/trust-proxy";
 
 
 const app = express();
+// Row 210: the catalogue limiter keys on the account, and falls back to the
+// client address when a request arrives without one, so the address has to be
+// the caller's and not the gateway's. The gateway forwards x-forwarded-for; the
+// shared parser believes it only from a proxy network it trusts, and refuses
+// TRUST_PROXY=true outright. Set before anything mounts, so no request is
+// counted under the gateway's address.
+app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 app.use(express.json({limit:"1mb"}))
 app.use(express.urlencoded({limit:"1mb",extended:true}))
 applyExpress4Compat(app);
