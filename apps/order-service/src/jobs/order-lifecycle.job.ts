@@ -869,7 +869,14 @@ export type SettleRefundDeps = {
     paymentIntentId: string | null;
     total: number;
   }) => Promise<{ refunded: boolean; pending?: boolean; message: string }>;
-  logger: { info: (message: string) => void; error: (message: string) => void };
+  // warning is optional: a caller that passes a two-method logger keeps working,
+  // and the line it would carry (an alert with no admin to send it to) is the
+  // one this job must not lose.
+  logger: {
+    info: (message: string) => void;
+    warning?: (message: string) => void;
+    error: (message: string) => void;
+  };
   now?: number;
 };
 
@@ -938,7 +945,7 @@ export const settlePendingRefund = async (
       // recipient has to be resolved against the same one it writes with.
       const adminUser = await adminRecipient(deps.logger, db);
       if (!adminUser) {
-        deps.logger.warning(
+        deps.logger.warning?.(
           `[order-lifecycle] Order ${order.id}: its refund needs manual settling, but no admin account exists to tell. Nothing was written, and the buyer was told the team has been told.`,
         );
         return;
