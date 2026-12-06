@@ -1276,8 +1276,15 @@ export const createOrder = async (
       // is about to pay for. The session is what says which intent is current:
       // the orders keep the original intent stamped until the succeeded handler
       // writes the paying one, so the stamp cannot answer it.
+      // A read that failed is not the same answer as a session that is gone:
+      // the first says nothing about which intent is current, the second says
+      // this one is not. Folded together, a transient Redis error was acked as
+      // "the session is no longer stored": the event was marked processed,
+      // Stripe stopped retrying, and the session's orders stayed open holding
+      // their stock until the lifecycle sweep found them hours later.
       let sessionIntentId: string | null = null;
       let sessionKnown = false;
+      let sessionUnreadable = false;
       if (sessionId) {
         try {
           const raw = await redis.get(`payment-session:${sessionId}`);
@@ -1286,10 +1293,21 @@ export const createOrder = async (
             sessionIntentId = JSON.parse(raw)?.paymentIntentId ?? null;
           }
         } catch (readError) {
+          sessionUnreadable = true;
           logger.error(
-            `[stripe] Could not read session ${sessionId} to check whether payment ${intent.id} is the current one: ${(readError as Error)?.message}`
+            `[stripe] Could not read session ${sessionId} to check whether payment ${intent.id} is the current one: ${(readError as Error)?.message}. The event is not acknowledged, so Stripe redelivers it.`
           );
         }
+      }
+
+      if (sessionUnreadable) {
+        // Hand the claim back before answering, so Stripe's retry is handled
+        // instead of being answered as a duplicate inside the minute the claim
+        // would otherwise hold. Nothing is closed and nothing is marked: the
+        // orders stay exactly where they are until the session can be read.
+        await redis.del(eventKey);
+        claimedEventKey = null;
+        return res.status(500).json({ received: false });
       }
 
       if (!sessionKnown || sessionIntentId !== intent.id) {

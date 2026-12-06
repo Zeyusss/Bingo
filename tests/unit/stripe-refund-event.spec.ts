@@ -814,4 +814,37 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
     expect(releaseReservation).not.toHaveBeenCalled();
     expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("no longer stored"));
   });
+
+  // A read that failed says nothing about which intent is current. Acked as
+  // "the session is gone", it marked the event processed, so Stripe stopped
+  // retrying and the session's orders stayed open holding their stock until the
+  // lifecycle sweep found them hours later - while the log said the session was
+  // no longer stored when it was there.
+  it("does not acknowledge the event when the session cannot be read", async () => {
+    cache.get.mockRejectedValue(new Error("redis is down"));
+    db.orders.findMany.mockResolvedValue([{ id: "o1", items: [{ productId: "p1", quantity: 2 }] }]);
+
+    const { res } = await run(intent, "payment_intent.canceled");
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    // The claim is handed back, or Stripe's retry inside the minute would be
+    // answered as a duplicate of an event that was never handled.
+    expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_r1");
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_r1", "processed", "EX", 86400);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(releaseReservation).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("redis is down"));
+  });
+
+  // A stored session that cannot be parsed is the same answer as a failed read:
+  // nothing here knows which intent is current, so the event must not be acked.
+  it("retries when the stored session cannot be parsed", async () => {
+    cache.get.mockResolvedValue("not json");
+
+    const { res } = await run(intent, "payment_intent.canceled");
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_r1");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
 });
