@@ -207,6 +207,28 @@ describe("the answers a single token already got", () => {
     expect(res.json.mock.calls[0][0].message).toBe("Unauthorized ! Token Invalid.");
   });
 
+  // Row 299: recommendation-service now scopes cookieParser to the route that
+  // reads a session instead of mounting it on the whole app. That makes the
+  // parser something each route must remember, so a route that mounts this guard
+  // and forgets it has req.cookies === undefined. Reading it directly threw a
+  // TypeError inside the try, and the catch at the bottom of this function
+  // answers every throw with 401 "Token Invalid." - a forgotten parser would
+  // have presented as a dead session on every request, silently.
+  it("reads a route that mounted no cookie parser as no session, not as a bad token", async () => {
+    const req: any = { headers: {} };
+    const res: any = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+    };
+    const next = jest.fn();
+
+    await isAuthenticated(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json.mock.calls[0][0].message).toBe("Unauthorized ! Token Missing.");
+  });
+
   it("still refuses a demoted admin with 403", async () => {
     findUser.mockImplementation(async ({ where }: any) =>
       account(where.id, { role: "user" }),

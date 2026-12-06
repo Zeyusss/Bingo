@@ -72,8 +72,14 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
     req.tokenVersions = {} as Record<string, number>;
     const secret = process.env.ACCESS_TOKEN_SECRET as string;
     const bearerToken = req.headers.authorization?.split(" ")[1];
+    // Row 299: `req.cookies` is undefined on a route that mounts this guard and
+    // no cookie parser. Reading it directly threw a TypeError, and the catch at
+    // the bottom of this function answers every throw with 401 "Token Invalid." -
+    // so a missing parser presented as a dead session on every request, with
+    // nothing logged. A null-safe read presents the same request as "no session
+    // presented", which is what it actually is.
     const tokens = [
-      ...ACCESS_TOKEN_COOKIE_NAMES.map((name) => req.cookies[name]),
+      ...ACCESS_TOKEN_COOKIE_NAMES.map((name) => req.cookies?.[name] ?? null),
       bearerToken,
     ].filter((value): value is string => Boolean(value));
 
@@ -108,7 +114,7 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
 
     if (candidates.length === 0) {
       const hasAnyCookie = ACCESS_TOKEN_COOKIE_NAMES.some(
-        (name) => req.cookies[name],
+        (name) => req.cookies?.[name] ?? null,
       );
       return res.status(401).json({
         message: hasAnyCookie
