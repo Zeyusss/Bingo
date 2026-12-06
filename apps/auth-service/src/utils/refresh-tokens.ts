@@ -11,10 +11,21 @@ const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
 const keyFor = (role: string, id: string, jti: string) =>
   `refresh:${role}:${id}:${jti}`;
 
-export const issueRefreshToken = async (id: string, role: AuthRole) => {
+// The session generation goes into the token as well as the access token. Without
+// it a refresh token is good for as long as its key exists, whatever has happened
+// to the account since: the refresh handler mints with the account's *current*
+// version, so a key that survived a password change - because a login issued it
+// between the revoke's scan and the write - hands out a session the change was
+// meant to end. Required, not optional: a sixth issue site that forgets it fails
+// tsc instead of quietly minting a token nothing can check.
+export const issueRefreshToken = async (
+  id: string,
+  role: AuthRole,
+  tokenVersion: number | null | undefined,
+) => {
   const jti = crypto.randomUUID();
   const token = jwt.sign(
-    { id, role, jti },
+    { id, role, jti, tv: Number(tokenVersion ?? 0) },
     process.env.REFRESH_TOKEN_SECRET as string,
     { expiresIn: "7d" },
   );
@@ -22,7 +33,7 @@ export const issueRefreshToken = async (id: string, role: AuthRole) => {
   return token;
 };
 
-type RefreshPayload = { id: string; role: AuthRole; jti: string };
+type RefreshPayload = { id: string; role: AuthRole; jti: string; tv?: number };
 
 // Returns the payload only if the signature is good and the id is still live.
 export const verifyRefreshToken = async (

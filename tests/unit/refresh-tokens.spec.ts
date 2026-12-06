@@ -47,7 +47,7 @@ describe("refresh tokens", () => {
   });
 
   it("issues a token that carries an id kept in redis for 7 days", async () => {
-    const token = await issueRefreshToken("u1", "user");
+    const token = await issueRefreshToken("u1", "user", 0);
     const payload = jwt.decode(token) as any;
     expect(payload).toMatchObject({ id: "u1", role: "user" });
     expect(payload.jti).toBeTruthy();
@@ -65,22 +65,22 @@ describe("refresh tokens", () => {
   });
 
   it("logout revokes the token right away", async () => {
-    const token = await issueRefreshToken("s1", "seller");
+    const token = await issueRefreshToken("s1", "seller", 0);
     await revokeRefreshToken(token);
     expect(await verifyRefreshToken(token)).toBeNull();
   });
 
   it("logout revokes every role cookie it finds", async () => {
-    const a = await issueRefreshToken("u1", "user");
-    const b = await issueRefreshToken("a1", "admin");
+    const a = await issueRefreshToken("u1", "user", 0);
+    const b = await issueRefreshToken("a1", "admin", 0);
     await revokeRefreshTokensFromCookies({ refresh_token: a, admin_refresh_token: b });
     expect(await verifyRefreshToken(a)).toBeNull();
     expect(await verifyRefreshToken(b)).toBeNull();
   });
 
   it("presenting a rotated token revokes every session of the account", async () => {
-    const token = await issueRefreshToken("u1", "user");
-    const otherDevice = await issueRefreshToken("u1", "user");
+    const token = await issueRefreshToken("u1", "user", 0);
+    const otherDevice = await issueRefreshToken("u1", "user", 0);
     const payload = await verifyRefreshToken(token);
     await retireRefreshToken(payload!);
     // the old id stays marked for the rest of its natural life
@@ -94,9 +94,9 @@ describe("refresh tokens", () => {
   });
 
   it("a fresh token still verifies after another one rotated", async () => {
-    const oldToken = await issueRefreshToken("u2", "user");
+    const oldToken = await issueRefreshToken("u2", "user", 0);
     const payload = await verifyRefreshToken(oldToken);
-    const newToken = await issueRefreshToken("u2", "user");
+    const newToken = await issueRefreshToken("u2", "user", 0);
     await retireRefreshToken(payload!);
     expect(await verifyRefreshToken(newToken)).toMatchObject({ id: "u2" });
   });

@@ -134,7 +134,7 @@ async function clientGivesUp(client: any, status: number, data: any = { message:
 describe('a requested role whose session has expired', () => {
   it('recovers the supported seller flow: signup keeps the buyer pair, the buyer refreshes, then the seller session expires', async () => {
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
-    jar.refresh_token = await issueRefreshToken(buyer.id, 'user');
+    jar.refresh_token = await issueRefreshToken(buyer.id, 'user', buyer.tokenVersion);
 
     const res = makeRes();
     const next = jest.fn();
@@ -168,10 +168,10 @@ describe('a requested role whose session has expired', () => {
 
   it('recovers the constructed admin and buyer overlap the same way', async () => {
     jar.admin_access_token = signAccessToken(admin.id, 'admin', 0);
-    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin');
+    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin', admin.tokenVersion);
     jest.setSystemTime(start + 10 * 60 * 1000);
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
-    jar.refresh_token = await issueRefreshToken(buyer.id, 'user');
+    jar.refresh_token = await issueRefreshToken(buyer.id, 'user', buyer.tokenVersion);
     jest.setSystemTime(start + 16 * 60 * 1000);
 
     const { status, body, req } = await guardStatus(isAdmin);
@@ -216,8 +216,8 @@ describe('a requested role whose session has expired', () => {
     // access token is gone, and its refresh cookie is still there. There is no
     // expired token to classify, and the caller can still obtain the role.
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
-    jar.refresh_token = await issueRefreshToken(buyer.id, 'user');
-    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller');
+    jar.refresh_token = await issueRefreshToken(buyer.id, 'user', buyer.tokenVersion);
+    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller', seller.tokenVersion);
 
     const { status, body, req } = await guardStatus(isSeller);
     expect(req.seller).toBeUndefined();
@@ -248,7 +248,7 @@ describe('a requested role whose session has expired', () => {
 
   it('lets the real seller client refresh and retry the expired seller session', async () => {
     jar.seller_access_token = signAccessToken(seller.id, 'seller', 0);
-    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller');
+    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller', seller.tokenVersion);
     jest.setSystemTime(start + 10 * 60 * 1000);
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
     jest.setSystemTime(start + 16 * 60 * 1000);
@@ -277,7 +277,7 @@ describe('a requested role whose session has expired', () => {
     // answer is still 401, and the refresh is what brings the session current.
     seller.tokenVersion = 1;
     jar.seller_access_token = signAccessToken(seller.id, 'seller', 0);
-    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller');
+    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller', seller.tokenVersion);
     jest.setSystemTime(start + 10 * 60 * 1000);
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
     jest.setSystemTime(start + 16 * 60 * 1000);
@@ -389,7 +389,7 @@ describe('when the refresh itself is gone', () => {
   it('the seller client makes one attempt and logs out instead of looping', async () => {
     seller.tokenVersion = 1;
     jar.seller_access_token = signAccessToken(seller.id, 'seller', 0);
-    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller');
+    jar.seller_refresh_token = await issueRefreshToken(seller.id, 'seller', seller.tokenVersion);
     jest.setSystemTime(start + 10 * 60 * 1000);
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
     jest.setSystemTime(start + 16 * 60 * 1000);
@@ -418,7 +418,7 @@ describe('when the refresh itself is gone', () => {
   it('the admin client makes one attempt and logs out instead of looping', async () => {
     admin.tokenVersion = 1;
     jar.admin_access_token = signAccessToken(admin.id, 'admin', 0);
-    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin');
+    jar.admin_refresh_token = await issueRefreshToken(admin.id, 'admin', admin.tokenVersion);
     jest.setSystemTime(start + 10 * 60 * 1000);
     jar.access_token = signAccessToken(buyer.id, 'user', 0);
     jest.setSystemTime(start + 16 * 60 * 1000);

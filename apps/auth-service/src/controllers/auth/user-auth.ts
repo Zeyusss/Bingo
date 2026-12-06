@@ -1,5 +1,5 @@
 import { omitPassword } from "../../utils/omit-password";
-import { issueRefreshToken, retireRefreshToken, revokeRefreshTokensFromCookies, verifyRefreshToken, REFRESH_COOKIE_BY_ROLE } from "../../utils/refresh-tokens";
+import { issueRefreshToken, retireRefreshToken, revokeRefreshToken, revokeRefreshTokensFromCookies, verifyRefreshToken, REFRESH_COOKIE_BY_ROLE } from "../../utils/refresh-tokens";
 import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { signAccessToken } from "../../utils/access-token";
@@ -291,7 +291,7 @@ export const userLogin = async (
 
     const tokenStartTime = Date.now();
     const accessToken = signAccessToken(user.id, "user", (user as any).tokenVersion);
-    const refreshToken = await issueRefreshToken(user.id, "user");
+    const refreshToken = await issueRefreshToken(user.id, "user", (user as any).tokenVersion);
     const tokenGenerationTime = Date.now() - tokenStartTime;
 
     await requestLogger.performanceMetric(
@@ -356,11 +356,15 @@ export const refreshToken = async (
     ).filter((value): value is string => Boolean(value));
 
     let decoded: Awaited<ReturnType<typeof verifyRefreshToken>> = null;
+    // The token string that matched, so a session refused below can have its key
+    // removed rather than left to be retried.
+    let matchedToken: string | undefined;
 
     for (const candidate of refreshCandidates) {
       const payload = await verifyRefreshToken(candidate);
       if (payload && (!wantedRole || payload.role === wantedRole)) {
         decoded = payload;
+        matchedToken = candidate;
         break;
       }
     }
@@ -407,6 +411,28 @@ export const refreshToken = async (
       return next(new AuthError("Forbidden ! User/Seller not found"));
     }
 
+    // The refresh token names the session generation it was issued in, and this is
+    // where that is checked - against the row just read, before anything is minted.
+    // It is the one check that does not depend on the order the revoke and the
+    // password write landed in: a login that compared the old password and issued
+    // its key while a password change was writing leaves a key the revoke's scan
+    // had already passed, and without this the version bump never reaches it.
+    //
+    // A token with no version at all predates this check. Nothing can mint one -
+    // the signature is required and every issue path now writes the version - so
+    // it is accepted once and replaced by a versioned token on the way out; the
+    // last one expires seven days after the deploy that shipped this.
+    const sessionVersion = (decoded as { tv?: number }).tv;
+    if (
+      typeof sessionVersion === "number" &&
+      sessionVersion !== Number((account as any).tokenVersion ?? 0)
+    ) {
+      if (matchedToken) await revokeRefreshToken(matchedToken);
+      return next(
+        new AuthError("Your session has ended. Please sign in again.", "SESSION_STALE"),
+      );
+    }
+
     // The row is the authority on demotion, never on promotion.
     //
     // It used to be read for the role unconditionally, so an account whose row
@@ -438,7 +464,11 @@ export const refreshToken = async (
     const newAccessToken = signAccessToken(decoded.id, effectiveRole, (account as any).tokenVersion);
 
     // Rotate: a new token with a new id, the old one is retired.
-    const newRefreshToken = await issueRefreshToken(decoded.id, effectiveRole);
+    const newRefreshToken = await issueRefreshToken(
+      decoded.id,
+      effectiveRole,
+      (account as any).tokenVersion,
+    );
     await retireRefreshToken(decoded);
 
     // The role decides the cookie names, not this branch: one call each, so a
