@@ -18,6 +18,7 @@ import {
   refundRecord,
 } from "../../utils/order-refund-record";
 import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
+import { writeAuditLog } from "@packages/libs/audit/audit-log";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -2765,13 +2766,28 @@ const alertAdminsRefundNeedsManual = async (
 export const cancelOrder = async (
   req: any,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
+  // The same cancellation, run for an operator instead of the buyer. One path,
+  // not a second copy: what differs is who is allowed to ask, why they say they
+  // are asking, and the audit row that records it.
+  opts: { asAdmin?: boolean } = {}
 ) => {
   try {
     const orderId = pathParam(req, "orderId");
 
     if (!orderId) {
       return next(new ValidationError("Order ID is required."));
+    }
+
+    // An operator has to say why. The reason is free text and goes on the order,
+    // not in the audit row, which drops free text by design.
+    const operatorReason = opts.asAdmin ? String(req.body?.reason ?? "").trim() : "";
+    if (opts.asAdmin && operatorReason.length < 5) {
+      return sendApiError(
+        res,
+        400,
+        "A reason is required: say why this order is being cancelled, and it will be kept on the order.",
+      );
     }
 
     const isValidObjectId = /^[0-9a-fA-F]{24}$/.test(orderId);
@@ -2787,8 +2803,8 @@ export const cancelOrder = async (
       return next(new NotFoundError("Order not found."));
     }
 
-    // Only the order owner can cancel
-    if (order.userId !== req.user.id) {
+    // Only the order owner can cancel, unless an operator is doing it for them.
+    if (!opts.asAdmin && order.userId !== req.user.id) {
       return res.status(403).json({ success: false, message: "Forbidden." });
     }
 
@@ -2801,8 +2817,11 @@ export const cancelOrder = async (
 
     // Paid orders can be cancelled, and so can cash on delivery orders that are still pending.
     const isCashOnDelivery = isCashOnDeliveryOrder(order.paymentMethod);
+    // An operator can also cancel an unpaid order that has been abandoned: there
+    // is no money to send back, so it is a cancellation and nothing else.
     const canCancelStatus =
-      order.status === "Paid" || (order.status === "Pending" && isCashOnDelivery);
+      order.status === "Paid" ||
+      (order.status === "Pending" && (isCashOnDelivery || Boolean(opts.asAdmin)));
     if (!canCancelStatus) {
       return next(
         new ValidationError("Only paid or pending cash on delivery orders can be cancelled."),
@@ -2861,7 +2880,9 @@ export const cancelOrder = async (
             refundStatus: "pending",
             // Why it is pending, so a refund that gets stuck reaches the queue
             // with a reason instead of a blank line.
-            refundNote: "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
+            refundNote: opts.asAdmin
+              ? `An operator cancelled this order: ${operatorReason}. The refund is with the payment provider and has not settled yet.`
+              : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
             // What a person would owe if the retries stop helping.
             refundOwedMinor: Math.max(
               0,
@@ -2950,14 +2971,21 @@ export const cancelOrder = async (
     // If it fails, the cancellation is undone so the order stays as it was.
     // loaded here so the Stripe client is only created when a refund is needed
     const { processRefund } = require("../../utils/processRefund");
+    // Only money that was taken can be sent back. An unpaid order - cash on
+    // delivery that never arrived, or an operator closing an abandoned card
+    // order - is cancelled and restocked with nothing to refund, and the
+    // provider is never asked for a refund that was never paid.
+    const nothingWasPaid = order.status !== "Paid";
     let refundResult;
     try {
-      refundResult = await processRefund({
-        id: order.id,
-        paymentMethod: order.paymentMethod,
-        paymentIntentId: order.paymentIntentId,
-        total: order.total,
-      });
+      refundResult = nothingWasPaid
+        ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
+        : await processRefund({
+            id: order.id,
+            paymentMethod: order.paymentMethod,
+            paymentIntentId: order.paymentIntentId,
+            total: order.total,
+          });
     } catch (refundError) {
       logger.error(`Refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
       // The refund call may have reached the provider even though its answer
@@ -3149,7 +3177,7 @@ export const cancelOrder = async (
     // is "pending", which the reconcile job keeps checking, and only a refund
     // that was never attempted (no intent on record, or a method with no refund
     // implemented) is "manual".
-    const refundStatus = isCashOnDelivery
+    const refundStatus = isCashOnDelivery || nothingWasPaid
       ? null
       : refundResult?.refunded
         ? "refunded"
@@ -3211,6 +3239,20 @@ export const cancelOrder = async (
     // dashboard, their stock and their payout all change without a word.
     await notifyCancellation(order, req.user.id, outcome);
 
+    // The operator's action is recorded as an admin action, with the id of the
+    // order and what the money did. The reason itself stays on the order: the
+    // audit collection keeps only fixed-vocabulary values, by design.
+    if (opts.asAdmin) {
+      await writeAuditLog({
+        actorType: "admin",
+        actorId: req.user.id,
+        action: "order.cancelled_by_operator",
+        targetType: "order",
+        targetId: order.id,
+        metadata: { refundStatus: refundStatus ?? "none" },
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: cancelledMessage(outcome),
@@ -3220,3 +3262,15 @@ export const cancelOrder = async (
     return next(error);
   }
 };
+
+/**
+ * An operator cancelling a buyer's order, through the same cancellation the buyer
+ * uses: same claim, same restock, same coupon release, same refund and the same
+ * guards, so the two can never both reach the refund. What it adds is the reason
+ * on the order and an audit row naming the admin.
+ */
+export const adminCancelOrder = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => cancelOrder(req, res, next, { asAdmin: true });

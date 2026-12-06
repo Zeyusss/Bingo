@@ -18,7 +18,7 @@ export {
   REFUND_QUEUE_STATUSES,
   REFUND_QUEUE_STUCK_ATTEMPTS,
 } from "./orders";
-export { cancelOrder } from "./orders";
+export { cancelOrder, adminCancelOrder } from "./orders";
 export { resendOrderConfirmation } from "./order-confirmation";
 export { getSellerAbandonmentAnalytics } from "./analytics";
 export { getAdminAbandonmentAnalytics } from "./analytics";
