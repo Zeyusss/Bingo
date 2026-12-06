@@ -154,7 +154,9 @@ export const abandonOrder = async (
     }
 
     const abandoned = await deps.prisma.orders.updateMany({
-      where: { id: orderId, status: 'pending_payment' },
+      // Never a stamped order: abandoning it is what feeds the intent sweep,
+      // which would cancel and refund it an hour later.
+      where: { id: orderId, status: 'pending_payment', AND: [notAwaitingReconciliation()] },
       data: { status: 'abandoned' },
     });
     if (abandoned.count === 0) return false;
@@ -238,20 +240,39 @@ export const abandonOrder = async (
 // is the starvation this rotation exists to stop. Stating the two groups makes
 // the order ours.
 const SWEEP_PAGE = 50;
+// The reconciliation stamp means "a person is deciding": nothing automatic may
+// take the order out of their hands. It was a lock on completion only, because
+// claimableOrderWhere honours it and nothing else did - so the lost-webhook sweep
+// cancelled and refunded an order an admin had just re-sourced. Both sweeps and
+// both of their claims exclude a stamped order now, which is the whole of the
+// lock: the page filters keep a stamped row out of the automatic set, and the
+// claims keep it out of it when a stamp lands between the page read and the
+// write. Through unset(), because the column is optional and an order that never
+// carried a stamp has it absent, not null.
+const notAwaitingReconciliation = () => unset('needsReconciliationAt');
+
 const sweepPage = async (
   where: Record<string, any>,
   select: Record<string, any>,
   tiebreak: 'checkoutExpiresAt' | 'updatedAt',
 ): Promise<any[]> => {
+  // The caller's own AND arms are kept: spreading `where` over a fresh AND used
+  // to drop them, so a filter written as AND would have silently vanished here.
+  const { AND, ...rest } = where;
+  const extra = AND === undefined ? [] : Array.isArray(AND) ? AND : [AND];
   const neverTried = await prisma.orders.findMany({
-    where: { ...where, AND: [unset('sweepAttemptedAt')] },
+    where: { ...rest, AND: [unset('sweepAttemptedAt'), ...extra] },
     select,
     orderBy: { [tiebreak]: 'asc' },
     take: SWEEP_PAGE,
   } as any);
   if (neverTried.length >= SWEEP_PAGE) return neverTried;
   const tried = await prisma.orders.findMany({
-    where: { ...where, sweepAttemptedAt: { isSet: true } },
+    where: {
+      ...rest,
+      sweepAttemptedAt: { isSet: true },
+      ...(extra.length > 0 ? { AND: extra } : {}),
+    },
     select,
     orderBy: [{ sweepAttemptedAt: 'asc' }, { [tiebreak]: 'asc' }],
     take: SWEEP_PAGE - neverTried.length,
@@ -293,7 +314,11 @@ export const queueLostWebhookRefund = async (
     await db.orders.updateMany({
       // unset(), not a bare null: an order that never carried the stamp has the
       // field absent, and a null filter would match nothing and stamp nothing.
-      where: { id: order.id, status: 'abandoned', AND: [unset('paidIntentSeenAt')] },
+      where: {
+        id: order.id,
+        status: 'abandoned',
+        AND: [unset('paidIntentSeenAt'), notAwaitingReconciliation()],
+      },
       data: { paidIntentSeenAt: new Date() },
     });
     return false;
@@ -301,7 +326,9 @@ export const queueLostWebhookRefund = async (
   if (Date.now() - new Date(seenAt).getTime() < PAID_INTENT_GRACE_MS) return false;
 
   const claimed = await db.orders.updateMany({
-    where: { id: order.id, status: 'abandoned' },
+    // The claim carries the arm as well as the page: a stamp written during the
+    // grace period must still stop this cancel.
+    where: { id: order.id, status: 'abandoned', AND: [notAwaitingReconciliation()] },
     data: {
       status: 'Cancelled',
       refundStatus: 'pending',
@@ -356,6 +383,7 @@ export const sweepAbandonedOrders = async () => {
     const candidates = await sweepPage(
       {
         status: 'pending_payment',
+        AND: [notAwaitingReconciliation()],
         OR: [
           { checkoutExpiresAt: { lt: new Date() } },
           // Orders written before the sliding window existed carry no expiry.
@@ -435,7 +463,11 @@ export const sweepAbandonedOrders = async () => {
     // cannot be settled yet (money already moving) does not hold the head of
     // the page forever.
     const staleIntentOrders = await sweepPage(
-      { status: 'abandoned', paymentIntentId: { not: null } },
+      {
+        status: 'abandoned',
+        paymentIntentId: { not: null },
+        AND: [notAwaitingReconciliation()],
+      },
       { id: true, paymentIntentId: true, sessionId: true, checkoutExpiresAt: true, paidIntentSeenAt: true },
       'updatedAt',
     );
@@ -478,7 +510,10 @@ export const sweepAbandonedOrders = async () => {
           logger.info(`[order-lifecycle] Cancelled lingering payment intent ${stale.paymentIntentId} of abandoned order ${stale.id}`);
         }
         await prisma.orders.updateMany({
-          where: { id: stale.id, status: 'abandoned' },
+          // The intent pointer is the money trail a person reconciling the order
+          // needs, and the cleanup skips only orders that still carry one: a stamp
+          // that landed after the page read must survive this write too.
+          where: { id: stale.id, status: 'abandoned', AND: [notAwaitingReconciliation()] },
           data: { paymentIntentId: null },
         });
       } catch (sweepError) {
@@ -1169,6 +1204,13 @@ export const cleanupAbandonedOrders = async () => {
         // The cost, so it is not a surprise: an order whose intent never dies
         // keeps its reference and is never cleaned up. Row 184 surfaces it
         // in a daily admin digest after 48 hours instead of hiding the risk.
+        //
+        // This is also the only thing keeping a stamped order out of this
+        // delete: the intent sweep deliberately leaves the reference on an
+        // order a person is reconciling, and this filter then skips it. The
+        // stamp is not read here on purpose - the pointer is the evidence that
+        // the order still needs a look. Do not simplify the pointer away in
+        // the sweep without giving this delete the stamp instead.
         AND: [unset("paymentIntentId")],
       },
       data: {

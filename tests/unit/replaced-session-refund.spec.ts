@@ -13,6 +13,8 @@ jest.mock("@packages/libs/redis", () => ({
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
 }));
 
+import { unset } from "@packages/libs/mongo/unset";
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -161,8 +163,8 @@ describe("payment succeeded on a replaced session", () => {
     // One update per order, because each order records its own refundedMinor and
     // a session-wide write cannot carry a per-order amount.
     expect(claimed.slice(2).map((c: any) => c.where)).toEqual([
-      { id: "order-p", status: "abandoned" },
-      { id: "order-a", status: "abandoned" },
+      { id: "order-p", status: "abandoned", AND: [unset("needsReconciliationAt")] },
+      { id: "order-a", status: "abandoned", AND: [unset("needsReconciliationAt")] },
     ]);
     claimed.forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
     expect(res.status).toHaveBeenCalledWith(200);

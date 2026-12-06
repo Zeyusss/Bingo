@@ -474,7 +474,18 @@ export const createOrder = async (
           // refund is per order: refundedMinor is that order's amount.
           for (const order of orders) {
             await prisma.orders.updateMany({
-              where: { id: order.id, status: "abandoned" },
+              // A stamped order is one a person is reconciling: the refund of
+              // this replaced session has already gone back at Stripe, so the
+              // order is theirs to settle and not this handler's to close. A
+              // guard rather than a demonstrated sequence - no path puts a
+              // stamped order in this set today - but the stamp is the lock the
+              // lifecycle sweeps honour, and a write that can move an order
+              // without naming it is the hole this row is about.
+              where: {
+                id: order.id,
+                status: "abandoned",
+                AND: [unset("needsReconciliationAt")],
+              },
               data: {
                 status: "Cancelled",
                 ...refundRecord(refunded, order.total),
