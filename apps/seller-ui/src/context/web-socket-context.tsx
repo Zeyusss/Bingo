@@ -1,5 +1,6 @@
 'use client'
 
+import { ReconnectBudget } from "@packages/utils/socket-retry";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 
 const WebSocketContext = createContext<any>(null);
@@ -22,14 +23,17 @@ export const WebSocketProvider =({
     // expires or the session ends, so it has to come back on its own.
     let closedByUs = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let attempts = 0;
+    // The retry counter lives in one place that knows what counts as a working
+    // connection: resetting it on every open meant a server that accepted and
+    // closed at once was retried at one second forever.
+    const budget = new ReconnectBudget();
 
     const connect = () => {
       const ws = new WebSocket(process.env.NEXT_PUBLIC_CHATTING_wEBSOCKET_URI!);
       wsRef.current = ws;
 
       ws.onopen = ()=>{
-          attempts = 0;
+          budget.noteOpen(Date.now());
           setWsReady(true);
       }
 
@@ -64,9 +68,13 @@ export const WebSocketProvider =({
             // Offline, or the refresh failed; the backoff below still applies.
           }
 
-          const delay = Math.min(30000, 1000 * 2 ** attempts);
-          attempts++;
-          retryTimer = setTimeout(connect, delay);
+          // The refresh above is awaited, and the dashboard can unmount while
+          // it is in flight: the cleanup clears retryTimer, which does not exist
+          // yet, so without this check the timer set below would still fire and
+          // build a socket for a provider that is gone.
+          if (closedByUs) return;
+
+          retryTimer = setTimeout(connect, budget.noteClosed(Date.now()));
       }
     };
 
