@@ -11,6 +11,11 @@
 // These render the real pages and assert what is on the screen and what the
 // page asked the server for. Each assertion is pinned by a mutation named in
 // the PR body; a helper test would pass with the wiring deleted.
+//
+// The last group is row 201 the other way round: the strip's Reload brought the
+// missed message on screen and left the badge counting it, because the marking
+// pass is guarded by markedAsSeenConversations and the visit had already spent
+// that mark. The badge and the thread have to agree the moment the message lands.
 import React from "react";
 import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 
@@ -21,7 +26,17 @@ const chat = {
   seller: { id: "s1", name: "Seller", isOnline: true, lastSeenAt: null },
   user: { id: "u1", name: "Buyer", isOnline: true, lastSeenAt: null },
 };
-const conversations = [chat];
+// The server's unseen set for this conversation - the keys its badge counts.
+// A MARK_AS_SEEN frame removes the keys it names, which is how the real one
+// clears a badge, and the count the conversation list answers with is what is
+// left. A mock that let the page clear the count on its own would accept a mark
+// that named the wrong messages, or none at all.
+const unseen = new Set<string>();
+const conversationsFor = () => [{ ...chat, unreadCount: unseen.size }];
+
+// Messages the server stored while the socket was down. Newest first, the way
+// the endpoint returns them.
+let missed: any[] = [];
 
 // Fourteen messages, newest first as the endpoint returns them: ten on page 1,
 // four on page 2. Page 1 alone is the row-114 bug.
@@ -51,15 +66,30 @@ const client = {
     notify();
   }),
   getQueryData: jest.fn((queryKey: any) => store.get(keyOf(queryKey))),
-  invalidateQueries: jest.fn(async () => undefined),
+  // react-query refetches what it invalidates, so the mock does too: the page's
+  // own answer comes back into the cache. A mock that only resolved would let a
+  // test claim a reload brought a message in when nothing was fetched.
+  invalidateQueries: jest.fn(async (filters: any) => {
+    const key = keyOf(filters?.queryKey);
+    if (key === keyOf(["messages", "c1"])) {
+      const res = await get("/chatting/api/get-messages/c1?page=1");
+      store.set(key, [...res.data.messages].reverse());
+      notify();
+      return;
+    }
+    if (key === keyOf(["conversations"])) {
+      store.set(key, conversationsFor());
+      notify();
+    }
+  }),
 };
 
 const get = jest.fn(async (url: string) => {
   if (url.includes("get-user-conversations") || url.includes("get-seller-conversations")) {
-    return { data: { conversations } };
+    return { data: { conversations: conversationsFor() } };
   }
   const page = Number(/page=(\d+)/.exec(url)?.[1] ?? 1);
-  const slice = page === 1 ? all.slice(0, 10) : all.slice(10);
+  const slice = page === 1 ? [...missed, ...all.slice(0, 10)] : all.slice(10);
   return { data: { messages: slice, hasMore: page === 1 } };
 });
 
@@ -132,10 +162,11 @@ beforeAll(() => {
   (Element.prototype as any).scrollIntoView = jest.fn();
 });
 
+// A refetch is a promise chain of its own (invalidate, then the page's handler
+// for what came back), so the queue is drained rather than given two turns.
 const settle = async () => {
   await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
   });
 };
 
@@ -143,6 +174,8 @@ beforeEach(() => {
   store.clear();
   listeners.clear();
   jest.clearAllMocks();
+  unseen.clear();
+  missed = [];
   socket.readyState = WebSocket.CLOSED;
   socket.send = jest.fn();
   context.wsReady = false;
@@ -336,6 +369,80 @@ describe("the visible stale state, on both inboxes", () => {
       expect(() => fireEvent.click(screen.getAllByText(row)[0])).not.toThrow();
       await settle();
       expect(screen.getByText("Messages")).toBeTruthy();
+    });
+  }
+});
+
+describe("row 201, the other way round: the reload clears the badge on the message it brings in", () => {
+  for (const [side, Inbox] of [
+    ["buyer", BuyerInbox],
+    ["seller", SellerInbox],
+  ] as const) {
+    it(`${side} marks the thread it just reloaded, so the badge and the thread agree`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = true;
+      // The mock server clears what it is told was seen, so the conversation
+      // list answers the way the real one would after the frame.
+      socket.send = jest.fn((frame: string) => {
+        const parsed = JSON.parse(frame);
+        if (parsed.type !== "MARK_AS_SEEN") return;
+        parsed.seenMessageKeys.forEach((key: string) => unseen.delete(key));
+      });
+      const { rerender } = render(<Inbox />);
+      await settle();
+
+      // The reader pages back, which spends this visit's one mark for the thread.
+      fireEvent.click(await screen.findByText("Load Previous Messages"));
+      await settle();
+      expect(screen.getByText("message 1")).toBeTruthy();
+
+      // A message arrives while the socket is down, and the conversation list
+      // comes back from the server counting it.
+      const missedSender = side === "buyer" ? "seller" : "user";
+      const missedSenderId = side === "buyer" ? "s1" : "u1";
+      missed = [
+        {
+          id: "m15",
+          content: "message 15",
+          senderType: missedSender,
+          senderId: missedSenderId,
+          seen: false,
+          createdAt: "2026-12-06T10:15:00.000Z",
+        },
+      ];
+      unseen.add(`${missedSender}:${missedSenderId}:2026-12-06T10:15:00.000Z`);
+      context.wsReady = false;
+      rerender(<Inbox />);
+      await settle();
+      context.wsReady = true;
+      rerender(<Inbox />);
+      await settle();
+
+      // Paged back, so the thread was not refetched: the strip says so, and the
+      // badge counts a message that is not on screen. Both are true here.
+      expect(
+        screen.getByText("New messages may have arrived while you were reading older ones."),
+      ).toBeTruthy();
+      expect(screen.getByText("1")).toBeTruthy();
+
+      fireEvent.click(screen.getByText("Reload to see them"));
+      await settle();
+
+      // The message is on screen now, so the badge counting it must be gone -
+      // without switching threads and coming back, which is the only thing that
+      // cleared it before this change.
+      expect(screen.getByText("message 15")).toBeTruthy();
+      expect(screen.queryByText("1")).toBeNull();
+
+      // And it went because the thread was marked for what the reload loaded:
+      // the frame names the message the reader is now looking at.
+      const marks = socket.send.mock.calls
+        .map(([frame]: [string]) => JSON.parse(frame))
+        .filter((frame: any) => frame.type === "MARK_AS_SEEN");
+      expect(marks.length).toBeGreaterThan(0);
+      expect(marks[marks.length - 1].seenMessageKeys).toContain(
+        `${missedSender}:${missedSenderId}:2026-12-06T10:15:00.000Z`,
+      );
     });
   }
 });
