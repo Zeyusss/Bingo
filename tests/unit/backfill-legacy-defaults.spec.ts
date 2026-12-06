@@ -20,7 +20,10 @@ describe("backfill-legacy-defaults script", () => {
     expect(script).toContain("multi: true");
   });
 
-  it("keeps the public review filter as it is", () => {
-    expect(PUBLIC_REVIEW_WHERE).toEqual({ hidden: { not: true } });
+  it("keeps the public review filter, absent rows included", () => {
+    // A review written before the column existed has no `hidden` field, and on
+    // Mongo `not: true` alone does not match it: the isSet arm is what keeps
+    // those rows visible.
+    expect(PUBLIC_REVIEW_WHERE).toEqual({ OR: [{ hidden: { not: true } }, { hidden: { isSet: false } }] });
   });
 });

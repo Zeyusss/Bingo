@@ -117,7 +117,7 @@ it("reporting records the reason and leaves the review public and counted", asyn
   expect(res.status).toHaveBeenCalledWith(201);
   expect(reviewIsPublic({ hidden: false })).toBe(true);
   expect(reviewIsPublic({})).toBe(true);
-  expect(PUBLIC_REVIEW_WHERE).toEqual({ hidden: { not: true } });
+  expect(PUBLIC_REVIEW_WHERE).toEqual({ OR: [{ hidden: { not: true } }, { hidden: { isSet: false } }] });
 });
 
 it("does not queue the same review twice", async () => {
@@ -171,7 +171,7 @@ it("an admin hide takes the review out of the list and the rating, and is audite
   });
   // the rating is recomputed without it
   expect(db.productReviews.findMany).toHaveBeenCalledWith(
-    expect.objectContaining({ where: { productsId: "p1", hidden: { not: true } } }),
+    expect.objectContaining({ where: { productsId: "p1", ...{ OR: [{ hidden: { not: true } }, { hidden: { isSet: false } }] } } }),
   );
   expect(audit).toHaveBeenCalledWith(
     expect.anything(),

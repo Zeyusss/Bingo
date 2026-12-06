@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
 import { NextFunction, Request, Response } from "express";
 import { NotFoundError, AuthError, ForbiddenError, ValidationError } from "@packages/error-handler";
@@ -252,6 +253,52 @@ export const getSellerInfo = async (
         is: { isVerified: true, isBlocked: false, isDeleted: false },
       },
     };
+    // Typed against the generated Prisma select, so a field the model does not
+    // have fails the typecheck instead of failing the query at runtime.
+    const shopSelect = {
+      id: true,
+      name: true,
+      slug: true,
+      bio: true,
+      category: true,
+      address: true,
+      opening_hours: true,
+      website: true,
+      socialLinks: true,
+      ratings: true,
+      coverBanner: true,
+      createdAt: true,
+      // Dead code on the client today (a sellers.id is never a users.id), but it
+      // is the field that comparison reads, so it stays until that comparison is
+      // replaced by a real ownership signal.
+      sellerId: true,
+      avatar: { select: { id: true, url: true } },
+      reviews: {
+        // A shop's public page shows only the reviews an admin has not hidden.
+        // Without this filter a hidden review came back with its text, its
+        // hiddenReason and the reviewer's id on a route anyone can call.
+        where: PUBLIC_REVIEW_WHERE,
+        // An explicit shape rather than a spread: the review row carries the
+        // moderation fields and the reviewer's id, and neither belongs in a
+        // public read.
+        select: {
+          id: true,
+          rating: true,
+          reviews: true,
+          createdAt: true,
+          user: {
+            select: {
+              id: true,
+              name: true,
+              avatar: { select: { id: true, url: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      },
+    } satisfies Prisma.shopsSelect;
+
     const shop = await prisma.shops.findFirst({
       where: {
         AND: [
@@ -260,55 +307,7 @@ export const getSellerInfo = async (
           verifiedSeller,
         ],
       },
-      // An explicit field list rather than the whole shops row: the row also
-      // carries internal columns (isDeleted, deletedAt, updatedAt) that a
-      // storefront read has no use for. sellerId stays on purpose - user-ui's
-      // storefront compares it with the signed-in user's id to show the owner's
-      // controls and to hide the follow and review buttons on the seller's own
-      // shop, so dropping it needs a server-side ownership signal first.
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        bio: true,
-        category: true,
-        address: true,
-        opening_hours: true,
-        website: true,
-        socialLinks: true,
-        ratings: true,
-        coverBanner: true,
-        createdAt: true,
-        sellerId: true,
-        avatar: true,
-        reviews: {
-          // A shop's public page shows only the reviews an admin has not hidden.
-          // Without this filter a hidden review came back with its text, its
-          // hiddenReason and the reviewer's id on a route anyone can call; the
-          // reviews route next door already filters this way.
-          where: PUBLIC_REVIEW_WHERE,
-          // An explicit shape rather than a spread: the review row carries the
-          // moderation fields and the reviewer's id, and neither belongs in a
-          // public read.
-          select: {
-            id: true,
-            rating: true,
-            comment: true,
-            createdAt: true,
-            user: {
-              select: {
-                id: true,
-                name: true,
-                avatar: { select: { id: true, url: true } },
-              },
-            },
-          },
-          orderBy: {
-            createdAt: "desc",
-          },
-          take: 5,
-        },
-      },
+      select: shopSelect,
     });
 
     if (!shop) {

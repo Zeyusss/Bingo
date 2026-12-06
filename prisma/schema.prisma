@@ -72,8 +72,10 @@ model shopReviws {
   shopsId   String   @db.ObjectId
   shops     shops?   @relation(fields: [shopsId], references: [id])
   // An admin hid this review: it stays in the database for the record but out
-  // of the public list and out of the rating. Absent means visible.
-  hidden       Boolean   @default(false)
+  // of the public list and out of the rating. Absent means visible, so this is
+  // optional: reviews written before the column existed have no value at all,
+  // and Prisma cannot match an absent required field in a where.
+  hidden       Boolean?  @default(false)
   hiddenAt     DateTime?
   hiddenReason String?
 
@@ -331,8 +333,10 @@ model productReviews {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   // An admin hid this review: it stays in the database for the record but out
-  // of the public list and out of the rating. Absent means visible.
-  hidden       Boolean   @default(false)
+  // of the public list and out of the rating. Absent means visible, so this is
+  // optional: reviews written before the column existed have no value at all,
+  // and Prisma cannot match an absent required field in a where.
+  hidden       Boolean?  @default(false)
   hiddenAt     DateTime?
   hiddenReason String?
 
