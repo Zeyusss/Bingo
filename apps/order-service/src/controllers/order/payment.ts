@@ -52,20 +52,59 @@ const slideCheckoutWindow = async (
   return seconds;
 };
 
+// The session's newest order, which is the one a buyer who is looking for their
+// checkout wants to open.
+const newestOrderOf = async (sessionId: string) =>
+  prisma.orders.findFirst({
+    where: { sessionId, isDeleted: false },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, status: true },
+  });
+
 // The buyer has already paid for this checkout: the payment succeeded and the
 // order is only waiting for its webhook. The 409 carries the order id so the
 // checkout page can open the order rather than leave them on a payment form.
-const sendAlreadyPaid = async (res: Response, sessionId: string) => {
-  const order = await prisma.orders.findFirst({
-    where: { sessionId, isDeleted: false },
-    orderBy: { createdAt: "desc" },
-    select: { id: true },
-  });
+const sendAlreadyPaid = async (
+  res: Response,
+  sessionId: string,
+  orderId?: string | null
+) => {
+  const id = orderId ?? (await newestOrderOf(sessionId))?.id;
   return res.status(409).json({
     status: "error",
     message: "The payment for this order has already gone through.",
     code: "payment_already_succeeded",
-    ...(order?.id ? { details: { orderId: order.id } } : {}),
+    ...(id ? { details: { orderId: id } } : {}),
+  });
+};
+
+// The payment is on its way and cannot be started again. The order id rides
+// along so the buyer can tap through instead of being told to look around.
+const sendPaymentProcessing = async (res: Response, sessionId: string) => {
+  const id = (await newestOrderOf(sessionId))?.id;
+  return res.status(409).json({
+    status: "error",
+    message: "This payment is still being processed. Check your order in a moment.",
+    code: "payment_processing",
+    ...(id ? { details: { orderId: id } } : {}),
+  });
+};
+
+// Nothing is left to pay for. A buyer who already paid must land on their order,
+// not on an empty cart being told to start again: the cart was cleared when the
+// order completed, so "start again from your cart" is a dead end for exactly the
+// person the payment worked for.
+const sendCheckoutClosed = async (res: Response, sessionId: string) => {
+  const newest = await newestOrderOf(sessionId);
+  if (newest?.status === "Paid") {
+    return sendAlreadyPaid(res, sessionId, newest.id);
+  }
+  return res.status(409).json({
+    status: "error",
+    message: "This checkout has closed. Please start again from your cart.",
+    // The page needs to tell this refusal apart from one where cash on delivery
+    // still works: on a closed checkout the COD button cannot succeed either.
+    code: "checkout_closed",
   });
 };
 
@@ -172,11 +211,7 @@ export const createPaymentIntent = async (
       },
     });
     if (!payableOrders) {
-      return sendApiError(
-        res,
-        409,
-        "This checkout has closed. Please start again from your cart."
-      );
+      return sendCheckoutClosed(res, sessionId);
     }
 
     // Re-resolve prices before charging anything: the session froze prices at
@@ -250,11 +285,7 @@ export const createPaymentIntent = async (
           return sendAlreadyPaid(res, sessionId);
         }
         if (existing.status === "processing") {
-          return sendApiError(
-            res,
-            409,
-            "This payment is still being processed. Check your order in a moment."
-          );
+          return sendPaymentProcessing(res, sessionId);
         }
         if (existing.status !== "canceled") {
           // A status this code does not know: stop rather than mint a second
@@ -309,6 +340,18 @@ export const createPaymentIntent = async (
       }
     );
 
+    // The object create returned is checked too, not just the one read from the
+    // session: if the session write of a replacement was lost, the key replays
+    // that replacement and Stripe hands back an intent that may already have
+    // been paid. The page would then show a payment form for money already
+    // taken.
+    if (paymentIntent.status === "succeeded") {
+      return sendAlreadyPaid(res, sessionId);
+    }
+    if (paymentIntent.status === "processing") {
+      return sendPaymentProcessing(res, sessionId);
+    }
+
     // The live-order check above is a read-then-act, and the session write lands
     // after the Stripe call: a cancellation can close the orders in between. So
     // read them again now that the intent exists, and if nothing is left to pay
@@ -331,11 +374,7 @@ export const createPaymentIntent = async (
           `[payment] Minted ${paymentIntent.id} for session ${sessionId} after its orders closed, and could not cancel it: ${cancelError?.message}. It is payable and needs reconciliation.`
         );
       }
-      return sendApiError(
-        res,
-        409,
-        "This checkout has closed. Please start again from your cart."
-      );
+      return sendCheckoutClosed(res, sessionId);
     }
 
     // Remember the intent on the session: retries reuse it, and the webhook

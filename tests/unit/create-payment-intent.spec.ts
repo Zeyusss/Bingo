@@ -120,6 +120,10 @@ const validBody = {
 beforeEach(() => {
   jest.clearAllMocks();
   mockedRedis.get.mockResolvedValue(JSON.stringify(session));
+  // clearAllMocks keeps implementations, so the defaults are re-stated here:
+  // one live order, and an order to send the buyer to.
+  db.orders.count.mockResolvedValue(1);
+  db.orders.findFirst.mockResolvedValue({ id: "order-1", status: "pending_payment" });
 });
 
 describe("createPaymentIntent", () => {
@@ -136,6 +140,7 @@ describe("createPaymentIntent", () => {
     expect(res.json).toHaveBeenCalledWith({
       status: "error",
       message: "This checkout has closed. Please start again from your cart.",
+      code: "checkout_closed",
     });
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
@@ -202,6 +207,10 @@ describe("createPaymentIntent", () => {
     expect(res.json).toHaveBeenCalledWith({
       status: "error",
       message: "This payment is still being processed. Check your order in a moment.",
+      code: "payment_processing",
+      // The buyer whose card is still settling is the one who wants to tap
+      // through, so the order id rides along like the already-paid refusal.
+      details: { orderId: "order-1" },
     });
   });
 
@@ -218,6 +227,7 @@ describe("createPaymentIntent", () => {
     expect(res.json).toHaveBeenCalledWith({
       status: "error",
       message: "This checkout has closed. Please start again from your cart.",
+      code: "checkout_closed",
     });
     // The dead intent is not written onto the session as the one to charge.
     expect(mockedRedis.set).not.toHaveBeenCalledWith(
@@ -225,6 +235,47 @@ describe("createPaymentIntent", () => {
       expect.stringContaining("pi_1"),
       "KEEPTTL",
     );
+  });
+
+  // The common ordering: the webhook already completed the order, so nothing is
+  // left to pay for and the cart was cleared when it completed. Sending this
+  // buyer to "start again from your cart" is a dead end; their order is where
+  // they belong.
+  it("sends a buyer whose order already completed to the order, not the cart", async () => {
+    db.orders.count.mockResolvedValue(0);
+    db.orders.findFirst.mockResolvedValue({ id: "order-paid", status: "Paid" });
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-paid" },
+    });
+  });
+
+  // The create response is status-checked too: a lost session write makes the
+  // key replay a replacement, and Stripe can hand back an intent that has
+  // already been paid.
+  it("does not hand out a payment form for an intent that create returned as paid", async () => {
+    (globalThis as any).__stripe.paymentIntents.create.mockResolvedValueOnce({
+      id: "pi_replayed",
+      status: "succeeded",
+      client_secret: "secret_replayed",
+    });
+
+    const { res } = await call(validBody);
+
+    expect(res.send).not.toHaveBeenCalledWith({ clientSecret: "secret_replayed" });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-1" },
+    });
   });
 
   it("asks for a session id", async () => {

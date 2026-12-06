@@ -103,6 +103,47 @@ it("opens the order instead of the payment form when the payment already went th
   );
 });
 
+// A closed checkout cannot take cash either: the button used to stay on screen
+// under the sentence that said the checkout was closed, and clicking it
+// answered "No pending order found for this session."
+it("does not offer cash on delivery on a checkout the server closed", async () => {
+  postMock.mockRejectedValue({
+    response: {
+      status: 409,
+      data: {
+        status: "error",
+        message: "This checkout has closed. Please start again from your cart.",
+        code: "checkout_closed",
+      },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText("This checkout has closed. Please start again from your cart."),
+    ).toBeTruthy(),
+  );
+  expect(screen.queryByText("Pay cash on delivery")).toBeNull();
+});
+
+// Any other refusal leaves the session alive, and cash is still a real option.
+it("keeps cash on delivery when the refusal is not about the checkout closing", async () => {
+  postMock.mockRejectedValue({
+    response: {
+      status: 400,
+      data: { status: "error", message: "This seller cannot receive card payments yet. Please choose cash on delivery." },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText("Pay cash on delivery")).toBeTruthy(),
+  );
+});
+
 it("falls back to its own sentence when the server gave none", async () => {
   postMock.mockRejectedValue({ response: { status: 500, data: {} } });
 
