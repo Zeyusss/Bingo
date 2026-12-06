@@ -29,8 +29,9 @@ jest.mock("@packages/libs/ratings/standing-reviews", () => ({
   refreshRatingsForOrder: jest.fn(),
 }));
 
+const mockJobLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => mockJobLogger,
 }));
 
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -132,5 +133,22 @@ describe("alertCouponReconcileStopped", () => {
     await alertCouponReconcileStopped("the run stopped");
 
     expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
+  });
+});
+
+// Row 228: the stop alert used to be skipped with no trace when there was no
+// admin account, which is the one case where nobody would ever notice.
+describe("alertCouponReconcileStopped with no admin account", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("logs the alert it could not write, and writes nothing", async () => {
+    (prismaMock as any).users.findFirst.mockResolvedValue(null);
+
+    await expect(alertCouponReconcileStopped("the run stopped")).resolves.toBeUndefined();
+
+    expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
+    expect(mockJobLogger.warning).toHaveBeenCalledWith(
+      expect.stringContaining(`${COUPON_RECONCILE_ALERT_TITLE} was not written`),
+    );
   });
 });
