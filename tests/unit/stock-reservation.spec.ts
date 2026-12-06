@@ -52,20 +52,25 @@ const rawAnswers =
   };
 const rawUpdates = () => db.$runCommandRaw.mock.calls.filter((call: any[]) => call[0]?.update);
 
-// Every reserve write carries this arm: a product the purge is deleting must not
-// take a hold, because its document can be removed before the release runs.
-const notPurged = {
+// Every reserve write carries this clause: a product the purge is deleting must
+// not take a hold, because its document can be removed before the release runs.
+// The reserve puts it in the where's AND list, not at the top level, so an OR the
+// where grows later cannot replace it.
+const purgeGuard = {
   OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
 };
 
 // Mongo's answer to the filter above, for the documents these tests hand in.
-// `{ not: true }` needs the field to be there - that is why the isSet arm exists
-// - so an absent isDeleted matches through `isSet: false` only.
+// The clause is read where the reserve puts it, inside the AND list, and both
+// arms are interpreted: `{ not: true }` needs the field to be there - that is
+// why the isSet arm exists - so an absent isDeleted matches through
+// `isSet: false` only.
 const matchesWhere = (where: any, doc: any): boolean => {
   if (where.id !== doc.id) return false;
   if (where.stock?.gte != null && !(doc.stock >= where.stock.gte)) return false;
-  if (Array.isArray(where.OR)) {
-    const ok = where.OR.some((arm: any) => {
+  for (const clause of where.AND ?? []) {
+    if (!Array.isArray(clause.OR)) continue;
+    const ok = clause.OR.some((arm: any) => {
       if (arm.isDeleted?.not === true) return "isDeleted" in doc && doc.isDeleted !== true;
       if (arm.isDeleted?.isSet === false) return !("isDeleted" in doc);
       return false;
@@ -121,11 +126,11 @@ describe("reserveCartStock", () => {
     );
 
     expect(db.products.updateMany).toHaveBeenNthCalledWith(1, {
-      where: { id: "product-1", stock: { gte: 2 }, ...notPurged },
+      where: { id: "product-1", stock: { gte: 2 }, AND: [purgeGuard] },
       data: { stock: { decrement: 2 }, reservedStock: { increment: 2 } },
     });
     expect(db.products.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "product-2", stock: { gte: 1 }, ...notPurged },
+      where: { id: "product-2", stock: { gte: 1 }, AND: [purgeGuard] },
       data: { stock: { decrement: 1 }, reservedStock: { increment: 1 } },
     });
     expect(t.stock_reservations.create).toHaveBeenCalledWith({
@@ -237,7 +242,7 @@ describe("reserveCartStock", () => {
     });
     expect(db.products.updateMany).toHaveBeenCalledTimes(1);
     expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", stock: { gte: 5 }, ...notPurged },
+      where: { id: "product-1", stock: { gte: 5 }, AND: [purgeGuard] },
       data: { stock: { decrement: 5 }, reservedStock: { increment: 5 } },
     });
   });
@@ -258,7 +263,7 @@ describe("reserveCartStock", () => {
     ).rejects.toBeInstanceOf(ValidationError);
     // The check is against what the session takes, not against each line.
     expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", stock: { gte: 12 }, ...notPurged },
+      where: { id: "product-1", stock: { gte: 12 }, AND: [purgeGuard] },
       data: { stock: { decrement: 12 }, reservedStock: { increment: 12 } },
     });
   });
