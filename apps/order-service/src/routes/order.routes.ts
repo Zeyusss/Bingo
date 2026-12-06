@@ -153,7 +153,7 @@ router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
 // The seller's side of a help request (row 484): the open ones addressed to their
 // shop, and the answer that lands in the buyer's chat.
 router.get("/seller/help-requests", isAuthenticated, isSeller, caseSellerRateLimiter, listSellerHelpRequests);
-router.post("/seller/help-requests/:id/answer", isAuthenticatedFresh, isSeller, caseSellerRateLimiter, answerHelpRequest);
+router.post("/seller/help-requests/:id/answer", isAuthenticatedFresh, isSeller, caseSellerRateLimiter, sellerCsrf, answerHelpRequest);
 // Every case action is an admin write, and an admin write takes a fresh session:
 // a token issued before a password change must not keep deciding cases or
 // settling payouts. These carried isAuthenticated alone.
