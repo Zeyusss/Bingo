@@ -1,7 +1,22 @@
 import { unresolvedIntentAgeWhere, undeliveredCardWhere } from './lifecycle-alert-filters';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
+
+// Dedupe by calendar day, not by a rolling 24 hours. Both alerts ride a cron
+// whose spacing is a day (03:00 daily for the intent digest, hourly for the
+// card job), so a run that starts even a few hundred milliseconds earlier than
+// the previous one sees yesterday's row as "recent" and skips: the daily digest
+// then landed every other day and the hourly reminder drifted to ~25 hours.
+// A day bucket makes each alert land once per day whatever the jitter.
+export const startOfUtcDay = (now: number): Date => {
+  const day = new Date(now);
+  day.setUTCHours(0, 0, 0, 0);
+  return day;
+};
+
+const sentTodayWhere = (now: number, receiverId: string, title: string, extra: Record<string, unknown> = {}) => ({
+  receiverId, title, ...extra, createdAt: { gte: startOfUtcDay(now) },
+});
 
 // A daily digest, not one notification per order. The total includes every
 // matching order; the oldest twenty are samples, so growth cannot hide behind
@@ -18,10 +33,10 @@ export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => 
     where: { role: 'admin', isDeleted: false, isBlocked: false }, select: { id: true },
   });
   for (const admin of admins) {
-    const recent = await prisma.notifications.findFirst({ where: {
-      receiverId: admin.id, title: UNRESOLVED_INTENT_ALERT_TITLE,
-      createdAt: { gte: new Date(now - DAY_MS) },
-    }, select: { id: true } });
+    const recent = await prisma.notifications.findFirst({
+      where: sentTodayWhere(now, admin.id, UNRESOLVED_INTENT_ALERT_TITLE),
+      select: { id: true },
+    });
     if (recent) continue;
     await prisma.notifications.create({ data: {
       title: UNRESOLVED_INTENT_ALERT_TITLE,
@@ -53,10 +68,10 @@ export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now())
       const sellerId = order.shop?.sellerId;
       if (!sellerId) continue;
       const link = `/order/${order.id}`;
-      const recent = await prisma.notifications.findFirst({ where: {
-        receiverId: sellerId, title: CARD_DELIVERY_REMINDER_TITLE, redirect_link: link,
-        createdAt: { gte: new Date(now - DAY_MS) },
-      }, select: { id: true } });
+      const recent = await prisma.notifications.findFirst({
+        where: sentTodayWhere(now, sellerId, CARD_DELIVERY_REMINDER_TITLE, { redirect_link: link }),
+        select: { id: true },
+      });
       if (recent) continue;
       await prisma.notifications.create({ data: {
         title: CARD_DELIVERY_REMINDER_TITLE,
@@ -75,10 +90,10 @@ export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now())
       where: { role: 'admin', isDeleted: false, isBlocked: false }, select: { id: true },
     });
     for (const admin of admins) {
-      const recent = await prisma.notifications.findFirst({ where: {
-        receiverId: admin.id, title: CARD_DELIVERY_ALERT_TITLE,
-        createdAt: { gte: new Date(now - DAY_MS) },
-      }, select: { id: true } });
+      const recent = await prisma.notifications.findFirst({
+        where: sentTodayWhere(now, admin.id, CARD_DELIVERY_ALERT_TITLE),
+        select: { id: true },
+      });
       if (recent) continue;
       await prisma.notifications.create({ data: {
         title: CARD_DELIVERY_ALERT_TITLE,
