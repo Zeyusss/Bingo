@@ -55,7 +55,11 @@ const call = async (query: Record<string, string> = {}) => {
 // isSet:false matches absent, and anything else is equality. A mocked client can
 // never prove what a filter means; this can.
 const matchesValue = (value: any, actual: any): boolean => {
-  if (value === null) return actual === null || actual === undefined;
+  // A bare null matches an explicit null and nothing else. Prisma 6 is what runs
+  // this query, and unset.ts's header records that `{ field: null }` matches
+  // nothing for a row written without the field - which is why the absent arm
+  // exists and why this matcher must not quietly do its job for it.
+  if (value === null) return actual === null;
   if (value && typeof value === "object") {
     if ("isSet" in value) {
       const absent = actual === undefined;
@@ -139,7 +143,10 @@ describe("getSellerOrders delivery filter", () => {
   it("finds an order whose deliveryStatus was never written under Ordered, and only under Ordered", async () => {
     const base = { shopId: "shop-1", isDeleted: false, status: "Paid" };
     const rows = [
+      // Absent: written before the field existed. Matched by the isSet:false arm.
       { ...base, id: "legacy" },
+      // Explicitly null: matched by the null arm, and by that arm only.
+      { ...base, id: "null-status", deliveryStatus: null },
       { ...base, id: "ordered", deliveryStatus: "Ordered" },
       { ...base, id: "packed", deliveryStatus: "Packed" },
       { ...base, id: "delivered", deliveryStatus: "Delivered" },
@@ -149,10 +156,18 @@ describe("getSellerOrders delivery filter", () => {
       return rows.filter((row) => matches(where, row)).map((row) => row.id);
     };
 
-    expect(await idsFor("Ordered")).toEqual(["legacy", "ordered"]);
+    // Both arms are load-bearing: drop the isSet:false arm and "legacy" goes,
+    // drop the null arm and "null-status" goes.
+    expect(await idsFor("Ordered")).toEqual(["legacy", "null-status", "ordered"]);
     expect(await idsFor("Packed")).toEqual(["packed"]);
     expect(await idsFor("Delivered")).toEqual(["delivered"]);
-    expect(await idsFor("all")).toEqual(["legacy", "ordered", "packed", "delivered"]);
+    expect(await idsFor("all")).toEqual([
+      "legacy",
+      "null-status",
+      "ordered",
+      "packed",
+      "delivered",
+    ]);
   });
 
   it("keeps the search term when a seller searches and filters on Ordered together", async () => {

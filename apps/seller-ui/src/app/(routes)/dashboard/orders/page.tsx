@@ -13,6 +13,7 @@ import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterC
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
 import { DELIVERY_STATUSES } from "@packages/utils/delivery-status";
+import { ORDER_STATUSES } from "@packages/utils/order-status";
 
 const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
@@ -202,11 +203,12 @@ const OrdersTable = () => {
             status: {
               value: filters.status,
               onChange: (value) => setFilter('status', value),
+              // Every word an order can hold, from the same list the API accepts.
+              // The list includes pending_payment and abandoned rows, so the
+              // filter can select them and hide them rather than only "all".
               options: [
                 { value: 'all', label: 'All Status' },
-                { value: 'Paid', label: 'Paid' },
-                { value: 'Pending', label: 'Pending' },
-                { value: 'Cancelled', label: 'Cancelled' },
+                ...ORDER_STATUSES.map((status) => ({ value: status, label: status })),
               ],
             },
             deliveryStatus: {
