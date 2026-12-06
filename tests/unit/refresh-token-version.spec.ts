@@ -60,6 +60,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
+import { ACCESS_COOKIE_BY_ROLE, REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
 import { issueRefreshToken } from "../../apps/auth-service/src/utils/refresh-tokens";
 import { refreshToken } from "../../apps/auth-service/src/controllers/auth/user-auth";
 
@@ -96,10 +97,10 @@ const makeRes = () => {
   return res;
 };
 
-const refresh = async () => {
+const refresh = async (role: "user" | "seller" | "admin" = "user") => {
   const res = makeRes();
   const next = jest.fn();
-  await refreshToken({ cookies: { ...jar }, body: { role: "user" } } as any, res, next);
+  await refreshToken({ cookies: { ...jar }, body: { role } } as any, res, next);
   return { res, next };
 };
 
@@ -144,6 +145,60 @@ it("refuses a token from before the account's last password change, and removes 
   expect(error.code).toBe("SESSION_STALE");
   // The key is gone, so the dead session cannot be retried either.
   expect(liveKeysFor("user", account.id)).toEqual([]);
+});
+
+it("clears that role's refresh cookie when it refuses, and nothing else", async () => {
+  // The browser cannot tell a dead refresh cookie from a live one. Every client
+  // redirects when its refresh fails - the buyer only on a protected route, the
+  // seller and admin apps on any failure - and none of them calls the logout
+  // endpoint, so without this the dead cookie is presented on every later
+  // request until the next sign-in overwrites it.
+  jar[REFRESH_COOKIE_BY_ROLE.user] = await issueRefreshToken(account.id, "user", 2);
+  jar[ACCESS_COOKIE_BY_ROLE.user] = "access-cookie-untouched";
+
+  const { res, next } = await refresh();
+
+  expect(next.mock.calls[0][0].code).toBe("SESSION_STALE");
+  expect(res.clearCookie).toHaveBeenCalledWith("refresh_token", expect.anything());
+  expect(res.clearCookie).toHaveBeenCalledTimes(1);
+  expect(jar.refresh_token).toBeUndefined();
+  // The access cookie is not this refusal's business: it expires on its own.
+  expect(jar.access_token).toBe("access-cookie-untouched");
+});
+
+it("drops the admin refresh cookie when a demoted admin refreshes into the user role", async () => {
+  // The row is the authority on demotion. The rotation writes the user cookies,
+  // and the admin cookie the browser presented would otherwise stay there with a
+  // retired key: it cannot mint, but every later request presents it.
+  jar[REFRESH_COOKIE_BY_ROLE.admin] = await issueRefreshToken(
+    account.id,
+    "admin",
+    account.tokenVersion,
+  );
+
+  const { res, next } = await refresh("admin");
+
+  expect(res.status).toHaveBeenCalledWith(201);
+  expect(next).not.toHaveBeenCalled();
+  expect(jar.admin_refresh_token).toBeUndefined();
+  expect(jar.refresh_token).toBeDefined();
+  expect(res.clearCookie).toHaveBeenCalledTimes(1);
+  expect(res.clearCookie).toHaveBeenCalledWith("admin_refresh_token", expect.anything());
+});
+
+it("clears nothing when the session keeps its role", async () => {
+  jar[REFRESH_COOKIE_BY_ROLE.user] = await issueRefreshToken(
+    account.id,
+    "user",
+    account.tokenVersion,
+  );
+
+  const { res, next } = await refresh();
+
+  expect(res.status).toHaveBeenCalledWith(201);
+  expect(next).not.toHaveBeenCalled();
+  expect(res.clearCookie).not.toHaveBeenCalled();
+  expect(jar.refresh_token).toBeDefined();
 });
 
 it("answers for a restricted account before it answers about the session generation", async () => {

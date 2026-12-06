@@ -17,6 +17,7 @@ import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
+import { clearRefreshCookie } from "../../utils/cookies/setCookie";
 
 // Register a new user
 export const userRegistration = async (
@@ -461,6 +462,12 @@ export const refreshToken = async (
       sessionVersion !== Number((account as any).tokenVersion ?? 0)
     ) {
       if (matchedToken) await revokeRefreshToken(matchedToken);
+      // The cookie is cleared here, not left to the client. Every client redirects
+      // when its refresh fails (the buyer only on a protected route), and none of
+      // them calls the logout endpoint, so without this the browser keeps
+      // presenting a token the server already knows it will refuse - one dead
+      // round trip per request until the next sign-in overwrites it.
+      clearRefreshCookie(res, decoded.role as "user" | "seller" | "admin");
       return next(
         new AuthError("Your session has ended. Please sign in again.", "SESSION_STALE"),
       );
@@ -475,6 +482,17 @@ export const refreshToken = async (
       (account as any).tokenVersion,
     );
     await retireRefreshToken(decoded);
+
+    // A refresh can move a session between roles: a demoted admin comes back as a
+    // user, and the rotation writes the user cookies. The cookie the browser
+    // presented is under the old name and would otherwise sit there for good -
+    // its key is retired so it cannot mint, but every later request presents it,
+    // which is the dead round trip this whole change exists to remove. Cleared
+    // here rather than at the refusal because this is where the two roles are
+    // both in hand.
+    if (effectiveRole !== decoded.role) {
+      clearRefreshCookie(res, decoded.role as "user" | "seller" | "admin");
+    }
 
     // The role decides the cookie names, not this branch: one call each, so a
     // name cannot be written here that the guards do not read.
