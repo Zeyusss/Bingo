@@ -1,3 +1,18 @@
+// The case sweep's clause builders live in a job module, which schedules its
+// crons when it loads and builds a prisma client. Mocked here so the shapes can be
+// asserted without either, the same way tests/unit/case-sweep.spec.ts does.
+jest.mock('node-cron', () => ({ __esModule: true, default: { schedule: jest.fn(() => ({ stop: jest.fn() })) } }));
+jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: {} }));
+jest.mock('@packages/libs/cron-lock', () => ({ acquireCronLock: jest.fn(async () => false) }));
+jest.mock('@packages/libs/job-runs', () => ({ recordJobRun: jest.fn() }));
+jest.mock('@packages/libs/logs/structured-logger', () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }),
+}));
+jest.mock('../../apps/order-service/src/utils/case-decision', () => ({
+  decideCase: jest.fn(),
+  setFundsFrozen: jest.fn(),
+}));
+
 import { undeliveredCardWhere } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
 // A filter on an optional column that uses a plain null matches nothing on
 // Mongo, where an unwritten field is absent rather than null. The failure is
@@ -19,6 +34,7 @@ import {
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
 import { sellerDeliveryWhere } from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
+import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
@@ -215,6 +231,27 @@ it('card delivery clock accepts null and absent delivery status as a paired unse
   expect(undeliveredCardWhere(0).AND).toEqual([
     { OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] },
   ]);
+});
+
+describe("the case sweep's optional-column clauses", () => {
+  it('claims an attempt against the absent column, not a null one', () => {
+    // Every case written before the attempt count existed has the field absent, so
+    // a plain `sweepAttempts: 0` claim would match nothing and the first attempt
+    // would never be counted.
+    expect(sweepAttemptClaimWhere('case-1', 0)).toEqual({
+      id: 'case-1',
+      AND: [unset('sweepAttempts')],
+    });
+    expect(bareNullArms(sweepAttemptClaimWhere('case-1', 0))).toEqual([]);
+    // A case that has been tried claims on the count the run read.
+    expect(sweepAttemptClaimWhere('case-1', 2)).toEqual({ id: 'case-1', sweepAttempts: 2 });
+  });
+
+  it('leaves a given-up case out of the page through both arms', () => {
+    const where = autoDecideWhere(new Date('2026-03-05T09:00:00Z'));
+    expect(where.AND).toEqual([unset('decidedAt'), unset('sweepGaveUpAt')]);
+    expect(bareNullArms(where)).toEqual([]);
+  });
 });
 
 describe("the claim a cart reminder sweep takes", () => {
