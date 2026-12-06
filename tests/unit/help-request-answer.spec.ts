@@ -71,8 +71,10 @@ it("writes an accept as a system line in the pair's chat and stamps the answer",
   expect(written.conversationId).toBe("conv-1");
   expect(written.kind).toBe("system");
   expect(written.senderType).toBe("system");
-  // The attribution survives the bubble: the line still says which seller answered.
-  expect(written.senderId).toBe("seller-1");
+  // Nobody's id: attributed to the seller, the line would read to the buyer as
+  // something the seller said in their own words.
+  expect(written.senderId).toBe("000000000000000000000000");
+  expect(written.senderId).not.toBe("seller-1");
   // One string read by both sides, so it names the seller rather than saying "you".
   expect(written.content).toContain("The seller agreed to help");
   expect(written.content).toContain("#B9C0D1");
@@ -181,5 +183,25 @@ it("lists only the seller's own unanswered requests, with the order reference", 
     orderRef: "#B9C0D1",
     type: "damaged",
     orderStatus: "Paid",
+  });
+});
+
+// The limiter both routes use. byUser reads req.user.id, and a seller token lands
+// on req.seller, so a limiter built with byUser would count every seller behind
+// one address as one caller.
+describe("the seller limiter", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const source = fs.readFileSync(
+    path.resolve(__dirname, "../../apps/order-service/src/middleware/rateLimiter.ts"),
+    "utf8"
+  );
+  const at = source.indexOf("export const caseSellerRateLimiter");
+  const block = source.slice(at, at + 900);
+
+  it("keys on the seller account, not the address", () => {
+    expect(block).toContain("keyGenerator");
+    expect(block).toContain("req.seller?.id");
+    expect(block).not.toContain("byUser: true");
   });
 });

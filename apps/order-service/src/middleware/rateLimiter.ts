@@ -159,7 +159,14 @@ export const caseSellerRateLimiter = createRateLimiter({
   maxRequests: 60,
   message: 'Too many help request actions. Please wait an hour before trying again.',
   prefix: 'order-case-seller',
-  byUser: true,
+  // Per seller, not per address. byUser reads req.user.id, and a seller's account
+  // is on req.seller - isAuthenticated puts a seller token there and never on
+  // req.user - so byUser would have fallen back to the client IP: one bucket for
+  // every seller behind the same address. The address is only the last resort.
+  keyGenerator: (req: any) =>
+    req.seller?.id
+      ? `seller-${req.seller.id}`
+      : `ip-${req.ip || req.socket?.remoteAddress || 'unknown'}`,
 });
 
 // The admin's refund queue, as a direct express-rate-limit instance.

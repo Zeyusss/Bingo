@@ -15,6 +15,18 @@ import { findOrCreatePairConversation } from "@packages/utils/pair-conversation"
 /** The senderType of a line the platform wrote. No client may send it. */
 export const SYSTEM_SENDER_TYPE = "system";
 
+/**
+ * The senderId of a line the platform wrote.
+ *
+ * senderId is a required ObjectId, so a system line needs one; it must not be a
+ * person's. Filling it with the seller's id made the row read as the seller
+ * having said it in their own words, and the inbox would have put a seller's name
+ * on a sentence the platform wrote. Twenty-four zeros is a valid ObjectId and
+ * nobody's id; who answered is recorded where it belongs, in the stamp on the
+ * help request and in the log line.
+ */
+export const SYSTEM_SENDER_ID = "000000000000000000000000";
+
 export type HelpAnswer = "accept" | "decline";
 
 export const HELP_ANSWERS: readonly HelpAnswer[] = ["accept", "decline"];
@@ -83,10 +95,9 @@ export async function recordHelpAnswer(
   const message = await client.message.create({
     data: {
       conversationId: conversation.id,
-      // The seller's id, so the line still says who answered; senderType
-      // "system", so both inboxes draw it as a line instead of a bubble
-      // attributed to the other person.
-      senderId: input.sellerId,
+      // Nobody's id: a system line attributed to the seller reads to the buyer
+      // as the seller having said it. Who answered is the stamp on the request.
+      senderId: SYSTEM_SENDER_ID,
       senderType: SYSTEM_SENDER_TYPE,
       kind: "system",
       content,
