@@ -6,14 +6,41 @@
 // mid-task, and the server logged a permissions mistake as an authentication
 // failure.
 import { NextFunction, Response } from "express";
-import { ForbiddenError } from "../error-handler";
+import { AuthError, ForbiddenError } from "../error-handler";
+
+// The refusal a role guard returns. 403 by default: the caller is authenticated
+// and lacks the role, which no retry can change.
+//
+// The exception is narrow on purpose. isAuthenticated records the roles the
+// browser still holds an *expired* access token for, verifying the signature with
+// the access secret pinned to HS256, ignoring only the expiry, and reading the
+// expiry off the verified payload. A token for a different role, a forged one,
+// one signed with the refresh secret, `alg: none`, or one with no expiry at all
+// is not recorded, so a genuinely wrong-role caller still gets 403 and its client
+// never refreshes. The classification is not an identity: it never becomes
+// `req.user`, `req.seller` or `req.admin`, never touches `req.tokenVersions`, and
+// only this refusal branch reads it.
+const denyRole = (
+  req: any,
+  role: "user" | "seller" | "admin",
+  message: string,
+) => {
+  const expiredRoles: Set<string> | undefined = req?.expiredRoles;
+  if (expiredRoles?.has(role)) {
+    return new AuthError(
+      `${message} Your session for this role has expired.`,
+      "ACCESS_EXPIRED",
+    );
+  }
+  return new ForbiddenError(message);
+};
 
 export const isSeller = (req: any, res: Response, next: NextFunction) => {
   // Logged in as something else first but holding a seller session too?
   // Switch to the seller identity for this route.
   if (req.role !== "seller" && req.seller) req.role = "seller";
   if (req.role !== "seller") {
-    return next(new ForbiddenError("Access Denied ! You are not a seller."));
+    return next(denyRole(req, "seller", "Access Denied ! You are not a seller."));
   }
   next();
 };
@@ -25,7 +52,7 @@ export const isVerifiedSeller = (
 ) => {
   if (req.role !== "seller" && req.seller) req.role = "seller";
   if (req.role !== "seller") {
-    return next(new ForbiddenError("Access Denied ! You are not a seller."));
+    return next(denyRole(req, "seller", "Access Denied ! You are not a seller."));
   }
 
   if (!req.seller?.isVerified) {
@@ -51,7 +78,7 @@ export const hasUserAccount = (req: any, res: Response, next: NextFunction) => {
 export const isUser = (req: any, res: Response, next: NextFunction) => {
   if (req.role !== "user" && req.user && req.user.role !== "admin") req.role = "user";
   if (req.role !== "user") {
-    return next(new ForbiddenError("Access Denied ! You are not a user."));
+    return next(denyRole(req, "user", "Access Denied ! You are not a user."));
   }
   next();
 };
@@ -82,7 +109,7 @@ export const isAdmin = (req: any, res: Response, next: NextFunction) => {
     req.user = req.admin;
   }
   if (req.role !== "admin") {
-    return next(new ForbiddenError("Access Denied ! You are not an admin."));
+    return next(denyRole(req, "admin", "Access Denied ! You are not an admin."));
   }
   next();
 };
