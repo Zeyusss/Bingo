@@ -17,3 +17,28 @@ export function getAuthCookieOptions() {
     path: "/",
   } as const;
 }
+
+// The value below reaches the cookie as-is, so two things about it are silent
+// when wrong: a typo ("None" with a capital) is accepted here and dropped by
+// every browser, and `none` lets the auth cookie ride cross-site requests, where
+// the gateway's Origin backstop is the only CSRF control left. Returns the
+// problem, or null when the value is usable.
+//
+// scripts/check-deploy-env.js mirrors this for a pre-deploy check that runs
+// without a TypeScript toolchain; a unit test runs one table through both, so
+// they cannot drift.
+export function cookieSameSiteProblem(
+  envSameSite: string | undefined = process.env.COOKIE_SAME_SITE,
+  envSecure: string | undefined = process.env.COOKIE_SECURE,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): string | null {
+  const value = (envSameSite ?? "").trim();
+  if (!value) return null;
+  if (value !== "lax" && value !== "strict" && value !== "none") {
+    return `COOKIE_SAME_SITE="${value}" is not one of lax, strict, none. The cookie carries it as-is, so every browser drops it.`;
+  }
+  if (value === "none" && !(envSecure === "true" || nodeEnv === "production")) {
+    return "COOKIE_SAME_SITE=none needs Secure (NODE_ENV=production or COOKIE_SECURE=true); a browser rejects SameSite=None without it.";
+  }
+  return null;
+}
