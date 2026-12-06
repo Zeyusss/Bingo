@@ -6,7 +6,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { visibleShopIds } from "../../utils/shop-visibility";
 import { topShopWhere } from "../../utils/shop-visibility-filters";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
-import { saleOrderWhere } from "@packages/utils/order-status";
+import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // top shops
@@ -17,19 +17,30 @@ export const topShops = async (
 ) => {
   try {
     // Only money that actually arrived counts as a sale.
-    const salesAgg = await prisma.orders.groupBy({
-      by: ["shopId"],
-      _sum: { total: true },
-      orderBy: { _sum: { total: "desc" } },
-      take: 10,
+    // Net of refunds, and therefore a ranking the database cannot do: the figure
+    // is total minus refundedMinor per row, and _sum cannot subtract a second
+    // column. A shop that refunded everything drops out of the list rather than
+    // ranking on money it gave back, which is what a dashboard showing net
+    // beside a gross ranking would contradict.
+    const salesRows = await prisma.orders.findMany({
       where: {
         shopId: { not: undefined },
         // Only money that actually arrived counts; the lowercase values this
         // list used to carry are never written to an order.
-        ...saleOrderWhere(),
+        ...netSaleOrderWhere(),
       },
+      select: { shopId: true, total: true, refundedMinor: true, refundStatus: true },
     });
-    const topShopIds = salesAgg.map((s) => s.shopId as string);
+    const netByShop = new Map<string, number>();
+    for (const row of salesRows) {
+      const shopId = row.shopId as string;
+      netByShop.set(shopId, (netByShop.get(shopId) ?? 0) + netRevenueOf(row));
+    }
+    const topShopIds = [...netByShop.entries()]
+      .filter(([, net]) => net > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([shopId]) => shopId);
     const shops = await prisma.shops.findMany({
       where: topShopWhere(topShopIds),
       select: {
@@ -44,9 +55,9 @@ export const topShops = async (
       },
     });
 
-    const salesMap = Object.fromEntries(
-      salesAgg.map((s) => [s.shopId, s._sum?.total ?? 0]),
-    );
+    // The same net figure the ranking was built from, so the card's total and
+    // the order of the list cannot disagree.
+    const salesMap = Object.fromEntries(netByShop);
     const enrichedShops = shops.map((shop) => {
       return {
         ...shop,

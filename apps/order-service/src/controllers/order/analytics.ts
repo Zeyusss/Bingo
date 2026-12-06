@@ -1,6 +1,12 @@
 import { NextFunction, Response } from "express";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
+import { fetchProductLineTotals } from "../../utils/product-line-totals";
+import {
+  NET_MONEY_SELECT,
+  netRevenueOf,
+  netSaleOrderWhere,
+} from "@packages/utils/order-status";
 
 // ─── Seller abandonment analytics ────────────────────────────────────────────
 // The abandoned read below deliberately does not filter on isDeleted.
@@ -37,20 +43,22 @@ export const getSellerAbandonmentAnalytics = async (
 
     const shopId = shop.id;
 
-    // Paid orders for this shop. The not-deleted clause stays: nothing in the
-    // app soft-deletes a paid order today, so it changes no number, and on a
-    // money-side figure the flag keeps its meaning.
-    const paidOrders = await prisma.orders.findMany({
-      where: { shopId, status: 'Paid', isDeleted: false },
-      include: { items: true },
-    });
-
-    // Abandoned orders for this shop, soft-deleted ones included - see the note
-    // above this handler.
-    const abandonedOrders = await prisma.orders.findMany({
-      where: { shopId, status: 'abandoned' },
-      include: { items: true },
-    });
+    // Both figures come from one aggregate each: the database groups the shop's
+    // line items by product, so one row per product comes back and no order
+    // document or line item is loaded here (row 296).
+    //
+    // The paid read keeps `isDeleted: false` - the asymmetry row 271 states: on a
+    // money-side figure the flag keeps its meaning, and nothing soft-deletes a
+    // paid order today, so it changes no number. The abandoned read does not
+    // filter on it; see the note above this handler.
+    const [paidTotals, abandonedTotals, paidOrderCount, abandonedOrderCount] = await Promise.all([
+      fetchProductLineTotals(shopId, "Paid", { includeDeleted: false }),
+      fetchProductLineTotals(shopId, "abandoned", { includeDeleted: true }),
+      // The conversion rate is per order rather than per product, so it is two
+      // counts. `count` reads no documents.
+      prisma.orders.count({ where: { shopId, status: "Paid", isDeleted: false } }),
+      prisma.orders.count({ where: { shopId, status: "abandoned" } }),
+    ]);
 
     // Build per-product stats
     const productStats: Record<string, {
@@ -61,36 +69,29 @@ export const getSellerAbandonmentAnalytics = async (
       revenueLost: number;
     }> = {};
 
-    for (const order of paidOrders) {
-      for (const item of order.items) {
-        if (!productStats[item.productId]) {
-          productStats[item.productId] = {
-            productId: item.productId,
-            paidCount: 0,
-            abandonedCount: 0,
-            revenueEarned: 0,
-            revenueLost: 0,
-          };
-        }
-        productStats[item.productId].paidCount += item.quantity;
-        productStats[item.productId].revenueEarned += item.price * item.quantity;
+    const rowFor = (productId: string) => {
+      if (!productStats[productId]) {
+        productStats[productId] = {
+          productId,
+          paidCount: 0,
+          abandonedCount: 0,
+          revenueEarned: 0,
+          revenueLost: 0,
+        };
       }
+      return productStats[productId];
+    };
+
+    for (const [productId, totals] of paidTotals) {
+      const row = rowFor(productId);
+      row.paidCount += totals.quantity;
+      row.revenueEarned += totals.revenue;
     }
 
-    for (const order of abandonedOrders) {
-      for (const item of order.items) {
-        if (!productStats[item.productId]) {
-          productStats[item.productId] = {
-            productId: item.productId,
-            paidCount: 0,
-            abandonedCount: 0,
-            revenueEarned: 0,
-            revenueLost: 0,
-          };
-        }
-        productStats[item.productId].abandonedCount += item.quantity;
-        productStats[item.productId].revenueLost += item.price * item.quantity;
-      }
+    for (const [productId, totals] of abandonedTotals) {
+      const row = rowFor(productId);
+      row.abandonedCount += totals.quantity;
+      row.revenueLost += totals.revenue;
     }
 
     // Fetch product titles for the response
@@ -124,8 +125,8 @@ export const getSellerAbandonmentAnalytics = async (
       shopId,
       totalRevenueEarned: Math.round(totalRevenueEarned * 100) / 100,
       totalRevenueLost: Math.round(totalRevenueLost * 100) / 100,
-      overallConversionRate: paidOrders.length + abandonedOrders.length > 0
-        ? Math.round((paidOrders.length / (paidOrders.length + abandonedOrders.length)) * 100)
+      overallConversionRate: paidOrderCount + abandonedOrderCount > 0
+        ? Math.round((paidOrderCount / (paidOrderCount + abandonedOrderCount)) * 100)
         : 0,
       products: stats,
     });
@@ -167,10 +168,12 @@ export const getAdminAbandonmentAnalytics = async (
     ]);
 
     // Revenue metrics (last 30 days)
-    const [earnedResult, lostResult] = await Promise.all([
-      prisma.orders.aggregate({
-        where: { status: 'Paid', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
-        _sum: { total: true },
+    const [earnedRows, lostResult] = await Promise.all([
+      // Net of refunds, so findMany plus reduce rather than _sum: the figure is
+      // total minus refundedMinor and _sum cannot subtract a per-row column.
+      prisma.orders.findMany({
+        where: { ...netSaleOrderWhere(), createdAt: { gte: thirtyDaysAgo } },
+        select: NET_MONEY_SELECT,
       }),
       prisma.orders.aggregate({
         where: { status: 'abandoned', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
@@ -178,7 +181,8 @@ export const getAdminAbandonmentAnalytics = async (
       }),
     ]);
 
-    const revenueEarned = earnedResult._sum.total || 0;
+    const revenueEarned = earnedRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+    // Abandoned is money that never arrived, not money given back: unchanged.
     const revenueLost = lostResult._sum.total || 0;
 
     // Recovery email effectiveness

@@ -1,4 +1,5 @@
 import isAuthenticated from "@packages/middleware/isAuthenticated";
+import { allowClosedAccountOrderReads } from "@packages/middleware/closed-account-order-reads";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 import express, { Router } from "express";
 import {
@@ -150,7 +151,12 @@ router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, case
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentSession);
-router.get("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, verifyingPaymentSession);
+// A POST because it writes: the handler slides the checkout window and deletes
+// the session when the window is over. As a GET it was outside the gateway's
+// origin backstop, which passes every GET whatever the Origin; as a POST it is
+// behind it like every other write. The checkout page sends the same request with
+// the verb changed.
+router.post("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, verifyingPaymentSession);
 router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
@@ -187,7 +193,45 @@ router.get(
   }),
   getSellerPayments
 );
-router.get("/get-order-details/:id", isAuthenticated, getOrderDetails);
+// The one order the list links to. getOrderDetails already refuses an order whose
+// userId is not the caller's, so a closed account reads its own and nothing else.
+// The two reads a buyer's own order pages make, and the two a closed account can
+// now reach. Neither carried a limiter. CodeQL counted that as a new alert only
+// when these lines changed - it counts an alert as new when the line moves, not
+// when the gap appears - but the hole predates this row and it sits on exactly
+// the two routes the closed-account allowance opens up.
+//
+// One bucket for both: opening an order from the list is two calls, and a person
+// reloading a slow page should not spend two allowances to do it. Sixty a minute
+// per account is far past a person working their orders - every caller makes one
+// call per view and nothing polls these two - and still a bound on a loop. Keyed
+// on the account after isAuthenticated, so two buyers behind one carrier NAT do
+// not share a bucket, and a signed-in account cannot get a fresh one by changing
+// network.
+//
+// Written inline at each registration rather than built above as a const, for
+// the reason the payments read above records: static analysis only counts a
+// limiter it can see constructed where the route is registered.
+router.get(
+  "/get-order-details/:id",
+  allowClosedAccountOrderReads,
+  isAuthenticated,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("order-buyer-reads"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many order page loads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getOrderDetails
+);
 router.get("/whatsapp-link/:orderId", isAuthenticated, getOrderWhatsAppLink);
 router.put(
   "/update-status/:orderId",
@@ -261,7 +305,30 @@ router.post(
   }),
   adminCancelOrder
 );
-router.get("/get-user-orders", isAuthenticated, hasUserAccount, getUserOrders);
+// A closed buyer still reaches the orders they paid for, and only those: the
+// marker below is what lets a soft-deleted row be an identity, and it is mounted
+// on these two reads and nowhere else. Every write path keeps refusing.
+router.get(
+  "/get-user-orders",
+  allowClosedAccountOrderReads,
+  isAuthenticated,
+  hasUserAccount,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("order-buyer-reads"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many order page loads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getUserOrders
+);
 router.get("/get-recent-orders", isAuthenticated, isAdmin, getRecentOrders);
 router.get ("/get-admin-orders",isAuthenticated,isAdmin,getAdminOrders)
 // The refunds a person has to settle. Read-only: the money is moved from the

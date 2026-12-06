@@ -46,6 +46,18 @@ const Page = () => {
   const router = useRouter();
   const messageContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
+  // Where the reader is in the thread, and what the list looked like when they
+  // were there. `atBottom` decides whether an arriving message may move them: a
+  // reader who paged back is reading history, and pulling them to the newest
+  // message is the same loss from the other end. The scroll record is what a
+  // prepended page is measured against - see the effect below.
+  const atBottomRef = useRef(true);
+  const threadScroll = useRef<{
+    conversationId: string | null;
+    firstId: string | null;
+    scrollHeight: number;
+    firstOffsetTop: number;
+  }>({ conversationId: null, firstId: null, scrollHeight: 0, firstOffsetTop: 0 });
   const queryClient = useQueryClient();
 
   const [chats, setChats] = useState<any[]>([]);
@@ -62,8 +74,12 @@ const Page = () => {
   // branch's `page === 1` read the same stale number. Keyed by conversationId,
   // each thread carries its own numbers, and a thread that was never fetched
   // falls back to the first page.
+  // `cursor` is the last row this thread has loaded, and the server starts the
+  // next page strictly older than it. `page` is kept for the two decisions that
+  // ask whether the reader is at the newest page - the reconnect refetch and the
+  // reload after it - rather than for the request, which sends the cursor.
   const [threadPaging, setThreadPaging] = useState<
-    Record<string, { page: number; hasMore: boolean }>
+    Record<string, { page: number; cursor: string | null; hasMore: boolean }>
   >({});
   const paging = conversationId ? threadPaging[conversationId] : undefined;
   const page = paging?.page ?? 1;
@@ -130,6 +146,16 @@ const Page = () => {
 
   const { data: messages = [] } = useQuery({
     queryKey: ["messages", conversationId],
+    // The browser's online event is not the socket's reconnect, and it must not
+    // be treated as one. React-query's reconnect refetch replaces the whole
+    // entry with page one, so a reader who had paged back lost the older rows
+    // they were reading with nothing on screen saying so. The thread is
+    // refreshed by this page's own reconnect path instead, which asks first
+    // whether the reader is at the newest page and says so when it is not.
+    // The seller app sets this for every query; here it is set on the query that
+    // pages, because the buyer app's product and order queries are not affected
+    // by this row and their reconnect behaviour should not change with it.
+    refetchOnReconnect: false,
     queryFn: async () => {
       if (!conversationId) return [];
       const res = await axiosInstance.get(
@@ -141,7 +167,11 @@ const Page = () => {
       // being fetched again.
       setThreadPaging((prev) => ({
         ...prev,
-        [conversationId]: { page: 1, hasMore: !!res.data.hasMore },
+        [conversationId]: {
+          page: 1,
+          cursor: res.data.nextCursor ?? null,
+          hasMore: !!res.data.hasMore,
+        },
       }));
       const pageOne = res.data.messages.reverse();
       pageOneRows.current[conversationId] = pageOne;
@@ -161,8 +191,15 @@ const Page = () => {
     setLoadingOlderFor(target);
     try {
       const nextPage = (threadPaging[target]?.page ?? 1) + 1;
+      // Keyset when this thread has a cursor, which is every thread this page
+      // has loaded; the page number stays as the fallback for a thread whose
+      // response carried none. Offset paging is what let a message that arrived
+      // mid-read shift the window and land on neither page.
+      const cursor = threadPaging[target]?.cursor ?? null;
       const res = await axiosInstance.get(
-        `/chatting/api/get-messages/${target}?page=${nextPage}`,
+        cursor
+          ? `/chatting/api/get-messages/${target}?cursor=${encodeURIComponent(cursor)}`
+          : `/chatting/api/get-messages/${target}?page=${nextPage}`,
         isProtected
       );
       const older = res.data.messages.reverse();
@@ -177,7 +214,11 @@ const Page = () => {
       });
       setThreadPaging((prev) => ({
         ...prev,
-        [target]: { page: nextPage, hasMore: !!res.data.hasMore },
+        [target]: {
+          page: nextPage,
+          cursor: res.data.nextCursor ?? null,
+          hasMore: !!res.data.hasMore,
+        },
       }));
       // This marks the page it loaded, not the rows that came into view: the
       // older messages are prepended above the fold, so the ones the reader has
@@ -289,7 +330,9 @@ const Page = () => {
             ["messages", conversationId],
             (old: any = []) => applyEcho(old, newMsg, isOwnMessage)
           );
-          scrollToBottom();
+          // No scroll here: the effect below decides, because a message arriving
+          // is only one of the three ways this list changes, and only a reader
+          // who is already at the bottom should follow it.
           // A message that lands in the thread being read is read. Naming it
           // here is what stops the sidebar showing a badge next to the bubble
           // the buyer is looking at; the marking effect cannot cover it, because
@@ -452,9 +495,66 @@ const Page = () => {
       });
   };
 
+  // The list used to jump to the bottom on every change to `messages`, and
+  // "Load Previous Messages" changes it. The older page was prepended above the
+  // viewport and the container was scrolled to its end, so the page the reader
+  // had just asked for sat above the top of the window and the click read as a
+  // no-op until they scrolled up. Measured on the real page: the container went
+  // from 974px to 1851px while scrollTop went from 420 to 1297.
+  //
+  // Three cases now, decided by what changed rather than by the fact that
+  // something did:
+  //
+  // - a different thread, or its first page arriving: start at the newest
+  //   message, which is what opening a thread means;
+  // - rows inserted above the first row that was on screen: hold the reader
+  //   where they were by moving scrollTop by the distance that row moved, so the
+  //   row they were looking at stays under their eyes. It is measured on the row
+  //   itself rather than on the list's height, because the same commit can also
+  //   append a message at the end - the height would count that message too and
+  //   move the reader one row too far;
+  // - a message appended at the end: follow it only when the reader was already
+  //   at the bottom, so paging back is not undone by an arriving message.
+  //
+  // The measurement is read once, synchronously, in this effect. A prepended row
+  // that grows after it lands - an avatar, an attachment, a web font - moves the
+  // rows below it with no correction from here, so this holds the reader to the
+  // row, not to the pixel.
   useEffect(() => {
-    if (messages?.length > 0) scrollToBottom();
-  }, [messages]);
+    const rows = messages ?? [];
+    if (rows.length === 0) return;
+    const container = messageContainerRef.current;
+    const previous = threadScroll.current;
+    const firstId = rows[0]?.id ?? null;
+    const sameThread = previous.conversationId === conversationId;
+    // A height is only useful if it was measured on this thread's list. If the
+    // first page arrived before the thread area mounted there is none, and
+    // nothing can be measured against it - so the reader gets the behaviour a
+    // first render has: the newest message.
+    const measured = sameThread && previous.scrollHeight > 0;
+    const rowOf = (id: string | null) =>
+      container && id
+        ? (container.querySelector(`[data-message-id="${id}"]`) as HTMLElement | null)
+        : null;
+    const anchor = rowOf(previous.firstId);
+    const moved = anchor ? anchor.offsetTop - previous.firstOffsetTop : 0;
+
+    if (!measured) {
+      atBottomRef.current = true;
+      scrollToBottom();
+    } else if (container && moved > 0) {
+      container.scrollTop = container.scrollTop + moved;
+    } else if (atBottomRef.current) {
+      scrollToBottom();
+    }
+
+    threadScroll.current = {
+      conversationId: conversationId ?? null,
+      firstId,
+      scrollHeight: container?.scrollHeight ?? 0,
+      firstOffsetTop: rowOf(firstId)?.offsetTop ?? 0,
+    };
+  }, [messages, conversationId]);
 
   useEffect(() => {
     if (conversationId && chats.length > 0) {
@@ -509,12 +609,34 @@ const Page = () => {
     }
   };
 
+  // How far from the end a reader can be and still be following the thread.
+  // Sized against one message row, so a reader parked within a row of the newest
+  // message is treated as reading it, rather than as having left and being left
+  // behind by the next arrival.
+  const AT_BOTTOM_SLACK_PX = 80;
   const scrollToBottom = () => {
     requestAnimationFrame(() => {
       setTimeout(() => {
         scrollAnchorRef.current?.scrollIntoView({ behavior: "smooth" });
+        // The height the list has once the newest row is in view is the height a
+        // later prepend is measured against.
+        const container = messageContainerRef.current;
+        if (container) threadScroll.current.scrollHeight = container.scrollHeight;
       }, 0);
     });
+  };
+
+  // A thread counts as "at the bottom" when the newest rows are on screen, with
+  // a message's worth of slack so a reader who nudged the wheel is not treated
+  // as having left. The scroll event is also where the height a prepend is
+  // measured against stays current: the reader is looking at this list, so this
+  // is the list a page arriving above it has to hold.
+  const handleThreadScroll = () => {
+    const container = messageContainerRef.current;
+    if (!container) return;
+    atBottomRef.current =
+      container.scrollHeight - container.scrollTop - container.clientHeight <= AT_BOTTOM_SLACK_PX;
+    threadScroll.current.scrollHeight = container.scrollHeight;
   };
 
   const handleSend = async (e: any) => {
@@ -571,6 +693,11 @@ const Page = () => {
     );
     setMarkedAsSeenConversations(prev => new Set(prev).add(selectedChat.conversationId));
     setMessage("");
+    // A send moves the reader, and that is the difference between this call and
+    // the effect that guards arriving messages: they pressed send, so they expect
+    // to see their own message land wherever they had been reading. Unconditional
+    // on purpose - it is not behind the at-bottom check, and it should not be put
+    // there by someone tidying this file.
     scrollToBottom();
   };
 
@@ -625,6 +752,8 @@ const Page = () => {
     );
     setMarkedAsSeenConversations(prev => new Set(prev).add(selectedChat.conversationId));
 
+    // Same as a text send: the reader's own action, so it may move them. See the
+    // note on the text send above.
     scrollToBottom();
   };
 
@@ -814,6 +943,14 @@ const Page = () => {
                 {/* Messages Container */}
                 <div
                   ref={messageContainerRef}
+                  onScroll={handleThreadScroll}
+                  // Load-bearing, not decoration. The effect below measures the
+                  // rows once, when they change; what keeps the reader still while
+                  // an image above them finishes loading is the browser's scroll
+                  // anchoring, which is on by default. It is declared here so the
+                  // behaviour is this page's rather than a default nobody wrote
+                  // down - do not set it to none.
+                  style={{ overflowAnchor: "auto" }}
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
                   {hasMore && (
@@ -836,6 +973,7 @@ const Page = () => {
                       // Keyed by the stored id, so prepending an older page does
                       // not remount every row and reload its images.
                       key={msg.id ?? index}
+                      data-message-id={msg.id}
                       className={`flex flex-col ${
                         msg.senderType === "user"
                           ? "items-end"

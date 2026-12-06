@@ -482,15 +482,24 @@ const UsersPage = () => {
 
   const handleSaveEntity = () => {
     if (selectedEntity) {
-      // Demote is the only irreversible change this form can make, and the row
-      // it applies to is a seller row - which carries no role field at all, so
-      // the old `selectedEntity.role === "seller"` test could never be true and
-      // the prompt never appeared. Promote-to-seller is gone: nothing can put
-      // "seller" in editFormData.role.
-      if (isSellerRow(selectedEntity) && editFormData.role === "user") {
+      // The form's one irreversible change is a move to a plain user account,
+      // and it can come from either side: a seller row (which carries no role
+      // field) or an admin row. The old guard only covered the seller - and even
+      // that spelled the row type wrong, so no prompt ever appeared before a
+      // demotion. Promote-to-seller is gone: nothing can put "seller" in
+      // editFormData.role, so a user row's only change is a reversible one.
+      const demotingToUser =
+        editFormData.role === "user" &&
+        (isSellerRow(selectedEntity) || selectedEntity.role === "admin");
+      if (demotingToUser) {
+        const from = isSellerRow(selectedEntity) ? "seller" : "admin";
         if (
           !window.confirm(
-            "Are you sure you want to demote this seller to user? This action cannot be undone."
+            `Are you sure you want to demote this ${from} to user? ${
+              from === "admin"
+                ? "The account loses access to the admin dashboard and every admin action. "
+                : ""
+            }This action cannot be undone.`
           )
         ) {
           return;

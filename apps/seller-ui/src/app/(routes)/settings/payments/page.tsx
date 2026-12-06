@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import axios from "axios";
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
 
 // Stripe sends the seller back here when they finish onboarding (stripe=return)
 // or when the onboarding link expired (stripe=refresh). Either way the answer to
@@ -57,10 +58,16 @@ const PaymentsSettingsPage = () => {
     setStarting(true);
     setError(null);
     try {
-      const res = await axios.post(
-        `${serverUrl}/api/create-stripe-link`,
-        {},
-        { withCredentials: true },
+      // Row 297: outside the shared instance, so it carries the CSRF token
+      // itself and retries once when the browser had none.
+      const res = await withCsrfRetry(
+        (headers) =>
+          axios.post(
+            `${serverUrl}/api/create-stripe-link`,
+            {},
+            { withCredentials: true, headers },
+          ),
+        "seller",
       );
       if (res.data?.url) {
         window.location.href = res.data.url;

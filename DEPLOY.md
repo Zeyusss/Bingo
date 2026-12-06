@@ -2,6 +2,26 @@
 
 Run through this before each release. Nothing here is automated by CI.
 
+## Upgrading an existing deployment
+
+Two settings have to be looked at when upgrading a deployment that predates the
+CSRF token (row 297), because both fail closed at boot:
+
+- **`COOKIE_SAME_HOST=true` on a single-host production deploy.** The boot guard now
+  refuses to start when `CORS_ORIGINS` names any origin and `COOKIE_DOMAIN` is unset,
+  because that is what a split deployment looks like. Every existing deploy sets
+  `CORS_ORIGINS`, so every existing single-host deploy needs `COOKIE_SAME_HOST=true`
+  to say the UIs and the API are on one host. A split deploy sets `COOKIE_DOMAIN`
+  instead (below). Without one of the two the service exits at startup with a message
+  naming both variables.
+- **`COOKIE_DOMAIN` on a split deploy.** `shop.example.com` calling
+  `api.example.com` is one site and does not need `COOKIE_SAME_SITE=none`, but it
+  does need `COOKIE_DOMAIN=.example.com`, or the UI cannot read the CSRF cookie and
+  every write fails while reads keep working.
+
+Nothing else about the upgrade is manual: the token is issued by the server and the
+UIs pick it up on their next read.
+
 ## 1. Environment
 
 Copy `.env.example` and fill every value that has no default. Required in production:
@@ -13,7 +33,8 @@ Copy `.env.example` and fill every value that has no default. Required in produc
 - `KAFKA_API_KEY`, `KAFKA_API_SECRET` (and `KAFKA_BROKERS` if not the default)
 - `CORS_ORIGINS`: the real UI origins, comma separated, each as scheme://host[:port] with no path, no trailing slash, no default port (`:443`, `:80`) and lower case. **Required in production for the gateway only** - it refuses to boot without it (the localhost default would break login for every user and leave the cross-site request check allowlisting nothing real). Every other service (auth, product, order, seller, blog, admin, chatting, logger) reads the same variable: unset, it keeps its localhost fallback; set, it is checked at boot and the service refuses to start on `*`, a non-URL, an entry that is not http or https, an entry with a wildcard host, or an entry with a path or a default port. A value with no usable entries (`" , ,"`) counts as unset. An empty allow list was never a usable state: the gateway passed it to `cors()`, which refuses every cross-origin read, and logger-service's admin socket skipped its Origin check when the list was empty, which left the log stream open to any site. logger-service reads the same list: it refuses a socket whose Origin header is set and not in the list, and refuses every socket when the list is empty, so set it there too or the admin log stream will not connect. Set it on all of them in production.
 - `API_GATEWAY_URL`: where the three UIs proxy `/api/*` calls (default `http://localhost:8080`). Read when the Next config loads, so set it at build time for a production build.
-- `COOKIE_SAME_SITE`: goes with `CORS_ORIGINS`. Leave it unset (SameSite=Lax) while the UIs and the API share one site. If the UIs and API are ever deployed on different sites (e.g. `shop.example.com` calling `api.example.com`), set `COOKIE_SAME_SITE=none` so the browser sends auth cookies cross-site; SameSite=None requires Secure, which production already turns on, and it also requires `CORS_ORIGINS`, because the gateway's Origin check is then the only CSRF control left. The boot guard and `scripts/check-deploy-env.js` both refuse `none` without it.
+- `COOKIE_SAME_SITE`: goes with `CORS_ORIGINS`. Leave it unset (SameSite=Lax) while the UIs and the API share one site, which includes sibling subdomains: `shop.example.com` and `api.example.com` are one site, so Lax already sends the auth cookies and `none` would only throw that protection away. Set `none` only for genuinely different sites, and note that a UI on a different registrable domain cannot read the CSRF cookie at all, so the cookie-based CSRF token does not work there - the UIs and the API have to share one registrable domain for writes to work. SameSite=None requires Secure, which production turns on, and it requires `CORS_ORIGINS`, because the gateway's Origin check is then the only CSRF control left. The boot guard and `scripts/check-deploy-env.js` both refuse `none` without `CORS_ORIGINS`, and refuse `none` without `COOKIE_DOMAIN` (below).
+- `COOKIE_DOMAIN`: the parent domain the CSRF cookie is set on, e.g. `.example.com`. Set it whenever the UIs and the API are not on the same host - `shop.example.com` calling `api.example.com` is that case, and it is one site, so it does **not** need `COOKIE_SAME_SITE=none`. A cookie is scoped to a host, not to a site: a UI on `shop.example.com` cannot read a cookie that `api.example.com` set, so without this every write on every UI fails with a CSRF error while every read keeps working. In production the boot guard refuses to start when `CORS_ORIGINS` names any origin and this is unset, because a deployment that lists UI origins has a UI on another host; set `COOKIE_SAME_HOST=true` if your UIs really are served from the API's own host. A value with a scheme or a path (`https://example.com`, `.example.com/path`) is refused, since the browser would drop the cookie. The three auth cookies stay host-only; only the CSRF cookie takes a Domain, and widening it is safe because the server only ever accepts a value equal to the HMAC of a refresh session the request itself presents.
 - `NEXT_PUBLIC_*` URLs for the apps (these are baked in at build time, so rebuild after changing them)
 
 Optional:
@@ -21,10 +42,16 @@ Optional:
 - `TRUST_PROXY`: hop count, address list, or `false`. Default trusts private and loopback peers only. Set it to match your load balancer so rate limits see the real client address. `TRUST_PROXY=true` is refused at boot: trusting every hop lets any client choose its own rate-limit bucket with an `x-forwarded-for` header. Use the proxy's address or range instead.
 - `RATE_LIMIT_WEBHOOK_MAX`: requests per minute per IP on `/order/api/create-order`, the Stripe webhook path. Default 1000. The limit is per IP, so Stripe's deliveries are counted against Stripe's own addresses and no browser traffic can spend their budget; a 429 there is a retry Stripe schedules, not a lost event. Raise it if a bulk event or a backlog replay ever exceeds it, and check `TRUST_PROXY` first if every client seems to share one budget.
 - `RATE_LIMIT_CREATE_ORDER_ANON_MAX`: unsigned requests per minute per IP on order-service's own `/api/create-order`. Default 30. Deliveries carrying a `stripe-signature` header are never counted and never refused there: that route is the only path that creates a paid order, and an endpoint Stripe disables takes ordering down with it. This bounds the unsigned path only: a flood that sets any `stripe-signature` value is not counted here, because a 429 on a Stripe retry can get the endpoint disabled. The volume backstop for the path is the gateway's `RATE_LIMIT_WEBHOOK_MAX` above, which counts every request on the mount per IP and never reads a header.
+- `CORS_ORIGINS` is now read inside order, recommendation and admin services too, by the per-handler origin check on the GETs that write (`packages/middleware/require-browser-origin.ts`). It is still only *required* at boot on the gateway, so a deploy that sets it there alone starts normally and then refuses every browser request to those routes with a 403 while everything else works. Those services log a warning at boot when the list is still the localhost fallback under `NODE_ENV=production`: that warning means the deploy is broken, not noisy. Set `CORS_ORIGINS` on all of them.
+- The recommendation read, `GET /recommendation/api/get-recommendation-products`, carries 60 requests a minute per account in Redis under `ratelimit:recommendation-read:<user id>`. Fixed in the code, no environment override. It is a read that writes - the handler scores the catalogue and rewrites the caller's cached picks - so it is bounded per account rather than per address; a person loading the home page stays far under it and a loop does not.
+- The admin chat read, `GET /admin/api/chats/:conversationId/messages`, carries 60 requests a minute per admin account in Redis under `ratelimit:admin-chat-read:<user id>`. Fixed in the code, no environment override. Opening a conversation also records an audit row, so the bucket bounds a loop that would otherwise fill the audit log; an operator paging through chats is well inside it.
+- The buyer order reads, `GET /order/api/get-user-orders` and `GET /order/api/get-order-details/:id`, share one limiter: 60 requests a minute per account, counted in Redis under `ratelimit:order-buyer-reads:<user id>`. Fixed in the code, with no environment override. One bucket for both because opening an order from the list is two calls, and every caller makes one call per view - nothing polls either route - so a buyer clicking around stays far under it. It keys on the account after `isAuthenticated`, not on the address, so two buyers behind one carrier NAT do not share an allowance. A 429 here means a client looped the endpoint, not that a person used the site; if support ever sees one, look for a retry loop in that client before raising the number.
 - `RATE_LIMIT_REFRESH_MAX`: refreshes per minute per IP at the gateway's `/api/refresh-token` mount. Default 30. Refresh is an ordinary client action, every 15 minutes per open tab, so the number is sized for several tabs rather than for a login burst.
 - `RATE_LIMIT_REFRESH_SERVICE_MAX`: the same ceiling inside auth-service, on the route itself. Default 60, deliberately twice the gateway's so the service can never be the tighter of the two and answer 429 to a normal refresh. Both buckets are keyed on the client address and both depend on `TRUST_PROXY` above: left unset behind a public proxy, every caller shares the gateway's address, and this limiter becomes a site-wide ceiling that logs people out of their own sessions.
+- `RATE_LIMIT_BLOG_MAX`: requests per minute per IP on blog-service's authenticated routes, one shared bucket. Default 240, deliberately above the gateway's 200 a minute on `/blogs` so the service can never be the binding control for traffic that comes through the gateway. What it actually covers is traffic that reaches blog-service directly, which needs `INTERNAL_SERVICE_TOKEN` - so it is a backstop for a bypassed or leaked gateway, not a live control. The number is chosen never to fire; if it ever does, something is reaching the service around the gateway and that is the thing to look at. One address is one bucket for all eighteen authenticated routes, so a busy office or a campus NAT shares it; 240 a minute is generous for reading your own posts, and that is the arithmetic anyone lowering it needs to redo. The key is the client address, so it depends on `TRUST_PROXY` above. Per-user would be the better key, but the limiter is deliberately the first handler on every route so it can count unauthenticated hits too - moving it after the auth guard would put it behind the thing it is meant to protect.
 
 - `ENABLE_COD`: set `false` to turn cash on delivery off.
+- `COOKIE_DOMAIN`: the parent domain the CSRF cookie is set on, e.g. `.example.com`. Set it whenever the UIs and the API are not on the same host. A cookie is scoped to a host, not to a site: a UI on `shop.example.com` cannot read a cookie that `api.example.com` set, so without this every write on every UI fails with a CSRF error while every read keeps working. The three auth cookies stay host-only; only the CSRF cookie takes a Domain, and widening it is safe because the server only ever accepts a value equal to the HMAC of a refresh session the request itself presents. If the UIs and the API are on different registrable domains a cookie cannot be shared at all, and this control cannot work - keep them on one registrable domain.
 - `COOKIE_SECURE`: cookie Secure flag. Defaults to on in production, off in development. Only override for a plain-HTTP deploy (never do that for real users).
 
 ## 1a. Network exposure
@@ -192,6 +219,74 @@ unless `--apply` is passed:
 
 This is for looking, and for a deliberate repair after an incident. Do not edit
 `usedCount` by hand: the next run puts it back to the counted rows anyway.
+
+## 2e. The first admin on an empty database
+
+Nothing seeds a staff account. The one thing that writes on boot is the
+gateway's `initializeSiteConfig`, which creates the `site_config` singleton and
+the category tree; every other admin row is created from an endpoint only an
+admin may call. On a brand-new database there is therefore no path to the first
+one, and until it exists nobody can open the dashboard, verify a seller or edit
+a category.
+
+**Boot order.** Start the stack once and let the gateway come up, so
+`initializeSiteConfig` writes `site_config` and the categories. Then create the
+admin against that database. The row itself does not depend on the site config;
+the order is so the dashboard has something to render the first time it is
+opened.
+
+**Hash the password with bcrypt at cost 10**, the cost every route in
+auth-service writes (`PASSWORD_HASH_COST` in
+`apps/auth-service/src/utils/password-hash.ts`). Another cost still logs in -
+the first successful sign-in rewrites the hash at 10 - but a hash at a
+different cost makes that login's timing differ from a miss, which is what the
+dummy compare in `loginAdmin` exists to hide. Read the password without putting
+it in your shell history:
+
+    read -rs ADMIN_PASSWORD
+    node -e "console.log(require('bcryptjs').hashSync(process.argv[1], 10))" "$ADMIN_PASSWORD"
+
+**Insert the row.**
+
+    use bingo                      # the database named in DATABASE_URL
+    db.users.insertOne({
+      _id: ObjectId(),
+      name: "Site admin",
+      email: "admin@example.com",
+      password: "<the hash printed above>",
+      role: "admin",
+      isBlocked: false,
+      isDeleted: false,
+      deletedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+
+`users.email` is unique, so a second insert with the same address fails on the
+duplicate key. That is the guard against overwriting an account that already
+exists, not a step to work around; there is no update path here on purpose.
+
+**What silently fails if a field is wrong.** None of these answer with an error
+at write time.
+
+- `role` left at `user`, or `password` stored as plain text: `loginAdmin` runs
+  `bcrypt.compare` against whatever the column holds and answers the same
+  "Invalid email or password" for both. Nothing logs which of the two it was.
+- `isBlocked` or `isDeleted` missing: the row can still log in, because both
+  flags read as falsy, and it is invisible to every admin list and queue, which
+  filter `isDeleted: false` - Prisma cannot match a document that does not carry
+  a required field. Write both explicitly, as `false`.
+- `createdAt` missing: the recipient of every admin notification is the oldest
+  admin by `createdAt` (`packages/libs/notify/admins.ts`), and a document
+  without that field sorts as the oldest, so this row takes every alert. That
+  is the opposite of the "one admin among several" the rule is for.
+- `isBlocked: true` or `isDeleted: true`: the login proves the password and then
+  answers 403 "your account is currently restricted". That message is different
+  from a wrong password on purpose, and it is the only way to tell a blocked
+  account from a mistyped password.
+
+`phone`, `avatarId`, `avatarLastChanged` and `tokenVersion` are optional and can
+be left out.
 
 ## 3. Build
 

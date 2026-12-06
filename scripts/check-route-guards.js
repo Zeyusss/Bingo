@@ -83,7 +83,47 @@ const GUARDS = {
 
 // Middleware that is not an identity guard: limiters, caches, audit rows.
 const NON_GUARD =
-  /(RateLimiter|Limiter|limit|rateLimit|cache|Cache|auditRoute|plainBodyFields|bodyParser|swaggerUi|accountAttemptGate)/;
+  /(RateLimiter|Limiter|limit|rateLimit|cache|Cache|auditRoute|plainBodyFields|bodyParser|swaggerUi|accountAttemptGate|Csrf)/;
+
+
+// Markers a route mounts to widen one named rule, never an identity guard: they
+// decide nothing about who the caller is, they tell a guard further down that this
+// particular route asked for something. Listed rather than folded into the regex
+// above so a reader sees every one of them by name.
+//   allowClosedAccountOrderReads  row 26: lets isAuthenticated treat a soft-deleted
+//                                 buyer as an identity on the two order reads, and
+//                                 nowhere else.
+//   expressRateLimit              row 334: express-rate-limit's named export. It
+//                                 belongs here rather than in the regex above
+//                                 because that regex is an unanchored substring
+//                                 test: a `[Rr]ateLimit` alternative would also
+//                                 accept a name that merely contains it, such as
+//                                 `rateLimitBypass`, and pass a route that carries
+//                                 no limiter at all. An exact name cannot.
+const NON_GUARD_NAMES = new Set([
+  "allowClosedAccountOrderReads",
+  "expressRateLimit",
+  // row 289: the per-handler origin check a GET that writes carries. A helper,
+  // never an identity guard: it says where the request came from, not who sent it.
+  "requireBrowserOrigin",
+]);
+
+// The writes a GET must not make quietly: a row created, changed or removed, or a
+// cache key set or dropped. Selects are not in here - a GET that only reads is
+// what a GET is for.
+// `auditAdminAction` is in here by name because the write it makes is a row
+// insert one call away from the handler that calls it: admin-service's chat view
+// reads messages and records the read, and the prisma call is inside the helper.
+// A reader that only looked at the handler body would pass that route.
+//
+// This is a tripwire over the shapes it knows, not a proof that a GET cannot
+// write. `prisma.$transaction` is here because the repo uses it (the cancel path)
+// and the callback writes through `tx`, which no plain `prisma.x.update` match
+// would see. The Redis arm covers the commands this repo actually uses rather
+// than the whole API, and a command it does not list passes. When a new shape
+// appears, add it here and add the probe case with it.
+const WRITES_ON_A_READ =
+  /\b(?:prisma\.(?:[A-Za-z_$][\w$]*\.)?(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(|prisma\.\$transaction\s*\(|redis\.(?:set|setex|psetex|setnx|mset|del|unlink|incr|decr|incrby|decrby|expire|pexpire|hset|hmset|hsetnx|hdel|hincrby|lpush|rpush|lpop|rpop|sadd|srem|zadd|zrem|zincrby)\s*\(|auditAdminAction\s*\()/;
 
 // Routes a client may reach with no session at all, each with the reason it is
 // safe. A route here still has to answer for itself: this list is the register of
@@ -134,6 +174,35 @@ const NO_SESSION_ROUTES = new Set([
   "POST /api/logout-seller",
 ]);
 const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
+
+// Row 297: a route that reads the auth cookies and changes something has to carry
+// a double-submit CSRF check as well as its guard. The guard answers "who is
+// this", not "did this browser mean to send it": a Lax cookie still rides a
+// sibling-subdomain or COOKIE_SAME_SITE=none request. The names are the three
+// scoped checks auth.routes.ts builds (userCsrf, sellerCsrf, anyCsrf); a route
+// renamed or added without one fails here rather than shipping the gap quietly.
+// The no-session routes are exempt because there is no cookie to ride yet - but
+// refresh and both logouts read the cookies with no guard, so they are not.
+// The three checks that actually verify something, by exact name.
+const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "anyCsrf"];
+const CSRF_ISSUER = /^issueCsrfCookie\b/;
+// Which identity guard each role-scoped check needs on the route.
+const CSRF_ROLE_GUARDS = {
+  userCsrf: ["user-account", "user"],
+  sellerCsrf: ["seller", "seller+verified"],
+};
+// anyCsrf accepts a token for any of the browser's sessions, so it belongs only
+// where the route serves whichever session the cookie holds.
+const CSRF_ANY_ROUTES = new Set([
+  "POST /api/refresh-token",
+  "POST /api/logout-user",
+  "POST /api/logout-seller",
+]);
+const CSRF_EXEMPT = new Set(
+  [...NO_SESSION_ROUTES].filter(
+    (r) => !["POST /api/refresh-token", "POST /api/logout-user", "POST /api/logout-seller"].includes(r),
+  ),
+);
 // What a reason says when it leans on a guard. The names in GUARDS are exact:
 // a reason that names one must carry that guard's value in `guard`. The prose
 // forms are looser ("guarded", "requires a login", "signed in"): an entry with
@@ -208,7 +277,8 @@ const ALLOWED = [
   // Storefront reads.
   { method: "GET", path: "/blogs/", basis: "public-read", reason: "published posts" },
   { method: "GET", path: "/blogs/:blogId", basis: "public-read", reason: "a published post; the handler filters status=Accepted" },
-  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "signed-link",
+  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", 
+    basis: "signed-link",
     proof: { file: "apps/product-service/src/routes/abandoned-cart.routes.ts", method: "get", route: "/unsubscribe-by-link", handler: "unsubscribeByLinkController", mustCall: "\\bisValidUnsubscribeToken\\s*\\(", before: "optOutOfCartEmails(", helper: { file: "packages/utils/unsubscribe-token.ts", mustCall: "\\.createHmac\\s*\\(" } },
     reason: "one-click unsubscribe from an email; the link carries a signed token" },
   { method: "GET", path: "/seller/api/get-seller/:id", basis: "public-read", reason: "public shop page, by id or slug" },
@@ -512,8 +582,12 @@ function readFile(file, prefix, root = ROOT) {
       method: m[2].toUpperCase(),
       path: prefix + pathLit[1],
       guards: guardsOf(mw),
-      otherMiddleware: mw.filter((n) => !GUARDS[n] && !NON_GUARD.test(n)),
+      middleware: mw,
+      otherMiddleware: mw.filter(
+        (n) => !GUARDS[n] && !NON_GUARD.test(n) && !NON_GUARD_NAMES.has(n),
+      ),
       handler: (rest.length ? rest[rest.length - 1] : "(none)").replace(/\s+/g, " ").slice(0, 60),
+      middleware: mw,
       file: rel,
       line: lineOf(src, m.index),
     });
@@ -858,6 +932,29 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
     }
   });
 
+  // A GET that writes. `originBackstop` passes GET whatever the Origin
+  // (STATE_CHANGING_METHODS excludes it by design), so a read that changes state
+  // has to answer for itself: it carries `requireBrowserOrigin`, or it sits in the
+  // allowance register with a basis. Prose is not enough for the reason row 288
+  // exists - an entry with a reason and no basis waives unconditionally - so the
+  // allowance arm requires a basis, the same way the signed-link entries do.
+  for (const route of routes) {
+    if (route.method !== "GET") continue;
+    const found = handlerBody(root, route.file, route.handler);
+    const body = found && found.body ? stripComments(found.body) : "";
+    if (!WRITES_ON_A_READ.test(body)) continue;
+    const carries = (route.middleware ?? []).includes("requireBrowserOrigin");
+    const covered = allowed.some(
+      (a) => a.method === route.method && a.path === route.path && a.basis,
+    );
+    if (carries || covered) continue;
+    violations.push({
+      rule: "state-changing-get",
+      route,
+      message: `${route.method} ${route.path} writes through prisma or redis on a GET, which the origin backstop does not cover; carry requireBrowserOrigin or add an ALLOWED entry with a basis`,
+    });
+  }
+
   for (const route of routes) {
     const allowIndex = allowed.findIndex((a) => matches(a, route));
     if (allowIndex >= 0) usedAllow.add(allowIndex);
@@ -896,6 +993,77 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
         route,
         message: `${route.method} ${route.path} declares no ${rule.guards.join("/")} (${rule.why}); it has ${route.guards.length ? route.guards.join(", ") : "no identity guard"}`,
       });
+    }
+
+    // 2b. Cookie-reading writes carry a CSRF check (row 297).
+    //
+    // Exact names, not a pattern: issueCsrfCookie only sets a token and checks
+    // nothing, so a route that carried it alone would read as covered while every
+    // request through it went unchecked.
+    if (
+      route.file.startsWith("apps/auth-service/") &&
+      ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
+      !CSRF_EXEMPT.has(`${route.method} ${route.path}`)
+    ) {
+      const carried = (route.middleware || []).filter((n) => CSRF_CHECKS.includes(n));
+      const labelled = `${route.method} ${route.path}`;
+      if ((route.middleware || []).includes("issueCsrfCookie") || CSRF_ISSUER.test(route.handler || "")) {
+        violations.push({
+          rule: "csrf-issuer-on-write",
+          route,
+          message: `${labelled} carries issueCsrfCookie, which sets a token and checks nothing; a write needs userCsrf, sellerCsrf or anyCsrf`,
+        });
+      } else if (CSRF_CHECKS.some((n) => route.handler === n)) {
+        // router.post("/x", handler, userCsrf): the check is the last argument,
+        // so Express runs the controller first and the check never runs.
+        violations.push({
+          rule: "csrf-position",
+          route,
+          message: `${labelled} has the CSRF check after the controller, where it never runs; put it in the middleware list`,
+        });
+      } else if (carried.length === 0) {
+        violations.push({
+          rule: "missing-csrf",
+          route,
+          message: `${labelled} reads the auth cookies and changes something but carries no CSRF check (userCsrf, sellerCsrf or anyCsrf from packages/middleware/csrf.ts)`,
+        });
+      } else {
+        // Presence is not enough: router.post("/x", handler, userCsrf) carries the
+        // check and never runs it, because Express runs the arguments in order. The
+        // reader keeps the middleware in source order, so the line itself says
+        // whether the check sits before the controller.
+        const line = (fs.readFileSync(path.join(ROOT, route.file), "utf8").split("\n")[route.line - 1] || "");
+        const handlerAt = line.indexOf(route.handler);
+        for (const name of carried) {
+          const csrfAt = line.indexOf(name);
+          if (handlerAt >= 0 && csrfAt > handlerAt) {
+            violations.push({
+              rule: "csrf-position",
+              route,
+              message: `${route.method} ${route.path} puts ${name} after the controller, so it never runs; put it before the handler`,
+            });
+          }
+        }
+        // A check scoped to one role on a route that wants another refuses every
+        // legitimate caller: a seller route carrying userCsrf is a permanent 401.
+        for (const name of carried) {
+          const wants = CSRF_ROLE_GUARDS[name];
+          if (wants && !route.guards.some((g) => wants.includes(g))) {
+            violations.push({
+              rule: "csrf-role-mismatch",
+              route,
+              message: `${labelled} carries ${name}, which only accepts a ${name === "sellerCsrf" ? "seller" : "user"} session, but the route has ${route.guards.length ? route.guards.join(", ") : "no identity guard"}`,
+            });
+          }
+          if (name === "anyCsrf" && !CSRF_ANY_ROUTES.has(labelled)) {
+            violations.push({
+              rule: "csrf-any-too-wide",
+              route,
+              message: `${labelled} carries anyCsrf, which accepts any of the browser's sessions; that is only for the session-plumbing routes (${[...CSRF_ANY_ROUTES].join(", ")})`,
+            });
+          }
+        }
+      }
     }
 
     // 2. What the path acts on implies the role.

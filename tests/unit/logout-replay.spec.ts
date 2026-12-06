@@ -157,8 +157,10 @@ describe("the logout routes", () => {
   );
 
   it("put the limiter in front of the controller", () => {
-    expect(source).toMatch(/router\.post\("\/logout-user",\s*logoutLimiter,\s*logoutUser\)/);
-    expect(source).toMatch(/router\.post\("\/logout-seller",\s*logoutLimiter,\s*logoutSeller\)/);
+    // Row 297 added the CSRF check between the two: the limiter still runs first,
+    // so a flood is counted before any token work happens.
+    expect(source).toMatch(/router\.post\("\/logout-user",\s*logoutLimiter,\s*anyCsrf,\s*logoutUser\)/);
+    expect(source).toMatch(/router\.post\("\/logout-seller",\s*logoutLimiter,\s*anyCsrf,\s*logoutSeller\)/);
   });
 
   it("export a limiter the router can use", () => {

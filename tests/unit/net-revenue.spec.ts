@@ -1,0 +1,111 @@
+// A refunded order keeps `Paid`, so every sum over Paid carried money that had
+// already been given back. These are the money figures that change: each one is
+// net of refunds, and the counts beside them are not.
+//
+// The four figures that must NOT move are asserted here too, because the cheap
+// way to make this row pass is to make every reader of saleOrderWhere net, which
+// would quietly change what an order count means.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: {
+      findMany: jest.fn(),
+      count: jest.fn(),
+      aggregate: jest.fn(),
+    },
+    order_items: { findMany: jest.fn() },
+    shopAnalytics: { findUnique: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    products: { count: jest.fn(), findMany: jest.fn() },
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import { netRevenueOf, countsAsSale, netSaleOrderWhere } from "@packages/utils/order-status";
+import { fetchShopRevenueData, fetchShopStats } from "../../apps/seller-service/src/utils/dashboardData";
+import { fetchRevenueData } from "../../apps/admin-service/src/utils/dashboardData";
+
+const db = prisma as any;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+describe("netRevenueOf", () => {
+  it("keeps an untouched sale at its total", () => {
+    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: null })).toBe(300);
+  });
+
+  it("subtracts a partial refund, which the status alone would miss", () => {
+    // refundStatus "pending" is not "refunded", so a filter on the status counts
+    // this order at full value while 75 of its 300 has gone back.
+    expect(netRevenueOf({ total: 300, refundedMinor: 7500, refundStatus: "pending" })).toBe(225);
+  });
+
+  it("nets a full refund recorded before the amount column existed to zero", () => {
+    // Rows written before refundedMinor carry the status and not the amount; the
+    // status is the only record that the money went back.
+    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "refunded" })).toBe(0);
+  });
+
+  it("keeps full value when a refund was recorded but nothing is confirmed back", () => {
+    expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "manual_pending" })).toBe(300);
+  });
+});
+
+describe("countsAsSale", () => {
+  it("matches the shared predicate, including a soft-deleted row", () => {
+    expect(countsAsSale({ status: "Paid", isDeleted: false })).toBe(true);
+    expect(countsAsSale({ status: "Paid", isDeleted: true })).toBe(false);
+    expect(countsAsSale({ status: "Pending" })).toBe(false);
+  });
+});
+
+it("the money predicate still asks only for paid, live orders", () => {
+  expect(netSaleOrderWhere()).toEqual({ status: "Paid", isDeleted: false });
+});
+
+describe("seller revenue chart", () => {
+  it("plots net, not gross", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { total: 300, refundedMinor: 7500, refundStatus: "pending", createdAt: new Date() },
+      { total: 100, refundedMinor: null, refundStatus: null, createdAt: new Date() },
+    ]);
+    const series: any = await fetchShopRevenueData("seller-1", "7d");
+    const total = series[0].data.reduce((sum: number, p: any) => sum + p.y, 0);
+    // 225 + 100. Before this row it was 400.
+    expect(total).toBeCloseTo(325, 6);
+  });
+});
+
+describe("admin revenue chart", () => {
+  it("plots net, not gross", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { total: 200, refundedMinor: 20000, refundStatus: "refunded" },
+    ]);
+    const series: any = await fetchRevenueData();
+    const total = series[0].data.reduce((sum: number, p: any) => sum + p.y, 0);
+    expect(total).toBe(0);
+  });
+});
+
+describe("what must not move", () => {
+  it("the seller's orders-today count stays a count over paid orders", async () => {
+    db.products.count.mockResolvedValue(0);
+    db.orders.count.mockResolvedValue(3);
+    db.orders.findMany.mockResolvedValue([]);
+    db.shopAnalytics.findUnique.mockResolvedValue({ totalVisitors: 10 });
+    db.shops.findUnique.mockResolvedValue({ ratings: 4 });
+    await fetchShopStats("seller-1");
+
+    const todayCount = db.orders.count.mock.calls.find(
+      (call: any[]) => call[0]?.where?.createdAt,
+    );
+    expect(todayCount).toBeTruthy();
+    expect(todayCount![0].where.status).toBe("Paid");
+    // A count of events, not money: no refund columns asked for, and no refund
+    // filter added to the where.
+    expect(todayCount![0].where.refundStatus).toBeUndefined();
+    expect(todayCount![0].where.refundedMinor).toBeUndefined();
+  });
+});

@@ -63,6 +63,8 @@ const all = Array.from({ length: 14 }, (_, index) => 14 - index).map((n) => ({
 
 const EMPTY: any[] = [];
 const store = new Map<string, any>();
+// The options each query was last rendered with, by query key.
+const queryOptions = new Map<string, any>();
 // Each query's status, because a refetch that fails is not a refetch that
 // worked: TanStack Query 5 resolves the invalidation either way and leaves the
 // old data in the cache with status "error", and the pages now read that before
@@ -117,28 +119,53 @@ const client = {
   }),
 };
 
+// A page of a thread, served the way the endpoint serves it: by cursor when the
+// client sends one, by number otherwise. The cursor is `createdAt|id` of the
+// last row the reader has, and the next page starts after it - so a row that
+// arrives mid-read cannot shift the window.
+const pageOf = (
+  rows: any[],
+  url: string,
+  { prefix = [] as any[], overlap = false } = {},
+) => {
+  const cursor = /cursor=([^&]+)/.exec(url)?.[1];
+  const page = Number(/page=(\d+)/.exec(url)?.[1] ?? 1);
+  let start: number;
+  if (cursor) {
+    const decoded = decodeURIComponent(cursor);
+    const index = rows.findIndex((row) => row.id === decoded.slice(decoded.indexOf("|") + 1));
+    start = index < 0 ? 0 : index + 1;
+  } else {
+    start = (page - 1) * 10;
+  }
+  const window = rows.slice(start, start + 10);
+  const hasMore = start + 10 < rows.length;
+  const last = window[window.length - 1];
+  // Page one can carry rows the socket brought in first, and an older page can
+  // be made to repeat a row page one already carried - the two shapes a served
+  // page has that are not simply a slice.
+  const messages = !cursor && page === 1
+    ? [...prefix, ...window]
+    : overlap && start > 0
+      ? [rows[start - 1], ...window]
+      : window;
+  return {
+    messages,
+    hasMore,
+    nextCursor: hasMore && last ? `${last.createdAt}|${last.id}` : null,
+  };
+};
+
 const get = jest.fn(async (url: string) => {
   if (url.includes("get-user-conversations") || url.includes("get-seller-conversations")) {
     return { data: { conversations: conversationsFor() } };
   }
-  const page = Number(/page=(\d+)/.exec(url)?.[1] ?? 1);
   // A second thread, so a case can open one, page back on it, and open the
   // other. Two pages, the way the endpoint serves a thread of twelve.
   if (url.includes("/c2")) {
-    return {
-      data: { messages: page === 1 ? second.slice(0, 10) : second.slice(10), hasMore: page === 1 },
-    };
+    return { data: pageOf(second, url) };
   }
-  if (page === 1) return { data: { messages: [...missed, ...all.slice(0, 10)], hasMore: true } };
-  // Page two can be made to repeat a row page one already carried, which is
-  // what a page served twice - or a row a socket frame brought in first - looks
-  // like.
-  return {
-    data: {
-      messages: pageTwoOverlaps ? [all[9], ...all.slice(10)] : all.slice(10),
-      hasMore: false,
-    },
-  };
+  return { data: pageOf(all, url, { prefix: missed, overlap: pageTwoOverlaps }) };
 });
 
 const second = Array.from({ length: 12 }, (_, index) => 12 - index).map((n) => ({
@@ -166,6 +193,9 @@ jest.mock("@tanstack/react-query", () => ({
   // back data would leave those at their initial values and prove nothing.
   useQuery: (options: any) => {
     const key = JSON.stringify(options?.queryKey);
+    // Kept so a case can ask what the page told react-query to do on the
+    // browser's online event instead of assuming it.
+    queryOptions.set(key, options);
     const [, force] = React.useState(0);
     React.useEffect(() => {
       const listener = () => force((n) => n + 1);
@@ -721,7 +751,7 @@ describe("paging belongs to the thread, not to the page", () => {
     expect(screen.getByText("thread two 12")).toBeTruthy();
     expect(screen.queryByText("Load Previous Messages")).toBeNull();
     const urls = get.mock.calls.map(([url]: any[]) => url);
-    expect(urls).not.toContain("/chatting/api/get-messages/c2?page=2");
+    expect(urls.filter((url: string) => url.includes("/get-messages/c2?cursor="))).toEqual([]);
   });
 
   it("an older page that repeats a row already on screen draws one bubble", async () => {
@@ -788,6 +818,19 @@ describe("a send the socket refuses takes its bubble back", () => {
 // inside the messages queryFn - so a thread reopened from the cache kept the
 // previous thread's numbers, and a send cleared the badge for every page the
 // reader had paged back through.
+// What react-query does when the browser comes back online: it refetches every
+// active query whose options allow it. This reads the page's own option, so a
+// page that forgets to switch it off fails the cases below instead of passing on
+// the harness's assumption about what a reconnect does.
+const reconnectRefetch = async () => {
+  for (const [key, options] of queryOptions) {
+    if (!key.startsWith('["messages"')) continue;
+    if (options?.refetchOnReconnect === false) continue;
+    setData(key, await options.queryFn());
+  }
+  await settle();
+};
+
 const markedKeys = () =>
   socket.send.mock.calls
     .map(([body]: any[]) => JSON.parse(body))
@@ -823,9 +866,17 @@ describe("row 294: the buyer pager belongs to the thread, not to the page", () =
     fireEvent.click(await screen.findByText("Load Previous Messages"));
     await settle();
 
+    // The older-page request carries the cursor of the row this thread's page one
+    // ended on - its own, not the first thread's. That is the whole point of the
+    // per-thread record: a cursor taken from the other thread asks for a slice
+    // of history this thread does not have.
     const urls = get.mock.calls.map(([url]: any[]) => url);
-    expect(urls).toContain("/chatting/api/get-messages/c2?page=2");
-    expect(urls).not.toContain("/chatting/api/get-messages/c2?page=3");
+    const olderPageRequests = urls.filter((url: string) =>
+      url.includes("/get-messages/c2?cursor="),
+    );
+    expect(olderPageRequests).toHaveLength(1);
+    const cursorId = decodeURIComponent(olderPageRequests[0].split("cursor=")[1]).split("|")[1];
+    expect(cursorId).toBe(second[9].id);
     expect(screen.getByText("thread two 1")).toBeTruthy();
     expect(screen.getByText("thread two 2")).toBeTruthy();
   });
@@ -895,5 +946,289 @@ describe("row 294: the buyer pager belongs to the thread, not to the page", () =
     expect(keys).toContain("seller:s1:2026-12-06T09:09:00.000Z");
     expect(keys).not.toContain("seller:s1:2026-12-06T09:03:00.000Z");
     expect(keys).not.toContain("seller:s1:2026-12-06T09:01:00.000Z");
+  });
+});
+
+// Row 301: the browser's online event is not the socket's reconnect.
+//
+// The buyer app refetched every query on the browser's reconnect. For the open
+// thread that replaces the whole cache entry with page one, so a reader who had
+// paged back lost the older rows they were reading and nothing on screen said
+// so. The thread is refreshed by the page's own reconnect path instead, which
+// asks first whether the reader is at the newest page.
+describe("row 301: a browser reconnect does not replace a thread the reader paged back through", () => {
+  it("keeps the older pages on screen and does not fetch page one again", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+    expect(screen.getByText("message 1")).toBeTruthy();
+    const fetchesBefore = get.mock.calls.length;
+
+    await reconnectRefetch();
+
+    // The rows the reader was reading are still there, and nothing was fetched
+    // behind their back.
+    expect(screen.getByText("message 1")).toBeTruthy();
+    expect(screen.getByText("message 14")).toBeTruthy();
+    expect(get.mock.calls.length).toBe(fetchesBefore);
+  });
+
+  it("leaves the refresh to the socket's reconnect path, which still refetches at the newest page", async () => {
+    // The browser's event is switched off for this query, so the page's own
+    // path is what has to keep working: at page one a socket reconnect refetches
+    // the thread, which is the half that must not be lost with the other half.
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    const view = render(<BuyerInbox />);
+    await settle();
+    const fetchesBefore = get.mock.calls.length;
+
+    await reconnectRefetch();
+    expect(get.mock.calls.length).toBe(fetchesBefore);
+
+    context.wsReady = false;
+    view.rerender(<BuyerInbox />);
+    await settle();
+    context.wsReady = true;
+    view.rerender(<BuyerInbox />);
+    await settle();
+
+    expect(get.mock.calls.length).toBeGreaterThan(fetchesBefore);
+  });
+});
+
+// Row 306: "Load Previous Messages" scrolled the thread to the bottom, so the
+// page the reader had just asked for landed above the viewport and the click
+// read as a no-op until they scrolled up. The effect that scrolled ran on every
+// change to `messages`, and paging back is a change to `messages`.
+//
+// jsdom has no layout, so the thread's box is given one here: a row is 100px,
+// the window is 100px, and scrollTop is a number this file can read. The height
+// comes from the rows actually on screen, so a page prepended above the reader
+// makes the box taller the way a real one does.
+describe("row 306: paging back does not move the list under the reader", () => {
+  const giveTheThreadALayout = () => {
+    const container = screen
+      .getByText("Load Previous Messages")
+      .closest(".overflow-y-auto") as HTMLElement;
+    let scrollTop = 0;
+    Object.defineProperty(container, "scrollHeight", {
+      configurable: true,
+      get: () => container.querySelectorAll("[data-message-id]").length * 100,
+    });
+    Object.defineProperty(container, "clientHeight", {
+      configurable: true,
+      get: () => 100,
+    });
+    Object.defineProperty(container, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    // Each row sits 100px below the one before it, which is the offset the page
+    // reads to hold the reader's row in place.
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute?.("data-message-id")) return 0;
+        const box = this.closest(".overflow-y-auto");
+        if (!box) return 0;
+        const rows = Array.from(box.querySelectorAll("[data-message-id]"));
+        return Math.max(0, rows.indexOf(this)) * 100;
+      },
+    });
+    return container;
+  };
+
+  const appendAMessage = (id: string, content: string) => {
+    const key = keyOf(["messages", "c1"]);
+    setData(key, [
+      ...(store.get(key) ?? []),
+      {
+        id,
+        content,
+        senderType: "seller",
+        senderId: "s1",
+        seen: true,
+        createdAt: "2026-12-06T09:30:00.000Z",
+      },
+    ]);
+  };
+
+  it("keeps the row the reader was looking at in place instead of jumping to the end", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    const container = giveTheThreadALayout();
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(10);
+
+    // The reader is at the top, which is where the pager is - they had to scroll
+    // up to reach the button they just pressed.
+    fireEvent.scroll(container);
+    expect(container.scrollTop).toBe(0);
+
+    fireEvent.click(screen.getByText("Load Previous Messages"));
+    await settle();
+
+    expect(screen.getByText("message 4")).toBeTruthy();
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(14);
+    // Four older rows, 400px, added above the reader: the row they were looking
+    // at stays under their eyes, which is scrollTop moving by exactly that.
+    expect(container.scrollTop).toBe(400);
+    // And not at the end, which is what the old effect did: 1400 - 100.
+    expect(container.scrollTop).not.toBe(container.scrollHeight - container.clientHeight);
+  });
+
+  it("moves the reader by the rows inserted above, not by a message that arrived in the same update", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    const container = giveTheThreadALayout();
+    fireEvent.scroll(container);
+    expect(container.scrollTop).toBe(0);
+
+    // An older page and a new message land together, which is what happens when
+    // a socket frame arrives while the older page is in flight. Measuring the
+    // list's height would count both and move the reader one row too far; the
+    // row they were looking at moved by the four rows inserted above it, 400px.
+    const key = keyOf(["messages", "c1"]);
+    const current = store.get(key) ?? [];
+    const older = ["m1", "m2", "m3", "m4"].map((id) => ({
+      id,
+      content: `message ${id.slice(1)}`,
+      senderType: "seller",
+      senderId: "s1",
+      seen: true,
+      createdAt: "2026-12-06T08:00:00.000Z",
+    }));
+    await act(async () => {
+      setData(key, [
+        ...older,
+        ...current,
+        {
+          id: "m15",
+          content: "a message that lands",
+          senderType: "seller",
+          senderId: "s1",
+          seen: true,
+          createdAt: "2026-12-06T09:30:00.000Z",
+        },
+      ]);
+    });
+    await settle();
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(15);
+    expect(container.scrollTop).toBe(400);
+  });
+
+  it("follows an arriving message only when the reader is already at the bottom", async () => {
+    // The page's own scroll is a requestAnimationFrame and then a timeout, so the
+    // timer queue is drained before anything is measured: an opening scroll that
+    // has not run yet would be read as this case's scroll.
+    const flushTimers = async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    };
+
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+    await flushTimers();
+
+    const container = giveTheThreadALayout();
+    fireEvent.scroll(container);
+    fireEvent.click(screen.getByText("Load Previous Messages"));
+    await settle();
+    await flushTimers();
+    const held = container.scrollTop;
+    expect(held).toBe(400);
+
+    const scrollIntoView = (Element.prototype as any).scrollIntoView as jest.Mock;
+    scrollIntoView.mockClear();
+
+    // A message lands while they are reading history. It must not pull them to
+    // the end: the same loss as the pager, from the other direction.
+    jest.useFakeTimers();
+    await act(async () => {
+      appendAMessage("m15", "a message that lands");
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(80);
+    });
+    jest.useRealTimers();
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(15);
+    expect(container.scrollTop).toBe(held);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // The reader goes back to the newest message. From here an arriving message
+    // should follow, or the thread would look dead.
+    container.scrollTop = container.scrollHeight - container.clientHeight;
+    fireEvent.scroll(container);
+
+    jest.useFakeTimers();
+    await act(async () => {
+      appendAMessage("m16", "another one");
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(80);
+    });
+    jest.useRealTimers();
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(16);
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("a send moves the reader, unlike a message arriving while they read", async () => {
+    const flushTimers = async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    };
+
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+    await flushTimers();
+
+    const container = giveTheThreadALayout();
+    fireEvent.scroll(container);
+    fireEvent.click(screen.getByText("Load Previous Messages"));
+    await settle();
+    await flushTimers();
+    expect(container.scrollTop).toBe(400);
+
+    const scrollIntoView = (Element.prototype as any).scrollIntoView as jest.Mock;
+    scrollIntoView.mockClear();
+
+    // The reader sends from inside the history they are reading. This one may
+    // move them: it is their own action, and the rule that stops an arriving
+    // message pulling them away is about messages they did not ask for. The
+    // comments at the two calls in the page say so; this case is what holds it.
+    fireEvent.change(screen.getByLabelText("draft"), { target: { value: "hello" } });
+    jest.useFakeTimers();
+    fireEvent.click(screen.getByText("send"));
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(80);
+    });
+    jest.useRealTimers();
+
+    expect(scrollIntoView).toHaveBeenCalled();
   });
 });

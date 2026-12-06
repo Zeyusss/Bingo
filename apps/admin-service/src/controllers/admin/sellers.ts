@@ -6,6 +6,13 @@ import { ValidationError } from "@packages/error-handler";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { pathParam } from "@packages/middleware/params";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
+import {
+  pickFields,
+  sellerDetailSelect,
+  sellerView,
+  userView,
+} from "@packages/libs/user-view";
+import { countsAsSale, netRevenueOf } from "@packages/utils/order-status";
 
 // get all sellers
 export const getAllSellers = async (
@@ -85,8 +92,11 @@ export const blockSeller = async (
     if (!seller) {
       return next(new ValidationError("Seller not found"));
     }
-    const updatedSeller = await prisma.sellers.update({
-      omit: { password: true },
+    const updatedSeller: any = await prisma.sellers.update({
+      // The row the table prints, not the row minus its password: a column
+      // added to `sellers` later must not arrive here by default, and the
+      // verification documents on that model never do.
+      select: sellerView("adminMutation"),
       where: { id: sellerId },
       data: {
         isBlocked: !seller.isBlocked,
@@ -106,7 +116,7 @@ export const blockSeller = async (
     res.status(200).json({
       success: true,
       message: `Seller ${updatedSeller.isBlocked ? "blocked" : "unblocked"} successfully`,
-      seller: updatedSeller,
+      seller: pickFields(updatedSeller, sellerView("adminMutation")),
     });
   } catch (error) {
     return next(error);
@@ -170,10 +180,10 @@ export const updateSeller = async (
         .json({ status: "error", message: "Invalid sellerId format" });
     }
 
-    let seller;
+    let seller: any;
     try {
       seller = await prisma.sellers.update({
-        omit: { password: true },
+        select: sellerView("adminMutation"),
         where: { id: sellerId },
         data: { name, email },
       });
@@ -198,7 +208,11 @@ export const updateSeller = async (
 
     res
       .status(200)
-      .json({ success: true, message: "Seller updated successfully", seller });
+      .json({
+        success: true,
+        message: "Seller updated successfully",
+        seller: pickFields(seller, sellerView("adminMutation")),
+      });
   } catch (error) {
     return next(error);
   }
@@ -234,8 +248,8 @@ export const demoteSellerToUser = async (
         message: "User with this email already exists",
       });
     }
-    const user = await prisma.users.create({
-      omit: { password: true },
+    const user: any = await prisma.users.create({
+      select: userView("adminMutation"),
       data: {
         name: seller.name,
         email: seller.email,
@@ -251,7 +265,11 @@ export const demoteSellerToUser = async (
     });
     res
       .status(200)
-      .json({ success: true, message: "Seller demoted to user", user });
+      .json({
+        success: true,
+        message: "Seller demoted to user",
+        user: pickFields(user, userView("adminMutation")),
+      });
   } catch (error) {
     return next(error);
   }
@@ -272,13 +290,17 @@ export const restoreSeller = async (
         .json({ status: "error", message: "Invalid sellerId format" });
     }
 
-    let seller;
+    let seller: any;
     try {
       seller = await prisma.sellers.update({
-        omit: { password: true },
+        select: {
+          ...sellerView("adminMutation"),
+          // Only what the restore below reads off the shop: its id and the
+          // moment it was retired.
+          shop: { select: { id: true, deletedAt: true } },
+        },
         where: { id: sellerId },
         data: { isDeleted: false, deletedAt: null },
-        include: { shop: true },
       });
     } catch (error: any) {
       if (error?.code === "P2025") {
@@ -327,7 +349,7 @@ export const restoreSeller = async (
     res.status(200).json({
       success: true,
       message: "Seller, shop, and products restored",
-      seller,
+      seller: pickFields(seller, sellerView("adminMutation")),
     });
   } catch (error) {
     return next(error);
@@ -349,31 +371,32 @@ export const getSellerDetails = async (
         .json({ status: "error", message: "Invalid sellerId format" });
     }
 
-    const seller = await prisma.sellers.findUnique({
-      omit: { password: true },
+    const seller: any = await prisma.sellers.findUnique({
+      // A whole-object detail screen, projected explicitly: the view is the
+      // response, and the query adds the shop's orders the totals below are
+      // summed from, which the response does not carry.
+      select: sellerDetailSelect(),
       where: { id: sellerId },
-      include: {
-        shop: {
-          include: {
-            products: true,
-            orders: true,
-          },
-        },
-      },
     });
     if (!seller)
       return res
         .status(404)
         .json({ success: false, message: "Seller not found" });
 
+    // The totals below are summed from the query's rows, before the response
+    // view drops the shop's orders and products. That is the same decision the
+    // user detail makes the other way round, and it is safe here for the same
+    // reason it is unsafe there: what leaves is a number, not a row field, so no
+    // column the view dropped can ride out inside it.
     let totalShopSales = 0;
     let totalBuyerPurchases = 0;
     if (seller.shop && seller.shop.orders) {
       for (const order of seller.shop.orders) {
-        if (!order.isDeleted && order.status === "Paid") {
-          totalShopSales += order.total || 0;
-          totalBuyerPurchases += 1;
-        }
+        // The shared predicate, not a second spelling of it: this loop used to
+        // decide "is this a sale" on its own, which is how the two drifted.
+        if (!countsAsSale(order)) continue;
+        totalShopSales += netRevenueOf(order);
+        totalBuyerPurchases += 1;
       }
     }
 
@@ -392,7 +415,7 @@ export const getSellerDetails = async (
       seller.shop.products &&
       seller.shop.products.length > 0
     ) {
-      const productIds = seller.shop.products.map((p) => p.id);
+      const productIds = seller.shop.products.map((p: any) => p.id);
       const analytics = await prisma.productAnalytics.findMany({
         where: { productId: { in: productIds } },
         select: { purchases: true },
@@ -405,7 +428,7 @@ export const getSellerDetails = async (
 
     res.status(200).json({
       success: true,
-      seller,
+      seller: pickFields(seller, sellerView("adminDetail")),
       totalShopSales,
       uniqueBuyersCount: totalBuyerPurchases,
       totalProductValue,

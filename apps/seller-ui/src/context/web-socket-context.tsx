@@ -1,6 +1,7 @@
 'use client'
 
 import { ReconnectBudget } from "@packages/utils/socket-retry";
+import { csrfFetch } from "@packages/libs/auth/csrf-client";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 
 const WebSocketContext = createContext<any>(null);
@@ -58,7 +59,10 @@ export const WebSocketProvider =({
             // it the server reads whichever refresh cookie comes first, so a
             // browser holding another session's cookie would refresh that one
             // instead of the seller session this socket belongs to.
-            await fetch(`${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
+            // Row 297: the refresh is a cookie-authenticated write, so it
+            // carries the CSRF token; csrfFetch retries once when the tab had
+            // none yet, and never treats the refusal as a sign-out.
+            await csrfFetch("seller", `${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
               method: "POST",
               credentials: "include",
               headers: { "Content-Type": "application/json" },

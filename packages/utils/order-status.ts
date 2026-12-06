@@ -52,3 +52,52 @@ export const saleOrderWhere = ({
   status: SALE_ORDER_STATUS,
   ...(includeDeleted ? {} : { isDeleted: false }),
 });
+
+/** The same question asked of a row already in memory, not of the database. */
+export const countsAsSale = (order: {
+  status?: string | null;
+  isDeleted?: boolean | null;
+}): boolean => order.status === SALE_ORDER_STATUS && order.isDeleted !== true;
+
+// The money figures use this, not saleOrderWhere, so "which orders count" and
+// "what a counted order is worth" can change independently. Today they are the
+// same filter: an order that took money is an order that took money. They are
+// two names because the next question - a disputed charge, a refund that has
+// not settled - is a money question and must not move a count.
+export const netSaleOrderWhere = ({
+  includeDeleted = false,
+}: { includeDeleted?: boolean } = {}) => saleOrderWhere({ includeDeleted });
+
+/** The columns a money figure needs, in one place so no caller forgets one. */
+export const NET_MONEY_SELECT = {
+  total: true,
+  refundedMinor: true,
+  refundStatus: true,
+} as const;
+
+/**
+ * What an order kept, in EGP.
+ *
+ * Refunds never move an order off `Paid` - order-status.ts says so above - so
+ * every sum over Paid carried money that had been handed back. The refunded
+ * amount is `refundedMinor`, in minor units; `total` is EGP, so the conversion
+ * lives here and nowhere else.
+ *
+ * Rows written before `refundedMinor` existed carry the status and not the
+ * amount. A row whose status is "refunded" with no amount was a full refund, so
+ * it nets to zero; "pending", "manual" and "manual_pending" with no amount has
+ * nothing confirmed back, so it keeps its full value. That rule is what lets
+ * this reach old data instead of only new.
+ */
+export const netRevenueOf = (order: {
+  total?: number | null;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+}): number => {
+  const total = Number(order.total ?? 0);
+  const recorded = order.refundedMinor;
+  if ((recorded === null || recorded === undefined) && order.refundStatus === "refunded") {
+    return 0;
+  }
+  return total - Number(recorded ?? 0) / 100;
+};

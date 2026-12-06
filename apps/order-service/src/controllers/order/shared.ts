@@ -320,6 +320,81 @@ export const tellBuyerAboutTheRefund = async (details: {
   }
 };
 
+// The buyer paid and is not getting a refund or a cancellation: the order's
+// stock was released before the money landed, so it is neither completed nor
+// refunded and a person decides between re-sourcing and refunding. The buyer
+// still paid, and until this existed they heard nothing at all - the only trace
+// was a stamp on a row they cannot see.
+//
+// What they can honestly be told is the part that is true: the payment went
+// through, the order is being confirmed, and they will hear again either way.
+// No date, no shipping promise, and no refund promised before anyone decided
+// one. No channel it does not have either: an admin who refunds a stamped order
+// goes through the settle paths, which write the in-app notice and send no email
+// - so the copy says "we will let you know" and names no channel, rather than the
+// "we will email you with your options" this notice used to promise.
+// Same two channels as the refund notice, so a buyer who has paid always hears
+// it the same way.
+export const tellBuyerThePaymentIsBeingConfirmed = async (details: {
+  userId: string;
+  orderIds: string[];
+  amount: number;
+}) => {
+  try {
+    await prisma.notifications.create({
+      data: {
+        title: "Your payment went through - we are confirming your order",
+        // The figure is the sum of the orders named here, which is not always
+        // the buyer's whole payment: a session can complete one order and
+        // strand another, and a notice that called this sum "your payment"
+        // would contradict the buyer's bank statement. The label says what the
+        // number is instead of what it is not.
+        message: `We have received your payment. The ${details.amount.toFixed(2)} EGP for order(s) ${details.orderIds.map((id) => `#${id}`).join(", ")} is being confirmed: we will let you know as soon as it is confirmed, or what happens next if we cannot fulfil it.`,
+        creatorId: details.userId,
+        receiverId: details.userId,
+        redirect_link: details.orderIds[0]
+          ? `/order/${details.orderIds[0]}`
+          : "/orders",
+      },
+    });
+  } catch (error) {
+    logger.error(
+      `Could not notify user ${details.userId} that their payment for session orders ${details.orderIds.join(",")} is being confirmed: ${error}`,
+    );
+  }
+
+  try {
+    const buyer = await prisma.users.findUnique({
+      where: { id: details.userId },
+      select: { name: true, email: true },
+    });
+    if (!buyer?.email) return;
+
+    const outcome = await withDeadline(
+      sendEmail(
+        buyer.email,
+        "We have your payment - your Bingo order is being confirmed",
+        "order-being-confirmed",
+        {
+          name: buyer.name || "there",
+          orderIds: details.orderIds,
+          amount: details.amount.toFixed(2),
+        },
+      ),
+      NOTICE_SEND_DEADLINE_MS,
+    );
+    if (outcome === "timeout") {
+      logger.warning(
+        `The being-confirmed email to user ${details.userId} did not finish within ${NOTICE_SEND_DEADLINE_MS}ms; the in-app notification is already written, so the buyer still hears it.`,
+      );
+    }
+  } catch (error) {
+    logger.error(
+      `Could not email user ${details.userId} that their order is being confirmed: ${error}`,
+    );
+  }
+};
+
 // Returns the orders that were completed. An order that was already handled
 // is left out, and an empty list means there was nothing to do.
 export const completeOrders = async (

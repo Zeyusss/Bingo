@@ -96,7 +96,9 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use(
   cors({
     origin: corsOrigins,
-    allowedHeaders: ["Content-Type", "Authorization"],
+    // X-CSRF-Token: the double-submit header the UIs send on cookie-authenticated
+    // writes (row 297). Without it here the browser refuses the preflight.
+    allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token"],
     credentials: true,
   })
 );

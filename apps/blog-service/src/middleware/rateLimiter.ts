@@ -61,9 +61,21 @@ export const createRateLimiter = (options: RateLimitOptions) => {
 // writing one are the same order of work for this service, and a single bucket
 // keeps the rule easy to reason about. RATE_LIMIT_BLOG_MAX overrides it for CI,
 // where one runner IP walks dozens of pages a minute.
+//
+// The default stays above the gateway's apiLimiter on /blogs (200 a minute), so
+// this limiter can never be the binding control for traffic that comes through
+// the gateway. What it covers is traffic that reaches this service directly,
+// which needs the internal token - a backstop for a bypassed or leaked gateway,
+// not a live control. The number is chosen never to fire.
+//
+// One address is one bucket for all 18 authenticated routes, so a busy office or
+// a campus NAT shares it; 240 a minute is generous for reading your own posts.
+// Per-user would be the better key, but the limiter is the first handler on every
+// route on purpose, so it counts unauthenticated hits too - moving it behind the
+// auth guard would put it behind the thing it protects.
 const maxFromEnv = (() => {
   const v = parseInt(process.env.RATE_LIMIT_BLOG_MAX || "", 10);
-  return Number.isFinite(v) && v > 0 ? v : 120;
+  return Number.isFinite(v) && v > 0 ? v : 240;
 })();
 
 export const blogAuthenticatedRateLimiter = createRateLimiter({

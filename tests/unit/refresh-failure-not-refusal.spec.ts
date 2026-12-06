@@ -32,6 +32,13 @@ const refreshAnswer = (status?: number) => {
   if (status) error.response = { status, data: {} };
   return error;
 };
+// The shape the CSRF guard actually answers with, which is what the client's
+// withCsrfRetry keys on (row 297).
+const csrfAnswer = () => {
+  const error: any = new Error("refresh 403 csrf");
+  error.response = { status: 403, data: { code: "CSRF_TOKEN_MISSING" } };
+  return error;
+};
 const rejected = (client: any) => client.interceptors.response.handlers[0].rejected;
 
 const clients: Array<[string, any, string, string]> = [
@@ -106,6 +113,21 @@ describe("user-ui", () => {
     expect(clearSessionData).toHaveBeenCalled();
     expect(redirect).toHaveBeenCalled();
   });
+
+  it("retries a CSRF refusal once and keeps the session", async () => {
+    // Same wrapper as the consoles (row 297): a 403 carrying the CSRF code is sent
+    // a second time, and when that also fails the session stays and the buyer is
+    // told to reload.
+    const post = jest.spyOn(axios, "post").mockRejectedValue(csrfAnswer());
+    await expect(rejected(userClient)(originalError())).rejects.toBeDefined();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(clearSessionData).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(mockToast.error).toHaveBeenCalledWith(
+      expect.stringContaining("Reload"),
+      expect.anything(),
+    );
+  });
 });
 
 describe.each(clients)("%s", (_name, client, here, loginPath) => {
@@ -124,17 +146,22 @@ describe.each(clients)("%s", (_name, client, here, loginPath) => {
     expect(location.href).toBe(here);
   });
 
-  it("keeps the session on a 403 and says the reload sentence once", async () => {
-    // Three requests failing the same way. The consoles' toast takes no id to
-    // dedupe on, so the client keeps the flag: one notice, not a stack of them.
-    const post = jest.spyOn(axios, "post").mockRejectedValue(refreshAnswer(403));
+  it("retries a CSRF refusal once, then says reload once", async () => {
+    // Row 297 wraps the refresh in withCsrfRetry, so a 403 carrying the CSRF code
+    // is sent a second time with whatever token the server just set; when that
+    // also fails the wrapper rethrows and the refusal reaches the branch that keeps
+    // the session. Then two more requests fail the same way: the sentence is said
+    // once, not once per request, because the consoles' toast takes no id to
+    // dedupe on and the condition persists.
+    const post = jest.spyOn(axios, "post").mockRejectedValue(csrfAnswer());
     for (let i = 0; i < 3; i += 1) {
       await expect(rejected(client)(originalError())).rejects.toBeDefined();
     }
-    expect(post).toHaveBeenCalledTimes(3);
+    expect(post).toHaveBeenCalledTimes(6);
     expect(location.href).toBe(here);
     expect(toasts.filter((message) => message.includes("Reload"))).toHaveLength(1);
   });
+
   it.each([[400], [401]])("signs out when the refresh answers %s", async (status) => {
     jest.spyOn(axios, "post").mockRejectedValue(refreshAnswer(status));
     await expect(rejected(client)(originalError())).rejects.toBeDefined();

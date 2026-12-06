@@ -13,6 +13,10 @@ import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase6
 import { imagekit } from "@packages/libs/imagekit";
 import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 import { pathParam } from "@packages/middleware/params";
+import {
+  blogAdminAuthorSelect,
+  pickBlogAdminAuthor,
+} from "@packages/libs/user-view";
 
 
 type SellerRole = "SELLER";
@@ -231,11 +235,19 @@ export const getAllBlogsForAdmin = async (
 
     const blogs = await prisma.blog.findMany({
       where,
-      include: { author: { omit: { password: true } } },
+      // The list prints the author's name and email. `omit: { password: true }`
+      // was the whole guard, so the seller row's verification documents and its
+      // token version came with it.
+      include: { author: { select: blogAdminAuthorSelect() } },
       orderBy: { createdAt: "desc" },
     });
 
-    return res.json({ state: true, data: blogs.map(withCleanContent) });
+    return res.json({
+      state: true,
+      data: blogs.map((blog: any) =>
+        withCleanContent({ ...blog, author: pickBlogAdminAuthor(blog.author) })
+      ),
+    });
   } catch (error) {
      return next(error);
   }

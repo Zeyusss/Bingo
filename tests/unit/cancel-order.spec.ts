@@ -190,6 +190,28 @@ describe("cancelOrder", () => {
     });
   });
 
+  // Row 324. The claim used to write the refund fields for every cancel. A
+  // Pending cash on delivery order has had nothing collected, so it must write
+  // none of them. This proves the payload handed to Prisma, not what the
+  // database stores: the spec mocks Prisma.
+  it("writes no refund fields when it cancels a pending cash on delivery order", async () => {
+    await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
+    const data = tx.orders.updateMany.mock.calls[0][0].data;
+    expect(data.status).toBe("Cancelled");
+    expect(data).not.toHaveProperty("refundStatus");
+    expect(data).not.toHaveProperty("refundOwedMinor");
+    expect(data).not.toHaveProperty("refundNote");
+  });
+
+  it("still queues the refund fields when it cancels a paid card order", async () => {
+    // The control: the guard is on the payment state, not on the cancel as a whole.
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+    const data = tx.orders.updateMany.mock.calls[0][0].data;
+    expect(data.refundStatus).toBe("pending");
+    expect(data.refundOwedMinor).toBe(10000);
+    expect(data.refundNote).toEqual(expect.any(String));
+  });
+
   it("does not refund when it loses the claim", async () => {
     tx.orders.updateMany.mockResolvedValue({ count: 0 });
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
