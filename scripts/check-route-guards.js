@@ -138,7 +138,7 @@ const ROLE_WORDS = /\b(buyers?|customers?|sellers?|admins?|users?|shoppers?)\b/i
 
 // What an entry may claim, checked against what its basis can prove. Returns the
 // problems; an entry with any is not a waiver.
-function entryProblems(entry) {
+function entryProblems(entry, root = ROOT) {
   const where = `${entry.method} ${entry.path}`;
   const out = [];
   const basis = BASES[entry.basis];
@@ -157,6 +157,7 @@ function entryProblems(entry) {
   if (entry.guard && SESSION_ONLY_GUARDS.includes(entry.guard) && ROLE_WORDS.test(entry.reason || "")) {
     out.push(`${where} is guarded only by ${entry.guard}, which accepts any role, but its reason names a role; say what the session proves or use a role guard`);
   }
+  if (entry.basis === "signed-webhook" || entry.basis === "signed-link") out.push(...proofProblems(entry, root));
   return out;
 }
 
@@ -183,7 +184,9 @@ const ALLOWED = [
   // Storefront reads.
   { method: "GET", path: "/blogs/", basis: "public-read", reason: "published posts" },
   { method: "GET", path: "/blogs/:blogId", basis: "public-read", reason: "a published post; the handler filters status=Accepted" },
-  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "signed-link", reason: "one-click unsubscribe from an email; the link carries a signed token" },
+  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "signed-link",
+    proof: { file: "apps/product-service/src/routes/abandoned-cart.routes.ts", method: "get", route: "/unsubscribe-by-link", handler: "unsubscribeByLinkController", mustCall: "\\bisValidUnsubscribeToken\\s*\\(", before: "optOutOfCartEmails(", helper: { file: "packages/utils/unsubscribe-token.ts", mustCall: "\\.createHmac\\s*\\(" } },
+    reason: "one-click unsubscribe from an email; the link carries a signed token" },
   { method: "GET", path: "/seller/api/get-seller/:id", basis: "public-read", reason: "public shop page, by id or slug" },
   { method: "GET", path: "/seller/api/get-seller-products/:id", basis: "public-read", reason: "public shop catalogue" },
   { method: "GET", path: "/seller/api/get-seller-events/:id", basis: "public-read", reason: "public shop deals" },
@@ -232,7 +235,9 @@ const ALLOWED = [
   { method: "PATCH", path: "/admin/api/user-notifications/:id/read", basis: "guarded", guard: "user-account", reason: "the caller's own notification" },
   { method: "DELETE", path: "/admin/api/user-notifications/:id", basis: "guarded", guard: "user-account", reason: "the caller's own notification" },
   // Registered on the app, not a router.
-  { method: "POST", path: "/order/api/create-order", basis: "signed-webhook", reason: "the Stripe webhook: the signature is verified in the handler and Stripe carries no session; the route limits the unsigned path per address and never refuses a signed delivery (utils/create-order-limiter.ts)" },
+  { method: "POST", path: "/order/api/create-order", basis: "signed-webhook",
+    proof: { file: "apps/order-service/src/main.ts", method: "post", route: "/api/create-order", handler: "createOrder", rawBody: true, mustCall: "\\.webhooks\\.constructEvent(?:Async)?\\s*\\(" },
+    reason: "the Stripe webhook: the signature is verified in the handler and Stripe carries no session; the route limits the unsigned path per address and never refuses a signed delivery (utils/create-order-limiter.ts)" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -634,6 +639,182 @@ const PATH_RULES = [
   { test: /^\/order\/api\/help-request\/[^/]+$/, guards: ["user-account"], why: "the buyer's own help request" },
 ];
 
+// ---------------------------------------------------------------------------
+// Proving a signed-webhook or signed-link entry
+// ---------------------------------------------------------------------------
+// These two bases say "the credential is checked in the handler". That is not a
+// guard the chain carries, so the checker reads the code for it: the handler the
+// route binds must call the check (not mention it), the call must survive with
+// comments stripped, and the wiring the claim depends on must be in place.
+// What is proven: the call exists in the bound handler's own body, and (for the
+// webhook) the raw parser comes before any JSON parser. What is not: that the
+// call's result is acted on, or that the secret is set. A declaration the
+// checker cannot read is a problem, not a pass.
+
+// Source with comments removed, strings left alone, so a name that appears only
+// in a comment (create-order-limiter.ts mentions constructEvent twice) is gone.
+function stripComments(src) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      out += c;
+      if (c === "\\") out += src[++i] ?? "";
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      out += c;
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end < 0 ? src.length : end + 1;
+      out += " ";
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+// The same text with the inside of every string replaced by spaces, so a call
+// named in a log line or a message is not read as a call.
+function blankStrings(src) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === "\\") {
+        out += "  ";
+        i++;
+      } else if (c === quote) {
+        quote = null;
+        out += c;
+      } else out += c === "\n" ? "\n" : " ";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    out += c;
+  }
+  return out;
+}
+
+// The text between the bracket at `open` and its match.
+function balanced(src, open) {
+  const pair = { "(": ")", "{": "}" }[src[open]];
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === src[open]) depth++;
+    else if (c === pair && --depth === 0) return src.slice(open + 1, i);
+  }
+  return null;
+}
+
+function readStripped(root, rel) {
+  const file = path.join(root, rel);
+  return fs.existsSync(file) ? stripComments(fs.readFileSync(file, "utf8")) : null;
+}
+
+function resolveImport(root, fromRel, spec) {
+  if (!spec.startsWith(".")) return null;
+  const base = path.posix.join(path.posix.dirname(fromRel), spec);
+  for (const candidate of [`${base}.ts`, `${base}/index.ts`]) {
+    if (fs.existsSync(path.join(root, candidate))) return candidate;
+  }
+  return null;
+}
+
+// The body of the function `name` declares, found from the file that registers
+// the route: its own declaration, its import, a re-export, up to five hops.
+function handlerBody(root, fromRel, name) {
+  let rel = fromRel;
+  for (let hop = 0; hop < 6; hop++) {
+    const src = readStripped(root, rel);
+    if (src === null) return { error: `${rel} cannot be read` };
+    const decl = new RegExp(`(?:export\\s+)?(?:const|let|function|async\\s+function)\\s+${name}\\b`).exec(src);
+    if (decl) {
+      let open = -1;
+      if (/function/.test(decl[0])) {
+        const params = src.indexOf("(", decl.index);
+        const inner = balanced(src, params);
+        open = inner === null ? -1 : src.indexOf("{", params + inner.length + 2);
+      } else {
+        const arrow = src.indexOf("=>", decl.index);
+        if (arrow >= 0 && /^\s*\{/.test(src.slice(arrow + 2))) open = src.indexOf("{", arrow);
+      }
+      const body = open < 0 ? null : balanced(src, open);
+      return body === null ? { error: `${name} is declared in ${rel} but its body cannot be read` } : { body, rel };
+    }
+    const named = new RegExp(`(?:import|export)\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`).exec(src);
+    const next = named && resolveImport(root, rel, named[1]);
+    if (!next) return { error: `${name} is not declared in ${rel} and no relative import or re-export of it leads to a declaration` };
+    rel = next;
+  }
+  return { error: `${name} is re-exported through too many files` };
+}
+
+function proofProblems(entry, root) {
+  const where = `${entry.method} ${entry.path}`;
+  const proof = entry.proof;
+  if (!proof) return [`${where} is ${entry.basis} but carries no proof; a signed claim has to be read from the code`];
+  const out = [];
+  const src = readStripped(root, proof.file);
+  if (src === null) return [`${where} proof names ${proof.file}, which cannot be read`];
+  const app = APP_LEVEL.find((a) => a.file === proof.file);
+  const prefix = app ? app.prefix : MOUNT[proof.file] || "";
+  if (prefix + proof.route !== entry.path) {
+    out.push(`${where} proof registers ${proof.route} in ${proof.file}, which is not this entry's path`);
+  }
+  const reg = new RegExp(`\\b(?:app|router)\\.${proof.method}\\s*\\(\\s*(["'\`])${proof.route.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\1`).exec(src);
+  if (!reg) return [...out, `${where} proof finds no ${proof.method} ${proof.route} registration in ${proof.file}`];
+  const args = splitTopLevel(balanced(src, src.indexOf("(", reg.index)) || "").map((a) => a.trim());
+  if (args[args.length - 1] !== proof.handler) {
+    out.push(`${where} binds ${args[args.length - 1]} in ${proof.file}, not ${proof.handler}`);
+  }
+  if (proof.rawBody) {
+    const rawAt = args.findIndex((a) => /\b(?:bodyParser|express)\.raw\s*\(/.test(a));
+    if (rawAt < 0 || rawAt > args.length - 2) out.push(`${where} has no raw body parser before ${proof.handler}; the signature is checked over the raw bytes`);
+    if (/\b(?:express|bodyParser)\.json\s*\(/.test(src.slice(0, reg.index))) {
+      out.push(`${where} is registered after a JSON body parser, which consumes the raw body before the signature check`);
+    }
+  }
+  const found = handlerBody(root, proof.file, proof.handler);
+  if (found.error) return [...out, `${where} ${found.error}`];
+  const code = blankStrings(found.body);
+  const call = new RegExp(proof.mustCall).exec(code);
+  if (!call) {
+    out.push(`${where} says its credential is checked in ${proof.handler}, but ${found.rel} has no call matching ${proof.mustCall} in that handler (comments do not count)`);
+  } else if (proof.before) {
+    const later = code.indexOf(proof.before);
+    if (later >= 0 && later < call.index) out.push(`${where} reaches ${proof.before} before it runs the check`);
+    if (later < 0) out.push(`${where} never reaches ${proof.before}, so the order claim has nothing to order`);
+  }
+  if (proof.helper) {
+    const h = readStripped(root, proof.helper.file);
+    if (h === null || !new RegExp(proof.helper.mustCall).test(h)) {
+      out.push(`${where} relies on ${proof.helper.file}, which has no call matching ${proof.helper.mustCall}`);
+    }
+  }
+  return out;
+}
+
 function matches(entry, route) {
   if (entry.method && entry.method !== route.method) return false;
   return entry.path === route.path;
@@ -644,7 +825,7 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
   const usedAllow = new Set();
 
   allowed.forEach((entry) => {
-    for (const message of entryProblems(entry)) {
+    for (const message of entryProblems(entry, root)) {
       violations.push({
         rule: "allowance-basis",
         route: { method: entry.method, path: entry.path, file: "ALLOWED", line: 0 },
@@ -670,7 +851,7 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
     }
     // An entry that does not hold up (entryProblems) waives nothing, so the
     // route is judged as if it were not listed.
-    const waived = allowance && entryProblems(allowance).length === 0;
+    const waived = allowance && entryProblems(allowance, root).length === 0;
 
     // 4 first: no entry waives middleware that is neither a guard nor a helper.
     if (route.otherMiddleware.length > 0) {
