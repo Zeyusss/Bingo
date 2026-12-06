@@ -78,17 +78,21 @@ export const refundQueueAdminRateLimiter = rateLimit({
   },
 });
 
-// Minting a payment intent is the route here that reaches Stripe and writes the
-// session back on every request, so it carries its own bucket. Built in this file
+// The four routes that start and verify a checkout: they read and write the
+// session, one of them reaches Stripe and writes the session back, and none of
+// them carried a limiter. One bucket per account for the four, because a single
+// checkout is a sequence of them - start, verify, mint, and a retry of any of
+// those - and twenty a minute leaves room for that sequence and a retry without
+// leaving room for a loop. Built in this file
 // for the same reason as the refund queue's limiter above: static analysis only
 // recognises a limiter constructed in the file that registers the route, and an
 // imported one read as no limiter at all. CodeQL flagged this route as "a
 // database access, but is not rate-limited" (order.routes.ts:106), which was
 // true: it had none.
-export const paymentIntentRateLimiter = rateLimit({
+export const paymentRoutesRateLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 10,
-  store: new RedisRateLimitStore('order-payment-intent'),
+  max: 20,
+  store: new RedisRateLimitStore('order-payment'),
   standardHeaders: true,
   legacyHeaders: false,
   // After isAuthenticatedFresh, so the account is what is counted, not the
@@ -127,10 +131,10 @@ router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdmin
 // where the money went, so the action that unblocks them is the admin's too.
 router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, clearUnattributedRefund);
 
-router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentIntentRateLimiter, createPaymentIntent);
-router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);
-router.get("/verify-payment-session", isAuthenticated, hasUserAccount, verifyingPaymentSession);
-router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, confirmCashOnDelivery);
+router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentIntent);
+router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentSession);
+router.get("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, verifyingPaymentSession);
+router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
 router.get("/get-order-details/:id", isAuthenticated, getOrderDetails);
