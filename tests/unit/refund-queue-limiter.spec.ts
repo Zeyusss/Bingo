@@ -77,7 +77,9 @@ describe("the admin limiters", () => {
   it("is built in the routes file, where the scanner can see it, on every admin route that needs it", () => {
     // CodeQL's rule only recognises a limiter constructed in the file that
     // registers the route. Importing the instance read as no limiter at all, and
-    // the resend route had none at all.
+    // the resend route had none at all. Where the limiter sits in the chain is a
+    // behaviour and is driven through the router in
+    // admin-route-auth-before-limit.spec.ts, not read out of this file.
     expect(routes).toMatch(/const refundQueueAdminRateLimiter = rateLimit\(\{/);
     const expected: Array<[string, string]> = [
       ["/admin-refunds-needing-attention", "refundQueueAdminRateLimiter"],
@@ -88,7 +90,6 @@ describe("the admin limiters", () => {
       const at = routes.indexOf(routePath);
       expect(at).toBeGreaterThan(-1);
       const chain = routes.slice(at, routes.indexOf(");", at));
-      expect(chain).toContain("isAdmin");
       expect(chain).toContain(limiter);
     }
   });
