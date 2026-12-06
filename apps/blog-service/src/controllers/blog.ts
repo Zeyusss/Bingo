@@ -279,9 +279,24 @@ export const publishBlog = async (
     // otherwise a rejection was final even when it was a mistake.
     const blog = await prisma.blog.findFirst({
       where: { id: blogId, status: { in: [BlogStatus.Pending, BlogStatus.Rejected] }, isDeleted: false },
+      // Row 378: the author's state decides whether the post can be served at
+      // all, and both public reads require a live author.
+      select: { id: true, author: { select: { isDeleted: true } } },
     });
     if (!blog) {
       throw new NotFoundError("Pending or rejected blog not found.");
+    }
+
+    // Row 378: publishing a post whose seller is deleted answers "published" and
+    // then serves it to nobody - the public reads require `author: { isDeleted:
+    // false }`. The admin is told the reason instead, and nothing is written, so
+    // the post stays where the queue can see it.
+    if (blog.author?.isDeleted) {
+      return res.status(409).json({
+        status: "error",
+        message: "This post's seller account is deleted, so publishing it would not make it visible. Restore the seller first.",
+        authorState: "deleted",
+      });
     }
 
     await prisma.blog.update({
