@@ -9,6 +9,7 @@ import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
+import { pageToClamp } from "@/utils/list-page";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -173,12 +174,13 @@ const PaymentsPage = () => {
   // A page can sit past the end when the data behind it shrinks - the sweep
   // soft-deletes rows, or a filter in another tab moved them - and the pager
   // then says "Page 3 of 2" until something is touched. Step back to the last
-  // page that exists.
+  // page that exists, but only on loaded data: while a new query key is fetching
+  // there is no data, and clamping against the empty fallback would cancel the
+  // page change itself. See pageToClamp.
   useEffect(() => {
-    if (safeData.totalPages >= 1 && page > safeData.totalPages) {
-      setPage(safeData.totalPages);
-    }
-  }, [page, safeData.totalPages]);
+    const target = pageToClamp(page, data?.totalPages);
+    if (target !== null) setPage(target);
+  }, [page, data?.totalPages]);
   return (
     <div className="p-6 space-y-6">
 
