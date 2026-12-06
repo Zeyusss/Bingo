@@ -699,6 +699,31 @@ describe("paging belongs to the thread, not to the page", () => {
     expect(screen.getByText("thread two 2")).toBeTruthy();
   });
 
+  it("a thread whose page one was never fetched here draws no pager and asks for nothing", async () => {
+    // The narrower version of the same worry: a thread in the cache without a
+    // page-one fetch would have no paging record, so `hasMore` falls back to
+    // false and the pager is not drawn. That is the safe direction: no pager
+    // hides history, while a pager on a thread whose history was never counted
+    // fetches a page that may not exist. It is pinned here because the fallback
+    // is what stops a thread asking for page two of a page one it never loaded.
+    //
+    // No cache entry exists without a record today: the only writers of a
+    // messages entry are that thread's own queryFn (which writes the record in
+    // the same call) and setQueryData on the open thread (which has one). This
+    // case holds the fallback in place for the day that changes.
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    openConversation = "c2";
+    setData(keyOf(["messages", "c2"]), second.slice(0, 10));
+    render(<BuyerInbox />);
+    await settle();
+
+    expect(screen.getByText("thread two 12")).toBeTruthy();
+    expect(screen.queryByText("Load Previous Messages")).toBeNull();
+    const urls = get.mock.calls.map(([url]: any[]) => url);
+    expect(urls).not.toContain("/chatting/api/get-messages/c2?page=2");
+  });
+
   it("an older page that repeats a row already on screen draws one bubble", async () => {
     socket.readyState = WebSocket.OPEN;
     context.wsReady = true;
