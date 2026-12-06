@@ -615,7 +615,12 @@ export const getShopProducts = async (
         { short_description: { contains: searchRx, mode: "insensitive" } },
         { detailed_description: { contains: searchRx, mode: "insensitive" } },
         { category: { contains: searchRx, mode: "insensitive" } },
-        { tags: { has: search } },
+        // A repeated query parameter makes `search` an array, and `has` takes one
+        // element: Prisma throws on an array and the whole seller list answers
+        // 500. The other arms coerce to a scalar before using it; this one did
+        // not. `has` is an exact element match, so it takes the value as typed,
+        // not the escaped pattern the text arms use.
+        { tags: { has: String(Array.isArray(search) ? search[0] : search) } },
         { brand: { contains: searchRx, mode: "insensitive" } },
       ];
 
