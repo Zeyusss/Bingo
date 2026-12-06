@@ -32,7 +32,14 @@ interface RateLimitOptions {
   windowMs: number;
   maxRequests: number;
   message?: string;
-  name?: string;
+  /**
+   * The Redis prefix this limiter counts under, in full: `order-case-admin`
+   * gives `ratelimit:order-case-admin:<key>`. It used to be a `name` that a
+   * template wrapped in `ratelimit:order-`, which was a second spelling of the
+   * same string and had to agree with whatever an express-rate-limit store was
+   * built with.
+   */
+  prefix?: string;
   /**
    * Key the bucket on the signed-in account instead of the client IP.
    *
@@ -61,7 +68,7 @@ export const createRateLimiter = (options: RateLimitOptions) => {
     windowMs,
     maxRequests,
     message = 'Too many requests, please try again later.',
-    name = 'default',
+    prefix = 'order-default',
     byUser = false,
     keyGenerator,
   } = options;
@@ -73,10 +80,10 @@ export const createRateLimiter = (options: RateLimitOptions) => {
       // A shared keyGenerator wins: that is how two limiters built differently
       // end up counting on the same Redis key.
       const key = keyGenerator
-        ? `ratelimit:order-${name}:${keyGenerator(req)}`
+        ? `ratelimit:${prefix}:${keyGenerator(req)}`
         : userId
-          ? `ratelimit:order-${name}:user-${userId}`
-          : `ratelimit:order-${name}:${clientId}`;
+          ? `ratelimit:${prefix}:user-${userId}`
+          : `ratelimit:${prefix}:${clientId}`;
 
       const count = await redis.incr(key);
       if (count === 1) {
@@ -128,7 +135,7 @@ export const couponRateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutes
   maxRequests: 20,
   message: 'Too many coupon attempts. Please wait 15 minutes before trying again.',
-  name: 'coupon',
+  prefix: 'order-coupon',
   byUser: true,
 });
 
@@ -139,7 +146,7 @@ export const caseBuyerRateLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1000,
   maxRequests: 30,
   message: 'Too many case requests. Please wait an hour before trying again.',
-  name: 'case-buyer',
+  prefix: 'order-case-buyer',
   byUser: true,
 });
 
@@ -157,10 +164,9 @@ export const caseAdminRateLimiter = createRateLimiter({
   windowMs: ADMIN_CASE_LIMIT.windowMs,
   maxRequests: ADMIN_CASE_LIMIT.max,
   message: 'Too many case actions. Please wait a minute before trying again.',
-  // `order-case-admin` is the Redis prefix, so the name here is the rest of it.
-  name: 'case-admin',
-  byUser: true,
-  // The refund queue's limiter builds the same key, which is what makes the two
-  // routes share one allowance instead of one each.
+  // The prefix and the key both come from ADMIN_CASE_LIMIT, so this limiter and
+  // the refund queue's count one allowance instead of one each. No `byUser`: the
+  // key generator governs the key, and leaving both would suggest two switches.
+  prefix: ADMIN_CASE_LIMIT.prefix,
   keyGenerator: ADMIN_CASE_LIMIT.key,
 });
