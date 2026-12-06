@@ -1,111 +1,87 @@
-import { Request, Response, NextFunction } from 'express';
+import { Request, Response } from "express";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 
-
+// Row 140. These limiters were a hand-rolled Map in this process, keyed
+// `ip:User-Agent`. Two things were wrong with that and both made the ceiling
+// optional:
+//
+// - The key included a header the caller writes. Rotating the User-Agent string
+//   gave a fresh bucket on every request, so a script had no ceiling at all.
+// - The Map lived in one process, so N replicas each allowed the full limit and
+//   a restart forgot every count.
+//
+// The store is the Redis-backed one the rest of the platform uses, so replicas
+// share a count, and the key is the client address only. The address comes from
+// `trust proxy` (see parseTrustProxy in the service main), which is what decides
+// whether an x-forwarded-for header is believed at all.
 interface RateLimitOptions {
-  windowMs: number; 
-  maxRequests: number; 
+  // The Redis counter this limiter owns. One per limiter, so two routes cannot
+  // spend each other's allowance.
+  name: string;
+  windowMs: number;
+  maxRequests: number;
   message?: string;
   skipSuccessfulRequests?: boolean;
 }
 
 export const createRateLimiter = (options: RateLimitOptions) => {
   const {
+    name,
     windowMs,
     maxRequests,
     message = 'Too many requests, please try again later.',
-    skipSuccessfulRequests = false
+    skipSuccessfulRequests = false,
   } = options;
 
-  // each limiter keeps its own counts, so one route cannot use up another route's allowance
-  const requestCounts = new Map<string, { count: number; resetTime: number; windowStart: number }>();
-
-  setInterval(() => {
-    const now = Date.now();
-    for (const [key, data] of requestCounts.entries()) {
-      if (now - data.windowStart > windowMs) {
-        requestCounts.delete(key);
-      }
-    }
-  }, windowMs).unref();
-
-  return (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const clientId = `${req.ip || req.connection.remoteAddress}:${req.get('User-Agent') || 'unknown'}`;
-      const now = Date.now();
-      
-      let clientData = requestCounts.get(clientId);
-      if (!clientData || now > clientData.resetTime) {
-        clientData = {
-          count: 0,
-          resetTime: now + windowMs,
-          windowStart: now,
-        };
-        requestCounts.set(clientId, clientData);
-      }
-      
-      if (clientData.count >= maxRequests) {
-        const resetTimeSeconds = Math.ceil((clientData.resetTime - now) / 1000);
-        
-        res.set({
-          'X-RateLimit-Limit': maxRequests.toString(),
-          'X-RateLimit-Remaining': '0',
-          'X-RateLimit-Reset': Math.ceil(clientData.resetTime / 1000).toString(),
-          'Retry-After': resetTimeSeconds.toString()
-        });
-        
-        return res.status(429).json({
-          status: "error",
-          message,
-          code: "rate_limited",
-        });
-      }
-      
-      if (!skipSuccessfulRequests) {
-        clientData.count++;
-      }
-      
+  return rateLimit({
+    windowMs,
+    max: maxRequests,
+    skipSuccessfulRequests,
+    store: new RedisRateLimitStore(name),
+    standardHeaders: true,
+    legacyHeaders: false,
+    // The address, never a header the caller chooses. ipKeyGenerator folds IPv6
+    // to its /56 so a client cannot rotate inside its own block.
+    keyGenerator: (req: Request) =>
+      ipKeyGenerator(req.ip || req.socket?.remoteAddress || "anonymous"),
+    handler: (req: Request, res: Response) => {
+      const retryAfter = Math.ceil(windowMs / 1000);
       res.set({
         'X-RateLimit-Limit': maxRequests.toString(),
-        'X-RateLimit-Remaining': (maxRequests - clientData.count).toString(),
-        'X-RateLimit-Reset': Math.ceil(clientData.resetTime / 1000).toString()
+        'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': new Date(Date.now() + windowMs).toISOString(),
+        'Retry-After': retryAfter.toString(),
       });
-      
-      if (skipSuccessfulRequests) {
-        const originalSend = res.json;
-        res.json = function(body: any) {
-          if (res.statusCode >= 400) {
-            clientData!.count++;
-          }
-          return originalSend.call(this, body);
-        };
-      }
-      
-      return next();
-    } catch (error) {
-      console.error('Rate limiter error:', error);
-      return next(); 
-    }
-  };
+      res.status(429).json({
+        status: "error",
+        message,
+        code: "rate_limited",
+      });
+    },
+  });
 };
 
-
 export const searchRateLimiter = createRateLimiter({
+  name: "product-search",
   windowMs: 60 * 1000,
-  maxRequests: 100, 
+  maxRequests: 100,
   message: 'Too many search requests. Please wait a moment before searching again.',
   skipSuccessfulRequests: true
 });
 
 export const suggestionsRateLimiter = createRateLimiter({
-  windowMs: 60 * 1000, 
+  name: "product-suggestions",
+  windowMs: 60 * 1000,
   maxRequests: 200,
   message: 'Too many suggestion requests. Please slow down your typing.',
   skipSuccessfulRequests: true
 });
 
 export const filtersRateLimiter = createRateLimiter({
-  windowMs: 5 * 60 * 1000, 
-  maxRequests: 50, 
+  name: "product-filters",
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 50,
   message: 'Too many filter requests. Please wait before requesting filters again.'
 });
 
@@ -118,6 +94,7 @@ const popularMaxFromEnv = (() => {
 })();
 
 export const popularSearchesRateLimiter = createRateLimiter({
+  name: "product-popular-searches",
   windowMs: 60 * 1000,
   maxRequests: popularMaxFromEnv,
   message: 'Too many requests. Please wait a moment and try again.',
@@ -132,6 +109,7 @@ const maxFromEnv = (() => {
 })();
 
 export const globalRateLimiter = createRateLimiter({
+  name: "product-service",
   windowMs: 60 * 1000,
   maxRequests: maxFromEnv,
   message: 'Too many requests. Please try again later.',
