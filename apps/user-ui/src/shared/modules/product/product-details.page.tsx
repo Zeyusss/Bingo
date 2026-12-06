@@ -12,6 +12,7 @@ import {
 import Image from "next/image";
 import React, { useEffect, useState } from "react";
 import Ratings from "../../components/ratings";
+import ReviewSummary from "../../components/review-summary";
 import Link from "next/link";
 import { useStore } from "apps/user-ui/src/store";
 import CartBagIcon from "apps/user-ui/src/assets/svgs/cart-icon";
@@ -72,9 +73,10 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
     (item: any) => item.id === productDetails.id
   );
 
-  // Counted by the server over the same reviews the star average is computed
-  // over; the length of the first page of reviews was neither that set nor all of it.
-  const reviewsCount: number = productDetails?.ratingsCount ?? 0;
+  // Two numbers, named separately: the stars measure verified purchases
+  // (ratingsCount), the list below shows every public review (reviewsCount).
+  const verifiedCount: number = productDetails?.ratingsCount ?? 0;
+  const totalReviews: number = productDetails?.reviewsCount ?? 0;
 
   useEffect(() => {
     if (!user?.id) return;
@@ -307,13 +309,11 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                 <div className="flex gap-2 mt-2 text-yellow-500">
                   <Ratings rating={productDetails?.ratings} />
                 </div>
-                <Link
-                  href="#shop-reviews"
-                  className="text-blue-600 hover:underline text-sm"
-                >
-                  ({reviewsCount} customer review
-                  {reviewsCount !== 1 ? "s" : ""})
-                </Link>
+                <ReviewSummary
+                  rating={productDetails?.ratings}
+                  verifiedCount={verifiedCount}
+                  totalCount={totalReviews}
+                />
               </div>
             </div>
 

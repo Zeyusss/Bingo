@@ -10,7 +10,7 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findFirst: jest.fn(), updateMany: jest.fn() },
     sellers: { findMany: jest.fn() },
     shops: { findMany: jest.fn() },
-    productReviews: { findMany: jest.fn() },
+    productReviews: { findMany: jest.fn(), count: jest.fn() },
     orders: { findMany: jest.fn() },
   },
 }));
@@ -18,6 +18,7 @@ jest.mock("@packages/libs/prisma", () => ({
 import prisma from "@packages/libs/prisma";
 import { getProductDetails } from "../../apps/product-service/src/controllers/product/products";
 import { recalculateProductRating } from "@packages/libs/ratings/standing-reviews";
+import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 
 const db = prisma as any;
 
@@ -47,6 +48,7 @@ beforeEach(() => {
     { userId: "u3", rating: 1 },
   ]);
   db.orders.findMany.mockResolvedValue([{ userId: "u1" }]);
+  db.productReviews.count.mockResolvedValue(3);
 });
 
 it("counts the reviews the average is over, not every public review", async () => {
@@ -55,6 +57,12 @@ it("counts the reviews the average is over, not every public review", async () =
 
   const { product } = res.json.mock.calls[0][0];
   expect(product.ratingsCount).toBe(1);
+  // And the total the page shows beside it counts every public review, which is
+  // the set the list under the stars shows.
+  expect(product.reviewsCount).toBe(3);
+  expect(db.productReviews.count).toHaveBeenCalledWith({
+    where: { productsId: "p1", ...PUBLIC_REVIEW_WHERE },
+  });
 
   // The stored average is over that same set: one review, 5.0.
   const average = await recalculateProductRating(db, "p1");

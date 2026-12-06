@@ -13,6 +13,7 @@ import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 import { pathParam } from "@packages/middleware/params";
 import { standingProductReviews } from "@packages/libs/ratings/standing-reviews";
+import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 
 //create product
 export const createProduct = async (
@@ -577,11 +578,17 @@ export const getProductDetails = async (
     // recalculateProductRating uses), so the number a buyer reads describes the
     // average next to it. It used to be the length of the first page of public
     // reviews, which is neither that set nor the whole of it.
-    const ratingsCount = (await standingProductReviews(prisma, product.id)).length;
+    const [standingReviews, publicReviews] = await Promise.all([
+      standingProductReviews(prisma, product.id),
+      // Every public review, which is what the list under the stars shows.
+      prisma.productReviews.count({ where: { productsId: product.id, ...PUBLIC_REVIEW_WHERE } }),
+    ]);
+    const ratingsCount = standingReviews.length;
     return res.status(200).json({
       product: {
         ...product,
         ratingsCount,
+        reviewsCount: publicReviews,
         detailed_description: sanitizeRichHtml(product.detailed_description),
       },
     });
