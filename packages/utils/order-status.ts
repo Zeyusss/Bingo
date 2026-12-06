@@ -71,6 +71,12 @@ export const netSaleOrderWhere = ({
 /** The columns a money figure needs, in one place so no caller forgets one. */
 export const NET_MONEY_SELECT = {
   total: true,
+  // The fee is read off the order rather than recomputed from the rate:
+  // `payment.ts` writes this column from the same number the payment intent
+  // carries as `application_fee_amount`, so it is what the platform actually
+  // took. A reader that narrowed its projection would report every order at no
+  // fee, which reads as the shop keeping the platform's cut.
+  platformFeeMinor: true,
   // `paymentMethod` is here because orderMoneyOf reads it to decide the cash
   // branch: a cash order carries no platform fee. It used to arrive by accident,
   // because the shared ORDER_LINE_VIEW happens to select it for every audience,

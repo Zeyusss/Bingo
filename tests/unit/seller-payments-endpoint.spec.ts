@@ -31,7 +31,7 @@ import {
   getSellerPayments,
 } from "../../apps/order-service/src/controllers/order";
 import { getSellerOrders } from "../../apps/order-service/src/controllers/order/orders";
-import { PLATFORM_FEE_RATE, platformFee } from "@packages/utils/platform-fee";
+import { PLATFORM_FEE_RATE, platformFeeMinorUnits } from "@packages/utils/platform-fee";
 
 const db = prisma as any;
 
@@ -52,6 +52,10 @@ const pageOrder = (id: string, total: number, paymentMethod = "Credit Card") => 
   id,
   total,
   paymentMethod,
+  // What payment.ts writes when it mints the intent: the same number the intent
+  // carries as `application_fee_amount`. A fixture without it would be an order
+  // whose fee was never recorded, which is its own case below.
+  platformFeeMinor: platformFeeMinorUnits(total),
   status: "Paid",
   createdAt: new Date("2026-12-01T10:00:00.000Z"),
   user: { name: "Buyer" },
@@ -236,25 +240,111 @@ describe("the payments filter matches the seller order list's", () => {
   });
 });
 
-describe("the fee this endpoint reports comes from the one shared definition", () => {
-  // The rate used to exist in four places; packages/utils/platform-fee is now the
-  // only one, and the payment intent is charged from it (payment.ts imports
-  // platformFeeMinorUnits). So the assertion is not "two copies agree" - there
-  // are no two copies - but "the number this endpoint reports is that module's
-  // number", which is what makes the seller's fee and the intent's fee the same
-  // money.
-  it("reports the shared module's fee, in major units, floored the way Stripe floors it", async () => {
-    const rows = [pageOrder("a", 1000), pageOrder("b", 999.99), pageOrder("c", 0.04)];
+describe("the fee is the one recorded on the order, not the current rate", () => {
+  // `orders.platformFeeMinor` is written when the payment intent is minted, from
+  // the same number the intent carries as `application_fee_amount` - so it is what
+  // the platform actually took. This endpoint used to apply `PLATFORM_FEE_RATE` at
+  // render time instead, which restated every historical order's fee whenever the
+  // constant moved, and disagreed with the refund, which follows the recorded fee
+  // (`processRefund` sends `refund_application_fee` from the intent). The first
+  // case carries a fee the rate cannot produce, so the formula cannot pass it.
+  it("reports the recorded platformFeeMinor where the rate would say otherwise", async () => {
+    const rows = [{ ...pageOrder("a", 1000), platformFeeMinor: 1500 }];
     db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
 
     const { res } = await call();
 
-    for (const row of res.body.payments) {
-      expect(row.platformFee).toBe(platformFee(row.total));
-      expect(row.sellerEarning).toBeCloseTo(row.total - platformFee(row.total), 10);
-    }
-    // The floored case: 10% of 0.04 EGP is 0.4 piastres, and the intent never
-    // charged a fraction of a piastre, so the fee is zero rather than 0.004.
-    expect(res.body.payments.find((p: any) => p.id === "c").platformFee).toBe(0);
+    expect(res.body.payments[0].platformFee).toBe(15);
+    expect(res.body.payments[0].sellerEarning).toBe(985);
+    expect(res.body.summary.platformFeeTotal).toBe(15);
+    expect(res.body.summary.sellerEarnings).toBe(985);
+    // The rate would have said 100.00 and left the shop 900.00.
+    expect(res.body.payments[0].platformFee).not.toBe(1000 * PLATFORM_FEE_RATE);
+  });
+
+  it("splits the recorded fee with a refund the way Stripe reverses it", async () => {
+    // 400 of 1,000 given back, so the fee that stays is the share of the charge
+    // that stayed: 1,500 minor units * 600 / 1,000 = 900, not the rate's 60.00.
+    const rows = [
+      {
+        ...pageOrder("partial", 1000),
+        platformFeeMinor: 1500,
+        refundedMinor: 40000,
+        refundStatus: "refunded",
+        refundUnattributedAt: null,
+      },
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].platformFee).toBe(9);
+    expect(res.body.payments[0].sellerEarning).toBe(591);
+    expect(res.body.summary.platformFeeTotal).toBe(9);
+  });
+
+  it("keeps the whole recorded fee while a refund is only a reservation", async () => {
+    // refundRecord writes the whole total with a status that is not "refunded":
+    // the money has not moved, so neither the revenue nor the fee move.
+    const rows = [
+      {
+        ...pageOrder("reserved", 1000),
+        platformFeeMinor: 1500,
+        refundedMinor: 100000,
+        refundStatus: "pending",
+        refundUnattributedAt: null,
+      },
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].platformFee).toBe(15);
+    expect(res.body.payments[0].sellerEarning).toBe(985);
+  });
+
+  it("carries no fee on a cash order even when the column holds one", async () => {
+    // Nothing was taken online for a cash order, so there is no intent and no
+    // application fee; the branch is the payment method, not the column.
+    const rows = [{ ...pageOrder("cash", 1000, "Cash on Delivery"), platformFeeMinor: 10000 }];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].platformFee).toBe(0);
+    expect(res.body.payments[0].sellerEarning).toBe(1000);
+  });
+
+  it("reports no fee on an order that records none", async () => {
+    // A row written before the column existed, or one whose write in payment.ts
+    // failed and was logged. The record says the platform took nothing, and this
+    // reports the record rather than applying a rate the order was never charged.
+    const rows = [{ ...pageOrder("legacy", 1000), platformFeeMinor: 0 }];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].platformFee).toBe(0);
+    expect(res.body.payments[0].sellerEarning).toBe(1000);
+  });
+
+  it("does not invent a fraction of a piastre", async () => {
+    // 10% of 0.04 EGP is 0.4 piastres, and the intent never charged a fraction of
+    // a piastre: platformFeeMinorUnits floors it, so the recorded fee is 0.
+    const rows = [pageOrder("c", 0.04)];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].platformFee).toBe(0);
+    expect(res.body.payments[0].sellerEarning).toBe(0.04);
+  });
+
+  it("asks the database for the fee column it now depends on", async () => {
+    await call();
+
+    const summaryRead = db.orders.findMany.mock.calls.at(-1)?.[0];
+    expect(summaryRead?.select?.platformFeeMinor).toBe(true);
+    expect(summaryRead?.select?.total).toBe(true);
   });
 });
