@@ -201,6 +201,27 @@ it("refuses a token that is sitting in another role's cookie, and clears that co
   expect(jar.admin_refresh_token).toBeUndefined();
 });
 
+it("leaves every cookie alone when the lookup itself fails", async () => {
+  // A Redis error is not a verdict on the token. While verifyRefreshToken caught
+  // its own lookup and returned null, an outage was indistinguishable from a dead
+  // key, and the refusal cleared every cookie the browser had - one transient
+  // hiccup would have signed the whole site out for good.
+  jar[REFRESH_COOKIE_BY_ROLE.user] = await issueRefreshToken(
+    account.id,
+    "user",
+    account.tokenVersion,
+  );
+  rds.get.mockRejectedValue(new Error("redis unavailable"));
+
+  const { res, next } = await refresh();
+
+  expect(res.clearCookie).not.toHaveBeenCalled();
+  expect(jar.refresh_token).toBeDefined();
+  expect(res.status).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(next.mock.calls[0][0]).toBeInstanceOf(Error);
+});
+
 it("still refreshes a session presented in its own cookie", async () => {
   jar[REFRESH_COOKIE_BY_ROLE.user] = await issueRefreshToken(
     account.id,
