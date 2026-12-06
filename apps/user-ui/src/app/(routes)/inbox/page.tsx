@@ -130,6 +130,16 @@ const Page = () => {
 
   const { data: messages = [] } = useQuery({
     queryKey: ["messages", conversationId],
+    // The browser's online event is not the socket's reconnect, and it must not
+    // be treated as one. React-query's reconnect refetch replaces the whole
+    // entry with page one, so a reader who had paged back lost the older rows
+    // they were reading with nothing on screen saying so. The thread is
+    // refreshed by this page's own reconnect path instead, which asks first
+    // whether the reader is at the newest page and says so when it is not.
+    // The seller app sets this for every query; here it is set on the query that
+    // pages, because the buyer app's product and order queries are not affected
+    // by this row and their reconnect behaviour should not change with it.
+    refetchOnReconnect: false,
     queryFn: async () => {
       if (!conversationId) return [];
       const res = await axiosInstance.get(
