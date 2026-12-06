@@ -90,9 +90,19 @@ export const otpRateLimiter = rateLimit({
 /**
  * Looser limit for registration, OTP check and password reset routes when auth-service
  * is reached directly (the gateway already limits these to 5 per minute).
+ *
+ * One shared budget per address, deliberately not per route. Six routes mount
+ * this limiter (user-registration, verify-user, reset-password-user,
+ * seller-registration, verify-seller, reset-password-seller), and 60 per 15
+ * minutes is the ceiling for that address across all of them - the same window
+ * an attacker gets for guessing OTPs and resetting passwords. Keying it per
+ * route, the way the neighbours above are keyed, would have multiplied that
+ * ceiling by six the moment this limiter gained a keyGenerator: an edit that
+ * looked like consistency and was a sixfold loosening. The fixed name in the
+ * key is what says so out loud; the address alone is the identity.
  */
 export const sensitiveRouteLimiter = rateLimit({
-  keyGenerator: perIpAndRoute,
+  keyGenerator: (req: any) => `sensitive-route:${clientAddress(req)}`,
   store: new RedisRateLimitStore("auth-sensitive"),
   windowMs: 15 * 60 * 1000,
   max: 60,
