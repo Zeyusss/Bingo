@@ -293,6 +293,7 @@ describe("the seller limiter", () => {
     expect(block).toContain("req.seller?.id");
     expect(block).not.toContain("byUser: true");
   });
+});
 
 // The two writes are one transaction, so a half-written answer cannot exist: a
 // line with no notice leaves the buyer reading an answer the retry writes again,
