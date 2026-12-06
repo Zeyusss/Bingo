@@ -288,11 +288,23 @@ const ReconciliationQueuePage = () => {
                         )}
                       </td>
                       <td className="px-4 py-3">{row.user?.name ?? "No buyer recorded"}</td>
-                      <td className="px-4 py-3">{row.shop?.name ?? "-"}</td>
-                      <td className="px-4 py-3">{money(row.total)}</td>
-                      <td className="px-4 py-3">{methodLabel(row.paymentMethod)}</td>
+                      {/* A long shop name cuts off with the whole of it on hover:
+                          overflowing is worse, and wrapping makes the row taller. */}
                       <td
-                        className={`px-4 py-3 font-medium ${
+                        className="max-w-[12rem] truncate px-4 py-3"
+                        title={row.shop?.name ?? ""}
+                      >
+                        {row.shop?.name ?? "-"}
+                      </td>
+                      <td className="px-4 py-3">{money(row.total)}</td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        {methodLabel(row.paymentMethod)}
+                      </td>
+                      {/* One line per value, digits lined up down the column: "5 d
+                          20 h" wrapped and left a lone "h" on three rows when the
+                          column kept its old width. */}
+                      <td
+                        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums ${
                           isOldest(row.needsReconciliationAt) ? "text-gray-900" : "text-gray-600"
                         }`}
                       >
