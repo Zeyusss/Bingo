@@ -66,9 +66,14 @@ export const MetricsOverview: React.FC = () => {
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
-      title: "System Uptime",
-      value: `${stats?.uptime || 0}%`,
-      description: "Last 30 days",
+      title: "Database",
+      value:
+        stats?.databaseReachable === undefined
+          ? "Unknown"
+          : stats.databaseReachable
+            ? "Reachable"
+            : "Unreachable",
+      description: "At last check",
       icon: <Activity className="h-5 w-5" />,
     },
     {

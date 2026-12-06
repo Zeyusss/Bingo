@@ -34,7 +34,9 @@ export interface SystemStatsData {
   totalUsers: number;
   activeSellers: number;
   ordersToday: number;
-  uptime: number;
+  // Whether the database answered the ping the server sends with this request.
+  // Nothing records a history behind it, so it is not a percentage.
+  databaseReachable: boolean;
   apiLatency: number;
 }
 

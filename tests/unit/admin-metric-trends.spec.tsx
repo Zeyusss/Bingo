@@ -3,8 +3,8 @@
 // It carried six invented deltas ("+12.5% vs last month", "-5.3% vs last hour")
 // and a "Health Score" of 98.5% with no formula behind it: nothing in
 // useSystemStats holds a previous period or a health figure. This renders the
-// real strip with distinctive values from the mocked hook and asserts that the
-// percentages on the cards are the hook's own.
+// real strip with distinctive values from the mocked hook and asserts that what
+// appears on the cards is what the hook returned.
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -12,7 +12,7 @@ const STATS = {
   totalUsers: 5555,
   activeSellers: 111,
   ordersToday: 313,
-  uptime: 99,
+  databaseReachable: true,
   apiLatency: 250,
 };
 
@@ -23,7 +23,7 @@ jest.mock("apps/admin-ui/src/hooks/useDashboardData", () => ({
       totalUsers: 5555,
       activeSellers: 111,
       ordersToday: 313,
-      uptime: 99,
+      databaseReachable: true,
       apiLatency: 250,
     },
     isLoading: false,
@@ -38,8 +38,8 @@ import { MetricsOverview } from "../../apps/admin-ui/src/app/dashboard/component
 // listed them.
 const FABRICATED_TRENDS = [12.5, 8.2, -2.1, 0.1, -5.3, 1.2];
 
-// Every text node that ends in a percent sign: the values the card shows, and
-// nothing else. A delta badge would be one of these too.
+// Every text node that ends in a percent sign: a value the card shows, or a
+// delta badge. The strip should have none of the second kind.
 const percentTexts = (html: string) =>
   Array.from(html.matchAll(/>([^<>]*%)</g)).map((match) => match[1].trim());
 
@@ -49,6 +49,7 @@ describe("admin metric strip", () => {
   it("prints the values the hook returned", () => {
     expect(html).toContain(STATS.totalUsers.toLocaleString());
     expect(html).toContain(STATS.activeSellers.toLocaleString());
+    expect(html).toContain(STATS.ordersToday.toLocaleString());
     expect(html).toContain(`${STATS.apiLatency}ms`);
   });
 
@@ -67,7 +68,8 @@ describe("admin metric strip", () => {
     for (const value of FABRICATED_TRENDS) {
       expect(html).not.toContain(`${value}%`);
     }
-    // The only percentage on the strip is the uptime from the hook.
-    expect(percentTexts(html)).toEqual([`${STATS.uptime}%`]);
+    // The database card reports reachability rather than a rate, so the strip
+    // has no percentage left to show.
+    expect(percentTexts(html)).toEqual([]);
   });
 });
