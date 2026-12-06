@@ -1204,6 +1204,13 @@ export const cleanupAbandonedOrders = async () => {
         // The cost, so it is not a surprise: an order whose intent never dies
         // keeps its reference and is never cleaned up. Row 184 surfaces it
         // in a daily admin digest after 48 hours instead of hiding the risk.
+        //
+        // This is also the only thing keeping a stamped order out of this
+        // delete: the intent sweep deliberately leaves the reference on an
+        // order a person is reconciling, and this filter then skips it. The
+        // stamp is not read here on purpose - the pointer is the evidence that
+        // the order still needs a look. Do not simplify the pointer away in
+        // the sweep without giving this delete the stamp instead.
         AND: [unset("paymentIntentId")],
       },
       data: {

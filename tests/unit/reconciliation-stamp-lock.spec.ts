@@ -96,6 +96,9 @@ const matches = (doc: any, where: any): boolean => {
 const STAMP = new Date("2026-12-06T08:00:00.000Z");
 const HOURS_AGO = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000);
 
+// Its intent is already dead and its window is long gone: the feeder's own
+// intent check would abandon this order, so the stamp is the only thing keeping
+// it pending. That is what makes removing the abandonment arms show up here.
 const stampedPending = () => ({
   id: "order-stamped-pending",
   status: "pending_payment",
@@ -150,7 +153,17 @@ beforeEach(() => {
     return { count: hit.length };
   });
 
-  (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "succeeded" });
+  // Per intent, because the two halves of the path need different states: the
+  // pending order's intent is dead (so the feeder would abandon it), the two
+  // abandoned ones are charged (so the refund path would claim them).
+  const intentStatus: Record<string, string> = {
+    pi_stamped_pending: "canceled",
+    pi_stamped_abandoned: "succeeded",
+    pi_unstamped: "succeeded",
+  };
+  (stripe as any).paymentIntents.retrieve.mockImplementation(async (id: string) => ({
+    status: intentStatus[id] ?? "succeeded",
+  }));
   (stripe as any).paymentIntents.cancel.mockResolvedValue({});
 });
 
