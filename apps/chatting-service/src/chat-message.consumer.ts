@@ -80,6 +80,7 @@ export async function startConsumer(){
                 // wedge the partition: the unique index answers P2002, the
                 // offset resolves, and the next message still gets written.
                 for (const { msg, offset } of valid) {
+                    let storedHere = true;
                     try {
                         await prisma.message.create({
                             data: {
@@ -94,15 +95,24 @@ export async function startConsumer(){
                         // A real write failure (database down) must still
                         // redeliver, so only a duplicate is swallowed.
                         if (!isDuplicateKey(error)) throw error;
+                        storedHere = false;
                         console.log(`chat-message.consumer: message already stored in ${msg.conversationId}, skipping`);
                     }
 
                     resolveOffset(offset);
 
+                    // A row this consumer did not write was written by the
+                    // socket that sent it, which counted the badge already -
+                    // and that member may have been read and cleared since. The
+                    // old code counted it again here, which resurrected a badge
+                    // for a message the reader had already seen. So the count
+                    // happens only for a row this consumer stored itself.
+                    if (!storedHere) continue;
+
                     // Unseen counters are best effort after the insert: a
                     // failed increment must not force a redelivery of written
                     // messages. The key is the message itself, so a redelivery
-                    // counts it once.
+                    // of a row this consumer wrote counts it once.
                     const receiverType = msg.senderType === "user" ? "seller" : "user";
                     try {
                         await incrementUnseenCount(
