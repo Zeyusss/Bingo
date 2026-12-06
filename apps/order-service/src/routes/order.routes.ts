@@ -38,6 +38,7 @@ import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authoriz
 import rateLimit from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
+  ADMIN_CASE_LIMIT,
   caseAdminRateLimiter,
   caseBuyerRateLimiter,
   couponRateLimiter,
@@ -53,17 +54,24 @@ import {
 // the same 20 per minute, the same per-account key - and deliberately the same
 // Redis key prefix and key shape, so an admin working cases and an admin paging
 // the refund queue spend one allowance rather than two.
-const refundQueueAdminRateLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 20,
-  store: new RedisRateLimitStore("order-case-admin"),
+// The window, the limit, the Redis prefix and the key shape all come from
+// ADMIN_CASE_LIMIT, the same constants the case routes' limiter is built from, so
+// the two spend one allowance by construction rather than by two copies of the
+// same strings. Exported so a test can drive both limiters and compare the Redis
+// key each one counts on.
+export const refundQueueAdminRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore(ADMIN_CASE_LIMIT.prefix),
   standardHeaders: true,
   legacyHeaders: false,
   // After isAuthenticated, so the account is what is counted, not the address.
-  keyGenerator: (req: any) => `user-${(req as any).user?.id ?? req.ip ?? "unknown"}`,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  // The queue's own words: these two routes are not the case routes, even though
+  // they share the bucket.
   message: {
     success: false,
-    message: "Too many case actions. Please wait a minute before trying again.",
+    message: "Too many refund queue requests. Please wait a minute before trying again.",
     retryAfter: 60,
   },
 });
