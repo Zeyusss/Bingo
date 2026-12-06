@@ -15,7 +15,9 @@ import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 import { pathParam } from "@packages/middleware/params";
 import {
   blogAdminAuthorSelect,
+  blogAuthorSelect,
   pickBlogAdminAuthor,
+  pickBlogAuthor,
 } from "@packages/libs/user-view";
 
 
@@ -573,6 +575,9 @@ const formatBlogResponse = (blog: any) => {
   const { likes: _likes, ...rest } = withCleanContent(blog);
   return {
     ...rest,
+    // Row 379: the response is narrowed through the same view the read asked
+    // for, so a row that arrives wider than the select cannot widen the page.
+    author: pickBlogAuthor(blog.author),
     likesCount: blog._count?.likes ?? blog.likes?.length ?? 0,
     commentsCount: blog.comments?.length || 0,
     comments: blog.comments ? maskDeletedAuthors(blog.comments) : blog.comments,
@@ -599,25 +604,10 @@ export const getAllPublishedBlogs = async (
       skip: (page - 1) * limit,
       take: limit + 1,
       include: {
-        author: {
-          select: {
-            id: true,
-            name: true,
-            // The blocked flag, so the page can say the seller is no longer
-            // active. One boolean on the author and nothing else: the name and
-            // the shop avatar are all this select carried before (row 354).
-            isBlocked: true,
-            shop: {
-              select: {
-                avatar: {
-                  select: {
-                    url: true,
-                  },
-                },
-              },
-            },
-          },
-        },
+        // Row 379: the byline comes from the shared view, so a column added to
+        // one public read cannot reach the API without the other one and the
+        // constant changing with it.
+        author: { select: blogAuthorSelect() },
         // Row 376: the list needs how many people liked a post, not who they
         // are. Selecting the relation handed every liker's account id and name
         // to an anonymous visitor.
@@ -659,24 +649,8 @@ export const getAllPublishedBlogs = async (
 };
 
 const blogDetailInclude = {
-  author: {
-    select: {
-      id: true,
-      name: true,
-      // Same one field as the list read: the page states that the seller is no
-      // longer active (row 354).
-      isBlocked: true,
-      shop: {
-        select: {
-          avatar: {
-            select: {
-              url: true,
-            },
-          },
-        },
-      },
-    },
-  },
+  // Row 379: the same byline view as the list read.
+  author: { select: blogAuthorSelect() },
   // Row 376: same as the list - the detail reports the count, never the people.
   _count: { select: { likes: true } },
   comments: {
