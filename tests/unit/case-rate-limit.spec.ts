@@ -62,9 +62,19 @@ describe("the limiter key", () => {
     r.incr.mockResolvedValue(31);
     const { res, next } = await call(caseBuyerRateLimiter, { ip: "10.0.0.7", user: { id: "buyer-1" } });
     expect(res.status).toHaveBeenCalledWith(429);
-    expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ success: false, retryAfter: 60 }),
+    // The wait is the Retry-After header and the body is the envelope. The body
+    // field this used to assert on was read by nothing.
+    expect(res.set).toHaveBeenCalledWith(
+      expect.objectContaining({ "Retry-After": "60" }),
     );
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", code: "rate_limited" }),
+    );
+    // And the old shape is gone rather than sitting next to the new one: a body
+    // carrying both success:false and the envelope would pass the assertion
+    // above.
+    expect(res.json.mock.calls[0][0]).not.toHaveProperty("success");
+    expect(res.json.mock.calls[0][0]).not.toHaveProperty("retryAfter");
     expect(next).not.toHaveBeenCalled();
   });
 

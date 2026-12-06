@@ -156,14 +156,19 @@ export const createPaymentIntent = async (
       Math.abs(amount - expectedTotal) > 0.01
     ) {
       return res.status(400).json({
-        error: "Payment amount does not match checkout session.",
+        status: "error",
+        message:
+          "The amount does not match this checkout's total. Reload the checkout and try again.",
+        code: "amount_mismatch",
       });
     }
 
     const minimumAmount = 50;
     if (expectedTotal < minimumAmount) {
       return res.status(400).json({
-        error: `Minimum order amount is ${minimumAmount} EGP. Current amount: ${expectedTotal} EGP`,
+        status: "error",
+        message: `The minimum order is ${minimumAmount} EGP. This checkout is ${expectedTotal} EGP.`,
+        code: "below_minimum",
       });
     }
 

@@ -266,11 +266,12 @@ export const triggerAbandonedCartEmailForUser = async (req: Request, res: Respon
     const rateLimit = checkRateLimit(rateLimitKey, 5, 60 * 60 * 1000); // 5 requests per hour
     if (!rateLimit.allowed) {
       auditLog('automated_trigger_rate_limited', userId, { clientIP, userAgent }, false, 'Rate limit exceeded');
+      const retryAfter = Math.ceil((rateLimit.resetTime! - Date.now()) / 1000);
+      res.setHeader('Retry-After', String(retryAfter));
       return res.status(429).json({
-        success: false,
+        status: 'error',
         message: 'Rate limit exceeded. Maximum 5 requests per hour for automated systems.',
-        code: 'RATE_LIMIT_EXCEEDED',
-        retryAfter: Math.ceil((rateLimit.resetTime! - Date.now()) / 1000),
+        code: 'rate_limited',
         timestamp: new Date().toISOString()
       });
     }
@@ -303,11 +304,13 @@ export const triggerAbandonedCartEmailForUser = async (req: Request, res: Respon
           hoursSinceLastEmail: hoursSinceLastEmail.toFixed(2),
           lastEmailSent: existingRecord.emailSentAt.toISOString()
         }, false, 'Spam prevention');
+        // Not traffic shaping: a 24-hour cooldown on one email, so the code
+        // stays specific. The number goes in the header like every other 429.
+        res.setHeader('Retry-After', String(Math.ceil((24 - hoursSinceLastEmail) * 3600)));
         return res.status(429).json({
-          success: false,
+          status: 'error',
           message: `Email was already sent ${hoursSinceLastEmail.toFixed(1)} hours ago. Minimum 24 hours between emails.`,
           code: 'EMAIL_COOLDOWN_ACTIVE',
-          retryAfter: Math.ceil((24 - hoursSinceLastEmail) * 3600),
           lastEmailSent: existingRecord.emailSentAt.toISOString(),
           timestamp: new Date().toISOString()
         });
@@ -409,11 +412,12 @@ export const adminForceAbandonedCartEmail = async (req: Request, res: Response) 
         clientIP, 
         userAgent 
       }, false, 'Admin rate limit exceeded');
+      const retryAfter = Math.ceil((rateLimit.resetTime! - Date.now()) / 1000);
+      res.setHeader('Retry-After', String(retryAfter));
       return res.status(429).json({
-        success: false,
+        status: 'error',
         message: 'Admin rate limit exceeded. Maximum 20 requests per hour.',
-        code: 'ADMIN_RATE_LIMIT_EXCEEDED',
-        retryAfter: Math.ceil((rateLimit.resetTime! - Date.now()) / 1000),
+        code: 'rate_limited',
         timestamp: new Date().toISOString()
       });
     }
