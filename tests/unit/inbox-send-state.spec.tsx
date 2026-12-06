@@ -1,0 +1,85 @@
+/** @jest-environment jsdom */
+import React from "react";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+
+const chat = {
+  conversationId: "c1", unreadCount: 0, lastMessage: "previous",
+  seller: { id: "s1", name: "Seller" }, user: { id: "u1", name: "Buyer" },
+};
+const conversations = [chat];
+const messages: any[] = [];
+const socket = { readyState: 3, send: jest.fn(), onmessage: null };
+const client = { setQueryData: jest.fn(), getQueryData: jest.fn(() => messages), invalidateQueries: jest.fn(async () => {}) };
+const params = { get: () => "c1" };
+const router = { push: jest.fn() };
+const buyer = { user: { id: "u1" } };
+const seller = { seller: { id: "s1" } };
+const context = { ws: socket, wsReady: false };
+
+jest.mock("next/navigation", () => ({ useSearchParams: () => params, useRouter: () => router }));
+jest.mock("next/image", () => ({ __esModule: true, default: () => null }));
+jest.mock("@tanstack/react-query", () => ({
+  useQueryClient: () => client,
+  useQuery: ({ queryKey }: any) => ({ data: queryKey[0] === "messages" ? messages : conversations, isLoading: false }),
+}));
+jest.mock("apps/user-ui/src/hooks/useRequiredAuth", () => ({ __esModule: true, default: () => buyer }));
+jest.mock("apps/seller-ui/src/hooks/useSeller", () => ({ __esModule: true, default: () => seller }));
+jest.mock("apps/user-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
+jest.mock("apps/seller-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: {} }));
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: {} }));
+
+// The real pages own the handlers. Only the input widget is replaced, exposing
+// both callbacks so this catches a missing guard in either text or image send.
+const input = ({ message, setMessage, onSendMessage, onSendImage }: any) => (
+  <form onSubmit={onSendMessage}>
+    <input aria-label="Draft" value={message} onChange={(e) => setMessage(e.target.value)} />
+    <button type="submit">Send text</button>
+    <button type="button" onClick={() => onSendImage("https://images.test/photo.png")}>Send image</button>
+  </form>
+);
+jest.mock("apps/user-ui/src/shared/components/chats/chatinput", () => ({ __esModule: true, default: (props: any) => input(props) }));
+jest.mock("apps/seller-ui/src/shared/components/chats/chatinput", () => ({ __esModule: true, default: (props: any) => input(props) }));
+
+import BuyerInbox from "../../apps/user-ui/src/app/(routes)/inbox/page";
+import SellerInbox from "../../apps/seller-ui/src/app/(routes)/dashboard/inbox/page";
+
+beforeEach(() => { jest.clearAllMocks(); socket.readyState = WebSocket.CLOSED; });
+afterEach(cleanup);
+
+for (const [side, Inbox] of [["buyer", BuyerInbox], ["seller", SellerInbox]] as const) {
+  for (const state of [WebSocket.CONNECTING, WebSocket.CLOSED]) {
+    it(`${side} refuses text and image before drawing a bubble when socket state is ${state}`, () => {
+      socket.readyState = state;
+      render(<Inbox />);
+      fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "keep this draft" } });
+      fireEvent.click(screen.getByText("Send text"));
+      expect(screen.getByText(/Your message was not sent/)).toBeTruthy();
+      expect((screen.getByLabelText("Draft") as HTMLInputElement).value).toBe("keep this draft");
+      expect(client.setQueryData).not.toHaveBeenCalled();
+      expect(socket.send).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByText("Send image"));
+      expect(screen.getByText(/Your image was not sent/)).toBeTruthy();
+      expect(client.setQueryData).not.toHaveBeenCalled();
+      expect(socket.send).not.toHaveBeenCalled();
+    });
+  }
+  it(`${side} refuses an image independently while CLOSED`, () => {
+    render(<Inbox />);
+    fireEvent.click(screen.getByText("Send image"));
+    expect(screen.getByText(/Your image was not sent/)).toBeTruthy();
+    expect(client.setQueryData).not.toHaveBeenCalled();
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+  it(`${side} can send text and image while OPEN`, () => {
+    socket.readyState = WebSocket.OPEN;
+    render(<Inbox />);
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "connected" } });
+    fireEvent.click(screen.getByText("Send text"));
+    expect(socket.send).toHaveBeenCalledWith(expect.stringContaining('"messageBody":"connected"'));
+    expect(client.setQueryData).toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Send image"));
+    expect(socket.send).toHaveBeenCalledWith(expect.stringContaining('"messageBody":"https://images.test/photo.png"'));
+  });
+}

@@ -36,6 +36,7 @@ class FakeWS {
 const fetchMock = jest.fn();
 (global as any).fetch = fetchMock;
 
+import { STABLE_OPEN_MS } from "@packages/utils/socket-retry";
 import { WebSocketProvider } from "../../apps/user-ui/src/context/web-socket-context";
 import { WebSocketProvider as SellerProvider } from "../../apps/seller-ui/src/context/web-socket-context";
 
@@ -54,8 +55,7 @@ afterEach(() => { cleanup(); jest.useRealTimers(); });
 // One open-then-immediate-close, which is the flap the row is about: the server
 // accepted the connection and dropped it at once.
 const flap = async (instance: FakeWS) => {
-  instance.fireOpen();
-  instance.fireClose();
+  act(() => { instance.fireOpen(); instance.fireClose(); });
   await flush();
 };
 
@@ -90,6 +90,52 @@ it("a seller socket that opens and drops at once still backs off", async () => {
   expect(FakeWS.instances).toHaveLength(2);
   act(() => { jest.advanceTimersByTime(1000); });
   expect(FakeWS.instances).toHaveLength(3);
+});
+
+// The guarantee the budget exists for is only real if the provider tells it when
+// a connection opened: with `budget.noteOpen` deleted, every case above still
+// passes, because a flap looks the same as never connecting. A connection that
+// stays up is the case that names the line.
+it("a buyer socket that stays up resets the wait to one second", async () => {
+  render(React.createElement(WebSocketProvider, { user: { id: "u3" } }, React.createElement("div")));
+
+  // Spend the budget first, so a reset is visible against a grown wait.
+  await flap(FakeWS.instances[0]);
+  act(() => { jest.advanceTimersByTime(1000); });
+  await flap(FakeWS.instances[1]);
+  act(() => { jest.advanceTimersByTime(2000); });
+  expect(FakeWS.instances).toHaveLength(3);
+
+  // A connection that opens and stays past the stable window.
+  act(() => { FakeWS.instances[2].fireOpen(); });
+  act(() => { jest.advanceTimersByTime(STABLE_OPEN_MS + 1000); });
+  act(() => { FakeWS.instances[2].fireClose(); });
+  await flush();
+
+  act(() => { jest.advanceTimersByTime(999); });
+  expect(FakeWS.instances).toHaveLength(3);
+  act(() => { jest.advanceTimersByTime(1); });
+  expect(FakeWS.instances).toHaveLength(4);
+});
+
+it("a seller socket that stays up resets the wait to one second", async () => {
+  render(React.createElement(SellerProvider, { seller: { id: "s3" } }, React.createElement("div")));
+
+  await flap(FakeWS.instances[0]);
+  act(() => { jest.advanceTimersByTime(1000); });
+  await flap(FakeWS.instances[1]);
+  act(() => { jest.advanceTimersByTime(2000); });
+  expect(FakeWS.instances).toHaveLength(3);
+
+  act(() => { FakeWS.instances[2].fireOpen(); });
+  act(() => { jest.advanceTimersByTime(STABLE_OPEN_MS + 1000); });
+  act(() => { FakeWS.instances[2].fireClose(); });
+  await flush();
+
+  act(() => { jest.advanceTimersByTime(999); });
+  expect(FakeWS.instances).toHaveLength(3);
+  act(() => { jest.advanceTimersByTime(1); });
+  expect(FakeWS.instances).toHaveLength(4);
 });
 
 it("a close whose refresh outlives the provider does not reconnect", async () => {

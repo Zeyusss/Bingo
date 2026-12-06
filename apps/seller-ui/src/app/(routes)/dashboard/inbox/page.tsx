@@ -72,6 +72,7 @@ const ChatPageInner = () => {
   const [chats, setChats] = useState<any[]>([]);
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
+  const [sendError, setSendError] = useState<string | null>(null);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
 
   const { data: messages = [] } = useQuery({
@@ -294,14 +295,12 @@ const ChatPageInner = () => {
 
   const handleSend = (e: any) => {
     e.preventDefault();
-    if (
-      !message.trim() ||
-      !selectedChat ||
-      !ws ||
-      !seller ||
-      ws.readyState !== WebSocket.OPEN
-    )
+    if (!message.trim() || !selectedChat || !seller) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
       return;
+    }
+    setSendError(null);
 
     const payload = {
       fromUserId: seller.id,
@@ -347,8 +346,13 @@ const ChatPageInner = () => {
   };
 
   const handleSendImage = (imageUrl: string) => {
-    if (!selectedChat || !ws || !seller) return;
+    if (!selectedChat || !seller) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setSendError("Chat is reconnecting. Your image was not sent. Try again when connected.");
+      return;
+    }
 
+    setSendError(null);
     const payload = {
       fromUserId: seller.id,
       toUserId: selectedChat.user.id,
@@ -579,6 +583,7 @@ const ChatPageInner = () => {
                   ))}
                 </div>
 
+                {sendError && <div role="alert" className="px-4 py-3 text-sm text-red-700">{sendError}</div>}
                 <ChatInput
                   message={message}
                   setMessage={setMessage}
