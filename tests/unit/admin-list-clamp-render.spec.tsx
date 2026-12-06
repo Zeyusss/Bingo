@@ -17,10 +17,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/re
 // teaching the shared config a second root.
 jest.mock(
   "@/utils/format-currency",
-  () => ({
-    formatEgp: (value: number) => `${value} EGP`,
-    orderStatusClass: () => "status",
-  }),
+  () => jest.requireActual("../../apps/admin-ui/src/utils/format-currency"),
   { virtual: true }
 );
 
@@ -111,8 +108,10 @@ describe("orders", () => {
       const page = options.queryKey[1] as number;
       requested.push(page);
       if (page >= 3) shrunk = true;
+      // The server echoes the page it was asked for, so the overshoot really does
+      // say "page 3 of 2" - which is the text the unclamped screen renders.
       const totalPages = shrunk ? 2 : 3;
-      return { data: orderPage(shrunk ? Math.min(page, 2) : page, totalPages), isLoading: false };
+      return { data: orderPage(page, totalPages), isLoading: false };
     });
 
     render(React.createElement(OrdersPage));
