@@ -2356,7 +2356,7 @@ export const resolveDeliveryDispute = async (
     let refundAccepted = false;
     let refundUnknown = false;
     if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
-      const { processRefund, refundAlreadyIssued } = require("../../utils/processRefund");
+      const { processRefund, refundStateAtProvider } = require("../../utils/processRefund");
       const refundOrder = {
         id: order.id,
         paymentMethod: order.paymentMethod,
@@ -2373,18 +2373,25 @@ export const resolveDeliveryDispute = async (
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
         // The call may have reached the provider even though no answer came back.
-        let state: boolean | null = null;
+        // What it may have reached it with is not the same as what it paid out:
+        // a pending or requires_action refund is live at the provider and can
+        // still fail, so recording it as refunded closed the row with nothing
+        // watching it. Only a refund the provider has actually paid out is
+        // recorded as refunded; anything else stays pending, which is the status
+        // the reconciliation job keeps checking and hands to a person after a day.
+        let paidOut: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
         try {
-          state = await refundAlreadyIssued(refundOrder);
+          paidOut = await refundStateAtProvider(refundOrder);
         } catch { /* unknown: stays pending */ }
-        // Pending is picked up by the refund reconciliation job, which confirms
-        // it at the provider or hands it to an admin after a day. state === false
-        // means the provider definitely has no refund, which keeps the wording a
-        // failed refund gets; null, or a check that threw, is the unknown case.
-        refundOutcome = state === true ? "refunded" : "pending";
-        // == null, not === null: an undefined answer from the check is just as
-        // unknown as a null one, and it must not fall through to "it failed".
-        refundUnknown = state == null;
+        refundOutcome = paidOut === "succeeded" ? "refunded" : "pending";
+        // "inflight" is a refund the provider took and has not paid out yet, so
+        // both sides are told it is settling rather than that it failed: the
+        // seller reads this too, and "it did not go through" invites them to pay
+        // the buyer again out of pocket.
+        refundAccepted = paidOut === "inflight";
+        // Only a read that failed is unknown. "none" means the provider
+        // definitely has no refund, which keeps the failed-refund wording.
+        refundUnknown = paidOut === "unknown";
       }
       // "pending" is not written here: a pending refund stays pending so the
       // reconciliation job keeps watching it, and only a settled or a hand
@@ -2903,27 +2910,30 @@ export const settleManualOrderRefund = async (
     // three answers are the same for both statuses.
     const couldHaveProviderRefund = Boolean(order.paymentIntentId);
     if (couldHaveProviderRefund) {
-      const { refundAlreadyIssued } = require("../../utils/processRefund");
-      let issued: boolean | null = null;
+      // Four answers, not three. "A refund is live at the provider" counts one
+      // it has accepted but not paid out, and recording that as refunded closed a
+      // row that could still fail - while this route's own confirm copy warns
+      // that the provider may still be sending it.
+      //
+      // Read-only by construction: this function has no repair path, so the click
+      // that records a hand payout cannot send a refund. The old check had to be
+      // told not to, because left on it issued a fresh refund for an intent whose
+      // attempts had all failed - real money, no ledger row, on exactly the rows
+      // this question exists for.
+      const { refundStateAtProvider } = require("../../utils/processRefund");
+      let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
       try {
-        issued = await refundAlreadyIssued(
-          {
-            id: order.id,
-            paymentMethod: order.paymentMethod,
-            paymentIntentId: order.paymentIntentId,
-            total: order.total,
-          },
-          // Read-only: this question must never issue a refund. With the repair
-          // left on, an intent whose refunds all failed got a fresh refund from
-          // Stripe on the click that was recording a hand payout - real money, no
-          // ledger row, and the dialog had just told the admin to pay by hand.
-          { repair: false }
-        );
+        providerState = await refundStateAtProvider({
+          id: order.id,
+          paymentMethod: order.paymentMethod,
+          paymentIntentId: order.paymentIntentId,
+          total: order.total,
+        });
       } catch {
         // Unknown is not "no": nothing is recorded on a guess.
-        issued = null;
+        providerState = "unknown";
       }
-      if (issued === true) {
+      if (providerState === "succeeded") {
         // The money did move and only the status write was lost. Record that,
         // rather than a second payout for the same refund.
         await prisma.orders.updateMany({
@@ -2948,7 +2958,18 @@ export const settleManualOrderRefund = async (
           amountMinor: orderTotalMinor(order.total),
         });
       }
-      if (issued !== false) {
+      if (providerState === "inflight") {
+        // The provider has this refund and has not paid it out. It can still
+        // fail, so the row is not closed and no payout is recorded over it: it
+        // stays in the queue, which is what the confirm copy already told the
+        // person clicking.
+        return sendApiError(
+          res,
+          409,
+          "The payment provider has this refund and has not paid it out yet, so nothing was written. It may still be sending it: check the provider, then settle this row or leave it to them."
+        );
+      }
+      if (providerState !== "none") {
         return sendApiError(
           res,
           409,
@@ -3423,7 +3444,39 @@ export const cancelOrder = async (
         });
       } catch { /* treated as unknown below */ }
       if (refundState === true) {
-        refundResult = { refunded: true, pending: false, message: "Refund confirmed at the provider after a lost response." };
+        // A refund that is live at the provider is not a refund it has paid out:
+        // a pending or requires_action one can still fail. Only money the
+        // provider has actually sent is recorded as refunded. Anything else keeps
+        // the order Cancelled with a pending refund, which the sweep keeps
+        // checking and hands to a person after a day.
+        let paidOut: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
+        try {
+          const { refundStateAtProvider } = require("../../utils/processRefund");
+          paidOut = await refundStateAtProvider({
+            id: order.id,
+            paymentMethod: order.paymentMethod,
+            paymentIntentId: order.paymentIntentId,
+            total: order.total,
+          });
+        } catch { /* unknown: not paid out as far as anyone can say */ }
+        if (paidOut === "succeeded") {
+          refundResult = { refunded: true, pending: false, message: "Refund confirmed at the provider after a lost response." };
+        } else {
+          // Only inflight means the provider holds this refund and has not paid it
+          // out. none has no refund at all and unknown could not be read, so
+          // neither may be described as one the provider is still sending.
+          const why =
+            paidOut === "inflight"
+              ? "The provider has this refund and has not paid it out yet"
+              : paidOut === "none"
+                ? "The provider reported no refund for this order"
+                : "The provider's state could not be read";
+          refundResult = {
+            refunded: false,
+            pending: true,
+            message: `${why}; it stays pending and the reconciliation job keeps checking it.`,
+          };
+        }
       } else if (refundState === null) {
         // Nobody can say whether the money moved. Keep the cancellation with
         // refundStatus "pending" so the order is found and settled by hand,
@@ -3591,8 +3644,9 @@ export const cancelOrder = async (
           "The refund could not be processed and the cancellation could not be undone. The order stays cancelled with the refund marked for manual settling; please contact support and we will finish it by hand.",
         );
       }
-      // refundState === true: the refund exists at the provider, so the
-      // cancellation stands and the success path below marks it refunded.
+      // refundState === true: a refund is live at the provider, so the
+      // cancellation stands. Whether the order is recorded as refunded depends on
+      // whether the provider has paid it out, decided above.
     }
 
     // A cash on delivery order has nothing to refund, so it records no refund
