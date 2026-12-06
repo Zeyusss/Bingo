@@ -29,7 +29,13 @@ export const topShops = async (
         // list used to carry are never written to an order.
         ...netSaleOrderWhere(),
       },
-      select: { shopId: true, total: true, refundedMinor: true, refundStatus: true },
+      select: {
+        shopId: true,
+        total: true,
+        refundedMinor: true,
+        refundStatus: true,
+        refundUnattributedAt: true,
+      },
     });
     const netByShop = new Map<string, number>();
     for (const row of salesRows) {

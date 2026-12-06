@@ -160,6 +160,7 @@ export const sellerDetailSelect = () => ({
           isDeleted: true,
           refundedMinor: true,
           refundStatus: true,
+          refundUnattributedAt: true,
         },
       },
     },
@@ -178,6 +179,7 @@ const USER_DETAIL_ORDER_VIEW = {
   // are read by the handler and never reach the response.
   refundedMinor: true,
   refundStatus: true,
+  refundUnattributedAt: true,
 } as const;
 
 export const userDetailSelect = () => ({

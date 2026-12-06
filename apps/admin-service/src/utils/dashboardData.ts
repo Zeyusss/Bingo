@@ -44,7 +44,12 @@ export async function fetchRevenueData() {
           // chart used to count what had been handed back.
           ...netSaleOrderWhere(),
         },
-        select: { total: true, refundedMinor: true, refundStatus: true },
+        select: {
+          total: true,
+          refundedMinor: true,
+          refundStatus: true,
+          refundUnattributedAt: true,
+        },
       });
       const total = orders.reduce((sum, o) => sum + netRevenueOf(o), 0);
       return { x: m.label, y: total };

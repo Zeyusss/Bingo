@@ -144,7 +144,13 @@ export async function fetchShopRevenueData(
     },
     // Net of refunds: a refunded order keeps `Paid`, so a chart summed over
     // total showed money that had already been given back.
-    select: { total: true, refundedMinor: true, refundStatus: true, createdAt: true },
+    select: {
+      total: true,
+      refundedMinor: true,
+      refundStatus: true,
+      refundUnattributedAt: true,
+      createdAt: true,
+    },
   });
 
   const revenueByLabel = new Map(dataPoints.map((d) => [d.label, 0]));
