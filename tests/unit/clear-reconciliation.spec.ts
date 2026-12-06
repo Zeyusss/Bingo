@@ -32,6 +32,13 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   OutOfStockError,
 }));
 
+// The provider is asked for the charge's refunds, because a hand refund writes
+// nothing on the order. Every case below says what it answers.
+const refundStateAtProvider = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+}));
+
 import prisma from "@packages/libs/prisma";
 import { clearReconciliation } from "../../apps/order-service/src/controllers/order/reconciliation";
 
@@ -236,6 +243,40 @@ describe("clearing a reconciliation stamp", () => {
       expect.objectContaining({ message: expect.stringContaining("no longer waiting") }),
     );
     expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the order records money already refunded", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 30000 }));
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toMatch(/already recorded/);
+    // Nothing was completed and the stamp is still on the order.
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the provider shows a refund the order does not know about", async () => {
+    refundStateAtProvider.mockResolvedValue("succeeded");
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toMatch(/provider shows a refund/);
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("completes when the provider cannot be asked and the order records nothing", async () => {
+    refundStateAtProvider.mockResolvedValue("unknown");
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    completeOrders.mockResolvedValue([{ id: "order-1", status: "Paid" }]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(completeOrders).toHaveBeenCalled();
   });
 
   it("refuses an order that carries no stamp", async () => {

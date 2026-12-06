@@ -14,6 +14,8 @@ import {
 } from "../../utils/reconciliation-stock";
 import { completeOrders, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
+import { refundAlreadyReturned } from "../../utils/reconciliation-money";
+import { refundStateAtProvider } from "../../utils/processRefund";
 
 const logger = createLogger("order-service");
 
@@ -88,6 +90,29 @@ export const clearReconciliation = async (
         res,
         409,
         "This order is not waiting for reconciliation, so there is nothing to clear.",
+      );
+    }
+
+    // The money decides this, not the stamp. A refund issued by hand in the
+    // payment provider writes no status on the order, so the claim below would
+    // still match and the order would complete with the buyer already paid back.
+    // Refuse while the money is returned or on its way back, and leave the stamp
+    // where it is: the row stays in the queue with its reason.
+    const providerState = await refundStateAtProvider({
+      id: order.id,
+      paymentMethod: order.paymentMethod ?? null,
+      paymentIntentId: order.paymentIntentId ?? null,
+      total: Number(order.total ?? 0),
+    });
+    const moneyRefused = refundAlreadyReturned(order, providerState);
+    if (moneyRefused) {
+      logger.warning(
+        `Reconciliation clear refused for order ${order.id}: money already returned (refundStatus ${order.refundStatus ?? "none"}, refundedMinor ${order.refundedMinor ?? 0}, provider ${providerState}).`,
+      );
+      return sendApiError(
+        res,
+        409,
+        `${moneyRefused} Nothing was changed and the reconciliation stamp is still on it.`,
       );
     }
 

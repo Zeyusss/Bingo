@@ -30,6 +30,8 @@ export type ReconciliationQueueRow = {
   status: string;
   total: number;
   paymentMethod?: string | null;
+  refundStatus?: string | null;
+  refundedMinor?: number | null;
   needsReconciliationAt: string;
   reconciliationReason?: string | null;
   createdAt: string;
@@ -82,6 +84,13 @@ const waitingFor = (stamp: string) => {
 // How long a row has been waiting decides how loud it is: the queue is oldest
 // first, so the darker rows are the next ones to look at.
 const isOldest = (stamp: string) => Date.now() - new Date(stamp).getTime() >= 48 * 3_600_000;
+
+// The money, so the row does not offer a completion the clear route would refuse.
+// A hand refund in the payment provider writes no status here, so the route asks
+// the provider too; the screen only knows what the order itself records.
+const REFUND_STATES = ["pending", "manual", "manual_pending", "refunded"];
+const moneyReturned = (row: ReconciliationQueueRow) =>
+  Number(row.refundedMinor ?? 0) > 0 || REFUND_STATES.includes(String(row.refundStatus ?? ""));
 
 // The date in the row, so an admin on the phone can say "the order from
 // 2 December, e0f001" and paste the id from the copy control.
@@ -190,8 +199,10 @@ const ReconciliationQueuePage = () => {
           <h1 className="text-2xl font-semibold text-gray-900">Orders needing reconciliation</h1>
           <p className="mt-1 text-sm text-gray-600 max-w-3xl">
             A payment landed on these orders after their stock had been released, so they were
-            never completed and nothing automatic will touch them. Each one needs a person to
-            decide: complete it from the units that are available now, or refund it from the order.
+            never completed and nothing automatic will touch them. Complete one when its units are
+            available again. There is no refund action on this screen: if the money has to go back,
+            refund it in the payment provider, and a completion here is refused once a refund is
+            recorded - so a row whose money has gone back stays in this queue.
           </p>
         </div>
         <button
@@ -311,14 +322,23 @@ const ReconciliationQueuePage = () => {
                         {waitingFor(row.needsReconciliationAt)}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => void clear(row)}
-                          disabled={clearing === row.id}
-                          className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
-                        >
-                          <AlertTriangle size={14} />
-                          {clearing === row.id ? "Completing..." : "Complete order"}
-                        </button>
+                        {moneyReturned(row) ? (
+                          <span
+                            className="text-xs text-gray-500"
+                            title="A refund is recorded on this order, so completing it would deliver an order the buyer has been paid back for."
+                          >
+                            Money refunded
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => void clear(row)}
+                            disabled={clearing === row.id}
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+                          >
+                            <AlertTriangle size={14} />
+                            {clearing === row.id ? "Completing..." : "Complete order"}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}

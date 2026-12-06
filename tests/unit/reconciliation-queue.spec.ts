@@ -126,12 +126,16 @@ describe("the reconciliation queue", () => {
     expect(select.user).toEqual({ select: { id: true, name: true } });
     expect(select.shop).toEqual({ select: { id: true, name: true } });
     // The fields the screen needs to decide, and no address, items or intent.
+    // The two refund fields are what stop the row offering a completion the clear
+    // route refuses: an order whose money has gone back shows no button.
     expect(Object.keys(select).sort()).toEqual([
       "createdAt",
       "id",
       "needsReconciliationAt",
       "paymentMethod",
       "reconciliationReason",
+      "refundStatus",
+      "refundedMinor",
       "shop",
       "status",
       "total",

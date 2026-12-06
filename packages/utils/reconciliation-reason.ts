@@ -8,4 +8,4 @@
 // like before: eighteen of twenty rows with the same sentence under a column
 // heading that promised something specific.
 export const DEFAULT_RECONCILIATION_REASON =
-  "Payment captured for an order whose stock is no longer held. The order was not completed; refund or re-source it.";
+  "Payment captured for an order whose stock is no longer held. The order was not completed and nothing automatic will touch it.";
