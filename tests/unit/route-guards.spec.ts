@@ -98,6 +98,12 @@ describe("every route file is read", () => {
     expect(explain(fixtureViolations("inline-router"))).toContain("api");
   });
 
+  it("fails on a router built in this file and mounted with no path", () => {
+    // router.use(zzInner) read as a base guard, and zzInner's routes were
+    // invisible.
+    expect(fixtureRules("no-path-mount")).toContain("unsupported-construct");
+  });
+
   it("fails on a mount whose second argument is not a bare identifier", () => {
     // router.use("/x", require("./y").default) fell through the silent continue.
     expect(fixtureRules("require-mount")).toContain("unsupported-construct");
