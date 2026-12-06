@@ -2,6 +2,8 @@
 // safe. The bug these cases exist for: a run whose lease expired mid-flight
 // releasing the lease a later run had taken.
 
+import { RELEASE_IF_OURS } from "@packages/libs/cron-lock";
+
 jest.mock("@packages/libs/redis", () => {
   const store = new Map<string, string>();
   const api = {
@@ -10,12 +12,31 @@ jest.mock("@packages/libs/redis", () => {
       store.set(key, value);
       return "OK";
     }),
-    eval: jest.fn(async (_script: string, _keys: number, key: string, token: string) => {
-      if (store.get(key) === token) {
+    // Refuse anything that is not the compare-and-delete this module ships, so
+    // a mutated script, or a swapped key and token, fails here instead of
+    // shipping a release that clears another run's claim. The fake must not be
+    // more forgiving than Redis is of the wrong program.
+    // The fake reads the program it is handed instead of reimplementing the one
+    // we meant to write: a script that compares the token deletes only on a
+    // match, a bare delete deletes anyway, and anything else is refused. So a
+    // mutated script fails the behavioural cases, not just a text assertion.
+    eval: jest.fn(async (script: string, keys: number, key: string, token: string) => {
+      if (keys !== 1) throw new Error(`expected 1 key, got ${keys}`);
+      const comparesToken = /redis\.call\("get", KEYS\[1\]\) == ARGV\[1\]/.test(script);
+      const deletesInsideBranch = /then\s+return redis\.call\("del", KEYS\[1\]\)/.test(script);
+      const deletesAnyway = /^\s*return redis\.call\("del", KEYS\[1\]\)\s*;?\s*$/.test(script);
+      if (comparesToken && deletesInsideBranch) {
+        if (store.get(key) === token) {
+          store.delete(key);
+          return 1;
+        }
+        return 0;
+      }
+      if (deletesAnyway) {
         store.delete(key);
         return 1;
       }
-      return 0;
+      throw new Error("eval called with a script this test does not understand");
     }),
     __store: store,
   };
@@ -34,9 +55,23 @@ import redis from "@packages/libs/redis";
 
 const store = (redis as any).__store as Map<string, string>;
 
+
 beforeEach(() => {
   store.clear();
   jest.clearAllMocks();
+});
+
+describe("the release program", () => {
+  it("deletes only inside the branch that found our token", () => {
+    expect(RELEASE_IF_OURS).toMatch(/redis\.call\("get", KEYS\[1\]\) == ARGV\[1\]/);
+    expect(RELEASE_IF_OURS).toMatch(/then\s+return redis\.call\("del", KEYS\[1\]\)/);
+  });
+
+  it("is called with the script, one key, the key and the token", async () => {
+    const claim = await claimCronRun("probe", 60_000);
+    await claim!.release();
+    expect(redis.eval).toHaveBeenCalledWith(RELEASE_IF_OURS, 1, "cron-lock:probe", expect.any(String));
+  });
 });
 
 describe("the cron claim", () => {

@@ -8,7 +8,7 @@ const logger = createLogger("cron");
 // the compare is exact: a run whose TTL expired mid-flight no longer owns the
 // key, and an unconditional DEL there would clear the claim a later tick had
 // taken - the same bug as a lease released by whoever finishes last.
-const RELEASE_IF_OURS = `
+export const RELEASE_IF_OURS = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
   return redis.call("del", KEYS[1])
 end
@@ -81,6 +81,14 @@ export const claimCronRun = (name: string, ttlMs: number): Promise<Lease | null>
  * Run `run` while holding the named cron claim, and give the claim back
  * whether the run finishes or throws. `ran: false` means another replica had
  * it and nothing ran here.
+ *
+ * This changes what the claim means: "one run at a time" rather than "one run
+ * per interval". Every replica schedules its own tick, so a replica whose tick
+ * lands seconds after another finished takes the released claim and runs the
+ * same job again inside the same interval. That is harmless only when the work
+ * is safe to repeat - so a job that adopts this needs a per-row guard (a
+ * status-guarded update, a stamp before the side effect) rather than relying on
+ * the claim to make its work happen once.
  */
 export async function withCronClaim<T>(
   name: string,
