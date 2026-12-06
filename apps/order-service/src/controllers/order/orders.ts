@@ -1953,6 +1953,14 @@ export const orderListSelect = () => ({
 // `omit: { password: true }` was the only guard, so every field added to the
 // user model later arrived on this search by default.
 const ORDER_ADMIN_BUYER_VIEW = { id: true, name: true } as const;
+
+// The admin order DETAIL's buyer: the person support has to reach. The list
+// narrows its buyer to {id, name} on purpose, and the detail is the one place
+// the email belongs. No id: the page renders the name and the email.
+const ORDER_ADMIN_DETAIL_BUYER_VIEW = { name: true, email: true } as const;
+
+export const pickAdminDetailBuyer = (buyer: any) =>
+  buyer ? pickFields(buyer, ORDER_ADMIN_DETAIL_BUYER_VIEW) : null;
 const ORDER_ADMIN_SHOP_VIEW = { id: true, name: true } as const;
 
 // The buyer attached to an order on a staff list. Same rule one level down: the
@@ -2020,7 +2028,10 @@ export const getOrderDetails = async (
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    const [shippingAddress, coupon] = await Promise.all([
+    // The buyer, for an admin only: support cannot reach the person who paid
+    // without an address to write to, and the detail is the one place the email
+    // belongs - the list keeps its {id, name}.
+    const [shippingAddress, coupon, adminBuyer] = await Promise.all([
       order.shippingAddressId
         ? prisma.address.findUnique({
             where: { id: order.shippingAddressId },
@@ -2035,6 +2046,12 @@ export const getOrderDetails = async (
             // carried the code's usedCount and maxUses (how many times it has
             // been used and how many are allowed) and the seller's id.
             select: ORDER_COUPON_VIEW,
+          })
+        : Promise.resolve(null),
+      audience === "admin" && order.userId
+        ? prisma.users.findUnique({
+            where: { id: order.userId },
+            select: ORDER_ADMIN_DETAIL_BUYER_VIEW,
           })
         : Promise.resolve(null),
     ]);
@@ -2068,6 +2085,7 @@ export const getOrderDetails = async (
         items,
         shippingAddress: finalShippingAddress,
         couponCode: coupon ? pickFields(coupon, ORDER_COUPON_VIEW) : null,
+        ...(audience === "admin" ? { user: pickAdminDetailBuyer(adminBuyer) } : {}),
       },
     });
   } catch (error) {

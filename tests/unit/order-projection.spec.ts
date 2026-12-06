@@ -318,10 +318,12 @@ describe("the order a seller gets", () => {
 });
 
 describe("the order an admin gets", () => {
-  it("is the seller's shape without the personalisation", async () => {
+  it("is the seller's shape without the personalisation, plus the buyer", async () => {
     const order = await runDetail("admin");
 
-    expect(Object.keys(order).sort()).toEqual(STAFF_KEYS);
+    // `user` is the admin detail's own field: support has to be able to reach
+    // the person who paid, and the detail is the one place the email belongs.
+    expect(Object.keys(order).sort()).toEqual([...STAFF_KEYS, "user"].sort());
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
 });
