@@ -55,7 +55,20 @@ const makePrisma = (
           : counterAbsent
             ? ids
             : [];
-        return { cursor: { firstBatch: absent.map((id) => ({ _id: { $oid: id } })) } };
+        // The way Mongo answers: at most `batchSize` documents in the first
+        // batch, 101 by default, and the rest behind a cursor this code does not
+        // drain. A mock that always returned everything could not see a batch
+        // boundary, which is exactly the bug this shape catches.
+        const limit = Number(command?.batchSize ?? 101);
+        const firstBatch = absent.slice(0, limit).map((id) => ({ _id: { $oid: id } }));
+        // A cursor id when more documents wait, the way Mongo answers. Nothing
+        // here drains it, which is why the find asks for one batch the size of
+        // the set.
+        const truncated = absent.length > firstBatch.length;
+        return {
+          // A non-zero cursor id when more documents wait, the way Mongo answers.
+          cursor: { firstBatch, id: truncated ? 42 : 0, ns: "bingo.products" },
+        };
       }
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     }),
@@ -310,6 +323,28 @@ describe("reconcileReservedStock", () => {
     expect(prisma.$runCommandRaw).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ differing: 5, unwritable: 5, fixed: 0 });
     expect(writes).toHaveLength(0);
+  });
+
+  it("counts every absent counter past Mongo's 101-document batch, and logs no race that did not happen", async () => {
+    const products: Product[] = Array.from({ length: 150 }, (_, index) => ({
+      id: `p${index}`,
+      title: `Product ${index}`,
+    }));
+    const held: Record<string, number> = {};
+    for (const product of products) held[product.id] = 2;
+    const { prisma, writes } = makePrisma(products, held, {
+      counterAbsent: products.map((product) => product.id),
+    });
+    const logger = makeLogger();
+
+    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ differing: 150, unwritable: 150, fixed: 0 });
+    expect(writes).toHaveLength(0);
+    const raceLines = logger.warning.mock.calls.filter(([line]: [string]) =>
+      line.includes("changed while the run was working"),
+    );
+    expect(raceLines).toHaveLength(0);
   });
 
   it("leaves a product with no held rows and a zero counter alone", async () => {

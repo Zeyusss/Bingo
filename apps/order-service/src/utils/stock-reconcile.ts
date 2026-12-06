@@ -97,6 +97,12 @@ const absentCounters = async (prisma: any, productIds: string[]): Promise<Set<st
       find: 'products',
       filter: { _id: { $in: productIds.map((id) => ({ $oid: id })) }, reservedStock: null },
       projection: { _id: 1 },
+      // The first batch is the whole answer, and it is read without draining the
+      // cursor. Mongo's default is 101 documents, so above that the ids past the
+      // batch would be counted as present: they would then fall into the fixable
+      // slice, miss their conditional write, and log a race that never happened.
+      // Asking for one batch the size of the set makes the single read exact.
+      batchSize: productIds.length,
     });
     const batch = res?.cursor?.firstBatch ?? res?.cursor?.nextBatch ?? [];
     const absent = new Set<string>();
