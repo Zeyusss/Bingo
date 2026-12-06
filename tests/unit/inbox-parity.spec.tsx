@@ -512,6 +512,15 @@ describe("row 201, the other way round: the reload clears the badge on the messa
       expect(screen.queryByText("message 15")).toBeNull();
       expect(screen.getByText("1")).toBeTruthy();
       expect(marks().some((frame: any) => frame.seenMessageKeys.includes(missedKey))).toBe(false);
+      // And nothing was moved: a reload that brought nothing in must not scroll
+      // the thread, or the reader is taken to the bottom of the page they were
+      // already looking at with the line still up. The wait is the scroll's own
+      // next frame plus its 50ms, so an assertion taken immediately would pass
+      // even if the page had asked to move.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+      expect(scrolls).toHaveLength(0);
 
       // And the way back: the retry that does land clears the line and the badge.
       failMessagesRefetch = false;
