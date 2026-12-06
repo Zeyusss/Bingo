@@ -33,6 +33,7 @@ const tx = {
     create: jest.fn().mockResolvedValue({}),
   },
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
+  coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 };
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -272,4 +273,26 @@ it("keeps the buyer's own wording when the buyer cancels", async () => {
     .find((d: any) => d.receiverId === "seller-1");
   expect(sellerNote.title).toBe("Order cancelled by the buyer");
   expect(sellerNote.message).toContain("was cancelled by the buyer.");
+});
+
+it("gives the coupon use back to the buyer's allowance when the team cancels", async () => {
+  // The redemption row and the allowance are two different records of the same
+  // use. This path used to delete the row and leave the allowance spent, so the
+  // buyer's next checkout with that code was refused on a use that no longer
+  // existed.
+  db.orders.findUnique.mockResolvedValue(paidOrder({ couponCode: "SAVE10" }));
+  tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1" }]);
+  tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+
+  const res = await cancel();
+
+  expect(res.status).toBe(200);
+  expect(tx.coupon_redemptions.findMany).toHaveBeenCalledWith({
+    where: { orderId: oid, userId: "buyer-1" },
+    select: { couponId: true, createdAt: true },
+  });
+  expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
+    where: { couponId: "code-1", userId: "buyer-1", count: { gt: 0 } },
+    data: { count: { decrement: 1 } },
+  });
 });

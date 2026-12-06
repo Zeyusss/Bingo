@@ -21,6 +21,7 @@ import './jobs/order-lifecycle.job';
 import './jobs/order-notifications.job';
 import './jobs/case-sweep.job';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
+import { assertCouponUsageIndex } from './utils/coupon-usage-index';
 
 const app = express();
 
@@ -64,9 +65,22 @@ app.use(createErrorLoggingMiddleware('order-service'));
 app.use(errorMiddleware)
 
 const port = process.env.PORT || 6004;
-const server = app.listen(port, () => {
-  console.log(`Order ServiceListening at http://localhost:${port}/api`);
-  
 
+// The per-user coupon limit is enforced by one unique index, and a deploy that
+// generates the Prisma client without pushing the schema would serve with the
+// index missing and the limit open. Checking it here turns that into a service
+// that refuses to start instead of one that quietly discounts a one-per-buyer
+// code twice.
+const start = async () => {
+  const indexName = await assertCouponUsageIndex(prisma);
+  console.log(`coupon_user_usage unique index in place: ${indexName}`);
+  const server = app.listen(port, () => {
+    console.log(`Order ServiceListening at http://localhost:${port}/api`);
+  });
+  server.on('error', console.error);
+};
+
+start().catch((error) => {
+  console.error('Order service refusing to start:', error);
+  process.exit(1);
 });
-server.on('error', console.error);

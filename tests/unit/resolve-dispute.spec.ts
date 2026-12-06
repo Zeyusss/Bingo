@@ -9,7 +9,8 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
     order_items: { findMany: jest.fn() },
     products: { updateMany: jest.fn() },
-    coupon_redemptions: { deleteMany: jest.fn() },
+    coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
+    coupon_user_usage: { updateMany: jest.fn() },
     discount_codes: { updateMany: jest.fn() },
     notifications: { create: jest.fn() },
     users: { findFirst: jest.fn() },
@@ -74,7 +75,9 @@ beforeEach(() => {
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "coupon-1" }]);
   db.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+  db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
   db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   db.orders.update.mockResolvedValue({});
   mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
@@ -166,6 +169,12 @@ it("puts the goods back on sale and returns the coupon when the buyer wins", asy
   expect(db.discount_codes.updateMany).toHaveBeenCalledWith({
     where: { discountCode: "SAVE10", usedCount: { gt: 0 } },
     data: { usedCount: { decrement: 1 } },
+  });
+  // The buyer's allowance gives the use back with the row: the row alone would
+  // leave their next checkout refused on a use that no longer exists.
+  expect(db.coupon_user_usage.updateMany).toHaveBeenCalledWith({
+    where: { couponId: "coupon-1", userId: "buyer-1", count: { gt: 0 } },
+    data: { count: { decrement: 1 } },
   });
 });
 

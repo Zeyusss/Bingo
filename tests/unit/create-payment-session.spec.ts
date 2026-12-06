@@ -158,9 +158,17 @@ describe("createPaymentSession", () => {
     };
     (db as any).coupon_claims = {
       count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
     };
     (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    // The buyer has no allowance document yet, so the checkout creates it before
+    // its transaction opens and then takes the use with the conditional update.
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
 
     const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
 
@@ -171,9 +179,19 @@ describe("createPaymentSession", () => {
         create: expect.objectContaining({ couponId: "code-1", userId: "user-1" }),
       }),
     );
+    // The document is created before the transaction, at what the buyer already
+    // holds, and the use is taken inside it with the conditional update.
+    expect((db as any).coupon_user_usage.create).toHaveBeenCalledWith({
+      data: { couponId: "code-1", userId: "user-1", count: 0 },
+    });
+    expect((db as any).coupon_user_usage.updateMany).toHaveBeenCalledWith({
+      where: { couponId: "code-1", userId: "user-1", count: { lt: 1 } },
+      data: { count: { increment: 1 } },
+    });
     delete (db as any).discount_codes;
     delete (db as any).coupon_claims;
     delete (db as any).coupon_redemptions;
+    delete (db as any).coupon_user_usage;
   });
 
   it("holds no use when the coupon takes nothing off", async () => {
@@ -204,6 +222,44 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_redemptions;
   });
 
+  it("answers 409, never a second use, when the allowance write conflicts", async () => {
+    // Two checkouts reaching the same allowance document collide with a Mongo
+    // write conflict. The retry loop is what turns that into the 409 the buyer
+    // can act on; the condition itself already refuses the second use, so the
+    // direction is safe either way and only the answer changes.
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE10",
+      discount: 10,
+      discountAmount: 10,
+      discountType: "fixed",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn(),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockRejectedValue({ code: "P2034" }),
+      findUnique: jest.fn().mockResolvedValue({ id: "usage-1" }),
+      create: jest.fn(),
+    };
+
+    const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    // Three attempts, no more: a conflict that keeps losing is answered, not
+    // retried forever.
+    expect((db as any).coupon_user_usage.updateMany).toHaveBeenCalledTimes(3);
+    expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
+  });
+
   it("refuses the checkout when another session already holds the last use", async () => {
     (resolveCouponFromDb as jest.Mock).mockResolvedValue({
       code: "SAVE10",
@@ -222,6 +278,13 @@ describe("createPaymentSession", () => {
       upsert: jest.fn(),
     };
     (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    // The allowance document is created before the transaction, seeded with the
+    // claim the other session is holding.
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
 
     const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
 
@@ -229,6 +292,11 @@ describe("createPaymentSession", () => {
     expect(res.json).toHaveBeenCalledWith({
       success: false,
       message: "You have already used this coupon.",
+    });
+    // Seeded with the use the other session holds, so the refusal is on the
+    // document rather than on a count of rows that may be stale.
+    expect((db as any).coupon_user_usage.create).toHaveBeenCalledWith({
+      data: { couponId: "code-1", userId: "user-1", count: 1 },
     });
     expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
     // Nothing was stored, so there is no session for the claim to belong to.

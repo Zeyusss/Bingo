@@ -27,6 +27,145 @@ export type ClaimResult =
 
 const liveBefore = (now: number) => ({ expiresAt: { gt: new Date(now) } });
 
+// Prisma reports the unique key as P2002; the raw Mongo error is 11000.
+const isDuplicateKey = (error: any) =>
+  error?.code === "P2002" || error?.code === 11000;
+
+/**
+ * Takes one use out of the buyer's allowance for this code, or refuses.
+ *
+ * One conditional update on one document. Mongo applies it to a single document
+ * at a time, so of two checkouts that ask together exactly one gets the last
+ * use, whatever else they have in common - which the version that leaned on a
+ * stock conflict could not say.
+ *
+ * There is no insert here on purpose. The document is created before the
+ * checkout transaction opens (ensureCouponUsageDocument), because an insert is
+ * the one write that can collide and a duplicate key inside a MongoDB
+ * transaction aborts the whole transaction: a clean refusal used to leave as a
+ * 500 that way. With the document guaranteed, this update is the whole guarantee.
+ */
+const takeUserUse = async ({
+  prisma,
+  couponId,
+  userId,
+  perUserLimit,
+}: {
+  prisma: any;
+  couponId: string;
+  userId: string;
+  perUserLimit: number;
+}): Promise<boolean> => {
+  const taken = await prisma.coupon_user_usage.updateMany({
+    where: { couponId, userId, count: { lt: perUserLimit } },
+    data: { count: { increment: 1 } },
+  });
+  return Number(taken?.count ?? 0) === 1;
+};
+
+/**
+ * Creates the buyer's allowance document for this code if it is not there yet.
+ *
+ * Called before the checkout transaction opens. The insert is the one write that
+ * can collide, and out here a duplicate key is an ordinary error to ignore
+ * rather than an aborted transaction: the loser of a race finds the winner's
+ * document and its next conditional update decides. In here it is idempotent.
+ *
+ * The seed is what the buyer already holds - their redemption rows plus the
+ * claims still live, minus this checkout's own sessions - so a buyer with
+ * history is not handed a fresh allowance the first time they claim after this
+ * ships.
+ */
+export const ensureCouponUsageDocument = async ({
+  prisma,
+  couponId,
+  userId,
+  perUserLimit,
+  ownSessions = [],
+  now = Date.now(),
+}: {
+  prisma: any;
+  couponId: string;
+  userId: string;
+  perUserLimit?: number | null;
+  ownSessions?: string[];
+  now?: number;
+}): Promise<void> => {
+  if (perUserLimit == null) return;
+  const existing = await prisma.coupon_user_usage.findUnique({
+    where: { couponId_userId: { couponId, userId } },
+    select: { id: true },
+  });
+  if (existing) return;
+
+  const [redeemed, held] = await Promise.all([
+    prisma.coupon_redemptions.count({ where: { couponId, userId } }),
+    prisma.coupon_claims.count({
+      where: {
+        couponId,
+        userId,
+        ...liveBefore(now),
+        ...(ownSessions.length ? { NOT: { sessionId: { in: ownSessions } } } : {}),
+      },
+    }),
+  ]);
+  try {
+    await prisma.coupon_user_usage.create({
+      data: { couponId, userId, count: Number(redeemed) + Number(held) },
+    });
+  } catch (error) {
+    // The other checkout created it between the read and this insert. Its count
+    // is the same answer, and the conditional update decides from here.
+    if (!isDuplicateKey(error)) throw error;
+  }
+};
+
+/**
+ * Hands one use back, with the claim it was held for.
+ *
+ * A buyer with no allowance document is left alone: the next claim seeds the
+ * document from their redemption rows, so an absent document is already the
+ * truth and creating one here would only add a write that can fail.
+ */
+export const giveBackCouponUse = async ({
+  prisma,
+  couponId,
+  userId,
+}: {
+  prisma: any;
+  couponId: string;
+  userId: string;
+}) => {
+  await prisma.coupon_user_usage.updateMany({
+    where: { couponId, userId, count: { gt: 0 } },
+    data: { count: { decrement: 1 } },
+  });
+};
+
+/**
+ * Takes a use back without a claim, for the one path that puts a redemption row
+ * back: undoing a cancellation. The restored row is a use the buyer holds, so
+ * the allowance has to show it or the same code can be spent on that very order.
+ *
+ * Unconditional and no insert: an absent document is seeded from the rows the
+ * next time the buyer claims, and the row this call follows is already one of
+ * them.
+ */
+export const retakeCouponUse = async ({
+  prisma,
+  couponId,
+  userId,
+}: {
+  prisma: any;
+  couponId: string;
+  userId: string;
+}) => {
+  await prisma.coupon_user_usage.updateMany({
+    where: { couponId, userId },
+    data: { count: { increment: 1 } },
+  });
+};
+
 export const claimCouponForCheckout = async ({
   prisma,
   couponId,
@@ -45,9 +184,10 @@ export const claimCouponForCheckout = async ({
   sessionId: string;
   // The checkout this one is replacing. Its claim is the buyer's own, so it is
   // not counted against them: changing the cart and checking out again must not
-  // read as a second use. The old claim is left in place rather than deleted
-  // here, because this runs inside the order transaction and a rollback has to
-  // leave the old session's hold exactly where it was.
+  // read as a second use. The old claim is deleted in this same transaction, so
+  // the use moves rather than being handed back twice: closeReplacedSession
+  // releases that session once this commits, and a give-back there on top of the
+  // one here would hand the buyer an extra use.
   replacedSessionId?: string | null;
   perUserLimit?: number | null;
   maxUses?: number | null;
@@ -73,8 +213,47 @@ export const claimCouponForCheckout = async ({
         where: { couponId, userId, ...liveBefore(now), NOT: notOwnSessions },
       }),
     ]);
-    if (Number(redeemed) + Number(held) >= perUserLimit) {
+    const used = Number(redeemed) + Number(held);
+    if (used >= perUserLimit) {
       return { ok: false, reason: "per-user" };
+    }
+
+    // The counts above answer quickly and cannot see a checkout that is
+    // committing at this moment, so they are not the guarantee. The allowance
+    // document is: the use is taken from it with a conditional increment, and
+    // a buyer who asks twice at once gets one use.
+    const alreadyHeld = await prisma.coupon_claims.findUnique({
+      where: { sessionId },
+      select: { id: true },
+    });
+    if (!alreadyHeld) {
+      if (replacedSessionId) {
+        // Replacing the buyer's own checkout moves their use, it does not add
+        // one. The old claim is deleted here and the use is given back only when
+        // this call is the one that removed it: closeReplacedSession releases the
+        // same session after this commits, and a second give-back there would
+        // hand the buyer an extra use. A rollback puts the old claim back with
+        // everything else, so deleting it here cannot strand the old session.
+        const replaced = await prisma.coupon_claims.findUnique({
+          where: { sessionId: replacedSessionId },
+          select: { couponId: true, userId: true },
+        });
+        if (replaced?.couponId === couponId && replaced?.userId === userId) {
+          const gone = await prisma.coupon_claims.deleteMany({
+            where: { sessionId: replacedSessionId },
+          });
+          if (Number(gone?.count ?? 0) > 0) {
+            await giveBackCouponUse({ prisma, couponId, userId });
+          }
+        }
+      }
+      const taken = await takeUserUse({
+        prisma,
+        couponId,
+        userId,
+        perUserLimit,
+      });
+      if (!taken) return { ok: false, reason: "per-user" };
     }
   }
 
@@ -110,13 +289,32 @@ export const releaseCouponClaim = async ({
   prisma: any;
   sessionId: string;
 }): Promise<number> => {
+  // Read before the delete: the use goes back to the buyer with the claim, and
+  // without it a cancelled checkout would spend their allowance for good.
+  const claim = await prisma.coupon_claims.findUnique({
+    where: { sessionId },
+    select: { couponId: true, userId: true },
+  });
   const removed = await prisma.coupon_claims.deleteMany({ where: { sessionId } });
+  if (Number(removed?.count ?? 0) > 0 && claim) {
+    await giveBackCouponUse({ prisma, couponId: claim.couponId, userId: claim.userId });
+  }
   return Number(removed?.count ?? 0);
 };
 
 // The money arrived: the claim becomes the redemption the caller writes in the
-// same transaction, so there is no moment when both exist.
-export const convertCouponClaim = releaseCouponClaim;
+// same transaction, so there is no moment when both exist. The use is spent,
+// not given back, so the allowance is left where it is.
+export const convertCouponClaim = async ({
+  prisma,
+  sessionId,
+}: {
+  prisma: any;
+  sessionId: string;
+}): Promise<number> => {
+  const removed = await prisma.coupon_claims.deleteMany({ where: { sessionId } });
+  return Number(removed?.count ?? 0);
+};
 
 // A session whose Redis key expired without any of the paths above running
 // leaves a claim behind. Its own expiry is what clears it.
@@ -127,8 +325,25 @@ export const sweepExpiredCouponClaims = async ({
   prisma: any;
   now?: number;
 }): Promise<number> => {
-  const removed = await prisma.coupon_claims.deleteMany({
+  const expired = await prisma.coupon_claims.findMany({
     where: { expiresAt: { lte: new Date(now) } },
+    select: { sessionId: true, couponId: true, userId: true },
   });
-  return Number(removed?.count ?? 0);
+  let removed = 0;
+  for (const claim of expired) {
+    // Delete first and give back only the row this call actually removed: the
+    // path that ends the session may have got there first, and a use given
+    // back twice would hand the buyer an extra one.
+    const gone = await prisma.coupon_claims.deleteMany({
+      where: { sessionId: claim.sessionId },
+    });
+    if (Number(gone?.count ?? 0) === 0) continue;
+    removed += 1;
+    await giveBackCouponUse({
+      prisma,
+      couponId: claim.couponId,
+      userId: claim.userId,
+    });
+  }
+  return removed;
 };

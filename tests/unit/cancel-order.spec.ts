@@ -11,6 +11,7 @@ const tx = {
     create: jest.fn().mockResolvedValue({}),
   },
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
+  coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 };
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -262,6 +263,18 @@ describe("cancelOrder", () => {
     });
     expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ couponId: "code-1", userId: "user-1", orderId: oid }),
+    });
+    // The buyer's allowance followed the row both ways: the cancel gave the use
+    // back, and the undo took it again. Without the first the buyer's code stays
+    // spent, and without the second the restored order holds a use the allowance
+    // does not know about.
+    expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
+      where: { couponId: "code-1", userId: "user-1", count: { gt: 0 } },
+      data: { count: { decrement: 1 } },
+    });
+    expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
+      where: { couponId: "code-1", userId: "user-1" },
+      data: { count: { increment: 1 } },
     });
   });
 

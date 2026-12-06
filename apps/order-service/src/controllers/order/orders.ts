@@ -9,6 +9,7 @@ import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 import { releaseReservation } from "../../utils/stock-reservation";
+import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
@@ -1944,6 +1945,13 @@ export const resolveDeliveryDispute = async (
           // The coupon comes back too: a cancelled order must not burn the
           // buyer's one-time code.
           if (order.couponCode) {
+            // Read before the delete: the buyer's allowance gives the use back
+            // with the row, and a row that is gone cannot say which code it was
+            // for.
+            const rows = await tx.coupon_redemptions.findMany({
+              where: { orderId: order.id, userId: order.userId },
+              select: { couponId: true },
+            });
             const removed = await tx.coupon_redemptions.deleteMany({
               where: { orderId: order.id, userId: order.userId },
             });
@@ -1952,6 +1960,16 @@ export const resolveDeliveryDispute = async (
                 where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
                 data: { usedCount: { decrement: removed.count } },
               });
+              // The row is the coupon's record; the allowance is what the
+              // per-user limit reads. Giving back one and not the other left the
+              // buyer holding a code their next checkout could not use.
+              for (const row of rows) {
+                await giveBackCouponUse({
+                  prisma: tx,
+                  couponId: row.couponId,
+                  userId: order.userId,
+                });
+              }
             }
           }
         }
@@ -2983,6 +3001,15 @@ export const cancelOrder = async (
               where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
               data: { usedCount: { decrement: removed.count } },
             });
+            // The allowance gives the use back with the row, or the buyer keeps
+            // a code their next checkout is refused on.
+            for (const row of rows) {
+              await giveBackCouponUse({
+                prisma: tx,
+                couponId: row.couponId,
+                userId: order.userId,
+              });
+            }
             releasedRedemptions.push(...rows);
           }
         }
@@ -3173,6 +3200,13 @@ export const cancelOrder = async (
                   orderId: order.id,
                   createdAt: row.createdAt,
                 },
+              });
+              // The restored row is a use the buyer holds again, so the
+              // allowance takes it back with the row.
+              await retakeCouponUse({
+                prisma: tx,
+                couponId: row.couponId,
+                userId: order.userId,
               });
             }
           });
