@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { signedVerificationUrl } from "@packages/libs/imagekit/verification";
 import { auditAdminAction } from "../../utils/admin-audit";
-import { ValidationError } from "@packages/error-handler";
+import { ConflictError, ValidationError } from "@packages/error-handler";
 import { sendEmail } from "@packages/mail";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { pathParam } from "@packages/middleware/params";
@@ -189,7 +189,9 @@ export const reviewVerification = async (
     // without asking the seller to build a new account. Only a seller who has
     // never submitted anything is out of scope here.
     if (seller.verificationStatus === "None") {
-      return next(new ValidationError("This seller has not submitted a verification yet"));
+      return next(
+        new ValidationError("This seller has not submitted a verification yet"),
+      );
     }
 
     // Taking verification away from an approved seller is a serious action and
@@ -246,16 +248,36 @@ export const reviewVerification = async (
         );
     }
 
-    await prisma.sellers.update({
-      where: { id: sellerId },
-      data: {
-        verificationStatus: newStatus,
-        isVerified,
-        verificationReviewedAt: new Date(),
-        verificationNotes: notes || null,
-        adminReviewerId: adminId,
-      },
-    });
+    // Row 360, the other side of the race: the decision is derived from the row
+    // read above, and the guard that refuses to approve a blocked seller only
+    // sees the state at that read. A block landing between the two would put the
+    // buyers' badge on a shut account. The write is conditional on the fields it
+    // was decided from, and a miss is refused rather than written.
+    try {
+      await prisma.sellers.update({
+        where: {
+          id: sellerId,
+          isBlocked: seller.isBlocked,
+          verificationStatus: seller.verificationStatus,
+        },
+        data: {
+          verificationStatus: newStatus,
+          isVerified,
+          verificationReviewedAt: new Date(),
+          verificationNotes: notes || null,
+          adminReviewerId: adminId,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === "P2025") {
+        return next(
+          new ConflictError(
+            "This seller changed while the review was in flight. Reload and try again.",
+          ),
+        );
+      }
+      throw error;
+    }
 
     await auditAdminAction(
       req,
@@ -271,9 +293,16 @@ export const reviewVerification = async (
     // sendEmail reports a failed send as false instead of throwing, so an
     // unchecked call is a silent "the seller was never told". The decision is
     // saved either way; the failure is logged so it can be resent by hand.
-    const notified = await sendEmail(seller.email, 'Seller Verification Update', 'seller-verification-result-mail', { name: seller.name, status: newStatus, notes: notes || '' });
+    const notified = await sendEmail(
+      seller.email,
+      "Seller Verification Update",
+      "seller-verification-result-mail",
+      { name: seller.name, status: newStatus, notes: notes || "" },
+    );
     if (!notified) {
-      console.error(`Seller ${sellerId} verification was set to ${newStatus} but the result email to ${seller.email} was not sent.`);
+      console.error(
+        `Seller ${sellerId} verification was set to ${newStatus} but the result email to ${seller.email} was not sent.`,
+      );
     }
 
     res.status(200).json({
