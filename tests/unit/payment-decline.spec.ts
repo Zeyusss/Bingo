@@ -1,0 +1,70 @@
+import {
+  declineReason,
+  paymentDeclineOf,
+} from "../../apps/user-ui/src/shared/payment-decline";
+
+// The order the webhook leaves behind after a declined attempt: still waiting
+// for the money, with Stripe's reason and a count on it.
+const declined = {
+  status: "pending_payment",
+  paymentMethod: "Credit Card",
+  lastPaymentError: "card_declined: Your card was declined.",
+  paymentFailureCount: 1,
+};
+
+describe("declineReason", () => {
+  it("shows Stripe's message and not its code", () => {
+    expect(declineReason("card_declined: Your card was declined.")).toBe(
+      "Your card was declined.",
+    );
+  });
+
+  it("falls back to the code when there is no message, in plain words", () => {
+    expect(declineReason("insufficient_funds")).toBe("insufficient funds.");
+  });
+
+  it("adds the full stop Stripe's message may not carry", () => {
+    expect(declineReason("card_declined: Your card was declined")).toBe(
+      "Your card was declined.",
+    );
+  });
+
+  it("says nothing when nothing was recorded", () => {
+    expect(declineReason(null)).toBe(null);
+    expect(declineReason("")).toBe(null);
+    expect(declineReason("   ")).toBe(null);
+  });
+});
+
+describe("paymentDeclineOf", () => {
+  it("tells the buyer on an order that is still waiting for payment", () => {
+    expect(paymentDeclineOf(declined)).toEqual({
+      reason: "Your card was declined.",
+      line: "Your card payment did not go through. Your card was declined.",
+    });
+  });
+
+  it("counts the attempts when there was more than one", () => {
+    expect(paymentDeclineOf({ ...declined, paymentFailureCount: 3 })?.line).toBe(
+      "Your card payment did not go through 3 times. Your card was declined.",
+    );
+  });
+
+  it("says nothing once the payment lands", () => {
+    // The same order after the webhook completes it: the decline is history.
+    expect(paymentDeclineOf({ ...declined, status: "Paid" })).toBe(null);
+  });
+
+  it("says nothing for an order the sweep abandoned", () => {
+    expect(paymentDeclineOf({ ...declined, status: "abandoned" })).toBe(null);
+  });
+
+  it("says nothing when no attempt was recorded", () => {
+    expect(paymentDeclineOf({ ...declined, paymentFailureCount: 0 })).toBe(null);
+    expect(paymentDeclineOf({ ...declined, paymentFailureCount: null })).toBe(null);
+  });
+
+  it("says nothing when the reason is missing, rather than a line with no cause", () => {
+    expect(paymentDeclineOf({ ...declined, lastPaymentError: null })).toBe(null);
+  });
+});

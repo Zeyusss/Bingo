@@ -7,6 +7,7 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderAfterCancel, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 
 const page = () => {
   const params = useParams();
@@ -28,6 +29,9 @@ const page = () => {
   // Null unless this order is cancelled, was paid online, and carries a refund
   // state worth telling the buyer about.
   const refundState = order ? refundStatusOf(order) : null;
+  // Null unless a card attempt on this order failed and the order is still
+  // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
+  const decline = order ? paymentDeclineOf(order) : null;
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -355,6 +359,19 @@ const page = () => {
             )}
             {cancelling ? "Cancelling..." : "Cancel Order"}
           </button>
+        </div>
+      )}
+      {decline && (
+        <div className="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">
+          <p className="font-medium">{decline.line}</p>
+          <p className="mt-1">
+            This order is still waiting for payment and will close on its own if
+            it isn&apos;t paid. Your items are still in your cart, so you can{" "}
+            <Link href="/cart" className="underline">
+              check out again
+            </Link>
+            .
+          </p>
         </div>
       )}
       <div className="mb-6 space-y-1 text-sm text-gray-700">
