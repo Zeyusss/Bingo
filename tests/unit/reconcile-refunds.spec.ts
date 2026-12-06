@@ -101,7 +101,7 @@ describe("settlePendingRefund", () => {
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true) });
     const result = await settlePendingRefund(makeOrder(), deps);
     expect(result.state).toBe("refunded");
-    expect(titles(deps)).toEqual(["Your refund is on its way"]);
+    expect(titles(deps)).toEqual(["Your refund was issued"]);
   });
 
   it("does not repeat that notice when the order was already settled", async () => {
@@ -125,7 +125,7 @@ describe("settlePendingRefund", () => {
     expect(statusWrites(deps)).toEqual([
       { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "refunded", refundedMinor: 100_00 } },
     ]);
-    expect(titles(deps)).toEqual(["Your refund is on its way"]);
+    expect(titles(deps)).toEqual(["Your refund was issued"]);
   });
 
   it("counts the attempt before calling the provider, so a crash does not retry every run", async () => {
@@ -145,7 +145,7 @@ describe("settlePendingRefund", () => {
     expect(result.state).toBe("pending");
     expect(deps.processRefund).not.toHaveBeenCalled();
     expect(statusWrites(deps)).toEqual([]);
-    expect(titles(deps)).toEqual(["Your refund is still being sorted out"]);
+    expect(titles(deps)).toEqual(["We are still confirming your refund"]);
   });
 
   it("says nothing more on later runs when the state stays unknown", async () => {
@@ -190,7 +190,7 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("pending");
     expect(statusWrites(deps)).toEqual([]);
-    expect(titles(deps)).toEqual(["Your refund is still being sorted out"]);
+    expect(titles(deps)).toEqual(["We are still confirming your refund"]);
 
     // The next attempt failing again does not send a second notice.
     const later = makeDeps({ processRefund: jest.fn().mockRejectedValue(new Error("stripe down")) });
@@ -234,9 +234,69 @@ describe("settlePendingRefund", () => {
     ]);
     expect(titles(deps)).toEqual([
       "Cancelled order refund needs manual settling",
-      "A person is handling your refund",
+      "We could not refund this order automatically",
     ]);
     expect(deps.prisma.notifications.create.mock.calls[0][0].data.receiverId).toBe("admin-1");
+  });
+
+  it("never tells the buyer a person is already on it, or that they will hear again", async () => {
+    // A person is told about a manual refund; nobody has picked it up, and the
+    // settle route does not write the buyer a notification, so the copy must not
+    // claim either. This is the promise row 41 was written for.
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    await settlePendingRefund(makeOrder({ updatedAt: new Date(Date.now() - 25 * HOUR) }), deps);
+
+    const buyer = deps.prisma.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .find((data: any) => data.receiverId === "user-1");
+    expect(buyer.title).toBe("We could not refund this order automatically");
+    expect(buyer.message).not.toMatch(/on it now|settling it by hand|you will be told|when it is done/i);
+    expect(buyer.message).toContain("our team has been told and will review it");
+  });
+
+  it("says the same thing whichever branch reaches the manual state", async () => {
+    // Two branches can hand the order to a person: the day-long wait, and a
+    // provider with nothing to refund. One copy, so they cannot drift again.
+    const waited = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    await settlePendingRefund(makeOrder({ updatedAt: new Date(Date.now() - 25 * HOUR) }), waited);
+
+    const nothingToRefund = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, message: "No paymentIntentId on record." }),
+    });
+    await settlePendingRefund(makeOrder({ paymentIntentId: null }), nothingToRefund);
+
+    const buyerCopy = (deps: any) =>
+      deps.prisma.notifications.create.mock.calls
+        .map((call: any[]) => call[0].data)
+        .find((data: any) => data.receiverId === "user-1");
+    expect(buyerCopy(nothingToRefund)).toEqual(buyerCopy(waited));
+  });
+
+  it("says a refund was issued, not that money is on its way", async () => {
+    // The order page says "it has been issued to your payment method", and the
+    // notification has to say the same thing: the provider accepted a refund,
+    // which is not the same claim as the money arriving.
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(true) });
+    await settlePendingRefund(makeOrder(), deps);
+
+    const buyer = deps.prisma.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .find((data: any) => data.receiverId === "user-1");
+    expect(buyer.title).toBe("Your refund was issued");
+    expect(buyer.message).toContain("issued to your payment method");
+    expect(buyer.message).not.toMatch(/on its way/i);
+  });
+
+  it("does not promise a mechanism it does not have while the refund is unconfirmed", async () => {
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue(null) });
+    await settlePendingRefund(makeOrder(), deps);
+
+    const buyer = deps.prisma.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .find((data: any) => data.receiverId === "user-1");
+    expect(buyer.title).toBe("We are still confirming your refund");
+    expect(buyer.message).toContain("will tell you as soon as it is confirmed");
+    expect(buyer.message).not.toMatch(/on its way|provider has it/i);
   });
 
   it("does nothing twice when another runner already settled the order", async () => {
@@ -289,7 +349,7 @@ describe("settlePendingRefund", () => {
         },
       },
     ]);
-    expect(titles(deps)).toEqual(["A person is handling your refund"]);
+    expect(titles(deps)).toEqual(["We could not refund this order automatically"]);
   });
 });
 

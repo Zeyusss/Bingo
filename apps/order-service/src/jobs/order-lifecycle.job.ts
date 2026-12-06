@@ -724,6 +724,32 @@ export type SettleRefundDeps = {
   now?: number;
 };
 
+// The buyer's words for each refund state, in one place. The same state is
+// reached from more than one branch - a confirmed refund is found by the first
+// look or by a retry that issued it, and a manual refund comes from the
+// day-long wait or from a provider with nothing to refund - and those copies
+// drifted until one promised a person was already on it and that the buyer
+// would be told when it was done, neither of which is true. The wording follows
+// the rules the order page's refund line was approved under: say what has
+// happened and what the system will actually do next, never a mechanism, a
+// person or a date the code cannot keep. A person is told about a manual
+// refund; nothing tells the buyer when one is settled, so no message says they
+// will hear about it again.
+const buyerRefundCopy = {
+  refunded: (orderId: string) => ({
+    title: 'Your refund was issued',
+    message: `Order ${orderId} was cancelled and its payment was refunded. It has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+  }),
+  pending: (orderId: string) => ({
+    title: 'We are still confirming your refund',
+    message: `Order ${orderId} was cancelled and the stock is back. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.`,
+  }),
+  manual: (orderId: string) => ({
+    title: 'We could not refund this order automatically',
+    message: `Order ${orderId} was cancelled and the stock is back. It could not be refunded automatically, so our team has been told and will review it. If you have questions, contact us.`,
+  }),
+};
+
 /**
  * Settles one cancelled order whose refund is still "pending".
  *
@@ -756,7 +782,7 @@ export const settlePendingRefund = async (
   const recordedOwed = Math.round(Number(order.refundOwedMinor ?? 0));
   const owedMinor = recordedOwed > 0 ? recordedOwed : orderTotalMinor(order.total);
 
-  const notifyBuyer = async (title: string, message: string) => {
+  const notifyBuyer = async ({ title, message }: { title: string; message: string }) => {
     if (!order.userId) return;
     try {
       await db.notifications.create({
@@ -816,10 +842,7 @@ export const settlePendingRefund = async (
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
-      await notifyBuyer(
-        'Your refund is on its way',
-        `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`,
-      );
+      await notifyBuyer(buyerRefundCopy.refunded(order.id));
     }
     return { state: 'refunded' };
   }
@@ -869,10 +892,7 @@ export const settlePendingRefund = async (
         `[order-lifecycle] Failed to notify admin about unsettled refund for order ${order.id}: ${notifyError}`,
       );
     }
-    await notifyBuyer(
-      'A person is handling your refund',
-      `Order ${order.id} was cancelled and the stock is back, but the refund has not cleared at the payment provider. A person is settling it by hand now, and you will be told when it is done.`,
-    );
+    await notifyBuyer(buyerRefundCopy.manual(order.id));
     return { state: 'manual' };
   }
 
@@ -885,10 +905,7 @@ export const settlePendingRefund = async (
     deps.logger.error(
       `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund that cannot be confirmed; nothing is retried, a person settles it if it is not clear within 24h.`,
     );
-    await notifyBuyer(
-      'Your refund is still being sorted out',
-      `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`,
-    );
+    await notifyBuyer(buyerRefundCopy.pending(order.id));
     return { state: 'pending' };
   }
 
@@ -928,10 +945,7 @@ export const settlePendingRefund = async (
         data: { refundStatus: 'refunded', refundedMinor: orderTotalMinor(order.total) },
       });
       deps.logger.info(`[order-lifecycle] Retried the refund for order ${order.id}: issued.`);
-      await notifyBuyer(
-        'Your refund is on its way',
-        `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`,
-      );
+      await notifyBuyer(buyerRefundCopy.refunded(order.id));
       return { state: 'refunded' };
     }
 
@@ -951,10 +965,7 @@ export const settlePendingRefund = async (
     deps.logger.error(
       `[order-lifecycle] Order ${order.id} has nothing to refund at the provider (${result.message}); marked refundStatus "manual".`,
     );
-    await notifyBuyer(
-      'A person is handling your refund',
-      `Order ${order.id} was cancelled and the stock is back. Its refund has to be settled by hand, and a person is on it now.`,
-    );
+    await notifyBuyer(buyerRefundCopy.manual(order.id));
     return { state: 'manual' };
   } catch (error) {
     deps.logger.error(`[order-lifecycle] Retry of the refund for order ${order.id} failed: ${error}`);
@@ -967,10 +978,7 @@ export const settlePendingRefund = async (
       })
       .catch(() => { /* the note is a nicety; the retry already counted */ });
     if (attempts === 0) {
-      await notifyBuyer(
-        'Your refund is still being sorted out',
-        `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep retrying automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`,
-      );
+      await notifyBuyer(buyerRefundCopy.pending(order.id));
     }
     return { state: 'pending' };
   }
