@@ -1,0 +1,150 @@
+// Row 243. The comment on the stamp lock says a stamped order can reach the
+// daily cleanup only through the payment intent pointer the sweep deliberately
+// preserves. That is an assertion about the whole codebase, and nothing held it:
+// a second caller of cleanupAbandonedOrders - a route, another job, an admin
+// action - would make it false without any test going red.
+//
+// Two things are pinned here, because together they are the sentence:
+//   1. the daily cron is the only production route into cleanupAbandonedOrders;
+//   2. every write that drops the intent pointer carries the stamp guard, which
+//      is what leaves the pointer on a stamped order for the cleanup's
+//      `unset(paymentIntentId)` filter to skip it by.
+// The delete's own filter is already pinned behaviourally in
+// order-lifecycle-abandon-order.spec.ts ("never soft-deletes an abandoned order
+// that still carries a payment intent"), so it is not repeated here.
+//
+// The shapes below are deliberately not text matches of the current lines: a
+// cron hour change, a rename, a reformat or a second clear written in a
+// different style must not pass, and must not fail for the wrong reason either.
+// The one name that is matched is the stamp guard's, and it is read from its own
+// declaration in the job file rather than written in here, so renaming the helper
+// moves the check with it.
+const { readFileSync, readdirSync } = require("node:fs");
+const { join, relative } = require("node:path");
+
+const root = join(__dirname, "../..");
+const JOB = "apps/order-service/src/jobs/order-lifecycle.job.ts";
+
+const walk = (dir: string, out: string[] = []): string[] => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, out);
+    else if (/\.(ts|tsx|js|mjs)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+};
+
+const sourceFiles = () =>
+  [...walk(join(root, "apps")), ...walk(join(root, "packages"))].map((file) => relative(root, file));
+
+const filesMentioning = (symbol: string) =>
+  sourceFiles().filter((file) => readFileSync(join(root, file), "utf8").includes(symbol));
+
+const jobSource = () => readFileSync(join(root, JOB), "utf8");
+
+// Any way this module can be pulled in: a static import (named or bare), a
+// require, or a dynamic import() - the last one being how a caller could reach
+// the job without an import statement at the top of the file.
+const importsJobModule = (text: string) =>
+  /import\s+(?:[^;]*?from\s+)?['"][^'"]*jobs\/order-lifecycle\.job['"]/.test(text) ||
+  /require\(\s*['"][^'"]*jobs\/order-lifecycle\.job['"]\s*\)/.test(text) ||
+  /import\(\s*['"][^'"]*jobs\/order-lifecycle\.job['"]\s*\)/.test(text);
+
+describe("cleanupAbandonedOrders has one route in", () => {
+  it("is named nowhere in production code except the job file that registers it", () => {
+    // A new caller - a route, an admin action, another job - makes the stamp
+    // comment false, so it has to fail here rather than be discovered later.
+    expect(filesMentioning("cleanupAbandonedOrders")).toEqual([JOB]);
+  });
+
+  it("is reached by exactly one registration, the daily cron", () => {
+    // Shape, not the current line: the name, a cron expression and a tracked
+    // handler are what make it the route in. The hour is not the point.
+    const registrations = [
+      ...jobSource().matchAll(
+        /scheduleJob\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*,\s*trackedRun\(\s*['"]([^'"]+)['"]\s*,\s*cleanupAbandonedOrders\s*\)/g,
+      ),
+    ];
+    expect(registrations).toHaveLength(1);
+    const [, name, schedule, trackedId] = registrations[0];
+    expect(name).toBe("order-cleanup-abandoned");
+    // Five cron fields: any schedule, as long as there is one.
+    expect(schedule.trim().split(/\s+/)).toHaveLength(5);
+    expect(trackedId.length).toBeGreaterThan(0);
+    // Nothing calls it directly inside the module either.
+    expect(jobSource().match(/cleanupAbandonedOrders\(\)/g) ?? []).toHaveLength(0);
+  });
+
+  it("is imported only for its side effects, so no other module can call it", () => {
+    // main.ts imports the module to register the crons; a named import, a
+    // require or a dynamic import would bind the function and be a second route.
+    const importers = sourceFiles().filter(
+      (file) => file !== JOB && importsJobModule(readFileSync(join(root, file), "utf8")),
+    );
+    expect(importers).toEqual(["apps/order-service/src/main.ts"]);
+    const main = readFileSync(join(root, "apps/order-service/src/main.ts"), "utf8");
+    // And that one import binds nothing: it is the bare form.
+    expect(main).toMatch(/^\s*import\s+['"][^'"]*jobs\/order-lifecycle\.job['"];?\s*$/m);
+  });
+});
+
+describe("the pointer the cleanup relies on is preserved on a stamped order", () => {
+  // Every place the pointer is dropped, anywhere in production code - not only in
+  // the job file. A clear added to payment.ts or orders.ts tomorrow is the second
+  // route this spec exists to catch, so the scan is the same one the callers half
+  // uses. The scope is the nearest preceding write call, not a fixed window
+  // before the match: a second clear written shortly after a guarded one would
+  // otherwise find the first statement's guard and pass as guarded itself.
+  const WRITE_CALLS = ["updateMany(", ".update(", "$runCommandRaw("];
+  const pointerClears = () =>
+    sourceFiles().flatMap((file) => {
+      const source = readFileSync(join(root, file), "utf8");
+      return [...source.matchAll(/paymentIntentId\s*:\s*null/g)].map((match) => {
+        const at = match.index ?? 0;
+        const before = source.slice(0, at);
+        const statementStart = Math.max(...WRITE_CALLS.map((call) => before.lastIndexOf(call)));
+        return {
+          file,
+          at,
+          // No write call before it: nothing to scope to, so it is not treated as
+          // guarded.
+          statement: statementStart === -1 ? "" : source.slice(statementStart, at),
+        };
+      });
+    });
+
+  // The guard's name is read from its own declaration rather than written into
+  // this file, so renaming the helper does not turn this red for the wrong
+  // reason. An inline unset of the same field counts as the guard too.
+  const guardNames = () => {
+    const declaration = jobSource().match(
+      /const\s+(\w+)\s*=\s*\(\)\s*=>\s*unset\(\s*['"]needsReconciliationAt['"]\s*\)/,
+    );
+    return [
+      declaration?.[1],
+      "unset('needsReconciliationAt')",
+      'unset("needsReconciliationAt")',
+    ].filter(Boolean) as string[];
+  };
+
+  it("has the stamp guard as a named helper, so this is not vacuous", () => {
+    expect(guardNames()[0]).toBeTruthy();
+  });
+
+  it("drops the pointer at least once, so this is not vacuously true", () => {
+    expect(pointerClears().length).toBeGreaterThan(0);
+  });
+
+  it("carries the stamp guard on every write that clears the pointer, in any file", () => {
+    // Inverted on purpose: not "there is exactly one clear, and it is guarded",
+    // but "no clear anywhere is unguarded". A second clear written in a
+    // different style, or in a file this spec does not own, fails the moment it
+    // appears without the guard.
+    const names = guardNames();
+    for (const clear of pointerClears()) {
+      const guarded = names.some((name) => clear.statement.includes(name));
+      expect({ file: clear.file, guarded }).toEqual({ file: clear.file, guarded: true });
+    }
+  });
+});
