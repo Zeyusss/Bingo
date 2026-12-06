@@ -5,6 +5,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
+import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
@@ -143,8 +144,7 @@ const flagPaidOrdersWithoutStock = async (details: {
     (sum: number, order: any) => sum + Number(order.total ?? 0),
     0,
   );
-  const reason =
-    "Payment captured for an order whose stock is no longer held. The order was not completed; refund or re-source it.";
+  const reason = DEFAULT_RECONCILIATION_REASON;
 
   // Only the orders this run actually stamped are the buyer's to hear about:
   // one that left its status in between belongs to whatever moved it.
