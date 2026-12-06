@@ -1,5 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { format, startOfDay, endOfDay, subDays } from "date-fns";
+import { businessDayWhere } from "@packages/utils/day-window";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import {
   NET_MONEY_SELECT,
@@ -267,10 +268,11 @@ export async function fetchShopStats(sellerId: string) {
     prisma.orders.count({
       where: {
         shopId: shop.id,
-        createdAt: {
-          gte: startOfDay(new Date()),
-          lte: endOfDay(new Date()),
-        },
+        // The seller's own day, not the server's: Cairo midnight to Cairo
+        // midnight, read from the timezone database rather than assumed (row 418).
+        // The card says which day it is, because a number that rolls over at a
+        // different hour from the person reading it is a number they cannot trust.
+        createdAt: businessDayWhere(),
         ...saleOrderWhere(),
       },
     }),
