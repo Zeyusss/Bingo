@@ -111,7 +111,9 @@ const PageContent = () => {
     // Row 287: a write that would produce the query string already on screen is
     // a no-op. Without this, every new array identity in the effect below buys
     // another replace, and a replace that re-renders the page re-arms that
-    // effect - which on a bare /offers visit became an endless update.
+    // effect. That loop was seen on a bare /offers visit; this route has the
+    // same shape and has not been seen to loop, and the guard is here because a
+    // write that reproduces the query string already on screen is never wanted.
     const next = params.toString();
     if (next === searchParams.toString()) return;
     router.replace(`/todays-deals?${next}`);
