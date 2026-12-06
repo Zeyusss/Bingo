@@ -13,7 +13,12 @@ import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { withoutUnread } from "@packages/utils/chat-badge";
+import {
+  incomingMessageKeys,
+  seenMessageKeys,
+} from "@packages/utils/chat-seen-keys";
 
 function formatLastSeen(lastSeenAt: string | null | undefined): string {
   if (!lastSeenAt) return "Offline";
@@ -54,6 +59,36 @@ const Page = () => {
   const webSocketContext = useWebSocket();
   const { ws, wsReady } = webSocketContext || { ws: null, wsReady: false };
 
+  // The badge is cleared per message, so a MARK_AS_SEEN has to name the ones on
+  // screen. Nothing rendered means nothing was seen: no frame goes, and the
+  // unseen set is left alone rather than cleared for the whole conversation.
+  // Returns how many keys went, so a caller only records the thread as marked
+  // when it actually was.
+  const sendSeen = useCallback(
+    (target: string, keys: string[]) => {
+      // The same check the seller's inbox makes: a socket that is still
+      // CONNECTING throws on send, and a mark that throws is a mark that never
+      // reached the server.
+      if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return 0;
+      ws.send(
+        JSON.stringify({
+          type: "MARK_AS_SEEN",
+          conversationId: target,
+          seenMessageKeys: keys,
+        })
+      );
+      return keys.length;
+    },
+    [ws]
+  );
+
+  // What a thread has on screen, for the callers that hold the rendered list.
+  const markSeen = useCallback(
+    (target: string, rendered: any[]) =>
+      sendSeen(target, seenMessageKeys(rendered, "user")),
+    [sendSeen]
+  );
+
   const { data: messages = [] } = useQuery({
     queryKey: ["messages", conversationId],
     queryFn: async () => {
@@ -76,12 +111,16 @@ const Page = () => {
       `/chatting/api/get-messages/${conversationId}?page=${nextPage}`,
       isProtected
     );
+    const older = res.data.messages.reverse();
     queryClient.setQueryData(["messages", conversationId], (old: any = []) => [
-      ...res.data.messages.reverse(),
+      ...older,
       ...old,
     ]);
     setPage(nextPage);
     setHasMore(res.data.hasMore);
+    // Scrolling back is reading, but only of what came into view: these older
+    // messages are cleared and the newest ones, still above the fold, are not.
+    if (conversationId) markSeen(conversationId, older);
   };
 
   const { data: conversations, isLoading } = useQuery({
@@ -183,6 +222,14 @@ const Page = () => {
             (old: any = []) => applyEcho(old, newMsg, isOwnMessage)
           );
           scrollToBottom();
+          // A message that lands in the thread being read is read. Naming it
+          // here is what stops the sidebar showing a badge next to the bubble
+          // the buyer is looking at; the marking effect cannot cover it, because
+          // it runs against the cached page and this frame is not in it.
+          sendSeen(
+            newMsg.conversationId,
+            incomingMessageKeys(newMsg, conversationId, "user")
+          );
         }
 
         setChats((prevChats) =>
@@ -194,11 +241,18 @@ const Page = () => {
         );
       }
       if (data.type === "UNSEEN_COUNT_UPDATE") {
-        const { conversationId, count } = data.payload;
+        const { conversationId: updatedId, count } = data.payload;
         setChats((prevChats) =>
           prevChats.map((chat) =>
-            chat.conversationId === conversationId
-              ? { ...chat, unreadCount: count }
+            chat.conversationId === updatedId
+              ? {
+                  ...chat,
+                  // A count for the thread on screen is not a badge: it is the
+                  // message being read. The member is cleared above; the
+                  // sidebar has to say the same thing, or the buyer sees a blue
+                  // 1 next to the bubble that just arrived.
+                  unreadCount: updatedId === conversationId ? 0 : count,
+                }
               : chat
           )
         );
@@ -226,7 +280,7 @@ const Page = () => {
     return () => {
       ws.onmessage = null;
     };
-  }, [ws, queryClient, conversationId]);
+  }, [ws, queryClient, conversationId, sendSeen]);
 
   // The socket reconnects on its own when its token expires or the service
   // restarts, and every frame sent while it was down is gone. The thread on
@@ -245,7 +299,22 @@ const Page = () => {
     if (wsReady && !wasReady && sawCloseRef.current) {
       sawCloseRef.current = false;
       if (conversationId) {
-        queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
+        // The thread on screen has to be marked again, and only once the
+        // refetch has landed. The conversations above come back with their
+        // server counts and the one mark this visit had for this conversation is
+        // already spent - but dropping the marker here, before the refetch
+        // resolves, lets the next pass mark the cache as it was, whose keys are
+        // already cleared, and spend the marker before the new messages are in.
+        void queryClient
+          .invalidateQueries({ queryKey: ["messages", conversationId] })
+          .then(() =>
+            setMarkedAsSeenConversations((prev) => {
+              if (!prev.has(conversationId)) return prev;
+              const next = new Set(prev);
+              next.delete(conversationId);
+              return next;
+            })
+          );
       }
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     }
@@ -261,23 +330,23 @@ const Page = () => {
       const chat = chats.find((c) => c.conversationId === conversationId);
       setSelectedChat(chat || null);
       
-      // Mark as seen when conversation is loaded from URL (e.g., after refresh)
+      // Mark as seen when conversation is loaded from URL (e.g., after refresh).
+      // The frame names the messages on screen, so the thread has to be loaded
+      // before it goes - which is why the thread is a dependency below: this
+      // runs again, empty-handed, once the messages arrive.
       if (chat && ws && !markedAsSeenConversations.has(conversationId)) {
-        setChats((prev) =>
-          prev.map((c) =>
-            c.conversationId === conversationId ? { ...c, unreadCount: 0 } : c
-          )
-        );
-        ws.send(
-          JSON.stringify({
-            type: "MARK_AS_SEEN",
-            conversationId: conversationId,
-          })
-        );
-        setMarkedAsSeenConversations(prev => new Set(prev).add(conversationId));
+        // A no-op when there is nothing to zero. This runs on every pass where
+        // the page has no keyable message - a thread the buyer wrote and the
+        // seller has not answered, an empty thread, a socket that is not OPEN -
+        // and returning a fresh array each time re-triggers the effect that
+        // called it, because the conversation list is one of its dependencies.
+        setChats((prev) => withoutUnread(prev, conversationId));
+        if (markSeen(conversationId, messages) > 0) {
+          setMarkedAsSeenConversations(prev => new Set(prev).add(conversationId));
+        }
       }
     }
-  }, [conversationId, chats, ws, markedAsSeenConversations]);
+  }, [conversationId, chats, ws, markedAsSeenConversations, messages, markSeen]);
 
   const handleChatSelect = (chat: any) => {
     setChats((prev) =>
@@ -288,13 +357,15 @@ const Page = () => {
     router.push(`?conversationId=${chat.conversationId}`);
 
     if (ws) {
-      ws.send(
-        JSON.stringify({
-          type: "MARK_AS_SEEN",
-          conversationId: chat.conversationId,
-        })
-      );
-      setMarkedAsSeenConversations(prev => new Set(prev).add(chat.conversationId));
+      // The thread on screen still belongs to the conversation being left, so
+      // the keys come from the cached list for the one being opened. On a first
+      // visit that list does not exist yet and nothing goes here - the effect
+      // above marks the thread once it has loaded.
+      const rendered =
+        queryClient.getQueryData<any[]>(["messages", chat.conversationId]) ?? [];
+      if (markSeen(chat.conversationId, rendered) > 0) {
+        setMarkedAsSeenConversations(prev => new Set(prev).add(chat.conversationId));
+      }
     }
   };
 
@@ -336,12 +407,10 @@ const Page = () => {
 
     ws?.send(JSON.stringify(payload));
     
-    // Mark as seen when sending a message
-    ws?.send(
-      JSON.stringify({
-        type: "MARK_AS_SEEN",
-        conversationId: selectedChat.conversationId,
-      })
+    // Sending is reading: whatever the thread is showing has been seen.
+    markSeen(
+      selectedChat.conversationId,
+      queryClient.getQueryData<any[]>(["messages", selectedChat.conversationId]) ?? []
     );
     
     setChats((prevChats) =>
@@ -385,12 +454,10 @@ const Page = () => {
 
     ws.send(JSON.stringify(payload));
 
-    // Mark as seen when sending an image
-    ws.send(
-      JSON.stringify({
-        type: "MARK_AS_SEEN",
-        conversationId: selectedChat.conversationId,
-      })
+    // Sending is reading, image or text.
+    markSeen(
+      selectedChat.conversationId,
+      queryClient.getQueryData<any[]>(["messages", selectedChat.conversationId]) ?? []
     );
 
     setChats((prevChats) =>

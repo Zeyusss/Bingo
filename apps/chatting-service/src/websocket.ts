@@ -5,16 +5,51 @@ import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
+import { startHeartbeat } from "./heartbeat";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { registerLiveSender } from "./live-events";
 import { presenceRecipientKeys } from "./presence-recipients";
 import {
-  clearUnseenCount,
+  clearSeenMessages,
   getUnseenCount,
   incrementUnseenCount,
   unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
 import { WebSocketServer, WebSocket } from "ws";
+
+// Diagnostics for a frame that was answered without doing what it asked. Module
+// scope on purpose: a client reconnecting in a loop would otherwise log once per
+// socket per conversation, which turns the trace into the flood it exists to
+// explain. One line per user, conversation and reason per process, capped so a
+// long-lived process cannot grow this without bound.
+const reportedFrameProblems = new Set<string>();
+const REPORTED_FRAME_PROBLEMS_MAX = 1_000;
+
+const reportOnce = (
+  reason: string,
+  userId: string,
+  conversationId: string,
+  line: string,
+) => {
+  const marker = `${reason}:${userId}:${conversationId}`;
+  if (reportedFrameProblems.has(marker)) return;
+  if (reportedFrameProblems.size >= REPORTED_FRAME_PROBLEMS_MAX) {
+    // Evict the oldest, which is the one least likely to be asked about again.
+    // Clearing the whole set would forget every other user's marker and log
+    // their conversations a second time.
+    const oldest = reportedFrameProblems.values().next().value;
+    if (oldest !== undefined) reportedFrameProblems.delete(oldest);
+  }
+  reportedFrameProblems.add(marker);
+  console.warn(line);
+};
+
+// How many message keys one MARK_AS_SEEN may name. The client sends one per
+// message it rendered and a page is ten, so a real frame is tens of keys; the
+// cap is fifty pages of history. Past it the first SEEN_KEYS_MAX are cleared and
+// the rest ignored, because an authenticated client can otherwise make a shared
+// Redis do work its own tiny set cannot justify.
+const SEEN_KEYS_MAX = 500;
 
 const producer = kafka.producer();
 // A person can be connected from several tabs or devices at once.
@@ -222,6 +257,11 @@ export async function createWebSocketServer(server: HttpServer) {
       if (!(await sessionStillValid())) closeDeadSession("session expired or revoked");
     }, 60000);
 
+    // A connection that died without a close frame never fires "close", so
+    // presence kept saying online. The heartbeat terminates it, and terminate()
+    // runs the same "close" handler below that a clean close does.
+    const stopHeartbeat = startHeartbeat(ws);
+
     // One shape for "your message was not sent", so the client has a single
     // branch: it drops the bubble that is still optimistic and shows the
     // reason. Every rejection below answers the sender with this frame.
@@ -285,10 +325,41 @@ export async function createWebSocketServer(server: HttpServer) {
           if (!conversation) return;
           if (!conversation.participantIds.includes(rawUserId)) return;
 
-          // The badge lives in Redis only, so clearing it here is the whole
+          // The badge lives in Redis only, so clearing here is the whole
           // job: the next push reads the same store every tab reads from.
+          //
+          // Only the messages the client says it rendered. The set holds one
+          // member per unseen message, and this used to delete the whole key,
+          // so loading older history cleared the badge for the newest message
+          // - which the buyer had not reached and may never have seen.
           const receiverType = isSeller ? "seller" : "user";
-          await clearUnseenCount(receiverType, data.conversationId);
+          const renderedKeys = Array.isArray(data.seenMessageKeys)
+            ? data.seenMessageKeys.filter(
+                (key: unknown): key is string => typeof key === "string",
+              )
+            : [];
+          if (renderedKeys.length > SEEN_KEYS_MAX) {
+            reportOnce(
+              "truncated",
+              registeredUserId,
+              data.conversationId,
+              `MARK_AS_SEEN from ${registeredUserId} for conversation ${data.conversationId} carried ${renderedKeys.length} keys; only the first ${SEEN_KEYS_MAX} were cleared.`,
+            );
+          }
+          const seenMessageKeys = renderedKeys.slice(0, SEEN_KEYS_MAX);
+          if (seenMessageKeys.length === 0) {
+            // Nothing seen, nothing cleared, and no guess: leave the set alone
+            // and leave a trace instead, once per user and conversation for the
+            // whole process rather than once per socket.
+            reportOnce(
+              "keyless",
+              registeredUserId,
+              data.conversationId,
+              `MARK_AS_SEEN without seenMessageKeys from ${registeredUserId} for conversation ${data.conversationId}; the badge is left as it was.`,
+            );
+            return;
+          }
+          await clearSeenMessages(receiverType, data.conversationId, seenMessageKeys);
         } catch (error) {
           console.error("Failed to clear the unseen badge:", error);
         }
@@ -506,6 +577,7 @@ export async function createWebSocketServer(server: HttpServer) {
     });
 
     ws.on("close", async () => {
+      stopHeartbeat();
       clearInterval(ttlInterval);
       clearInterval(rateInterval);
       clearInterval(sessionInterval);

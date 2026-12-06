@@ -7,9 +7,10 @@ import {
 import prisma from "@packages/libs/prisma";
 import { pushToParticipants } from "../live-events";
 import {
-  clearUnseenCount,
+  clearSeenMessages,
   isOnlineKey,
   getUnseenCount,
+  unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
 import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
@@ -324,7 +325,10 @@ export const fetchMessages = async (
     const hasMore = messages.length > pageSize;
     if (hasMore) messages.pop();
 
-    await clearUnseenCount("user", conversationId);
+    // No badge clear here. Loading a page of history used to delete the whole
+    // unseen set, so scrolling back through a thread marked the newest message
+    // read without it ever being on screen. The client now names the messages
+    // it rendered and the socket removes exactly those.
 
     return res.status(200).json({
       messages,
@@ -405,7 +409,8 @@ export const fetchSellerMessages = async (
     const hasMore = messages.length > pageSize;
     if (hasMore) messages.pop();
 
-    await clearUnseenCount("seller", conversationId);
+    // Same as the buyer side: the page is not the badge. What the seller
+    // actually rendered clears, and the socket is told which messages those are.
 
     return res.status(200).json({
       messages,
@@ -465,6 +470,21 @@ export const deleteMessage = async (
       // happened to present.
       data: { deletedAt: new Date(), deletedBy: message.senderId },
     });
+
+    // The badge counted this message when it was sent, and a deleted message
+    // never appears in a rendered page - every read filters deletedAt - so no
+    // client can ever name its key. Left alone the member outlives the message:
+    // the thread opens empty and still says one, and every later message in the
+    // conversation refreshes the TTL that keeps it. The key is the one the write
+    // path built, and clearing both receivers is a no-op for whichever side
+    // never had it.
+    const deletedKey = unseenMessageKey(
+      message.senderType,
+      message.senderId,
+      new Date(message.createdAt).toISOString(),
+    );
+    await clearSeenMessages("user", message.conversationId, [deletedKey]);
+    await clearSeenMessages("seller", message.conversationId, [deletedKey]);
 
     // Tell any open thread to drop it now. Best effort: the database is
     // already right, and a failed push only means the message stays on screen
