@@ -332,7 +332,14 @@ it("never reports a failed badge clear as a failed send", async () => {
   expect(db.message.create).not.toHaveBeenCalled();
 });
 
-it("keeps a badge clear inside the same rate limit the messages have", async () => {
+// Row 386: this used to assert the opposite - that a badge clear spends the
+// send's slot and is dropped, in silence, once the 30-a-minute allowance is
+// gone. That shared slot is the defect the row names: a reader who scrolled a
+// long thread lost their clears and then had a real message refused as "sending
+// too fast". The clear now has its own budget, so it is still served when the
+// send allowance is spent - and it still never answers with the send-failure
+// frame, because there is no bubble to correct.
+it("serves a badge clear after the send budget is spent, without a send-failure frame", async () => {
   const buyer = await connect("buyer");
 
   for (let i = 0; i < 30; i += 1) {
@@ -351,7 +358,7 @@ it("keeps a badge clear inside the same rate limit the messages have", async () 
   buyer.ws.send(JSON.stringify({ type: "MARK_AS_SEEN", conversationId: "c1" }));
   await new Promise((resolve) => setTimeout(resolve, 100));
 
-  expect(db.conversationGroup.findUnique).not.toHaveBeenCalled();
+  expect(db.conversationGroup.findUnique).toHaveBeenCalled();
   expect(of(buyer.frames, "ERROR")).toHaveLength(0);
 });
 
