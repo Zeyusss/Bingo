@@ -1,5 +1,5 @@
 import express, {Router} from "express";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { hasUserAccount } from "@packages/middleware/authorizeRoles";
