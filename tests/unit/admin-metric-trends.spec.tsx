@@ -1,0 +1,73 @@
+// The admin dashboard metric strip.
+//
+// It carried six invented deltas ("+12.5% vs last month", "-5.3% vs last hour")
+// and a "Health Score" of 98.5% with no formula behind it: nothing in
+// useSystemStats holds a previous period or a health figure. This renders the
+// real strip with distinctive values from the mocked hook and asserts that the
+// percentages on the cards are the hook's own.
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const STATS = {
+  totalUsers: 5555,
+  activeSellers: 111,
+  ordersToday: 313,
+  uptime: 99,
+  apiLatency: 250,
+};
+
+jest.mock("apps/admin-ui/src/hooks/useDashboardData", () => ({
+  __esModule: true,
+  useSystemStats: () => ({
+    data: {
+      totalUsers: 5555,
+      activeSellers: 111,
+      ordersToday: 313,
+      uptime: 99,
+      apiLatency: 250,
+    },
+    isLoading: false,
+    error: null,
+    refetch: () => undefined,
+  }),
+}));
+
+import { MetricsOverview } from "../../apps/admin-ui/src/app/dashboard/components/MetricsOverview";
+
+// Every percentage that used to be printed as a trend, in the order the file
+// listed them.
+const FABRICATED_TRENDS = [12.5, 8.2, -2.1, 0.1, -5.3, 1.2];
+
+// Every text node that ends in a percent sign: the values the card shows, and
+// nothing else. A delta badge would be one of these too.
+const percentTexts = (html: string) =>
+  Array.from(html.matchAll(/>([^<>]*%)</g)).map((match) => match[1].trim());
+
+describe("admin metric strip", () => {
+  const html = renderToStaticMarkup(React.createElement(MetricsOverview));
+
+  it("prints the values the hook returned", () => {
+    expect(html).toContain(STATS.totalUsers.toLocaleString());
+    expect(html).toContain(STATS.activeSellers.toLocaleString());
+    expect(html).toContain(`${STATS.apiLatency}ms`);
+  });
+
+  it("drops the health score that had no formula", () => {
+    expect(html).not.toContain("Health Score");
+    expect(html).not.toContain("98.5");
+    // Five cards, five columns from lg: no empty sixth cell where it used to
+    // sit, and no remainder row at 1024.
+    expect(html).toContain("lg:grid-cols-5");
+    // The fifth card spans both columns while the grid is two wide.
+    expect(html).toContain("sm:col-span-2");
+  });
+
+  it("prints no comparison it did not measure", () => {
+    expect(html).not.toMatch(/vs last (month|week|yesterday|hour)/i);
+    for (const value of FABRICATED_TRENDS) {
+      expect(html).not.toContain(`${value}%`);
+    }
+    // The only percentage on the strip is the uptime from the hook.
+    expect(percentTexts(html)).toEqual([`${STATS.uptime}%`]);
+  });
+});
