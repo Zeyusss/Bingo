@@ -114,7 +114,21 @@ export type ShutdownOptions = {
  * mid-write, and the exit code said everything was fine. The handler now lives
  * here, and this module owns the exit.
  */
+// One install per process. Two installs would register two handler pairs with
+// two independent flags, so one signal would start two drains at once and the
+// exit code would come from whichever finished first - a clean 0 masking a
+// drain that was still running.
+let installed = false;
+
 export const installGracefulShutdown = (options: ShutdownOptions): void => {
+  if (installed) {
+    console.error(
+      `[${options.service}] installGracefulShutdown was already called in this process; ignoring the second install`,
+    );
+    return;
+  }
+  installed = true;
+
   const service = options.service;
   const drainMs = options.drainMs ?? readDrainMs();
   let shuttingDown = false;

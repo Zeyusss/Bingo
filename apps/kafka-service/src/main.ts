@@ -5,6 +5,7 @@ dotenv.config();
 requireEnv("DATABASE_URL", "INTERNAL_SERVICE_TOKEN");
 
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import {
   updateUserAnalytics,
   updateShopAnalytics,
@@ -104,3 +105,21 @@ export const consumeKafkaMessages = async () => {
 };
 
 consumeKafkaMessages().catch(console.error);
+
+// The eleventh service, and the one where an unclean exit loses work rather
+// than a request: there is no HTTP server here, so the only thing to drain is
+// the consumer.
+installGracefulShutdown({
+  service: "kafka-service",
+  onDrained: async () => {
+    // Run the queue once more before disconnecting. Offsets are committed only
+    // after a batch has been processed (see processQueue), and disconnect()
+    // does not commit anything outstanding, so without this pass a drain drops
+    // up to one 3-second tick of processed-but-uncommitted work. Kafka
+    // redelivers those, so it is duplicates rather than loss, and the handlers
+    // tolerate repeats - but the pass makes the window one batch instead of one
+    // tick.
+    await processQueue();
+    await consumer.disconnect();
+  },
+});
