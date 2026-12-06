@@ -1014,11 +1014,33 @@ await check("a live refund nobody can attribute stops another one being issued",
 // reads "could not be read" for every admin while every unit test stays green.
 // Four shapes are seeded as real rows and read back through the gateway.
 await check("the refund queue lists the refunds a person must settle, with their reasons", async () => {
+  // A card refund the job stopped retrying, on an intent the provider has no
+  // refund for. The route asks the provider before recording a hand payout, so
+  // the row has to look like a card order for that question to mean anything.
+  const stuckIntent = `pi_queue_stuck_${run}`;
   const stuck = await seedConfirmationOrder("queue-stuck", {
     status: "Cancelled",
     refundStatus: "pending",
     refundAttempts: 4,
     refundLastAttemptAt: new Date(Date.now() - 3600_000),
+    paymentMethod: "card",
+    paymentIntentId: stuckIntent,
+  });
+  // The same row, except the provider did send the refund and only the status
+  // write was lost. Settling it by hand would pay the buyer twice.
+  const providerIntent = `pi_queue_provider_${run}`;
+  const stuckProvider = await seedConfirmationOrder("queue-stuck-provider", {
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundAttempts: 4,
+    refundLastAttemptAt: new Date(Date.now() - 3600_000),
+    paymentMethod: "card",
+    paymentIntentId: providerIntent,
+  });
+  stripeStub.seedRefund(providerIntent, {
+    amount: Math.round(state.productA.regular_price * 100),
+    status: "succeeded",
+    metadata: { orderId: stuckProvider.id },
   });
   // What the job writes when it commits a refund to a hand: the whole total as a
   // reservation, and the amount a person still has to send.
@@ -1039,19 +1061,6 @@ await check("the refund queue lists the refunds a person must settle, with their
     refundStatus: "pending",
     refundAttempts: 1,
   });
-  // An order document with no isDeleted field at all, which is what a row
-  // written outside Prisma looks like. Prisma on Mongo matches neither
-  // `isDeleted: false` nor `not: true` against it, so only the queue's absent
-  // arm reaches it - and a refund on such an order still has to reach a person.
-  const bare = await seedConfirmationOrder("queue-no-isdeleted", {
-    status: "Cancelled",
-    refundStatus: "manual",
-    refundOwedMinor: 24000,
-  });
-  await prisma.$runCommandRaw({
-    update: "orders",
-    updates: [{ q: { _id: { $oid: bare.id } }, u: { $unset: { isDeleted: "" } } }],
-  });
 
   const r = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
   expectStatus(r, [200], "refund queue read");
@@ -1063,10 +1072,6 @@ await check("the refund queue lists the refunds a person must settle, with their
   }
   // A pending refund the job has only tried once is still in flight, not work.
   expect(!byId.has(inFlight.id), "a pending refund still being retried is in the queue");
-  // The row with no isDeleted field: reachable, or a refund on it is invisible.
-  const bareRow = byId.get(bare.id);
-  expect(bareRow, "an order with no isDeleted field is not in the queue");
-  expect(bareRow.canSettle === true, `the no-isDeleted row says canSettle=${bareRow.canSettle}`);
 
   // The reason has to be on the row: a blank line where the reason goes is worse
   // than no queue at all.
@@ -1141,6 +1146,10 @@ await check("the refund queue lists the refunds a person must settle, with their
   );
   const stuckSettle = await call("POST", `/order/api/admin-settle-refund/${stuck.id}`, { jar: adminJar });
   expectStatus(stuckSettle, [200], "settle a stuck pending refund");
+  expect(
+    stuckSettle.json?.providerRefund !== true,
+    `the provider had no refund for this order, but the route answered ${JSON.stringify(stuckSettle.json)}`,
+  );
   const stuckAfter = await prisma.orders.findUnique({ where: { id: stuck.id } });
   expect(
     stuckAfter.refundStatus === "refunded",
@@ -1155,6 +1164,25 @@ await check("the refund queue lists the refunds a person must settle, with their
     stuckLedger.entryType === "cod_settlement" &&
       stuckLedger.amountMinor === Math.round(state.productA.regular_price * 100),
     `the stuck refund's ledger row is ${stuckLedger.entryType} for ${stuckLedger.amountMinor}`,
+  );
+
+  // The provider did send this one. The route asks before recording anything, so
+  // it marks the order refunded and writes no hand payout.
+  const providerSettle = await call("POST", `/order/api/admin-settle-refund/${stuckProvider.id}`, { jar: adminJar });
+  expectStatus(providerSettle, [200], "settle a stuck pending refund the provider already sent");
+  expect(
+    providerSettle.json?.providerRefund === true,
+    `the route recorded a hand payout over a refund the provider sent: ${JSON.stringify(providerSettle.json)}`,
+  );
+  const providerAfter = await prisma.orders.findUnique({ where: { id: stuckProvider.id } });
+  expect(
+    providerAfter.refundStatus === "refunded" && providerAfter.refundOwedMinor == null,
+    `the provider-refunded order is ${providerAfter.refundStatus} owing ${providerAfter.refundOwedMinor}`,
+  );
+  const providerLedger = await prisma.ledger_entries.findFirst({ where: { orderId: stuckProvider.id } });
+  expect(
+    !providerLedger,
+    `a hand payout was recorded for an order the provider had already refunded: ${providerLedger?.entryType} ${providerLedger?.amountMinor}`,
   );
 
   // The shape every order already in the queue had on the day this shipped: no
@@ -1210,6 +1238,8 @@ await check("the refund-owed backfill prices the right case and finishes a settl
       })).id,
       userId: state.userId,
       shopId: state.shopId,
+      // Required and unique on order_cases: a case always comes from a help request.
+      helpRequestId: crypto.randomBytes(12).toString("hex"),
       status: "decided",
       decisionOutcome: "full_refund",
       decisionAmountMinor: 20000,
@@ -1227,6 +1257,7 @@ await check("the refund-owed backfill prices the right case and finishes a settl
       orderId: ownedOrder.id,
       userId: state.userId,
       shopId: state.shopId,
+      helpRequestId: crypto.randomBytes(12).toString("hex"),
       status: "awaiting_seller",
     },
   });
@@ -1240,12 +1271,37 @@ await check("the refund-owed backfill prices the right case and finishes a settl
       orderId: settledOrder.id,
       userId: state.userId,
       shopId: state.shopId,
+      helpRequestId: crypto.randomBytes(12).toString("hex"),
       status: "decided",
       decisionOutcome: "full_refund",
       decisionAmountMinor: 30000,
       refundStatus: "manual_settled",
     },
   });
+
+  // An order document with no isDeleted field at all - what a row written outside
+  // Prisma looks like. No typed Prisma filter reaches it (false, not: true and
+  // NOT { isDeleted: true } all miss it, and isSet is refused on a required
+  // field), so the queue cannot see it until the repair writes false on it. The
+  // queue read is exercised against the real client while the document is in
+  // this state: if the filter it uses throws, this goes red here.
+  const bare = await seedConfirmationOrder("bf-no-isdeleted", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundOwedMinor: 24000,
+  });
+  await prisma.$runCommandRaw({
+    update: "orders",
+    updates: [{ q: { _id: { $oid: bare.id } }, u: { $unset: { isDeleted: "" } } }],
+  });
+  const queueIds = async () =>
+    ((await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar })).json?.orders ?? []);
+  const beforeRepair = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
+  expectStatus(beforeRepair, [200], "refund queue read with a document that has no isDeleted");
+  expect(
+    !(beforeRepair.json?.orders ?? []).some((o) => o.id === bare.id),
+    "an order with no isDeleted field is in the queue before the repair",
+  );
 
   const runScript = (args) =>
     new Promise((resolve) => {
@@ -1267,6 +1323,19 @@ await check("the refund-owed backfill prices the right case and finishes a settl
     untouched.refundOwedMinor == null,
     `a report-only run wrote ${untouched.refundOwedMinor}`,
   );
+  // Report-only means report-only for the repair too: the document still has no
+  // isDeleted field.
+  expect(
+    /with no isDeleted field/.test(reportOnly.out),
+    `a report-only run did not report the documents with no isDeleted: ${reportOnly.out.slice(0, 300)}`,
+  );
+  const bareBefore = (
+    await prisma.$runCommandRaw({ find: "orders", filter: { _id: { $oid: bare.id } }, limit: 1 })
+  ).cursor.firstBatch[0];
+  expect(
+    !("isDeleted" in bareBefore),
+    `a report-only run wrote isDeleted ${bareBefore.isDeleted}`,
+  );
 
   const applied = await runScript(["--apply"]);
   expect(applied.code === 0, `backfill exited ${applied.code}: ${applied.out}`);
@@ -1282,6 +1351,22 @@ await check("the refund-owed backfill prices the right case and finishes a settl
   expect(
     finished.refundStatus === "refunded" && finished.refundOwedMinor == null,
     `a settled case left the order ${finished.refundStatus} with owed ${finished.refundOwedMinor}`,
+  );
+
+  // The repair is what makes the document reachable: false on it, and the queue
+  // read now returns it as a row a person can settle.
+  const bareAfter = (
+    await prisma.$runCommandRaw({ find: "orders", filter: { _id: { $oid: bare.id } }, limit: 1 })
+  ).cursor.firstBatch[0];
+  expect(
+    bareAfter.isDeleted === false,
+    `after --apply the document's isDeleted is ${JSON.stringify(bareAfter.isDeleted)}`,
+  );
+  const repairedRow = (await queueIds()).find((o) => o.id === bare.id);
+  expect(repairedRow, "the repaired order is still not in the queue");
+  expect(
+    repairedRow.canSettle === true,
+    `the repaired row says canSettle=${repairedRow.canSettle}`,
   );
 
   // Idempotent: a second run has nothing to write.

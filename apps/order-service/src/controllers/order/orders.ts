@@ -2340,17 +2340,6 @@ export const REFUND_QUEUE_STATUSES = ["manual", "manual_pending"] as const;
 // retry - is 4, not 3. Kept in step with that array on purpose.
 export const REFUND_QUEUE_STUCK_ATTEMPTS = 4;
 
-// Every live order, in two arms: Prisma on Mongo matches neither `isDeleted:
-// false` nor `not: true` against an order document that has no isDeleted value,
-// and such an order exists - one inserted without the field did not come back
-// from this queue. `isSet: false` is the arm that reaches it. The cast is only
-// for the generated type, which refuses `isSet` on a field the schema calls
-// required; the e2e flow reads this queue against a real Mongo and seeds a row
-// with no isDeleted to prove both the arm and the query.
-const NOT_DELETED_ORDER = {
-  OR: [{ isDeleted: false }, { isDeleted: { isSet: false } }],
-} as any;
-
 export const getRefundsNeedingAttention = async (
   req: any,
   res: Response,
@@ -2362,7 +2351,12 @@ export const getRefundsNeedingAttention = async (
     const skip = (page - 1) * limit;
 
     const where = {
-      AND: [NOT_DELETED_ORDER],
+      // A plain false. Prisma cannot express "no value there" for this field: it
+      // is required in the schema, so `isSet: false` is refused at runtime, and
+      // `false`, `not: true` and `NOT: { isDeleted: true }` all miss a document
+      // that has no isDeleted at all. The backfill writes false on those
+      // documents in raw Mongo, which is what brings them into this read.
+      isDeleted: false,
       OR: [
         { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
         {
@@ -2437,9 +2431,15 @@ export const getRefundsNeedingAttention = async (
 // It is the same settlement the case route records, for the orders that have no
 // case: the order's status flips and a cod_settlement ledger row is written in
 // one transaction, so a hand payout is traceable whichever route recorded it.
-// Only "manual" is accepted. "manual_pending" is a case decision's own state:
+// "manual" is always accepted. "manual_pending" is a case decision's own state:
 // settling it here would flip the order and leave the case waiting with no
 // ledger row, so that one is refused and sent to the case route.
+//
+// "pending" is accepted only when the reconciliation job has stopped retrying it
+// (attempt 4 is the last one that gets a backoff), and only after asking the
+// provider: "pending" means the provider took the refund and has not settled it,
+// so the ordinary case is that the money is already on its way. Recording a hand
+// payout over that refund would pay the buyer twice.
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,
@@ -2456,6 +2456,9 @@ export const settleManualOrderRefund = async (
         total: true,
         refundedMinor: true,
         refundAttempts: true,
+        // What the provider question needs: which rail, and which payment.
+        paymentMethod: true,
+        paymentIntentId: true,
       },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
@@ -2480,6 +2483,62 @@ export const settleManualOrderRefund = async (
           ? "The reconciliation job is still retrying this refund, so it is not a person's yet."
           : "This order has no refund waiting for a person, so there is nothing to settle."
       );
+    }
+
+    // What the provider said, for the log line that records the hand payout: a
+    // manual row never asked, and the answer is what allowed or refused this one.
+    let probeAnswer = "";
+    // A pending row is not proof that no refund is on its way. The job stopping
+    // at attempt 4 means it stopped looking, not that the provider stopped: a
+    // "pending" refund is one the provider accepted and has not settled. So ask
+    // the same question the job asks before it decides, and never record a hand
+    // payout over a refund the provider is still going to make.
+    if (stuckPending) {
+      const { refundAlreadyIssued } = require("../../utils/processRefund");
+      let issued: boolean | null = null;
+      try {
+        issued = await refundAlreadyIssued({
+          id: order.id,
+          paymentMethod: order.paymentMethod,
+          paymentIntentId: order.paymentIntentId,
+          total: order.total,
+        });
+      } catch {
+        // Unknown is not "no": nothing is recorded on a guess.
+        issued = null;
+      }
+      if (issued === true) {
+        // The money did move and only the status write was lost. Record that,
+        // rather than a second payout for the same refund.
+        await prisma.orders.updateMany({
+          where: { id: orderId, refundStatus: "pending" },
+          data: {
+            refundStatus: "refunded",
+            refundedMinor: Math.max(
+              Math.round(Number(order.refundedMinor ?? 0)),
+              orderTotalMinor(order.total)
+            ),
+            refundOwedMinor: null,
+            refundNote: null,
+          },
+        });
+        logger.info(
+          `[refund-queue] Order ${order.id}: the provider had already refunded it, so it was marked refunded instead of recording a hand payout.`
+        );
+        return res.status(200).json({
+          settled: true,
+          providerRefund: true,
+          amountMinor: orderTotalMinor(order.total),
+        });
+      }
+      if (issued !== false) {
+        return sendApiError(
+          res,
+          409,
+          "The payment provider's state for this refund could not be read, so nothing was written. It may still be sending this refund: check the provider, then settle this row or leave it to them."
+        );
+      }
+      probeAnswer = ", after the payment provider reported no refund on this order";
     }
 
     // What the person sent. A queued row with no usable amount recorded owes the
@@ -2558,7 +2617,7 @@ export const settleManualOrderRefund = async (
       );
     }
     logger.info(
-      `Admin ${req.user?.id ?? "unknown"} marked order ${orderId} refunded by hand (${owedMinor} minor units).`
+      `Admin ${req.user?.id ?? "unknown"} marked order ${orderId} refunded by hand (${owedMinor} minor units)${probeAnswer}.`
     );
     return res.status(200).json({ settled: true, amountMinor: owedMinor });
   } catch (error) {

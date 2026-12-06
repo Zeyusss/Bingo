@@ -29,6 +29,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { refundAlreadyIssued } from "../../apps/order-service/src/utils/processRefund";
 import {
   getRefundsNeedingAttention,
   settleManualOrderRefund,
@@ -57,6 +58,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);
+  // The provider reports no refund on the order unless a test says otherwise.
+  (refundAlreadyIssued as jest.Mock).mockResolvedValue(false);
 });
 
 describe("getRefundsNeedingAttention", () => {
@@ -64,13 +67,12 @@ describe("getRefundsNeedingAttention", () => {
     await call();
 
     const where = db.orders.findMany.mock.calls[0][0].where;
-    // Both arms: Prisma on Mongo matches neither `isDeleted: false` nor
-    // `not: true` against an order document with no isDeleted value, and an
-    // order written without the field has to reach the queue.
-    expect(where.AND).toContainEqual({
-      OR: [{ isDeleted: false }, { isDeleted: { isSet: false } }],
-    });
-    expect(where).not.toHaveProperty("isDeleted");
+    // A plain false, and nothing else: Prisma refuses `isSet` on this required
+    // field, and `false`, `not: true` and `NOT: { isDeleted: true }` all miss a
+    // document that has no isDeleted. The backfill repairs those in raw Mongo.
+    expect(where.isDeleted).toBe(false);
+    expect(where).not.toHaveProperty("AND");
+    expect(JSON.stringify(where)).not.toContain("isSet");
     expect(where.OR).toContainEqual({
       refundStatus: { in: [...REFUND_QUEUE_STATUSES] },
     });
@@ -519,6 +521,8 @@ describe("settleManualOrderRefund", () => {
       total: 400,
       refundedMinor: 40000,
       refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
     });
     db.orders.updateMany.mockResolvedValue({ count: 1 });
 
@@ -526,6 +530,14 @@ describe("settleManualOrderRefund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    // "pending" means the provider took the refund, so the route asks before it
+    // records a payout: the answer here is that no refund exists on the order.
+    expect(refundAlreadyIssued).toHaveBeenCalledWith({
+      id: "o1",
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+      total: 400,
+    });
     // Guarded on the state it read, which here is "pending".
     expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
       id: "o1",
@@ -539,6 +551,80 @@ describe("settleManualOrderRefund", () => {
         idempotencyKey: "order-hand-refund-o1-settled",
       }),
     });
+  });
+
+  it("marks the order refunded, and writes no payout, when the provider already sent the refund", async () => {
+    // The money moved and only the status write was lost. Recording a hand
+    // payout here would pay the buyer twice.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(true);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, providerRefund: true, amountMinor: 40000 });
+    const write = db.orders.updateMany.mock.calls[0][0];
+    expect(write.where).toEqual({ id: "o1", refundStatus: "pending" });
+    expect(write.data).toEqual({
+      refundStatus: "refunded",
+      refundedMinor: 40000,
+      refundOwedMinor: null,
+      refundNote: null,
+    });
+    // No payout was made, so there is nothing to record.
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing, and says the provider could not be read, when the answer is unknown", async () => {
+    // No payment intent, a Paymob order, a provider error, or live refunds
+    // covering less than this order's share: all "cannot tell", and none of them
+    // is "no refund is coming".
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+      paymentMethod: "card",
+      paymentIntentId: null,
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(null);
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    // The words name what happened: a refusal with only "nothing was written"
+    // reads like a bug to the person who clicked.
+    expect(body(res).message).toMatch(/could not be read/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("does not ask the provider about a manual refund, which the provider refused", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(refundAlreadyIssued).not.toHaveBeenCalled();
   });
 
   it("refuses a pending refund the job is still retrying", async () => {
@@ -611,6 +697,16 @@ describe("the refund queue page", () => {
 
   it("scrolls the table sideways instead of the page", () => {
     expect(page).toContain("overflow-x-auto");
+  });
+
+  it("asks a pending row a different question from a manual one", () => {
+    // On a pending row the provider may still be sending the refund, and what
+    // the action records is a payout made by hand. "Have you already sent this
+    // refund?" reads there as "yes, the provider sent it" - the opposite of what
+    // the route writes.
+    expect(page).toMatch(/may still be sending this refund/i);
+    expect(page).toMatch(/paid the buyer by hand/i);
+    expect(page).toMatch(/providerRefund/);
   });
 
   it("offers the settle action, and asks first", () => {

@@ -61,22 +61,37 @@ const RefundsNeedingAttentionPage = () => {
 
   // A person paid the buyer. The order leaves the queue because the write that
   // records the settlement flips its status; nothing here moves money.
-  const settle = async (id: string) => {
+  //
+  // A pending row is a different question from a manual one, so it gets its own
+  // words: the provider accepted that refund and may still be sending it, and
+  // what this records is a payout the person made by hand. "Have you already sent
+  // this refund?" reads on a pending row as "yes, the provider sent it", which is
+  // the opposite of what the route writes.
+  const settle = async (id: string, refundStatus?: string | null) => {
+    const pending = refundStatus === "pending";
     const sure = window.confirm(
-      "Have you already sent this refund? This marks the order refunded and takes it off the queue."
+      pending
+        ? "The payment provider may still be sending this refund. Continue only if you have already paid the buyer by hand: this records your payout, marks the order refunded and takes it off the queue."
+        : "Have you already sent this refund? This marks the order refunded and takes it off the queue."
     );
     if (!sure) return;
     setSettling(id);
     setSettleError("");
     setNotice("");
     try {
-      await axiosInstance.post(
+      const res = await axiosInstance.post(
         `/order/api/admin-settle-refund/${id}`,
         {},
         { requestOptions: { quiet: true } }
       );
       await load(page);
-      setNotice("Marked refunded. The order has left the queue.");
+      // The route asks the provider first on a pending row, so it can answer that
+      // the refund was already sent and only the status write was missing.
+      setNotice(
+        res?.data?.providerRefund
+          ? "The payment provider had already refunded this order. It is marked refunded and has left the queue."
+          : "Marked refunded. The order has left the queue."
+      );
     } catch (err: any) {
       setSettleError(
         err?.response?.data?.message ||

@@ -50,13 +50,38 @@ const caseById = (id) =>
       })
     : Promise.resolve(null);
 
+// An order document written without isDeleted cannot be reached by any typed
+// Prisma filter - the field is required in the schema, so `isSet: false` is
+// refused at runtime, and `false`, `not: true` and `NOT: { isDeleted: true }` all
+// miss it. Raw Mongo can express it, so this writes false on those documents
+// before anything reads them. Report-only unless --apply, like the rest.
+const repairIsDeleted = async () => {
+  const missing = { isDeleted: { $exists: false } };
+  const counted = await prisma.$runCommandRaw({ count: "orders", query: missing });
+  const count = Number(counted?.n ?? 0);
+  console.log(
+    `${count} order(s) with no isDeleted field${dryRun ? " (report only, --apply writes false on them)" : ""}`,
+  );
+  if (dryRun || count === 0) return count;
+  const result = await prisma.$runCommandRaw({
+    update: "orders",
+    updates: [{ q: missing, u: { $set: { isDeleted: false } }, multi: true }],
+  });
+  console.log(`  wrote isDeleted: false on ${Number(result?.nModified ?? result?.n ?? 0)} order(s)`);
+  return count;
+};
+
 const main = async () => {
+  // Before the pricing read: a row nobody can see is a row nobody can price.
+  await repairIsDeleted();
+
   const rows = await prisma.orders.findMany({
     where: {
-      // Both arms, for the same reason the queue read needs both: Prisma on Mongo
-      // matches neither false nor not-true against an order with no isDeleted
-      // value, and an order written without the field is one this must price.
-      AND: [{ OR: [{ isDeleted: false }, { isDeleted: { isSet: false } }] }],
+      // A plain false, for the same reason the queue read uses one: Prisma cannot
+      // express "no value there" for a required field. repairIsDeleted() above
+      // writes false on the documents that have none, which is what makes this
+      // read reach them.
+      isDeleted: false,
       refundStatus: { in: QUEUED },
       OR: [
         { refundOwedMinor: null },
