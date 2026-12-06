@@ -18,8 +18,11 @@ export interface AdminNotifyLogger {
   error: (message: string) => unknown;
 }
 
-export const adminRecipientId = async (): Promise<string | null> => {
-  const admin = await prisma.users.findFirst({
+// The client is a parameter so the jobs, which take their prisma handle as a
+// dependency, resolve the admin through the same rule as everyone else instead
+// of reading a second, order-less copy of it against the module client.
+export const adminRecipientId = async (db: any = prisma): Promise<string | null> => {
+  const admin = await db.users.findFirst({
     where: { role: "admin" },
     select: { id: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -31,8 +34,9 @@ export const adminRecipientId = async (): Promise<string | null> => {
 // where the admin comes from.
 export const adminRecipient = async (
   logger?: AdminNotifyLogger,
+  db: any = prisma,
 ): Promise<{ id: string } | null> => {
-  const id = await adminRecipientId();
+  const id = await adminRecipientId(db);
   if (!id) {
     logger?.error(
       "No admin account exists, so an admin notification was not written.",

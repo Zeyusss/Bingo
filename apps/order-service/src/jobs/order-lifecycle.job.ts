@@ -17,6 +17,7 @@ import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { orderTotalMinor } from '../utils/order-refund-record';
 import { buyerRefundCopy, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
 import type { RefundProviderState } from '../utils/processRefund';
+import { adminRecipient } from '@packages/libs/notify/admins';
 
 const logger = createLogger('order-service');
 
@@ -795,11 +796,16 @@ export const REFUND_JOB_ALERT_TITLE = 'Refund reconciliation job needs attention
 
 export const alertRefundJobFailure = async (message: string) => {
   try {
-    const adminUser = await prisma.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
+    const adminUser = await adminRecipient(logger);
+    if (!adminUser) {
+      // adminRecipient logged that there is no admin account. What that costs
+      // here is the whole alert: the failure it reports is now only in a log
+      // nobody reads, which is the thing this alert exists to stop.
+      logger.warning(
+        `[order-lifecycle] ${REFUND_JOB_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      return;
+    }
     const alreadyTold = await prisma.notifications.findFirst({
       where: {
         receiverId: adminUser.id,
@@ -818,6 +824,7 @@ export const alertRefundJobFailure = async (message: string) => {
         redirect_link: `/dashboard/orders`,
       },
     });
+    logger.info(`[order-lifecycle] Told admin ${adminUser.id}: ${REFUND_JOB_ALERT_TITLE}.`);
   } catch (notifyError) {
     logger.error(`[order-lifecycle] Could not alert the admin about the refund job: ${notifyError}`);
   }
@@ -927,11 +934,15 @@ export const settlePendingRefund = async (
   // says the team has been told and that has to be true of every branch.
   const notifyAdminRefundNeedsManual = async (message: string) => {
     try {
-      const adminUser = await db.users.findFirst({
-        where: { role: 'admin' },
-        select: { id: true },
-      });
-      if (!adminUser) return;
+      // Through the injected client: this job's prisma is a dependency, and the
+      // recipient has to be resolved against the same one it writes with.
+      const adminUser = await adminRecipient(deps.logger, db);
+      if (!adminUser) {
+        deps.logger.warning(
+          `[order-lifecycle] Order ${order.id}: its refund needs manual settling, but no admin account exists to tell. Nothing was written, and the buyer was told the team has been told.`,
+        );
+        return;
+      }
       await db.notifications.create({
         data: {
           title: 'Cancelled order refund needs manual settling',
@@ -941,6 +952,7 @@ export const settlePendingRefund = async (
           redirect_link: `/dashboard/orders`,
         },
       });
+      deps.logger.info(`[order-lifecycle] Order ${order.id}: told admin ${adminUser.id} that its refund needs manual settling.`);
     } catch (notifyError) {
       deps.logger.error(
         `[order-lifecycle] Failed to notify admin about unsettled refund for order ${order.id}: ${notifyError}`,
@@ -1392,11 +1404,13 @@ export const COUPON_RECONCILE_ALERT_TITLE = 'Coupon usage reconcile stopped with
 // once an hour while it keeps stopping.
 export const alertCouponReconcileStopped = async (message: string) => {
   try {
-    const adminUser = await prisma.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
+    const adminUser = await adminRecipient(logger);
+    if (!adminUser) {
+      logger.warning(
+        `[order-lifecycle] ${COUPON_RECONCILE_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      return;
+    }
     const alreadyTold = await prisma.notifications.findFirst({
       where: {
         receiverId: adminUser.id,
@@ -1415,6 +1429,7 @@ export const alertCouponReconcileStopped = async (message: string) => {
         redirect_link: `/dashboard/cron-jobs`,
       },
     });
+    logger.info(`[order-lifecycle] Told admin ${adminUser.id}: ${COUPON_RECONCILE_ALERT_TITLE}.`);
   } catch (notifyError) {
     logger.error(`[order-lifecycle] Could not alert the admin about the coupon usage reconcile: ${notifyError}`);
   }

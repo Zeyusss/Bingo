@@ -36,8 +36,11 @@ jest.mock("@packages/libs/ratings/standing-reviews", () => ({
   refreshRatingsForOrder: jest.fn(),
 }));
 
+// One shared object, so a test can read what the job's own module-level logger
+// said: the two alert helpers log through it, not through injected deps.
+const mockJobLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => mockJobLogger,
 }));
 
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -51,6 +54,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 
 import prismaMock from "@packages/libs/prisma";
 import {
+  REFUND_JOB_ALERT_TITLE,
   alertRefundJobFailure,
   settlePendingRefund,
 } from "../../apps/order-service/src/jobs/order-lifecycle.job";
@@ -88,7 +92,7 @@ const makeDeps = (overrides: any = {}) => ({
   refundAlreadyIssued: jest.fn().mockResolvedValue(false),
   refundStateAtProvider: jest.fn().mockResolvedValue("none"),
   processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
-  logger: { info: jest.fn(), error: jest.fn() },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
   ...overrides,
 });
 
@@ -491,5 +495,63 @@ describe("alertRefundJobFailure", () => {
     db.notifications.findFirst.mockResolvedValue({ id: "note-1" });
     await alertRefundJobFailure("still failing");
     expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+});
+
+// Row 228: no admin account used to mean a silent skip, on every one of these
+// paths. The alert that was not written is the failure, and the only trace left
+// is the log - so the log has to say which alert it lost.
+describe("an admin alert with no admin account to receive it", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("says in the log that the refund job alert was not written, and writes nothing", async () => {
+    (prismaMock as any).users.findFirst.mockResolvedValue(null);
+
+    await expect(alertRefundJobFailure("the refund job died")).resolves.toBeUndefined();
+
+    expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
+    expect(mockJobLogger.warning).toHaveBeenCalledWith(
+      expect.stringContaining(`${REFUND_JOB_ALERT_TITLE} was not written`),
+    );
+    expect(mockJobLogger.error).toHaveBeenCalledWith(expect.stringContaining("No admin account"));
+  });
+
+  it("asks for the oldest admin, so the alert does not move between runs", async () => {
+    (prismaMock as any).users.findFirst.mockResolvedValue({ id: "admin-1" });
+    (prismaMock as any).notifications.findFirst.mockResolvedValue(null);
+    (prismaMock as any).notifications.create.mockResolvedValue({});
+
+    await alertRefundJobFailure("the refund job died");
+
+    expect((prismaMock as any).users.findFirst).toHaveBeenCalledWith({
+      where: { role: "admin" },
+      select: { id: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+  });
+
+  it("still records the manual decision when there is nobody to tell about it", async () => {
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        message: "No paymentIntentId on record - process refund manually in Stripe dashboard.",
+      }),
+    });
+    deps.prisma.users.findFirst.mockResolvedValue(null);
+
+    const result = await settlePendingRefund(makeOrder({ paymentIntentId: null }), deps);
+
+    // The order still ends up in the queue: a person owes the buyer that money
+    // whether or not an admin notification went out.
+    expect(result.state).toBe("manual");
+    expect(statusWrites(deps)).toEqual([
+      expect.objectContaining({ data: expect.objectContaining({ refundStatus: "manual" }) }),
+    ]);
+    // The buyer is still told (their notice is the only one written); the admin
+    // notice is the one that had nowhere to go.
+    expect(titles(deps)).toEqual(["We could not refund this order automatically"]);
+    expect(deps.logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("no admin account exists to tell"),
+    );
   });
 });

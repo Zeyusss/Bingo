@@ -295,3 +295,43 @@ describe("order notifications sweep", () => {
     expect(acquireCronLock).toHaveBeenCalledWith("order-notifications", 110_000);
   });
 });
+
+// Row 228: both admin alerts in this job resolved their recipient with a bare
+// findFirst, so a run with no admin account dropped them with no trace. These
+// pin the trace and pin that the run still finishes.
+describe("the admin alerts when there is no admin account", () => {
+  it("says the platform order alert was not written, and still sends the buyer's mail", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+    db.users.findFirst.mockResolvedValue(null);
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result.sent).toBe(1);
+    const notices = db.notifications.create.mock.calls.map((c: any) => c[0].data.title);
+    expect(notices).not.toContain("Platform Order Alert");
+    expect(deps.logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("the platform order alert was not written"),
+    );
+    // The recipient query still asks for the oldest admin rather than any one.
+    expect(db.users.findFirst).toHaveBeenCalledWith({
+      where: { role: "admin" },
+      select: { id: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+  });
+
+  it("says the give-up notice was not written, and gives up anyway", async () => {
+    const { db, deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [{ ...orderA, notifyAttempts: 4 }]);
+    (deps.sendEmail as jest.Mock).mockResolvedValue(false);
+    db.users.findFirst.mockResolvedValue(null);
+
+    const result = await runOrderNotifications(deps);
+
+    expect(result.exhausted).toBe(1);
+    const notices = db.notifications.create.mock.calls.map((c: any) => c[0].data.title);
+    expect(notices).not.toContain("Order confirmation could not be sent");
+    expect(deps.logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("the notice that its confirmation could not be sent was not written"),
+    );
+  });
+});
