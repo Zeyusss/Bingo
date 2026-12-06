@@ -15,7 +15,6 @@ import {
 import { completeOrders, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { refundAlreadyReturned } from "../../utils/reconciliation-money";
-import { refundStateAtProvider } from "../../utils/processRefund";
 
 const logger = createLogger("order-service");
 
@@ -98,6 +97,11 @@ export const clearReconciliation = async (
     // still match and the order would complete with the buyer already paid back.
     // Refuse while the money is returned or on its way back, and leave the stamp
     // where it is: the row stays in the queue with its reason.
+    // Required here rather than imported at the top: processRefund builds a
+    // Stripe client at module load, and a deployment with no card key must still
+    // be able to load this controller. Same pattern as payment-provider.ts.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { refundStateAtProvider } = require("../../utils/processRefund");
     const providerState = await refundStateAtProvider({
       id: order.id,
       paymentMethod: order.paymentMethod ?? null,
