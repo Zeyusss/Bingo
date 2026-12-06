@@ -13,6 +13,7 @@ jest.mock("@packages/libs/prisma", () => {
     help_requests: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn() },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
   return { __esModule: true, default: prisma };
 });
@@ -121,10 +122,23 @@ describe("a help request tells the seller", () => {
     }
   });
 
-  it("says the ask was sent and how long the seller has", async () => {
+  it("returns the row as it stands after the stamp, not the one read before it", async () => {
+    // A client that got the pre-stamp row saw sellerNotifiedAt: null for a
+    // notice that had just gone out.
+    const stamped = { ...helpRow, sellerNotifiedAt: new Date("2026-12-06T15:00:00Z") };
+    db.help_requests.update.mockResolvedValue(stamped);
+
     const { res } = await run();
+
     expect(res.status).toHaveBeenCalledWith(201);
-    expect(res.json.mock.calls[0][0].helpRequest).toEqual(helpRow);
+    expect(res.json.mock.calls[0][0].helpRequest.sellerNotifiedAt).toEqual(stamped.sellerNotifiedAt);
+  });
+
+  it("writes the notice and the stamp in one transaction", async () => {
+    // Split in two, a stamp that failed after the notice landed recorded "the
+    // seller was not told" about a seller who was told.
+    await run();
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
   });
 });
 
