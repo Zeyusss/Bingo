@@ -14,13 +14,14 @@ import {
   canCreateDiscountCode,
   isDiscountCodeActive,
   summarizeDiscountCodes,
+  type DiscountCodeLiveness,
 } from "@packages/utils/discount-code";
 
 const NOW = new Date("2026-12-06T18:00:00.000Z").getTime();
 const past = "2026-11-01T00:00:00.000Z";
 const future = "2027-01-01T00:00:00.000Z";
 
-const code = (over: Record<string, any> = {}) => ({
+const code = (over: Partial<DiscountCodeLiveness> = {}): DiscountCodeLiveness => ({
   discountType: "percentage",
   expiresAt: null,
   maxUses: null,

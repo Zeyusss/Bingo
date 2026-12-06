@@ -27,6 +27,7 @@
 export const MAX_ACTIVE_DISCOUNT_CODES = 8;
 
 export interface DiscountCodeLiveness {
+  discountType?: string | null;
   expiresAt?: string | Date | null;
   maxUses?: number | null;
   usedCount?: number | null;
@@ -68,8 +69,8 @@ export const summarizeDiscountCodes = (
 ): DiscountCodeSummary => ({
   totalCodes: codes.length,
   activeCodes: codes.filter((code) => isDiscountCodeActive(code, now)).length,
-  percentageCodes: codes.filter((code: any) => code.discountType === "percentage").length,
-  flatCodes: codes.filter((code: any) => code.discountType === "flat").length,
+  percentageCodes: codes.filter((code) => code.discountType === "percentage").length,
+  flatCodes: codes.filter((code) => code.discountType === "flat").length,
 });
 
 /** Whether the seller may add another code: the cap counts the live ones. */
