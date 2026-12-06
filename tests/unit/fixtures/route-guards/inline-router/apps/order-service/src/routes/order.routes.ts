@@ -1,9 +1,9 @@
 import express from "express";
 const router = express.Router();
-// Named so that nothing about the variable says "router": the check must refuse
-// the mount because probeInner is not imported from a route file, not because
-// of what it is called.
-const probeInner = express.Router();
-probeInner.get("/x", dumpEverything);
-router.use("/probe", probeInner);
+// Named nothing like a router: the check must refuse this mount because api is
+// not imported from a route file, not because of what the variable is called.
+const api = express.Router();
+api.get("/zzz-a-read", dumpEverything);
+api.post("/zzz-a-write", dumpEverything);
+router.use("/zzz-a", api);
 export default router;
