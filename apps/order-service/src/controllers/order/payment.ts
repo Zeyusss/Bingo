@@ -18,18 +18,11 @@ import {
 import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldRows, MAX_CHECKOUT_MS, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, logger, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
+import { platformFeeMinorUnits } from "@packages/utils/platform-fee";
 
 // An intent in one of these states has money moving or moved; the webhook owns
 // the order, so it is never closed as a replaced checkout.
 const LIVE_INTENT_STATUSES = new Set(["succeeded", "processing", "requires_capture"]);
-
-// The platform's cut of a card payment. One named rate instead of a literal
-// buried in the fee arithmetic, so the number that prices every card order can
-// be read and changed in one place. What is still missing is the ledger: the
-// fee is written only into the Stripe intent, so platform income can only be
-// reconstructed from Stripe, and an order does not carry the fee that was taken
-// on it (the other half of row 15).
-const PLATFORM_FEE_RATE = 0.1;
 
 // create payment intent
 // A slow address form or a 3-D Secure detour must not expire a live checkout:
@@ -356,7 +349,11 @@ export const createPaymentIntent = async (
     }
 
     const customerAmount = Math.round(expectedTotal * 100);
-    const platformFee = Math.floor(customerAmount * PLATFORM_FEE_RATE);
+    // The same rate and the same rounding the seller and admin screens show,
+    // from packages/utils/platform-fee. What is still missing is the ledger: the
+    // fee is written only into the Stripe intent, so platform income can only be
+    // reconstructed from Stripe, and an order does not carry the fee taken on it.
+    const platformFee = platformFeeMinorUnits(expectedTotal);
 
     // Remounts, double clicks and retries must not mint a second chargeable
     // intent for the same checkout. Reuse the intent the session already
