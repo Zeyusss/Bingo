@@ -144,7 +144,6 @@ export const getSellerPayments = async (
         where,
         select: {
           id: true,
-          paymentMethod: true,
           status: true,
           deliveryStatus: true,
           createdAt: true,
@@ -165,7 +164,7 @@ export const getSellerPayments = async (
       // the sum of the per-order answers is not the answer of the sum.
       prisma.orders.findMany({
         where,
-        select: { paymentMethod: true, ...NET_MONEY_SELECT },
+        select: { ...NET_MONEY_SELECT },
       }),
     ]);
 
