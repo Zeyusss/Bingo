@@ -290,7 +290,9 @@ export async function reserveCartStock(
  * the difference today: a session's rows are written from the cart that becomes
  * its orders, so a held row for a product is the whole of that order's need for
  * it; a stranded order has held 0, because the sweep released its hold when it
- * abandoned the order; and a partial hold is refused before this runs. It
+ * abandoned the order; and a partial hold is refused before this runs. That is
+ * read from the code rather than run: nothing here exercises the sweep that
+ * releases a stranded order's hold, so treat it as an argument, not a test. It
  * becomes reachable as soon as an order's lines can shrink after its
  * reservation is taken, or a session can hold for a product it does not order.
  * Whoever gets there should not make this take the excess, which would sell
