@@ -16,6 +16,7 @@ import {
   getBlogById,
   addComment,
   toggleLike,
+  getMyLike,
   updateComment,
   deleteComment,
   reportComment,
@@ -24,6 +25,7 @@ import {
   deleteBlogByAdmin,
   deleteCommentByAdmin,
   uploadBlogImage,
+  deleteBlogImage,
 } from "../controllers/blog"; 
 
 import { isSeller, isAdmin, isUser } from "@packages/middleware/authorizeRoles";
@@ -50,6 +52,11 @@ router.get("/", getAllPublishedBlogs);
 // ==================== AUTHENTICATED USER ROUTES ====================
 router.post("/:blogId/comments", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, addComment);
 router.post("/:blogId/likes", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, toggleLike);
+
+// Row 376: the caller's own like state. The public post payload counts likes and
+// names nobody, so this is where a signed-in reader learns whether one of them is
+// theirs. A read, so no CSRF token.
+router.get("/:blogId/likes/me", blogAuthenticatedRateLimiter, isAuthenticated, isUser, getMyLike);
 
 // New comment management routes
 router.put("/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, updateComment);
@@ -94,6 +101,10 @@ router.put("/admin/reports/:reportId/review", blogAuthenticatedRateLimiter, isAu
 
 // Image upload route
 router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, uploadBlogImage);
+
+// Row 380: an upload is recorded against the seller's shop and can be removed
+// again. A delete, so it carries the CSRF token like the other seller writes.
+router.delete("/images/:fileId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, deleteBlogImage);
 
 // public should be at the end i dont know why :)
 router.get("/:blogId", getBlogById);
