@@ -62,8 +62,12 @@ const Page = () => {
   // branch's `page === 1` read the same stale number. Keyed by conversationId,
   // each thread carries its own numbers, and a thread that was never fetched
   // falls back to the first page.
+  // `cursor` is the last row this thread has loaded, and the server starts the
+  // next page strictly older than it. `page` is kept for the two decisions that
+  // ask whether the reader is at the newest page - the reconnect refetch and the
+  // reload after it - rather than for the request, which sends the cursor.
   const [threadPaging, setThreadPaging] = useState<
-    Record<string, { page: number; hasMore: boolean }>
+    Record<string, { page: number; cursor: string | null; hasMore: boolean }>
   >({});
   const paging = conversationId ? threadPaging[conversationId] : undefined;
   const page = paging?.page ?? 1;
@@ -151,7 +155,11 @@ const Page = () => {
       // being fetched again.
       setThreadPaging((prev) => ({
         ...prev,
-        [conversationId]: { page: 1, hasMore: !!res.data.hasMore },
+        [conversationId]: {
+          page: 1,
+          cursor: res.data.nextCursor ?? null,
+          hasMore: !!res.data.hasMore,
+        },
       }));
       const pageOne = res.data.messages.reverse();
       pageOneRows.current[conversationId] = pageOne;
@@ -171,8 +179,15 @@ const Page = () => {
     setLoadingOlderFor(target);
     try {
       const nextPage = (threadPaging[target]?.page ?? 1) + 1;
+      // Keyset when this thread has a cursor, which is every thread this page
+      // has loaded; the page number stays as the fallback for a thread whose
+      // response carried none. Offset paging is what let a message that arrived
+      // mid-read shift the window and land on neither page.
+      const cursor = threadPaging[target]?.cursor ?? null;
       const res = await axiosInstance.get(
-        `/chatting/api/get-messages/${target}?page=${nextPage}`,
+        cursor
+          ? `/chatting/api/get-messages/${target}?cursor=${encodeURIComponent(cursor)}`
+          : `/chatting/api/get-messages/${target}?page=${nextPage}`,
         isProtected
       );
       const older = res.data.messages.reverse();
@@ -187,7 +202,11 @@ const Page = () => {
       });
       setThreadPaging((prev) => ({
         ...prev,
-        [target]: { page: nextPage, hasMore: !!res.data.hasMore },
+        [target]: {
+          page: nextPage,
+          cursor: res.data.nextCursor ?? null,
+          hasMore: !!res.data.hasMore,
+        },
       }));
       // This marks the page it loaded, not the rows that came into view: the
       // older messages are prepended above the fold, so the ones the reader has
