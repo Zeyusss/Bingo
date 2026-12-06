@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { NextFunction, Response } from "express";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { orderedImages } from "@packages/libs/mongo/images-order";
+import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
 
 // Cap on how many products one request scores, so a big catalog cannot make a
 // recommendation request slow.
@@ -16,16 +17,33 @@ export const getRecommendedProducts = async (
   try {
     const userId = req.user.id;
 
-    const userAnalytics = await prisma.userAnalytics.findUnique({
-      where: { userId },
-      select: { actions: true, recommendations: true, lastTrained: true },
-    });
+    // Row 372: a product is only public when its shop is. The homepage this
+    // feeds is the buyer's, and every other public surface (the listings, the
+    // search, the category counts) already filters the catalogue through
+    // visibleShopIds - verified seller, not blocked, not deleted. Without it a
+    // blocked or never-verified seller's products and shop name were served
+    // here and hidden everywhere else, so clicking through landed on a shop
+    // page that showed nothing.
+    //
+    // Read once per request and spread into every products query below, so a
+    // shop blocked mid-request cannot be visible in one read and not the next.
+    // The empty list matches no product, which is the honest answer when no
+    // shop is public.
+    const [userAnalytics, visibleShops] = await Promise.all([
+      prisma.userAnalytics.findUnique({
+        where: { userId },
+        select: { actions: true, recommendations: true, lastTrained: true },
+      }),
+      visibleShopIds(),
+    ]);
+
+    const shopFilter = { shopId: { in: visibleShops } };
 
     const now = new Date();
 
     if (!userAnalytics) {
       const fallback = await prisma.products.findMany({
-        where: withProductNotDeleted({ status: "Active" }),
+        where: withProductNotDeleted({ status: "Active", ...shopFilter }),
         include: { images: orderedImages, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
@@ -51,7 +69,11 @@ export const getRecommendedProducts = async (
 
     if (hoursDiff < 3 && recommendations.length > 0) {
       const cached = await prisma.products.findMany({
-        where: withProductNotDeleted({ id: { in: recommendations }, status: "Active" }),
+        where: withProductNotDeleted({
+          id: { in: recommendations },
+          status: "Active",
+          ...shopFilter,
+        }),
         include: { images: orderedImages, Shop: true },
       });
       return res.status(200).json({ success: true, recommendations: cached });
@@ -59,7 +81,7 @@ export const getRecommendedProducts = async (
 
     if (actions.length < 10) {
       const fallback = await prisma.products.findMany({
-        where: withProductNotDeleted({ status: "Active" }),
+        where: withProductNotDeleted({ status: "Active", ...shopFilter }),
         include: { images: orderedImages, Shop: true },
         orderBy: { createdAt: "desc" },
         take: 10,
@@ -68,7 +90,7 @@ export const getRecommendedProducts = async (
     }
 
     const allProducts = await prisma.products.findMany({
-      where: withProductNotDeleted({ status: "Active" }),
+      where: withProductNotDeleted({ status: "Active", ...shopFilter }),
       select: {
         id: true,
         shopId: true,
@@ -85,7 +107,11 @@ export const getRecommendedProducts = async (
     const recommendedIds = await recommendProducts(userId, allProducts);
 
     const recommended = await prisma.products.findMany({
-      where: withProductNotDeleted({ id: { in: recommendedIds }, status: "Active" }),
+      where: withProductNotDeleted({
+        id: { in: recommendedIds },
+        status: "Active",
+        ...shopFilter,
+      }),
       include: { images: orderedImages, Shop: true },
     });
 

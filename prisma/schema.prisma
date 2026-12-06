@@ -756,6 +756,10 @@ model abandoned_carts {
   id          String    @id @default(auto()) @map("_id") @db.ObjectId
   userId      String    @unique @db.ObjectId
   emailSentAt DateTime?
+  // The claim a reminder sweep takes before it sends and clears after it stamps.
+  // The cron lock fails open (a Redis timeout makes acquireCronLock return true),
+  // so this is what stops a second copy of the same sweep mailing the same buyer.
+  emailLeaseUntil DateTime?
   emailCount  Int       @default(0)
   emailOptOut Boolean   @default(false)
   createdAt   DateTime  @default(now())

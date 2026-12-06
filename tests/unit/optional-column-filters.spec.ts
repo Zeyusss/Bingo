@@ -35,6 +35,7 @@ import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-versi
 import { sellerDeliveryWhere } from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
+import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -250,5 +251,24 @@ describe("the case sweep's optional-column clauses", () => {
     const where = autoDecideWhere(new Date('2026-03-05T09:00:00Z'));
     expect(where.AND).toEqual([unset('decidedAt'), unset('sweepGaveUpAt')]);
     expect(bareNullArms(where)).toEqual([]);
+  });
+});
+
+describe("the claim a cart reminder sweep takes", () => {
+  it("has no unpaired null arm on the columns it filters", () => {
+    const where = claimableCartWhere("user-1", new Date("2026-12-06T14:00:00Z"));
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("keeps the dedupe and the lease in the write that claims, not a read before it", () => {
+    const now = new Date("2026-12-06T14:00:00Z");
+    const where: any = claimableCartWhere("user-1", now);
+    const json = JSON.stringify(where);
+
+    // Never mailed, or mailed more than a day ago.
+    expect(json).toContain("2026-12-05T14:00:00.000Z");
+    // Never claimed, or claimed by a run that died.
+    expect(where.AND.some((clause: any) => JSON.stringify(clause).includes("emailLeaseUntil"))).toBe(true);
+    expect(where.emailOptOut).toBe(false);
   });
 });

@@ -15,7 +15,7 @@ const DEFAULT_DRAIN_MS = 20_000;
 const LOG_FLUSH_MS = 3_000;
 const POLL_MS = 50;
 
-type RegisteredJob = { task?: ScheduledTask; running: number };
+type RegisteredJob = { task?: ScheduledTask; running: number; expression: string };
 
 // Every cron this process owns, by name, with how many of its runs are in
 // flight. Filled by scheduleJob, which every job file uses instead of calling
@@ -37,7 +37,7 @@ export const scheduleJob = (
   handler: (context?: unknown) => unknown,
   options: { timezone?: string } = {},
 ): ScheduledTask => {
-  const job: RegisteredJob = { running: 0 };
+  const job: RegisteredJob = { running: 0, expression };
 
   const tracked = async (context?: unknown) => {
     job.running += 1;
@@ -60,6 +60,14 @@ export const runningJobs = (): string[] =>
 
 /** Names of every job registered in this process, for tests and diagnostics. */
 export const registeredJobs = (): string[] => [...jobs.keys()];
+
+/**
+ * Every job this process has registered, with the schedule it runs on. The
+ * schedule is kept from the same call that registered it, so it cannot say
+ * something the cron does not.
+ */
+export const registeredJobSpecs = (): { name: string; expression: string }[] =>
+  [...jobs.entries()].map(([name, job]) => ({ name, expression: job.expression }));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
