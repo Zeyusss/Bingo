@@ -830,7 +830,19 @@ export const createPaymentSession = async (
                 recoveryEmailSentAt: new Date(),
               },
             });
-            if (claimed.count !== 1) continue;
+            if (claimed.count !== 1) {
+              // Taken by another writer between the read above and this claim:
+              // the sweep stamped it, the cron abandoned it, or the webhook paid
+              // it. Skipping is the right move, but it is the one outcome that
+              // leaves an order of the replaced session open, and until now
+              // nothing recorded it - releasedLines does not move, so the
+              // fallback below cannot tell "no order to close" from "every
+              // order skipped".
+              console.error(
+                `Replaced session ${existingSessionId} left order ${replaced.id} alone: its claim was taken by another writer.`,
+              );
+              continue;
+            }
             releasedLines += replaced.items.length;
             await releaseReservation({
               sessionId: existingSessionId,
@@ -841,6 +853,14 @@ export const createPaymentSession = async (
           if (releasedLines === 0) {
             // No pending order to close (an older session, or one whose orders
             // were already settled): release what the session itself holds.
+            // This also runs when every claim above was taken elsewhere, and it
+            // cannot tell the two apart: the skip log above is the only record
+            // of that case. The release itself is safe there for a session the
+            // reservation table tracks - releaseReservation only moves rows
+            // still in "held", and the sweep already moved them - but for a
+            // session with no rows it decrements the product aggregate, which
+            // the reservedStock guard in that write blocks unless another
+            // buyer's hold covers the quantity.
             await releaseReservation({
               sessionId: existingSessionId,
               items: (session.cart ?? []).map((item: any) => ({

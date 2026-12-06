@@ -902,6 +902,79 @@ describe("createPaymentSession", () => {
       release.mockRestore();
     });
 
+    it("clears the pointer that still names the replaced session", async () => {
+      // The last thing this path does, and nothing asserted it: delete that one
+      // line and every other test in this block still passes, while the pointer
+      // keeps naming a session whose key is gone.
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session-user:user-1");
+    });
+
+    it("leaves the pointer alone when a second tab already owns it", async () => {
+      // A second tab started its own checkout while the order transaction ran.
+      // Deleting the pointer then would wipe that tab's id and leave its session
+      // unreachable, so the clear is conditional on the pointer still naming the
+      // session being replaced.
+      let pointerReads = 0;
+      mockedRedis.get.mockImplementation(async (key: string) => {
+        if (key === "payment-session-user:user-1") {
+          // The pointer is how the replaced session is found, so the second tab
+          // has to take it mid-request: named here, someone else's by the time
+          // the clear runs.
+          pointerReads += 1;
+          return pointerReads === 1 ? "old-session" : "session-2";
+        }
+        if (key === "payment-session:old-session") return JSON.stringify(oldSession);
+        return null;
+      });
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // The replaced session's own key still goes; the other tab's pointer stays.
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+      expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session-user:user-1");
+    });
+
+    it("says which order it skipped when another writer took its claim", async () => {
+      // A skipped claim is the one outcome here that leaves an order of the
+      // replaced session open, and it is invisible: releasedLines does not move,
+      // so the fallback below cannot tell "no order to close" from "every order
+      // skipped". The log is the record of it.
+      const logged = jest.spyOn(console, "error").mockImplementation(jest.fn());
+      // The block's beforeEach queues the ordinary old order once; this test
+      // needs the stamped one instead.
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([
+        {
+          id: "order-stamped",
+          paymentIntentId: null,
+          needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+          items: [{ productId: "product-a", quantity: 1 }],
+        },
+      ]);
+      // The fake honours the guard the way the database would: a claim asking
+      // for the field's absence does not match a stamped order.
+      db.orders.updateMany.mockImplementation(async (args: any) => {
+        const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
+        return guarded ? { count: 0 } : { count: 1 };
+      });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const said = logged.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(said).toContain("order-stamped");
+      expect(said).toContain("claim was taken by another writer");
+      logged.mockRestore();
+    });
+
     it("still claims an unstamped replaced order and releases it once", async () => {
       // The control: no stamp, so the same claim matches, the order is closed and
       // its units go back exactly once.
