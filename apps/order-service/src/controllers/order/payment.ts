@@ -1235,7 +1235,22 @@ export const createPaymentSession = async (
           }
         }
         const claimed = await prisma.orders.updateMany({
-          where: { id: stale.id, status: "pending_payment" },
+          // Not an order the reconciliation has stamped. The stamp leaves the
+          // status it read, so a stamped order can still read pending_payment
+          // here, and abandoning it does two things that are wrong for a buyer
+          // whose money already went through: the order goes to abandoned
+          // holding a succeeded intent, which the intent sweep then cancels and
+          // queues a refund for an hour later, and it writes recoveryEmailSentAt,
+          // suppressing the recovery email for a buyer who is still checking out.
+          // The release this path would also make is a no-op for a tracked
+          // session - releaseHeldRow claims the row out of "held" and a second
+          // caller finds nothing - but for a legacy session with no reservation
+          // rows it takes the units out of another buyer's hold.
+          where: {
+            id: stale.id,
+            status: "pending_payment",
+            AND: [unset("needsReconciliationAt")],
+          },
           data: {
             status: "abandoned",
             updatedAt: new Date(),

@@ -523,7 +523,12 @@ describe("createPaymentSession", () => {
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "old-order", status: "pending_payment" },
+        where: expect.objectContaining({
+          id: "old-order",
+          status: "pending_payment",
+          // The claim asks for an order the reconciliation has not stamped.
+          AND: expect.any(Array),
+        }),
         data: expect.objectContaining({ status: "abandoned" }),
       }),
     );
@@ -531,6 +536,74 @@ describe("createPaymentSession", () => {
     // The old checkout page still holds this id; without the delete its
     // verify call would load a session whose orders are already abandoned.
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+  });
+
+  it("leaves a stamped old order to the reconciliation that already closed it", async () => {
+    mockedRedis.get.mockResolvedValue(null);
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      status: "requires_payment_method",
+    });
+    db.orders.findMany.mockResolvedValueOnce([
+      {
+        id: "stamped-order",
+        sessionId: "old-session",
+        paymentIntentId: null,
+        needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+        items: [{ productId: "product-a", quantity: 2 }],
+      },
+    ]);
+    // The fake honours the claim the way the database would. `unset()` compiles
+    // to { AND: [{ OR: [{ needsReconciliationAt: null }, { needsReconciliationAt:
+    // { isSet: false } }] }] }, so a stamped order is not matched and the claim
+    // misses - which is what leaves the order alone.
+    // The fake evaluates the compiled predicate against the order instead of
+    // looking for the field's name in it. That distinction is the point: through
+    // this connector { needsReconciliationAt: null } matches only a field that is
+    // present and null, and { isSet: false } matches only an absent field, so
+    // both arms are load-bearing - and either one alone would stop this claim
+    // matching an ordinary order, which has the field absent.
+    const matchesUnstamped = (where: any, doc: Record<string, any>) => {
+      const arms = (where?.AND ?? []).flatMap((clause: any) => clause?.OR ?? []);
+      if (arms.length === 0) return true;
+      return arms.some((arm: any) => {
+        const field = Object.keys(arm)[0];
+        const cond = arm[field];
+        if (cond === null) return field in doc && doc[field] === null;
+        if (cond?.isSet === false) return !(field in doc);
+        if (cond?.not === null) return field in doc && doc[field] !== null;
+        return false;
+      });
+    };
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      // A stamped order: the field is present, holding a date.
+      const doc = {
+        id: "stamped-order",
+        status: "pending_payment",
+        needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+      };
+      return matchesUnstamped(args?.where, doc) ? { count: 1 } : { count: 0 };
+    });
+
+    await call();
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "stamped-order",
+          status: "pending_payment",
+          AND: expect.any(Array),
+        }),
+      }),
+    );
+    // Both arms of the compiled predicate are present, and both are
+    // load-bearing: dropping either stops this claim matching an ordinary order.
+    const claimWhere = db.orders.updateMany.mock.calls[0][0].where;
+    const arms = claimWhere.AND.flatMap((clause: any) => clause.OR ?? []);
+    expect(arms).toContainEqual({ needsReconciliationAt: null });
+    expect(arms).toContainEqual({ needsReconciliationAt: { isSet: false } });
+    // Nothing was released for its units, and nothing was abandoned: the sweep
+    // that stamped it already gave the units back.
+    expect(db.$runCommandRaw).not.toHaveBeenCalled();
   });
 
   it("leaves an old order alone while its intent is already moving money", async () => {
