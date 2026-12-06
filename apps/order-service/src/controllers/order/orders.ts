@@ -2480,8 +2480,11 @@ export const updateDeliveryStatus = async (
         given ??
         middayUtc(new Date(shippedAt.getTime() + DEFAULT_ESTIMATED_DELIVERY_DAYS * 24 * 60 * 60 * 1000));
       // The column's own contract (schema.prisma:568-573): a platform constant
-      // must never read to a buyer as the seller's promise.
-      promisedSource = given ? "seller" : "platform_default";
+      // must never read to a buyer as the seller's promise. A date an admin
+      // supplied is neither: the admin screen moves any shop's order, so
+      // recording their date as the seller's would attribute a promise the
+      // seller never made to them.
+      promisedSource = given ? (asAdmin ? "admin_override" : "seller") : "platform_default";
     }
 
     // Delivery no longer marks a cash-on-delivery order paid: the buyer

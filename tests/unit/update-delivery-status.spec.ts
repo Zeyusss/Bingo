@@ -281,6 +281,16 @@ describe("updateDeliveryStatus when an order ships", () => {
     paymentMethod: "Credit Card",
     deliveryStatus: "Packed",
   };
+  // Ten days out, derived from the clock: a literal date here starts failing as
+  // a past date the day it arrives.
+  const namedDay = new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10);
+  const namedLabel = new Date(`${namedDay}T12:00:00.000Z`).toLocaleDateString("en-GB", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
   const ship = (extra: Record<string, any> = {}) => ({
     params: { orderId: oid },
     body: { deliveryStatus: "Shipped", ...extra },
@@ -312,23 +322,60 @@ describe("updateDeliveryStatus when an order ships", () => {
     db.orders.findFirst.mockResolvedValue(packedPaid);
     const res = makeRes();
 
-    await updateDeliveryStatus(ship({ estimatedDeliveryAt: "2026-12-20" }) as any, res as any, next);
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: namedDay }) as any, res as any, next);
 
     expect(res.status).toHaveBeenCalledWith(200);
     const data = db.orders.updateMany.mock.calls[0][0].data;
     // Stored at midday UTC: one calendar date, whatever zone reads it.
-    expect(new Date(data.estimatedDeliveryAt).toISOString()).toBe("2026-12-20T12:00:00.000Z");
+    expect(new Date(data.estimatedDeliveryAt).toISOString()).toBe(`${namedDay}T12:00:00.000Z`);
     expect(data.estimatedDeliverySource).toBe("seller");
+  });
+
+  it("records a date an admin supplied as an override, not as the seller's promise", async () => {
+    // The admin screen moves any shop's order. Its date is not the seller's, and
+    // the column's vocabulary has a word for it - the branch used to write
+    // "seller" for every supplied date, so admin_override was never written.
+    db.orders.findUnique.mockResolvedValue(packedPaid);
+    const res = makeRes();
+
+    await updateDeliveryStatus(
+      { params: { orderId: oid }, body: { deliveryStatus: "Shipped", estimatedDeliveryAt: namedDay }, role: "admin", user: { id: "admin-1" } } as any,
+      res as any,
+      next,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data.estimatedDeliverySource).toBe("admin_override");
+    expect(new Date(data.estimatedDeliveryAt).toISOString()).toBe(`${namedDay}T12:00:00.000Z`);
+  });
+
+  it("cuts a timestamp to its calendar date before storing it", async () => {
+    // The seller screen's date input cannot send a time, but the route reads the
+    // field from the body, so an API caller can. Stored intact it would be one
+    // instant that reads as the next day east of UTC.
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+
+    await updateDeliveryStatus(
+      ship({ estimatedDeliveryAt: `${namedDay}T23:30:00.000Z` }) as any,
+      res as any,
+      next,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(new Date(data.estimatedDeliveryAt).toISOString()).toBe(`${namedDay}T12:00:00.000Z`);
   });
 
   it("tells the buyer the date in the shipment notice", async () => {
     db.orders.findFirst.mockResolvedValue(packedPaid);
     const res = makeRes();
 
-    await updateDeliveryStatus(ship({ estimatedDeliveryAt: "2026-12-20" }) as any, res as any, next);
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: namedDay }) as any, res as any, next);
 
     const notice = db.notifications.create.mock.calls[0][0].data;
-    expect(notice.message).toContain("Estimated delivery: 20 Dec 2026");
+    expect(notice.message).toContain(`Estimated delivery: ${namedLabel}`);
   });
 
   it("refuses a date that has already passed", async () => {

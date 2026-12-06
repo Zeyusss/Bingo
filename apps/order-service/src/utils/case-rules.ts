@@ -45,7 +45,13 @@ export const promiseDateAtMidday = (input: unknown): Date | null => {
   if (!raw) return null;
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
   const parsed = new Date(dateOnly ? `${raw}T12:00:00.000Z` : raw);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  if (Number.isNaN(parsed.getTime())) return null;
+  // A full timestamp is cut to its calendar date before it is stored. The seller
+  // screen's date input sends a date and cannot send a time, but the route takes
+  // the field straight from the body, so an API caller can - and a time stored
+  // intact is one instant that reads as a different date east or west of UTC,
+  // which is the invariant this function exists to keep.
+  return dateOnly ? parsed : middayUtc(parsed);
 };
 
 export const utcDayStart = (date: Date): number =>
