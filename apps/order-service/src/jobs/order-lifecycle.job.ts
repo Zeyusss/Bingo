@@ -15,6 +15,12 @@ import { reconcileReservedStock } from '../utils/stock-reconcile';
 import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-claim';
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { orderTotalMinor } from '../utils/order-refund-record';
+import {
+  recoveryEmailBackoffMs,
+  recoveryEmailClaimWhere,
+  recoveryEmailPage,
+  RECOVERY_EMAIL_MAX_ATTEMPTS,
+} from '../utils/recovery-email-filters';
 import { buyerRefundCopy, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
 import type { RefundProviderState } from '../utils/processRefund';
 import { adminRecipient } from '@packages/libs/notify/admins';
@@ -546,11 +552,10 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
     const cutoff = new Date(Date.now() - RECOVERY_EMAIL_DELAY_MS);
 
     const abandonedOrders = await prisma.orders.findMany({
-      where: {
-        status: 'abandoned',
-        AND: [unset('recoveryEmailSentAt')],
-        updatedAt: { lt: cutoff },
-      },
+      // Bounded and age-ordered: the order abandoned longest ago leads the page,
+      // and one whose email is stamped leaves the filter. The page, the cap and
+      // the backoff live in utils/recovery-email-filters.ts.
+      ...recoveryEmailPage(cutoff),
       include: {
         items: true,
         user: {
@@ -566,6 +571,15 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
     for (const order of abandonedOrders) {
       try {
         if (!order.user?.email) continue;
+
+        // Its own record of the attempt: an order whose last send failed waits out
+        // its backoff, and one that has used every attempt is not tried again.
+        const attempts = Number((order as any).recoveryEmailAttempts ?? 0);
+        const lastAttempt = (order as any).recoveryEmailLastAttemptAt
+          ? new Date((order as any).recoveryEmailLastAttemptAt).getTime()
+          : 0;
+        if (attempts >= RECOVERY_EMAIL_MAX_ATTEMPTS) continue;
+        if (lastAttempt && Date.now() - lastAttempt < recoveryEmailBackoffMs(attempts)) continue;
 
         // A payment can land after abandonment; never email a paid buyer
         // about an "unpaid" order. The webhook completes these orders.
@@ -632,6 +646,19 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
         const cartUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/cart`;
         const unsubscribeUrl = unsubscribeUrlFor(order.userId);
 
+        // Count the attempt before the send, not after it. sendEmail reports a
+        // delivery failure by returning false, so without this the same order came
+        // back on every run forever; and because the claim carries the count this
+        // run read, a second copy of the run cannot send the same email.
+        const claimedAttempt = await prisma.orders.updateMany({
+          where: recoveryEmailClaimWhere(order.id, attempts),
+          data: {
+            recoveryEmailAttempts: attempts + 1,
+            recoveryEmailLastAttemptAt: new Date(),
+          },
+        });
+        if (claimedAttempt.count !== 1) continue;
+
         const sent = await sendEmail(
           order.user.email,
           "You left something behind at Bingo!",
@@ -648,7 +675,9 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
         // sendEmail swallows delivery failures and returns false; an
         // unconditional stamp would silence the retry for good.
         if (!sent) {
-          logger.error(`[order-lifecycle] Recovery email for order ${order.id} was not sent; will retry on the next run.`);
+          logger.error(
+            `[order-lifecycle] Recovery email for order ${order.id} was not sent (attempt ${attempts + 1} of ${RECOVERY_EMAIL_MAX_ATTEMPTS}); ${attempts + 1 >= RECOVERY_EMAIL_MAX_ATTEMPTS ? 'the sweep has used every attempt and will not try again' : 'the next run tries again once its backoff has passed'}.`,
+          );
           continue;
         }
 

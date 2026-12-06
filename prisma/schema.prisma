@@ -461,6 +461,11 @@ model orders {
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
   recoveryEmailSentAt     DateTime?
+  // The recovery-email sweep's own record of a failed send. sendEmail reports a
+  // failure by returning false, so without these an order whose email never went
+  // out came back on every run, once every thirty minutes, forever.
+  recoveryEmailAttempts   Int?
+  recoveryEmailLastAttemptAt DateTime?
   // When the stock hold on a pending_payment order runs out. Slid forward on
   // each checkout-session read, capped, and the abandonment cron reads it.
   checkoutExpiresAt       DateTime?
