@@ -225,9 +225,12 @@
 
       <p style="margin-top: 30px;"><strong>What's Next?</strong></p>
       <ul style="line-height: 1.8;">
-        <li>We'll send you a shipping confirmation once your order is on its way</li>
         <li>You can track your order status in your account dashboard</li>
-        <li>Expected delivery: 3-5 business days</li>
+        <% if (typeof estimatedDeliveryAt !== 'undefined' && estimatedDeliveryAt) { %>
+        <li>Estimated delivery: <%= estimatedDeliveryAt %></li>
+        <% } else { %>
+        <li><%= typeof shipsFromNote !== 'undefined' && shipsFromNote ? shipsFromNote : 'Each shop sends its own delivery.' %></li>
+        <% } %>
       </ul>
 
       <% if (typeof trackingLinks !== 'undefined' && trackingLinks.length > 1) { %>

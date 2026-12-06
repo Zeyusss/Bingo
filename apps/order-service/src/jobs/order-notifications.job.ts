@@ -46,6 +46,9 @@ type OrderRow = {
   notifyAttempts: number | null;
   lastNotifyError?: string | null;
   items: { productId: string; quantity: number; price: number; selectedOptions?: any }[];
+  // Written by a shop when it commits to a date. Nothing writes it yet (row 315),
+  // so the confirmation treats it as optional rather than assuming a value.
+  estimatedDeliveryAt?: Date | null;
 };
 
 export type NotifyDeps = {
@@ -91,6 +94,38 @@ const buildEmail = async (
   });
   const titleById = new Map<string, string>(products.map((p: any) => [p.id, p.title]));
 
+  // Who ships this order. The confirmation used to promise a delivery window the
+  // platform cannot keep: each shop sends its own order, and no shop commits to a
+  // date today. Naming the shops is the honest line, and it is what the buyer
+  // needs to know anyway.
+  const shopIds = [...new Set(group.map((order) => order.shopId))];
+  const shops = shopIds.length
+    ? await deps.prisma.shops.findMany({
+        where: { id: { in: shopIds } },
+        select: { id: true, name: true },
+      })
+    : [];
+  const shopNames = shops.map((shop: any) => String(shop.name ?? "")).filter(Boolean);
+  const shipsFromNote =
+    shopNames.length === 1
+      ? `This order ships from ${shopNames[0]}.`
+      : shopNames.length > 1
+        ? `Each shop sends its own delivery: ${shopNames.join(", ")}.`
+        : "Each shop sends its own delivery.";
+
+  // Only when every order in the message carries a date: a group can span shops,
+  // and the earliest commitment is the one that would be wrong to quote.
+  const estimates = group
+    .map((order) => order.estimatedDeliveryAt)
+    .filter((date): date is Date => Boolean(date));
+  const estimatedDeliveryAt =
+    estimates.length === group.length && estimates.length > 0
+      ? new Date(Math.max(...estimates.map((date) => new Date(date).getTime()))).toLocaleDateString(
+          "en-GB",
+          { day: "numeric", month: "short", year: "numeric" },
+        )
+      : null;
+
   const orderItems = group.flatMap((order) =>
     order.items.map((item) => ({
       title: titleById.get(item.productId) || 'Product',
@@ -117,6 +152,11 @@ const buildEmail = async (
       orderTrackingUrl: `${userUiUrl}/order/${first.id}`,
       orderIds,
       trackingLinks: orderIds.map((id) => ({ id, url: `${userUiUrl}/order/${id}` })),
+      // One of the two is always set: a date when a shop committed to one, and
+      // otherwise the shops that ship it. The template promises no email and
+      // quotes no window.
+      estimatedDeliveryAt,
+      shipsFromNote,
     },
   };
 };
