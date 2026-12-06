@@ -902,6 +902,133 @@ describe("createPaymentSession", () => {
       release.mockRestore();
     });
 
+    it("clears the pointer that still names the replaced session", async () => {
+      // The last thing this path does, and nothing asserted it: delete that one
+      // line and every other test in this block still passes, while the pointer
+      // keeps naming a session whose key is gone.
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session-user:user-1");
+    });
+
+    it("leaves the pointer alone when a second tab already owns it", async () => {
+      // A second tab started its own checkout while the order transaction ran.
+      // Deleting the pointer then would wipe that tab's id and leave its session
+      // unreachable, so the clear is conditional on the pointer still naming the
+      // session being replaced.
+      let pointerReads = 0;
+      mockedRedis.get.mockImplementation(async (key: string) => {
+        if (key === "payment-session-user:user-1") {
+          // The pointer is how the replaced session is found, so the second tab
+          // has to take it mid-request: named here, someone else's by the time
+          // the clear runs.
+          pointerReads += 1;
+          return pointerReads === 1 ? "old-session" : "session-2";
+        }
+        if (key === "payment-session:old-session") return JSON.stringify(oldSession);
+        return null;
+      });
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // The replaced session's own key still goes; the other tab's pointer stays.
+      expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
+      expect(mockedRedis.del).not.toHaveBeenCalledWith("payment-session-user:user-1");
+    });
+
+    it("says which order it skipped when another writer took its claim", async () => {
+      // A skipped claim is the one outcome here that leaves an order of the
+      // replaced session open, and it is invisible: releasedLines does not move,
+      // so the fallback below cannot tell "no order to close" from "every order
+      // skipped". The log is the record of it.
+      const logged = jest.spyOn(console, "error").mockImplementation(jest.fn());
+      // The block's beforeEach queues the ordinary old order once; this test
+      // needs the stamped one instead.
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([
+        {
+          id: "order-stamped",
+          paymentIntentId: null,
+          needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+          items: [{ productId: "product-a", quantity: 1 }],
+        },
+      ]);
+      // The fake honours the guard the way the database would: a claim asking
+      // for the field's absence does not match a stamped order.
+      db.orders.updateMany.mockImplementation(async (args: any) => {
+        const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
+        return guarded ? { count: 0 } : { count: 1 };
+      });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const said = logged.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(said).toContain("order-stamped");
+      expect(said).toContain("claim was taken by another writer");
+      logged.mockRestore();
+    });
+
+    it("does not take another buyer's hold when its only order was claimed elsewhere", async () => {
+      // The harm the gate closes. A session created before the reservation table
+      // existed has no rows, so a release on it falls to the product aggregate.
+      // Its one order was stamped by the reconciliation, which already gave the
+      // units back, so the claim misses - and the fallback release would then
+      // decrement reservedStock behind a `reservedStock >= quantity` guard. That
+      // guard does not mean "this session's units": after the sweep returned
+      // them, the counter only still covers the quantity because another buyer
+      // is holding the same product. So the release takes their units.
+      const logged = jest.spyOn(console, "error").mockImplementation(jest.fn());
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([
+        {
+          id: "order-stamped",
+          paymentIntentId: null,
+          needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+          items: [{ productId: "product-a", quantity: 1 }],
+        },
+      ]);
+      // No reservation row for old-session, and product-a's counter is held by
+      // somebody else: two units reserved, none of them this session's.
+      const { products } = makeStock([], {
+        "product-a": { stock: 0, reservedStock: 2 },
+        "product-b": { stock: 10, reservedStock: 0 },
+      });
+      db.orders.updateMany.mockImplementation(async (args: any) => {
+        const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
+        return guarded ? { count: 0 } : { count: 1 };
+      });
+      mockedResolveCart.mockResolvedValueOnce({
+        cart: [{ id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} }],
+        subtotal: 60,
+      });
+
+      const { res } = await call([
+        { id: "product-b", quantity: 2, sale_price: 30, shopId: "shop-b", selectedOptions: {} },
+      ]);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // The other buyer's hold is untouched: no unit went back to stock, and the
+      // counter did not move.
+      expect(products["product-a"]).toEqual({ stock: 0, reservedStock: 2 });
+      // And the withheld release is said out loud, so a stranded hold is not
+      // read as a release that went missing.
+      const said = logged.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(said).toContain("left its own hold alone");
+      expect(said).toContain("already accounted for");
+      db.orders.updateMany.mockReset();
+      db.orders.updateMany.mockResolvedValue({ count: 1 });
+      db.orders.findMany.mockReset();
+      db.orders.findMany.mockResolvedValue([]);
+      logged.mockRestore();
+    });
+
     it("still claims an unstamped replaced order and releases it once", async () => {
       // The control: no stamp, so the same claim matches, the order is closed and
       // its units go back exactly once.
