@@ -25,9 +25,13 @@ beforeEach(() => {
   db.shops.findMany.mockResolvedValue([]);
 });
 
-it("counts only orders that were paid", async () => {
+it("counts only paid orders that have not been deleted", async () => {
   await topShops({ query: {} } as any, makeRes(), jest.fn());
-  expect(db.orders.groupBy.mock.calls[0][0].where.status).toBe("Paid");
+  const where = db.orders.groupBy.mock.calls[0][0].where;
+  expect(where.status).toBe("Paid");
+  // saleOrderWhere excludes soft-deleted rows by default; a removed order should
+  // not rank a shop in a table that hides it.
+  expect(where.isDeleted).toBe(false);
 });
 
 it("excludes soft-deleted shops and unverified sellers", async () => {

@@ -39,4 +39,16 @@ export const SALE_ORDER_STATUS = "Paid";
 
 // The `where` fragment for it. Spread it into a where, or use it on a relation:
 // `prisma.order_items.findMany({ where: { order: saleOrderWhere() } })`.
-export const saleOrderWhere = () => ({ status: SALE_ORDER_STATUS });
+//
+// Soft-deleted rows are out by default: an order removed from the record should
+// not read as a sale in the dashboards that hide it. A figure that has to keep
+// counting them - the money was taken, and a support number that shrinks when
+// someone soft-deletes an order is worse than one that includes it - passes
+// { includeDeleted: true }, so the exception is visible at the call site instead
+// of living in a second spelling of this predicate.
+export const saleOrderWhere = ({
+  includeDeleted = false,
+}: { includeDeleted?: boolean } = {}) => ({
+  status: SALE_ORDER_STATUS,
+  ...(includeDeleted ? {} : { isDeleted: false }),
+});
