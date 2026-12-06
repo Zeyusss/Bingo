@@ -4,7 +4,15 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from '@packages/utils/cors-origins';
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
+// Row 299: REFRESH_TOKEN_SECRET is what the CSRF check verifies with, so a
+// service without it would refuse every write it guards. Missing is a boot
+// failure that names the variable, not a runtime 403 nobody can explain.
+requireEnv(
+  "DATABASE_URL",
+  "ACCESS_TOKEN_SECRET",
+  "REFRESH_TOKEN_SECRET",
+  "INTERNAL_SERVICE_TOKEN",
+);
 
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
@@ -31,7 +39,9 @@ const app = express();
 // ranges, and TRUST_PROXY can name a different proxy network.
 app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
-app.use(cors({ origin: corsOrigins, allowedHeaders: ['Content-Type', 'Authorization'], credentials: true }));
+// Row 299: the CSRF header the UIs send on every write. Without it in the
+// allowlist the preflight drops the request before the service sees it.
+app.use(cors({ origin: corsOrigins, allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token'], credentials: true }));
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));

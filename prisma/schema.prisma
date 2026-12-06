@@ -971,10 +971,22 @@ model order_cases {
   // is decided or closed and whose funds are still marked frozen.
   fundsFrozenAt     DateTime?
   fundsReleasedAt   DateTime?
+  // The auto-decision sweep's own record of trying this case: the attempt it
+  // claims before a decision, and when. A case that refused every run used to sit
+  // at the head of an unordered 25-row page forever, starving every case behind it.
+  sweepAttemptedAt  DateTime?
+  sweepAttempts     Int?
+  // Set when the sweep asked for a full refund and the answer cannot change by
+  // asking again (order_refund_blocked, nothing_left). The case then waits for a
+  // person instead of taking a slot on every page.
+  sweepGaveUpAt     DateTime?
+  sweepGaveUpReason String?
   updatedAt         DateTime  @updatedAt
 
   // The auto-decision sweep's query: still waiting on the seller, past the due time.
   @@index([status, adminRequestDueAt])
+  // The sweep's page order: never tried first, then oldest clock.
+  @@index([status, sweepAttemptedAt, adminRequestDueAt])
   @@index([orderId])
   @@index([shopId, status])
   // The buyer's own cases, newest first.

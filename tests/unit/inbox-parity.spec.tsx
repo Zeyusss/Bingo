@@ -601,11 +601,22 @@ describe("row 201, the other way round: the reload clears the badge on the messa
     });
 
     it(`${side} keeps the line up when the reload's refetch fails, and marks nothing`, async () => {
+      // Fake timers from the start of the case, so every scroll this page
+      // schedules is one this case steps rather than one it waits out. The
+      // seller page's opening scroll is a frame plus 50ms: stepped to completion
+      // below, before the record is cleared, so nothing it scheduled is still in
+      // flight when the reload's window opens. Nothing here is a race with the
+      // clock.
+      jest.useFakeTimers();
       const { missedKey } = await pagedBackWithAMissedMessage(side, Inbox);
 
       failMessagesRefetch = true;
-      // Stepped timers for the scroll window this case is about.
-      jest.useFakeTimers();
+      // Every scroll the page has asked for so far, run to completion. What is
+      // left in the record after this is the reload's doing.
+      await act(async () => {
+        jest.advanceTimersByTime(500);
+      });
+      scrolls.length = 0;
       fireEvent.click(screen.getByText("Reload to see them"));
       await settle();
 
@@ -1230,5 +1241,146 @@ describe("row 306: paging back does not move the list under the reader", () => {
     jest.useRealTimers();
 
     expect(scrollIntoView).toHaveBeenCalled();
+  });
+});
+
+describe("row 341: an arriving message moves the seller's list only when they are at the bottom", () => {
+  // The seller page scrolled from the socket handler, unconditionally, and its
+  // own effect was keyed on `message.length` - the draft string - so it never
+  // fired for a message arriving. Two defects in one place: the list did not
+  // follow a message for a reader at the bottom except by the handler's
+  // unconditional jump, and that same jump pulled a reader who had paged back
+  // away from what they were reading. These cases drive the socket, which is the
+  // path both defects lived on.
+  const giveTheThreadALayout = () => {
+    const container = screen
+      .getByText("Load Previous Messages")
+      .closest(".overflow-y-auto") as HTMLElement;
+    let scrollTop = 0;
+    Object.defineProperty(container, "scrollHeight", {
+      configurable: true,
+      get: () => container.querySelectorAll("[data-message-id]").length * 100,
+    });
+    Object.defineProperty(container, "clientHeight", {
+      configurable: true,
+      get: () => 100,
+    });
+    Object.defineProperty(container, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute?.("data-message-id")) return 0;
+        const box = this.closest(".overflow-y-auto");
+        if (!box) return 0;
+        const rows = Array.from(box.querySelectorAll("[data-message-id]"));
+        return Math.max(0, rows.indexOf(this)) * 100;
+      },
+    });
+    return container;
+  };
+
+  // The opening scroll is a requestAnimationFrame and then a 50ms timeout, so a
+  // timer queue drained in 10ms leaves it pending - and it lands later, on
+  // whatever the case has set up by then. Long enough that it has already run.
+  const flushTimers = async () => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+  };
+
+  const arrive = async (id: string, content: string) => {
+    jest.useFakeTimers();
+    await act(async () => {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "NEW_MESSAGE",
+          payload: {
+            id,
+            conversationId: "c1",
+            content,
+            messageBody: content,
+            senderType: "user",
+            senderId: "u1",
+            createdAt: "2026-12-06T09:30:00.000Z",
+          },
+        }),
+      });
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(200);
+    });
+    jest.useRealTimers();
+  };
+
+  it("follows a message that arrives while the reader is at the bottom", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<SellerInbox />);
+    await settle();
+    await flushTimers();
+
+    const container = giveTheThreadALayout();
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(10);
+    container.scrollTop = container.scrollHeight - container.clientHeight;
+    fireEvent.scroll(container);
+
+    await arrive("m15", "a message that lands");
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(11);
+    // The newest row is on screen: scrollTop is the end of a list that is now
+    // eleven rows tall.
+    expect(container.scrollTop).toBe(container.scrollHeight);
+  });
+
+  it("leaves a reader who paged back where they were", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<SellerInbox />);
+    await settle();
+    await flushTimers();
+
+    const container = giveTheThreadALayout();
+    // At the top, where the pager is: they scrolled up to press it.
+    container.scrollTop = 0;
+    fireEvent.scroll(container);
+
+    await arrive("m15", "a message that lands");
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(11);
+    // The message is in the list and they are still reading what they were
+    // reading. The handler used to scroll here, which is the row.
+    expect(container.scrollTop).toBe(0);
+  });
+
+  it("does not move the list when the seller types", async () => {
+    // The old dependency was the draft's length, so every keystroke re-ran the
+    // effect and pulled the reader to the bottom - a message arriving had no
+    // such effect. This pins the dependency that replaced it.
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<SellerInbox />);
+    await settle();
+    await flushTimers();
+
+    const container = giveTheThreadALayout();
+    container.scrollTop = 0;
+    fireEvent.scroll(container);
+
+    jest.useFakeTimers();
+    fireEvent.change(screen.getByLabelText("draft"), { target: { value: "hello there" } });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(200);
+    });
+    jest.useRealTimers();
+
+    expect(container.scrollTop).toBe(0);
   });
 });

@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { toast } from "react-hot-toast";
 import { Button, Input, Modal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
@@ -111,8 +112,8 @@ const SellersPage = () => {
       sellerId: string;
       isBlocked: boolean;
     }) => {
-      const response = await axios.post(
-        `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${sellerId}/block`,
+      const response = await axiosInstance.post(
+        `/admin/api/sellers/${sellerId}/block`,
         { isBlocked },
         { withCredentials: true }
       );
@@ -128,8 +129,8 @@ const SellersPage = () => {
   });
   const deleteSellerMutation = useMutation({
     mutationFn: async (sellerId: string) => {
-      const response = await axios.delete(
-        `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${sellerId}`,
+      const response = await axiosInstance.delete(
+        `/admin/api/sellers/${sellerId}`,
         { withCredentials: true }
       );
       return response.data;
@@ -151,8 +152,8 @@ const SellersPage = () => {
       sellerId: string;
       data: EditSellerData;
     }) => {
-      const response = await axios.put(
-        `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${sellerId}`,
+      const response = await axiosInstance.put(
+        `/admin/api/sellers/${sellerId}`,
         data,
         { withCredentials: true }
       );
