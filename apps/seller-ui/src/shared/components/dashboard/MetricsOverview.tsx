@@ -56,7 +56,10 @@ export const MetricsOverview: React.FC = () => {
     {
       title: "Active Listings",
       value: stats?.activeListings || 0,
-      description: "In stock products",
+      // The figure counts what the storefront shows - status Active, not deleted -
+      // so the description says that rather than "in stock products", which is
+      // what it used to count (row 320).
+      description: "Live on your storefront",
       icon: <Store className="h-5 w-5" />,
     },
     {
@@ -87,18 +90,41 @@ export const MetricsOverview: React.FC = () => {
     },
   ];
 
+  // A zero that comes with no reason is its own kind of lie: the seller reads
+  // their listings gone. The server says why the storefront is not showing the
+  // shop, so the card says it too, in the same words the count uses.
+  const hiddenNotice =
+    stats?.shopHiddenReason === "blocked"
+      ? "Your shop is blocked, so buyers cannot see your listings right now."
+      : stats?.shopHiddenReason === "unverified"
+        ? "Your shop is awaiting verification, so buyers cannot see your listings yet."
+        : stats?.shopHiddenReason === "deleted"
+          ? "This shop is closed, so buyers cannot see your listings."
+          : null;
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
-      {metrics.map((metric, index) => (
-        <MetricCard
-          key={index}
-          title={metric.title}
-          value={metric.value}
-          description={metric.description}
-          icon={metric.icon}
-          isLoading={isLoading}
-        />
-      ))}
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+        {metrics.map((metric, index) => (
+          <MetricCard
+            key={index}
+            title={metric.title}
+            value={metric.value}
+            description={metric.description}
+            icon={metric.icon}
+            isLoading={isLoading}
+          />
+        ))}
+      </div>
+      {!isLoading && hiddenNotice && (
+        <p
+          className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          role="status"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span>{hiddenNotice}</span>
+        </p>
+      )}
     </div>
   );
 };

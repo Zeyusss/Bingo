@@ -52,8 +52,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
       const response = await axiosInstance.post('/blogs/upload-image', {
         file: base64Data,
-        fileName: `blog-content-${Date.now()}-${file.name}`,
-        folder: '/blogs/content'
+        fileName: `blog-content-${Date.now()}-${file.name}`
       }, {
         requireAuth: true
       });

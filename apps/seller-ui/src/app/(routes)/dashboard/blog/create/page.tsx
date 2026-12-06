@@ -105,7 +105,6 @@ const CreateBlogPage = () => {
         const uploadResult = await uploadImage.mutateAsync({
           file: base64Data,
           fileName: file.name,
-          folder: '/blogs/covers'
         });
 
         finalCoverImage = uploadResult.url;

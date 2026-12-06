@@ -1,22 +1,36 @@
-// Lets a controller tell open chat sockets about a change without importing
-// the socket server (and everything it pulls in). The socket server registers
-// how to reach a person when it starts; until then a push is a no-op, which is
-// right for a process with no sockets: the next page load reads the database.
-type Sender = (key: string, payload: string) => void;
+// Lets a controller tell open chat sockets about a change without importing the
+// socket server (and everything it pulls in).
+//
+// Row 382: this used to hold a sender the socket server was supposed to register
+// at startup, and nothing ever did - a repo-wide search found no caller - so
+// every push from here returned at the null check and reached nobody. The clients
+// carried a live branch for the frame and the comment above it said it worked,
+// which is the worst shape a missing feature can take: it looks implemented.
+//
+// The frame now goes out on the live bus (live-bus.ts), the same path every
+// message frame takes, so it reaches the sockets on every replica. A
+// process-local sender could never do that: the other side of the conversation
+// is usually connected to a different replica, and a sender registered here only
+// knows this process's map.
+import { deliverLocal, publishLive } from "./live-bus";
 
-let send: Sender | null = null;
+// A socket is registered under role_id. A participant id is one account, but the
+// same id can be a buyer and a seller, so both keys are tried.
+const keysFor = (participantIds: string[]) =>
+  participantIds.flatMap((id) => [`user_${id}`, `seller_${id}`]);
 
-export const registerLiveSender = (sender: Sender) => {
-  send = sender;
-};
-
-// A socket is registered under role_id. A participant id is one account, but
-// the same id can be a buyer and a seller, so both keys are tried.
-export const pushToParticipants = (participantIds: string[], event: unknown) => {
-  if (!send) return;
+// True when the frame was handed to the bus. False means it went to this
+// process's own sockets only, which is the right fallback for a single replica
+// and the best anything can do while Redis is down - the database is already
+// right, and the next page load reads it.
+export const pushToParticipants = async (
+  participantIds: string[],
+  event: unknown,
+): Promise<boolean> => {
+  const keys = keysFor(participantIds);
+  if (keys.length === 0) return false;
   const payload = JSON.stringify(event);
-  for (const id of participantIds) {
-    send(`user_${id}`, payload);
-    send(`seller_${id}`, payload);
-  }
+  if (await publishLive(keys, payload)) return true;
+  deliverLocal(keys, payload);
+  return false;
 };

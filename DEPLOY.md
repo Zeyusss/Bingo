@@ -342,9 +342,9 @@ The e2e and UI browser workflows run on pull requests that touch `tests/e2e/**` 
 
 ## 5a. Confirm the scheduled jobs are still running
 
-Sixteen crons run inside three web processes: ten in order-service, five in product-service, one in seller-service. A schema change that breaks one throws inside the job, not on a page. Section 2 says it for the abandoned-order sweep: "the cleanup stops and the site looks fine". The pages are not the check; the jobs are.
+Eighteen crons run inside three web processes: twelve in order-service, five in product-service, one in seller-service. A schema change that breaks one throws inside the job, not on a page. Section 2 says it for the abandoned-order sweep: "the cleanup stops and the site looks fine". The pages are not the check; the jobs are.
 
-Each job records its last run in Redis (`packages/libs/job-runs/index.ts`): `cron:last:<jobId>` holds the latest, `cron:history:<jobId>` the last twenty. The admin dashboard reads the same records. After a release, confirm `startedAt` moved for all sixteen:
+Each job records its last run in Redis (`packages/libs/job-runs/index.ts`): `cron:last:<jobId>` holds the latest, `cron:history:<jobId>` the last twenty. Each service also publishes the jobs it registered to `cron:registry` at boot, and the admin dashboard builds its list from that registry rather than a list of its own - so a job that is registered in code appears on the page even if it has never run, and a job that has stopped being registered stays visible as "not currently registered". After a release, confirm `startedAt` moved for all eighteen:
 
     order_mark_abandoned
     order_recovery_emails
@@ -354,7 +354,9 @@ Each job records its last run in Redis (`packages/libs/job-runs/index.ts`): `cro
     order_refresh_ratings
     order_reconcile_coupon_usage
     order_reconcile_reserved_stock
+    order_card_delivery
     case_sweep
+    reconciliation_sweep
     order_notifications
     abandoned_cart_daily_reminder
     abandoned_cart_followup_reminder
@@ -365,4 +367,4 @@ Each job records its last run in Redis (`packages/libs/job-runs/index.ts`): `cro
 
     redis-cli get cron:last:order_mark_abandoned
 
-A last run older than the release either has not ticked yet (check the interval) or is failing. An empty record is not a pass: with Redis down the dashboard shows "Never" in the last-run column (admin-ui/src/app/dashboard/cron-jobs/page.tsx:191) while every replica is running everything.
+A last run older than the release either has not ticked yet (check the interval) or is failing. An empty record is not a pass: with Redis down the dashboard shows "Never" in the last-run column (admin-ui/src/app/dashboard/cron-jobs/page.tsx:194) while every replica is running everything.
