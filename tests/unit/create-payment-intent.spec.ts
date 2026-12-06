@@ -85,6 +85,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
 import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
+import { logger } from "../../apps/order-service/src/controllers/order/shared";
 import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
 
@@ -629,6 +630,39 @@ describe("createPaymentIntent", () => {
     // A full reservation window, because the session was started just now.
     expect(seconds).toBe(RESERVATION_MINUTES * 60);
     expect(onlyIfPresent).toBe("XX");
+  });
+
+  // XX keeps a gone key gone, which is the point - but it also means the write
+  // can fail silently: no throw, and the return value is the only thing that
+  // says whether it landed. The intent still gets stamped on the orders and the
+  // webhook still claims abandoned ones, so the money can be matched; the
+  // session's own record of the intent is what disappears. That is invisible
+  // unless the write's answer is read, so the case is logged rather than
+  // swallowed, and the checkout still completes.
+  it("logs when the session was gone and the write with XX did nothing", async () => {
+    mockedRedis.set.mockResolvedValue(null);
+    const warn = jest.spyOn(logger, "warn");
+
+    const { res } = await call(validBody);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain("session-1");
+    expect(String(warn.mock.calls[0][0])).toContain("pi_1");
+    // Not fatal: the buyer still gets the client secret, and the intent is still
+    // on the orders for the webhook to find.
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    expect(db.orders.updateMany).toHaveBeenCalled();
+  });
+
+  // The same write, when it lands: nothing to report.
+  it("says nothing when the session write lands", async () => {
+    mockedRedis.set.mockResolvedValue("OK");
+    const warn = jest.spyOn(logger, "warn");
+
+    const { res } = await call(validBody);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
 
   it("reuses the session's open intent instead of minting a second one", async () => {

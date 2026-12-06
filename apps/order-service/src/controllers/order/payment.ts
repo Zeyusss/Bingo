@@ -496,7 +496,26 @@ export const createPaymentIntent = async (
     // is gone stays gone instead of being resurrected by a request that started
     // before it died.
     session.paymentIntentId = paymentIntent.id;
-    await redis.set(sessionKey, JSON.stringify(session), "EX", window.seconds, "XX");
+    const sessionWritten = await redis.set(
+      sessionKey,
+      JSON.stringify(session),
+      "EX",
+      window.seconds,
+      "XX"
+    );
+
+    // XX does its work by doing nothing: the key is gone, so there is no write
+    // and no error. The intent is still stamped on the orders below and the
+    // webhook still claims abandoned orders, so a payment can still be matched -
+    // what is lost is the session's own record of it, the thing somebody
+    // reconciling goes looking for. Logged so that case is visible rather than
+    // invisible, and not made fatal: a checkout that fails over a log line's
+    // precondition is worse than the gap it was trying to report.
+    if (!sessionWritten) {
+      logger.warn(
+        `[payment] Session ${sessionId} was gone when intent ${paymentIntent.id} was recorded, so the write with XX did nothing. The intent is on the orders and the webhook can still match it, but the session does not hold it.`
+      );
+    }
 
     // Stamp the intent on the session's pending orders too: the redis session
     // expires after 10 minutes, but the cron, the recovery job and the webhook
