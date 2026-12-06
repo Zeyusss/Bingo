@@ -14,6 +14,7 @@ import {
  
   getAllPublishedBlogs,
   getBlogById,
+  getBlogComments,
   addComment,
   toggleLike,
   getMyLike,
@@ -102,5 +103,8 @@ router.put("/admin/reports/:reportId/review", blogAuthenticatedRateLimiter, isAu
 router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, uploadBlogImage);
 
 // public should be at the end i dont know why :)
+// Row 377: a page of comments at a time. Public, like the post it belongs to,
+// and gated by the same "is this post visible" check.
+router.get("/:blogId/comments", getBlogComments);
 router.get("/:blogId", getBlogById);
 export default router;
