@@ -1067,9 +1067,17 @@ export const reviewCommentReport = async (
     });
     if (!report) throw new NotFoundError("Report not found");
 
-    
-    await prisma.blogCommentReport.update({
-      where: { id: reportId },
+    // Row 381: only a report that is still waiting is decidable. Dismissing one
+    // was not final - a second pass over the queue could flip it to REVIEWED with
+    // `deleteComment`, and the comment the first pass cleared was deleted, with
+    // the response saying it worked. `deleteCommentByAdmin` settles a comment's
+    // open reports too, so this is reachable by working the queue in either order.
+    //
+    // The claim is the update itself, filtered on the state it expects: a read
+    // followed by an unconditional write would leave the same window between two
+    // admins working the queue at once.
+    const claimed = await prisma.blogCommentReport.updateMany({
+      where: { id: reportId, status: "PENDING" },
       data: {
         status: action,
         reviewedBy: adminId,
@@ -1077,7 +1085,21 @@ export const reviewCommentReport = async (
       },
     });
 
-    
+    if (claimed.count === 0) {
+      // Answer with the state it is actually in, so the queue can say why.
+      const settled = await prisma.blogCommentReport.findUnique({
+        where: { id: reportId },
+        select: { status: true },
+      });
+      if (!settled) throw new NotFoundError("Report not found");
+
+      return res.status(409).json({
+        success: false,
+        message: `This report is already ${settled.status.toLowerCase()}.`,
+        status: settled.status,
+      });
+    }
+
     if (deleteComment && action === "REVIEWED") {
       await prisma.blogComment.update({
         where: { id: report.commentId },
