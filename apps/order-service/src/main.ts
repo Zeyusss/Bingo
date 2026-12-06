@@ -49,6 +49,10 @@ app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 // The webhook is the only path that creates a paid order, so the limiter counts
 // the unsigned path only and never refuses a signed delivery; the comment in
 // utils/create-order-limiter.ts says why at length.
+// Deliberately before checkInternalToken: this is the Stripe webhook, authenticated
+// by createOrder with stripe-signature over the raw body, not a service token.
+// The gateway injects its internal token when proxying here, but Stripe itself
+// cannot supply it. Keep the raw parser before express.json for signature checks.
 app.post("/api/create-order", createOrderLimiter(), bodyParser.raw({type:"application/json"}), (req,res,next)=>{
   (req as any).rawBody = req.body;
   next();

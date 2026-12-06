@@ -55,7 +55,7 @@ export const getAllUsers = async (
 
 // An admin cannot delete or block their own account: when they are the only
 // admin that locks everyone out of the panel, and restoring needs another admin.
-const actingAdminId = (req: any): string | null => req?.admin?.id ?? req?.user?.id ?? null;
+const actingAdminId = (req: any): string | null => req?.user?.id ?? null;
 
 // Block/Unblock user
 export const blockUser = async (

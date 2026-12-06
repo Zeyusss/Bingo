@@ -354,8 +354,8 @@ const ProductsPage = () => {
                   <TableCell className="text-center">
                     <div className="flex justify-center">
                       <img
-                        src={product.images[0]?.url}
-                        alt={product.images[0]?.url}
+                        src={product.images?.[0]?.url}
+                        alt={product.images?.[0]?.url}
                         width={48}
                         height={48}
                         className="w-12 h-12 rounded-md object-cover"
