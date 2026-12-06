@@ -1180,7 +1180,13 @@ export const createPaymentSession = async (
           // taken from that total was wrong with it.
           let couponDiscountLeft = Number(validatedCoupon?.discountAmount ?? 0);
 
-          for (const shopId in cartByShop) {
+          // Sorted, so the same cart splits the same way every time. The buyer
+          // pays the same either way, but the split decides how much of the
+          // coupon sits on each shop's order, and that is what a per-shop refund
+          // or a per-order fee is computed from. Object key order is the cart's
+          // insertion order, which a seller asking why one order carried the
+          // coupon and the other did not cannot be answered from.
+          for (const shopId of Object.keys(cartByShop).sort()) {
             const shopItems = cartByShop[shopId];
 
             const orderTotalBeforeDiscount = shopItems.reduce(
