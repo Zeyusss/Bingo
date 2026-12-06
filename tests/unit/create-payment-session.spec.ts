@@ -606,6 +606,97 @@ describe("createPaymentSession", () => {
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session:old-session");
   });
 
+  // The replaced checkout's coupon claim used to be released into a void: the
+  // prisma mock in this file had no coupon_claims, the release threw, and the
+  // handler's catch turned it into a console line, so every test here passed
+  // whether the claim was released or not. A claim that outlives its session
+  // holds the code against the next buyer, so the release is driven here with
+  // the models present.
+  const replaceOldSession = () => {
+    // The buyer's pointer still names an older checkout, and its stored session
+    // carries a different cart, so this checkout replaces it instead of handing
+    // it back.
+    const oldSession = {
+      userId: "user-1",
+      cart: [{ id: "product-a", quantity: 1, selectedOptions: {} }],
+      shippingAddressId: "0123456789abcdef01234567",
+      paymentIntentId: "pi_old",
+    };
+    mockedRedis.get.mockImplementation(async (key: string) => {
+      if (key === "payment-session-user:user-1") return "old-session";
+      if (key === "payment-session:old-session") return JSON.stringify(oldSession);
+      return null;
+    });
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      status: "requires_payment_method",
+    });
+    db.orders.findMany.mockImplementation(async (args: any) => {
+      // The replaced session's pending orders, then nothing for the stale sweep.
+      if (args?.where?.sessionId === "old-session") {
+        return [{ id: "old-order", paymentIntentId: "pi_old", items: [] }];
+      }
+      return [];
+    });
+    (db as any).coupon_claims = {
+      findUnique: jest.fn().mockResolvedValue({ couponId: "code-old", userId: "user-1" }),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+    };
+    (db as any).coupon_user_usage = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+  };
+  const dropCouponModels = () => {
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_user_usage;
+  };
+
+  it("releases the coupon claim the replaced session left behind, and still places the order", async () => {
+    replaceOldSession();
+    const { res } = await call();
+
+    // Exactly one release, for the session the replaced checkout owned: this
+    // checkout's own claim lives under its own session id, and the stale-session
+    // sweep has nothing to release here. The count is what separates the two
+    // sites - an assertion on the where alone would still pass if this release
+    // were removed and the sweep released the same id.
+    expect((db as any).coupon_claims.deleteMany).toHaveBeenCalledTimes(1);
+    expect((db as any).coupon_claims.deleteMany.mock.calls[0][0]).toEqual({
+      where: { sessionId: "old-session" },
+    });
+    // The use goes back to the buyer, or a replaced checkout spends their
+    // allowance for good.
+    expect((db as any).coupon_user_usage.updateMany).toHaveBeenCalledWith({
+      where: { couponId: "code-old", userId: "user-1", count: { gt: 0 } },
+      data: { count: { decrement: 1 } },
+    });
+    // The checkout itself completed: the release is part of the flow, not a
+    // reason to fail it.
+    expect(res.status).toHaveBeenCalledWith(201);
+
+    dropCouponModels();
+  });
+
+  it("places the order when the release fails, and says so instead of hiding it", async () => {
+    replaceOldSession();
+    (db as any).coupon_claims.deleteMany.mockRejectedValue(new Error("mongo down"));
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    const { res, next } = await call();
+
+    // By design the release is best effort: a claim whose expiry will clean it
+    // up is better than refusing the buyer's new checkout. The swallow is
+    // asserted here, so it is a decision this test knows about rather than one
+    // it inherits.
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(next).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Could not release the coupon claim of replaced session %s; its expiry will:",
+      "old-session",
+      expect.any(Error),
+    );
+
+    errorSpy.mockRestore();
+    dropCouponModels();
+  });
+
   it("leaves a stamped old order to the reconciliation that already closed it", async () => {
     mockedRedis.get.mockResolvedValue(null);
     (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
