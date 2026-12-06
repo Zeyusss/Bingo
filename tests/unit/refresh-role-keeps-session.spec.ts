@@ -16,7 +16,10 @@ import {
   verifyRefreshToken,
 } from "../../apps/auth-service/src/utils/refresh-tokens";
 import { signAccessToken } from "../../apps/auth-service/src/utils/access-token";
-import { setCookie } from "../../apps/auth-service/src/utils/cookies/setCookie";
+import {
+  setAccessCookie,
+  setRefreshCookie,
+} from "../../apps/auth-service/src/utils/cookies/setCookie";
 import { refreshToken } from "../../apps/auth-service/src/controllers/auth/user-auth";
 
 jest.mock("../../apps/auth-service/src/controllers/auth/shared", () => ({
@@ -60,7 +63,8 @@ jest.mock("../../apps/auth-service/src/utils/access-token", () => ({
 
 jest.mock("../../apps/auth-service/src/utils/cookies/setCookie", () => ({
   __esModule: true,
-  setCookie: jest.fn(),
+  setAccessCookie: jest.fn(),
+  setRefreshCookie: jest.fn(),
   clearAuthCookies: jest.fn(),
 }));
 
@@ -101,15 +105,15 @@ it("keeps a buyer session a buyer session when the account's row says admin", as
 
   // The session is still the buyer session it was signed in as.
   expect(signAccessToken).toHaveBeenCalledWith("user-1", "user", 0);
-  expect(setCookie).toHaveBeenCalledWith(res, "access_token", "access-for-user");
+  expect(setAccessCookie).toHaveBeenCalledWith(res, "user", "access-for-user");
   // The promotion is what broke chat and the blog routes: the admin cookie is
   // read first, so writing it here is what made every later request an admin one.
-  expect(setCookie).not.toHaveBeenCalledWith(res, "admin_access_token", expect.anything());
+  expect(setAccessCookie).not.toHaveBeenCalledWith(res, "admin", expect.anything());
   // The refresh cookie is written on its own branch, so it is asserted on its
   // own: a user access token next to an admin refresh token is the same bug from
   // the other end, and it would land on the next refresh.
-  expect(setCookie).toHaveBeenCalledWith(res, "refresh_token", "new-refresh");
-  expect(setCookie).not.toHaveBeenCalledWith(res, "admin_refresh_token", expect.anything());
+  expect(setRefreshCookie).toHaveBeenCalledWith(res, "user", "new-refresh");
+  expect(setRefreshCookie).not.toHaveBeenCalledWith(res, "admin", expect.anything());
   expect(next).not.toHaveBeenCalled();
 });
 
@@ -120,10 +124,10 @@ it("still drops an admin session to user when the account is no longer an admin"
   );
 
   expect(signAccessToken).toHaveBeenCalledWith("user-2", "user", 0);
-  expect(setCookie).toHaveBeenCalledWith(res, "access_token", "access-for-admin");
-  expect(setCookie).not.toHaveBeenCalledWith(res, "admin_access_token", expect.anything());
-  expect(setCookie).toHaveBeenCalledWith(res, "refresh_token", "new-refresh");
-  expect(setCookie).not.toHaveBeenCalledWith(res, "admin_refresh_token", expect.anything());
+  expect(setAccessCookie).toHaveBeenCalledWith(res, "user", "access-for-admin");
+  expect(setAccessCookie).not.toHaveBeenCalledWith(res, "admin", expect.anything());
+  expect(setRefreshCookie).toHaveBeenCalledWith(res, "user", "new-refresh");
+  expect(setRefreshCookie).not.toHaveBeenCalledWith(res, "admin", expect.anything());
   expect(retireRefreshToken).toHaveBeenCalled();
 });
 
@@ -136,8 +140,8 @@ it("keeps an admin session an admin session", async () => {
   // The other half of the rule, and the case that stops a future "fix" from
   // making effectiveRole always "user" and leaving the two cases above green.
   expect(signAccessToken).toHaveBeenCalledWith("user-3", "admin", 0);
-  expect(setCookie).toHaveBeenCalledWith(res, "admin_access_token", "access-for-admin");
-  expect(setCookie).toHaveBeenCalledWith(res, "admin_refresh_token", "new-refresh");
-  expect(setCookie).not.toHaveBeenCalledWith(res, "access_token", expect.anything());
+  expect(setAccessCookie).toHaveBeenCalledWith(res, "admin", "access-for-admin");
+  expect(setRefreshCookie).toHaveBeenCalledWith(res, "admin", "new-refresh");
+  expect(setAccessCookie).not.toHaveBeenCalledWith(res, "user", expect.anything());
   expect(next).not.toHaveBeenCalled();
 });

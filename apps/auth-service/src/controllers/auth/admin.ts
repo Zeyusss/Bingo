@@ -8,7 +8,11 @@ import bcrypt from "bcryptjs";
 import { DUMMY_PASSWORD_HASH } from "../../utils/dummy-password-hash";
 import { rehashPasswordOnLogin } from "../../utils/password-hash";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
-import { clearAuthCookies, setCookie } from "../../utils/cookies/setCookie";
+import {
+  clearAuthCookies,
+  setAccessCookie,
+  setRefreshCookie,
+} from "../../utils/cookies/setCookie";
 
 // login admin
 export const loginAdmin = async (
@@ -67,8 +71,8 @@ export const loginAdmin = async (
 
     const accessToken = signAccessToken(user.id, "admin", (user as any).tokenVersion);
     const refreshToken = await issueRefreshToken(user.id, "admin");
-    setCookie(res, "admin_refresh_token", refreshToken);
-    setCookie(res, "admin_access_token", accessToken);
+    setRefreshCookie(res, "admin", refreshToken);
+    setAccessCookie(res, "admin", accessToken);
 
     res.status(200).json({
       message: "Login successful!",

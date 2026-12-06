@@ -111,3 +111,14 @@ it.each(["/signup", "/forgot-password"])(
     expect(probed()).toBe(false);
   },
 );
+
+it("treats a trailing slash as the same page", async () => {
+  mockPathname.current = "/login/";
+  render(
+    <Providers>
+      <div>sign in</div>
+    </Providers>,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(probed()).toBe(false);
+});

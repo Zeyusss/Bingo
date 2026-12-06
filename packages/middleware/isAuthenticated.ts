@@ -1,11 +1,15 @@
 import * as jwt from "jsonwebtoken";
 import { NextFunction, Response } from "express";
 import prisma from "../libs/prisma";
+import { ACCESS_COOKIE_BY_ROLE } from "../libs/auth/cookie-options";
 
+// Derived from the one map, in this order: admin first is what makes an admin
+// cookie the primary identity when several sessions are live, and the rest of
+// the guards depend on that.
 const ACCESS_TOKEN_COOKIE_NAMES = [
-  "admin_access_token",
-  "access_token",
-  "seller_access_token",
+  ACCESS_COOKIE_BY_ROLE.admin,
+  ACCESS_COOKIE_BY_ROLE.user,
+  ACCESS_COOKIE_BY_ROLE.seller,
 ] as const;
 
 type Role = "user" | "admin" | "seller";

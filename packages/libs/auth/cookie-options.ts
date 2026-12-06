@@ -3,6 +3,12 @@
 // agree; refresh-tokens.ts re-exports this so its own importers are unchanged.
 // The role guards read it to answer "can this caller obtain that role by
 // refreshing" without importing anything from an app.
+export const ACCESS_COOKIE_BY_ROLE = {
+  user: "access_token",
+  seller: "seller_access_token",
+  admin: "admin_access_token",
+} as const;
+
 export const REFRESH_COOKIE_BY_ROLE = {
   user: "refresh_token",
   seller: "seller_refresh_token",

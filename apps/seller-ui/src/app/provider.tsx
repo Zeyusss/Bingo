@@ -37,9 +37,10 @@ const ProvidersWithWebSocket = ({
   children: React.ReactNode;
 }) => {
   const pathname = usePathname();
-  const { seller } = useSeller({
-    enabled: !PUBLIC_ROUTES.includes(pathname ?? ""),
-  });
+  // "/login/" is the same page as "/login"; without this the trailing slash slips
+  // past the list and the probe comes back on the sign-in screen.
+  const route = (pathname ?? "").replace(/\/+$/, "") || "/";
+  const { seller } = useSeller({ enabled: !PUBLIC_ROUTES.includes(route) });
   
   return (
     <>
