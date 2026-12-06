@@ -366,7 +366,23 @@ export const completeOrders = async (
         // Only an order that is still waiting for payment can be claimed, so a
         // repeated webhook or a double click does not take stock twice.
         const claim = await tx.orders.updateMany({
-          where: { id: order.id, status: { in: claimFromStatuses } },
+          // A stamped order is waiting for a person, not for a completion. It is
+          // still pending_payment, which is what the COD path claims by default,
+          // so without this clause a reconciliation stamp could be completed
+          // over. The absent column needs its own arm: in Mongo a plain
+          // { field: null } matches nothing when the column is not there.
+          where: {
+            id: order.id,
+            status: { in: claimFromStatuses },
+            AND: [
+              {
+                OR: [
+                  { needsReconciliationAt: null },
+                  { needsReconciliationAt: { isSet: false } },
+                ],
+              },
+            ],
+          },
           data: orderUpdate as Prisma.ordersUpdateManyMutationInput,
         });
         if (claim.count === 0) {
