@@ -1169,23 +1169,29 @@ export const createPaymentSession = async (
             }
           }
 
-          // The coupon's value is spent once across the cart. Each shop's order
+          // The coupon's value is spent once across the cart: each shop's order
           // takes what is left of it, capped at that shop's own eligible lines,
           // so the orders' discounts add up to exactly what the session total
-          // subtracted. Without the running remainder every shop took the full
-          // value up to its own items: a seller with two shops in one cart, a
-          // 200 coupon and 300 of eligible lines in each, wrote 200 off both
-          // orders - 400 of discount against 200 taken - so the intent charged
-          // 200 more than the orders sum to, and every per-order fee figure
-          // taken from that total was wrong with it.
+          // subtracted.
+          //
+          // Nothing reachable changes today. The resolver keeps only the lines
+          // whose shop belongs to the coupon's seller (resolve-coupon.ts:79) and
+          // shops.sellerId is unique (prisma/schema.prisma:120), so one coupon is
+          // eligible in one shop and this loop discounts one order. The remainder
+          // is here so this path does not depend on that invariant staying true:
+          // without it the code is correct by an argument about two other files,
+          // and a coupon that ever spans sellers would write its full value off
+          // every shop it touches - discounts the session total never subtracted,
+          // and every per-order fee or refund figure taken from those totals wrong
+          // with them. Locally correct now, rather than correct by argument.
           let couponDiscountLeft = Number(validatedCoupon?.discountAmount ?? 0);
 
-          // Sorted, so the same cart splits the same way every time. The buyer
-          // pays the same either way, but the split decides how much of the
-          // coupon sits on each shop's order, and that is what a per-shop refund
-          // or a per-order fee is computed from. Object key order is the cart's
-          // insertion order, which a seller asking why one order carried the
-          // coupon and the other did not cannot be answered from.
+          // Sorted, so a cart that ever does split a coupon splits it the same way
+          // twice. The buyer pays the same either way, but the split would decide
+          // how much of the coupon sits on each shop's order, and that is what a
+          // per-shop refund or a per-order fee is computed from. Object key order
+          // is the cart's insertion order, which nobody could answer a seller's
+          // question from.
           for (const shopId of Object.keys(cartByShop).sort()) {
             const shopItems = cartByShop[shopId];
 

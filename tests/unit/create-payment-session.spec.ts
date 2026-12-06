@@ -209,13 +209,13 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_user_usage;
   });
 
-  // A seller can own more than one shop, and a coupon is scoped to a seller. With
-  // both shops in one cart, each order used to take the coupon's full value up to
-  // its own eligible lines: a 20 EGP coupon over 100 of eligible items in one shop
-  // and 30 in the other wrote 20 off both, so the orders summed to 90 while the
-  // intent charged 110 - the buyer paid 20 more than the orders said, and every
-  // per-order figure taken from that total was wrong with it.
-  it("spends the coupon once across the cart, not once per shop", async () => {
+  // A guard, not a regression case. This fixture mocks resolveCouponFromDb to
+  // return a coupon eligible in two shops, which the real resolver cannot do: it
+  // keeps only lines whose shop belongs to the coupon's seller, and one seller has
+  // one shop. The point is that the allocation here no longer depends on that rule
+  // two files away staying true - if a coupon ever does span shops, this path
+  // already spends it once instead of once per shop.
+  it("spends the coupon once across the cart", async () => {
     (resolveCouponFromDb as jest.Mock).mockResolvedValue({
       code: "SAVE20",
       discount: 20,
@@ -274,11 +274,11 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_user_usage;
   });
 
-  // The carry-forward half. A coupon worth more than the first shop's eligible
+  // The carry-forward half of the same guard, on a fixture the real resolver
+  // cannot produce either. A coupon worth more than the first shop's eligible
   // total has to reach the second shop, or the orders sum to more than the
-  // session charged. A fix that only capped the first shop passes the case above
-  // and fails this one: the first shop absorbs its 10, the second must take the
-  // remaining 10 rather than its full 100.
+  // session charged; an allocation that only capped the first shop would pass the
+  // case above and fail this one.
   it("carries the rest of the coupon to the next shop", async () => {
     (resolveCouponFromDb as jest.Mock).mockResolvedValue({
       code: "SAVE20",
