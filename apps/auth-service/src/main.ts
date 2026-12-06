@@ -3,6 +3,7 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
+import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "STRIPE_SECRET_KEY");
 
@@ -27,6 +28,17 @@ const swaggerDocument = require('./swagger-output.json');
 const app = express();
 
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
+
+// Row 297: this service sets the CSRF cookie, so a cookie configuration that
+// cannot work is refused here rather than discovered on the first write. With
+// COOKIE_SAME_SITE=none and no COOKIE_DOMAIN the cookie is host-only, a UI on
+// another host cannot read it, and every write fails with a CSRF 403 while reads
+// keep working - silently. Refusing at boot turns that into a failed deploy.
+const cookieProblem = cookieSameSiteProblem();
+if (cookieProblem) {
+  console.error(`[auth-service] ${cookieProblem}`);
+  process.exit(1);
+}
 
 app.use(cors({
   origin: corsOrigins,

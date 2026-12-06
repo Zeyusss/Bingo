@@ -95,6 +95,7 @@ export function cookieSameSiteProblem(
   envSecure: string | undefined = process.env.COOKIE_SECURE,
   nodeEnv: string | undefined = process.env.NODE_ENV,
   envCorsOrigins: string | undefined = process.env.CORS_ORIGINS,
+  envCookieDomain: string | undefined = process.env.COOKIE_DOMAIN,
 ): string | null {
   const value = (envSameSite ?? "").trim();
   if (!value) return null;
@@ -106,6 +107,15 @@ export function cookieSameSiteProblem(
   }
   if (value === "none" && !(envCorsOrigins ?? "").trim()) {
     return "COOKIE_SAME_SITE=none sends the auth cookie on cross-site requests, so the gateway's Origin check is the only CSRF control left, and CORS_ORIGINS is what that check compares against. Set CORS_ORIGINS, or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
+  }
+  // `none` is only ever needed when the UIs and the API are not on one host, and
+  // that layout always needs a Domain on the CSRF cookie: a cookie is scoped to a
+  // host, so a UI on shop.example.com cannot read one api.example.com set. Without
+  // it every write on the split deployment 403s while reads keep working, with
+  // nothing in the logs. A single-host deployment that sets `none` anyway loses
+  // nothing by naming its own host here, so refusing blocks no real layout.
+  if (value === "none" && !(envCookieDomain ?? "").trim()) {
+    return "COOKIE_SAME_SITE=none needs COOKIE_DOMAIN. Without a domain the CSRF cookie is host-only, so a UI on another host cannot read the token and every write fails with a CSRF 403 while reads keep working - and nothing is logged. Set COOKIE_DOMAIN to the parent domain (for example .example.com), or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
   }
   return null;
 }
