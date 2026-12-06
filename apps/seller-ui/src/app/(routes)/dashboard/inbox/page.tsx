@@ -83,6 +83,7 @@ const ChatPageInner = () => {
   const [sendError, setSendError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
 
   const { data: messages = [] } = useQuery({
@@ -106,22 +107,32 @@ const ChatPageInner = () => {
   // and scrolling to the top loaded nothing. The buyer inbox has had this since
   // its rebuild; this is the same shape, against the seller endpoint.
   const loadMoreMessages = async () => {
-    if (!conversationId) return;
-    const nextPage = page + 1;
-    const res = await axiosInstance.get(
-      `/chatting/api/get-seller-messages/${conversationId}?page=${nextPage}`
-    );
-    const older = res.data.messages.reverse();
-    queryClient.setQueryData(["messages", conversationId], (old: any = []) => [
-      ...older,
-      ...old,
-    ]);
-    setPage(nextPage);
-    setHasMore(res.data.hasMore);
-    // Scrolling back is reading, but only of what came into view: the messages
-    // that just loaded are cleared and the newest ones, still below the fold,
-    // are not.
-    markSeen(conversationId, older);
+    // Two clicks before the re-render both read the same page number and
+    // prepend the same page twice, so the thread shows every older message
+    // doubled. The guard is a state flag rather than the button's disabled
+    // attribute alone, because a click can land before React has repainted it.
+    if (!conversationId || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const nextPage = page + 1;
+      const res = await axiosInstance.get(
+        `/chatting/api/get-seller-messages/${conversationId}?page=${nextPage}`
+      );
+      const older = res.data.messages.reverse();
+      queryClient.setQueryData(["messages", conversationId], (old: any = []) => [
+        ...older,
+        ...old,
+      ]);
+      setPage(nextPage);
+      setHasMore(res.data.hasMore);
+      // This marks the page it loaded, not the rows that came into view: the
+      // older messages are prepended above the fold, so the ones the reader has
+      // not scrolled to are cleared too. Narrowing it would mean measuring what
+      // the container actually shows, which this page does not do.
+      markSeen(conversationId, older);
+    } finally {
+      setLoadingOlder(false);
+    }
   };
   useEffect(() => {
     if (!conversationId || messages.length === 0) return;
@@ -621,15 +632,22 @@ const ChatPageInner = () => {
                     <div className="flex justify-center mb-4">
                       <button
                         onClick={loadMoreMessages}
-                        className="text-xs px-4 py-2 bg-slate-200 hover:bg-slate-300 rounded-full text-slate-700 transition-colors"
+                        disabled={loadingOlder}
+                        className={`text-xs px-4 py-2 rounded-full transition-colors ${
+                          loadingOlder
+                            ? "bg-slate-100 text-slate-400 cursor-not-allowed"
+                            : "bg-slate-200 hover:bg-slate-300 text-slate-700"
+                        }`}
                       >
-                        Load Previous Messages
+                        {loadingOlder ? "Loading…" : "Load Previous Messages"}
                       </button>
                     </div>
                   )}
                   {messages.map((msg: any, index: number) => (
                     <div
-                      key={index}
+                      // Keyed by the stored id, so prepending an older page does
+                      // not remount every row and reload its images.
+                      key={msg.id ?? index}
                       className={`flex flex-col ${
                         msg.senderType === "seller"
                           ? "items-end"
