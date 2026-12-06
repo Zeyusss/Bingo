@@ -12,6 +12,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 import { pathParam } from "@packages/middleware/params";
+import { standingProductReviews } from "@packages/libs/ratings/standing-reviews";
 
 //create product
 export const createProduct = async (
@@ -571,9 +572,16 @@ export const getProductDetails = async (
     if (!product) {
       return res.status(404).json({ message: "Product not found" });
     }
+    // The "(N customer reviews)" beside the stars. It is counted over the same
+    // set the stored average is computed over (standingProductReviews, which
+    // recalculateProductRating uses), so the number a buyer reads describes the
+    // average next to it. It used to be the length of the first page of public
+    // reviews, which is neither that set nor the whole of it.
+    const ratingsCount = (await standingProductReviews(prisma, product.id)).length;
     return res.status(200).json({
       product: {
         ...product,
+        ratingsCount,
         detailed_description: sanitizeRichHtml(product.detailed_description),
       },
     });
