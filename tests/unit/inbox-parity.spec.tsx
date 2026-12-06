@@ -830,6 +830,32 @@ describe("row 294: the buyer pager belongs to the thread, not to the page", () =
     expect(screen.getByText("thread two 2")).toBeTruthy();
   });
 
+  it("opening a thread paged back marks its page one, not every page in the cache", async () => {
+    // The one call site that named the whole cached thread: selecting a
+    // conversation from the sidebar marked every page the reader had loaded in
+    // this session. Harmless in the sense that those pages were already marked
+    // when they loaded, but it is the same shape as the bug this row is about,
+    // and the next person copies the call site rather than the rule.
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+    expect(screen.getByText("message 1")).toBeTruthy();
+
+    socket.send.mockClear();
+    fireEvent.click(screen.getAllByText("Seller")[0]);
+    await settle();
+
+    const keys = markedKeys();
+    expect(keys).toHaveLength(5);
+    expect(keys).toContain("seller:s1:2026-12-06T09:09:00.000Z");
+    expect(keys).not.toContain("seller:s1:2026-12-06T09:03:00.000Z");
+    expect(keys).not.toContain("seller:s1:2026-12-06T09:01:00.000Z");
+  });
+
   it("an older page that repeats a row already on screen draws one bubble", async () => {
     socket.readyState = WebSocket.OPEN;
     context.wsReady = true;

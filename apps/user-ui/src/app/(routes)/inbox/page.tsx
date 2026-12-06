@@ -495,9 +495,15 @@ const Page = () => {
       // the keys come from the cached list for the one being opened. On a first
       // visit that list does not exist yet and nothing goes here - the effect
       // above marks the thread once it has loaded.
+      //
+      // That cached list is every page the reader has loaded in this session,
+      // not just the page they will land on, so it goes through `rowsShown` like
+      // every other mark: a thread they had paged back through marks its page
+      // one, and each older page was marked as it loaded. This was the last call
+      // site naming the whole cache, and the one exception to the page-one rule.
       const rendered =
         queryClient.getQueryData<any[]>(["messages", chat.conversationId]) ?? [];
-      if (markSeen(chat.conversationId, rendered) > 0) {
+      if (markSeen(chat.conversationId, rowsShown(chat.conversationId, rendered)) > 0) {
         setMarkedAsSeenConversations(prev => new Set(prev).add(chat.conversationId));
       }
     }
