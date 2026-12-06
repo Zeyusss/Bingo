@@ -3,6 +3,7 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from '@packages/utils/cors-origins';
+import { parseTrustProxy } from "@packages/utils/trust-proxy";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
@@ -24,6 +25,11 @@ const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 
 
 const app = express();
+// Nothing was set here before, so Express trusted no proxy and req.ip was always
+// the socket address. Behind the gateway that is the gateway's address: every
+// admin would share one bucket. The shared parser defaults to private and loopback
+// ranges, and TRUST_PROXY can name a different proxy network.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 app.use(cors({ origin: corsOrigins, allowedHeaders: ['Content-Type', 'Authorization'], credentials: true }));
 

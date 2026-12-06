@@ -3,6 +3,7 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
+import { parseTrustProxy } from "@packages/utils/trust-proxy";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "STRIPE_SECRET_KEY");
 
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
@@ -33,8 +34,12 @@ app.use(cors({
   credentials: true ,
 }),
 );
-// The gateway puts the real client address in x-forwarded-for.
-app.set('trust proxy', 1);
+// The gateway puts the real client address in x-forwarded-for, and the login and
+// OTP limiters key on that address, so the header is only believed from a proxy we
+// trust. A hop count made the key client-chosen: a request arriving straight at
+// this service could send one x-forwarded-for value per attempt and get a fresh
+// bucket every time. parseTrustProxy is the same ladder every service uses.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 app.use(express.json({ limit: '10mb' }));
 applyExpress4Compat(app);
 app.use(cookieParser());
