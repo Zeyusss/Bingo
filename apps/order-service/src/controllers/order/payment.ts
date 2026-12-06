@@ -1167,9 +1167,24 @@ export const createPaymentSession = async (
       // forever. Left pending_payment, job 1 still abandons them and releases
       // their rows when the window runs out, and job 2 skips the email because
       // of this stamp.
+      // Not a stamped order. This state is unreachable today: createPaymentSession
+      // mints the session id and creates these orders in the same transaction, so
+      // none of them can already carry the stamp, and the recovery mail could not
+      // fire for a stamped order anyway - job 1 skips stamped orders and job 2
+      // only mails abandoned ones. The guard is here so this write follows the
+      // same rule as the sweep and the replaced-session claim instead of relying
+      // on that reachability: the one path where it would bite is a person
+      // clearing a stamp back to null later.
+      //
+      // The status stays pending_payment on purpose: the cron only looks at
+      // pending_payment, so closing the order here would strand its units.
       try {
         await prisma.orders.updateMany({
-          where: { sessionId, status: "pending_payment" },
+          where: {
+            sessionId,
+            status: "pending_payment",
+            AND: [unset("needsReconciliationAt")],
+          },
           data: { recoveryEmailSentAt: new Date(), updatedAt: new Date() },
         });
       } catch (claimError) {
