@@ -43,6 +43,40 @@ export const unnotifiedHelpRequestWhere = (
   AND: [unset("sellerNotifiedAt")],
 });
 
+/**
+ * How long a claim on a request lasts. Long enough for the shop lookup, the
+ * notification and the stamp; short enough that a sweep killed mid-notify gives
+ * the next one a chance within the same hour.
+ */
+export const HELP_NOTIFY_LEASE_MS = 10 * 60 * 1000;
+
+export const helpRequestLeaseUntil = (now: Date): Date =>
+  new Date(now.getTime() + HELP_NOTIFY_LEASE_MS);
+
+/**
+ * The claim a sweep takes on one request before it notifies the seller.
+ *
+ * The cron lock cannot carry this: acquireCronLock returns true when Redis times
+ * out ("could not be taken; running anyway"), and no job sets node-cron's
+ * noOverlap, so two sweeps reading the same unstamped request is normal. Both
+ * would notify and both would stamp, and the seller would read it twice. The
+ * claim is the write only one of them can win - the same shape as the cart
+ * reminder's claimableCartWhere, and the same conditions as the read that found
+ * the row, so a request stamped since that read loses the claim.
+ */
+export const claimableHelpRequestWhere = (
+  id: string,
+  now: Date,
+  olderThanMs: number = HELP_NOTIFY_RETRY_AFTER_MS,
+) => ({
+  id,
+  createdAt: { lte: new Date(now.getTime() - olderThanMs) },
+  AND: [
+    unset("sellerNotifiedAt"),
+    { OR: [{ sellerNotifyLeaseUntil: { lt: now } }, ...unset("sellerNotifyLeaseUntil").OR] },
+  ],
+});
+
 export const helpNotificationBody = (input: {
   orderId: string;
   type: string;
@@ -90,7 +124,8 @@ export async function notifySellerOfHelpRequest(
     });
     return tx.help_requests.update({
       where: { id: input.helpRequestId },
-      data: { sellerNotifiedAt: new Date() },
+      // The stamp ends the claim in the same transaction that made it true.
+      data: { sellerNotifiedAt: new Date(), sellerNotifyLeaseUntil: null },
     });
   });
 }
