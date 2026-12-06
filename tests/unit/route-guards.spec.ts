@@ -549,7 +549,11 @@ describe("every state-changing route carries a limiter", () => {
   });
 
   it("holds every entry in the register it ships with to the edge basis", () => {
-    expect(LIMITER_BASELINE.length).toBeGreaterThan(60);
+    // The count is not pinned: the list is meant to shrink, and a pinned number
+    // would make the row that fixes a route fail this test for doing the right
+    // thing. What has to hold is that it is not empty and every entry answers to
+    // the one basis the checker proves.
+    expect(LIMITER_BASELINE.length).toBeGreaterThan(0);
     for (const entry of LIMITER_BASELINE) {
       expect(entry.basis).toBe("edge-limiter");
       expect(entry.reason.length).toBeGreaterThan(12);

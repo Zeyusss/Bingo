@@ -1,4 +1,5 @@
 import express, { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import {
   addUserAddress,
   createShop,
@@ -44,6 +45,7 @@ import isAuthenticatedFresh from '@packages/middleware/isAuthenticatedFresh';
 import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
 import { changePasswordLimiter, loginRateLimiter, logoutLimiter, otpRateLimiter, refreshRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 import { accountAttemptGate } from '../middleware/accountAttemptLimiter';
+import { accountWriteLimit } from '../middleware/accountWriteLimiter';
 
 
 const router: Router = express.Router();
@@ -76,8 +78,11 @@ router.post("/reset-password-user", sensitiveRouteLimiter, userResetPassword);
 router.post("/verify-password-user", otpRateLimiter, verifyUserForgetPasswordOtp);
 router.post("/seller-registration", sensitiveRouteLimiter, registerSeller);
 router.post("/verify-seller", sensitiveRouteLimiter, verifySeller);
-router.post("/create-shop", isAuthenticated, sellerCsrf, isSeller, createShop);
-router.post("/create-stripe-link", isAuthenticated, sellerCsrf, isSeller, createStripeConnectLink);
+// One shop per account: three a minute. A second call inside the minute is a
+// loop or an error path, never a person.
+router.post("/create-shop", isAuthenticated, sellerCsrf, isSeller, rateLimit(accountWriteLimit("shop")), createShop);
+// Every call asks Stripe for an onboarding link: five a minute.
+router.post("/create-stripe-link", isAuthenticated, sellerCsrf, isSeller, rateLimit(accountWriteLimit("stripeLink")), createStripeConnectLink);
 router.get("/stripe-connect-status", isAuthenticated, isSeller, getStripeConnectStatus);
 router.post("/login-seller", loginRateLimiter, accountAttemptGate, loginSeller);
 router.get("/logged-in-seller",issueCsrfCookie(["seller"]),isAuthenticated,isSeller,getSeller)
@@ -85,22 +90,33 @@ router.post("/forget-password-seller", otpRateLimiter, sellerForgetPassword);
 router.post("/verify-password-seller", otpRateLimiter, verifySellerForgetPasswordOtp);
 router.post("/reset-password-seller", sensitiveRouteLimiter, sellerResetPassword);
 router.get("/shipping-addresses",isAuthenticated,hasUserAccount,getUserAddresses)
-router.post("/add-address",isAuthenticatedFresh,userCsrf,hasUserAccount,addUserAddress)
-router.delete("/delete-address/:addressId",isAuthenticatedFresh,userCsrf,hasUserAccount,deleteUserAddress)
-router.put("/set-default-address/:addressId",isAuthenticatedFresh,userCsrf,hasUserAccount,setDefaultUserAddress)
-router.put("/edit-address/:addressId",isAuthenticatedFresh,userCsrf,hasUserAccount,editUserAddress)
+// The address book, one bucket across all four routes
+// (middleware/accountWriteLimiter.ts): sixty changes a minute per account, far
+// past a person and a bound on a client loop that writes a row per request. The
+// limiter sits after the CSRF check, so a request refused for a missing token
+// never spends a bucket.
+router.post("/add-address", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("addresses")), addUserAddress);
+router.delete("/delete-address/:addressId", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("addresses")), deleteUserAddress);
+router.put("/set-default-address/:addressId", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("addresses")), setDefaultUserAddress);
+router.put("/edit-address/:addressId", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("addresses")), editUserAddress);
 router.post("/change-password",isAuthenticatedFresh,changePasswordLimiter,userCsrf,hasUserAccount,updateUserPassword)
 router.post("/change-password-seller",isAuthenticatedFresh,changePasswordLimiter,sellerCsrf,isSeller,updateSellerPassword)
 router.post("/login-admin", loginRateLimiter, accountAttemptGate, loginAdmin);
 router.get("/logged-in-admin", issueCsrfCookie(["admin"]), isAuthenticated, getLoggedInAdmin);
 router.post("/logout-user", logoutLimiter, anyCsrf, logoutUser);
 router.post("/logout-seller", logoutLimiter, anyCsrf, logoutSeller);
-router.post("/upload-user-image", isAuthenticated, userCsrf, hasUserAccount, uploadUserImage);
+// Avatar writes store an image rather than a column, so they get the tighter
+// bucket: ten a minute per account, both routes sharing it.
+router.post("/upload-user-image", isAuthenticated, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("avatar")), uploadUserImage);
 router.get("/profile-picture-eligibility", isAuthenticated, hasUserAccount, getProfilePictureEligibility);
-router.put("/update-profile-picture", isAuthenticatedFresh, userCsrf, hasUserAccount, updateUserProfilePicture);
-router.put("/update-profile-phone", isAuthenticatedFresh, userCsrf, hasUserAccount, updateUserProfilePhone);
-router.put("/update-user-profile", isAuthenticatedFresh, userCsrf, hasUserAccount, updateUserProfile);
-router.post("/follow-shop", isAuthenticated, userCsrf, hasUserAccount, followShop);
-router.post("/unfollow-shop", isAuthenticated, userCsrf, hasUserAccount, unfollowShop);
+router.put("/update-profile-picture", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("avatar")), updateUserProfilePicture);
+// Profile writes, one bucket for both routes: sixty a minute per account, the
+// same ceiling as the address book and for the same reason.
+router.put("/update-profile-phone", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("profile")), updateUserProfilePhone);
+router.put("/update-user-profile", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("profile")), updateUserProfile);
+// Follow and unfollow, one bucket: sixty a minute per account. A person follows
+// a shop once; a loop here writes a follow row and a counter per request.
+router.post("/follow-shop", isAuthenticated, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("follows")), followShop);
+router.post("/unfollow-shop", isAuthenticated, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("follows")), unfollowShop);
 router.get("/user-followed-shops", isAuthenticated, hasUserAccount, getUserFollowedShops);
 export default router;

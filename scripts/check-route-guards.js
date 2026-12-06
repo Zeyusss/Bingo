@@ -366,18 +366,6 @@ const ALLOWED = [
 // Generated from the tree in the commit that added the rule, so it describes
 // what exists rather than what should.
 const LIMITER_BASELINE = [
-  { method: "POST", path: "/api/add-address", basis: "edge-limiter", reason: "adds an address to the caller's own address book" },
-  { method: "POST", path: "/api/create-shop", basis: "edge-limiter", reason: "creates the caller's shop record at sign-up completion" },
-  { method: "POST", path: "/api/create-stripe-link", basis: "edge-limiter", reason: "mints the seller's Stripe onboarding link" },
-  { method: "DELETE", path: "/api/delete-address/:addressId", basis: "edge-limiter", reason: "removes one of the caller's own addresses" },
-  { method: "PUT", path: "/api/edit-address/:addressId", basis: "edge-limiter", reason: "edits one of the caller's own addresses" },
-  { method: "POST", path: "/api/follow-shop", basis: "edge-limiter", reason: "records a buyer following a shop" },
-  { method: "PUT", path: "/api/set-default-address/:addressId", basis: "edge-limiter", reason: "moves the caller's default-address flag" },
-  { method: "POST", path: "/api/unfollow-shop", basis: "edge-limiter", reason: "removes a buyer's follow of a shop" },
-  { method: "PUT", path: "/api/update-profile-phone", basis: "edge-limiter", reason: "changes the caller's own phone number" },
-  { method: "PUT", path: "/api/update-profile-picture", basis: "edge-limiter", reason: "changes the caller's own avatar" },
-  { method: "PUT", path: "/api/update-user-profile", basis: "edge-limiter", reason: "changes the caller's own profile fields" },
-  { method: "POST", path: "/api/upload-user-image", basis: "edge-limiter", reason: "stores one avatar upload for the caller" },
   { method: "POST", path: "/chatting/api/create-user-conversationGroup", basis: "edge-limiter", reason: "opens a conversation with the seller of the product being viewed" },
   { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes the caller's own message" },
   { method: "PUT", path: "/order/api/admin-update-status/:orderId", basis: "edge-limiter", reason: "an operator moves an order's delivery status" },
