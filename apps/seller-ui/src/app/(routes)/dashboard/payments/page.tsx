@@ -171,9 +171,13 @@ const SellerPayments = () => {
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} payments</span>
           </div>
+          {/* The three figures are after refunds, and the labels say so: the
+              dashboard's "Total Revenue" card is the same net figure, and a badge
+              that said only "Total Revenue" over a gross sum was the same words
+              for a different number (row 407). */}
           <div className="bg-orange-50 px-4 py-2 rounded-full border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
-              Total Revenue: {formatEgp(summary.totalRevenue)}
+              Total Revenue (after refunds): {formatEgp(summary.totalRevenue)}
             </span>
           </div>
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
@@ -183,7 +187,7 @@ const SellerPayments = () => {
           </div>
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm text-gray-700 font-[Work Sans]">
-              Your earnings: {formatEgp(summary.sellerEarnings)}
+              Your earnings (after refunds): {formatEgp(summary.sellerEarnings)}
             </span>
           </div>
         </div>
