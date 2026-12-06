@@ -36,9 +36,9 @@ const routes = layers.map((layer) => ({
   handlers: layer.route.stack.map((step: any) => step.handle) as unknown[],
 }));
 
-// The public reads, by path. Two of them carry no limiter at all - that gap is a
-// filed row, not something this file can paper over - and the comments page,
-// added by row 377, carries the public limiter because it takes a page number.
+// The public reads, by path. All three carry the public limiter: the comments
+// page because it takes a page number, and the post list and post read because an
+// unrated handler that performs authorization is a high-severity finding.
 const PUBLIC_READS = ["/", "/:blogId", "/:blogId/comments"];
 
 // `/:blogId/comments` is both a public GET (row 377) and an authenticated POST,
@@ -59,15 +59,22 @@ it("rate-limits every authenticated blog route", () => {
   }
 });
 
-it("leaves the two original public reads unlimited", () => {
-  const unguarded = routes.filter((route) => route.handlers.length === 1);
-  expect(unguarded.map((route) => route.path).sort()).toEqual(["/", "/:blogId"]);
+it("puts every public read behind the public limiter", () => {
+  for (const path of PUBLIC_READS) {
+    const route = routes.find(
+      (candidate) => candidate.path === path && candidate.methods.includes("get"),
+    );
+    expect({ path, methods: route?.methods }).toEqual({ path, methods: ["get"] });
+    expect({ path, handlers: route?.handlers }).toEqual({
+      path,
+      handlers: [blogPublicRateLimiter, expect.any(Function)],
+    });
+  }
 });
 
-it("puts the comments page behind the public limiter", () => {
-  const comments = routes.find(
-    (route) => route.path === "/:blogId/comments" && route.methods.includes("get"),
-  );
-  expect(comments?.methods).toEqual(["get"]);
-  expect(comments?.handlers).toEqual([blogPublicRateLimiter, expect.any(Function)]);
+it("leaves no blog route unguarded by one of the two limiters", () => {
+  // The property behind the test above: a route with a single handler has neither
+  // limiter, which is what CodeQL flags. There is no such route left.
+  const bare = routes.filter((route) => route.handlers.length === 1);
+  expect(bare.map((route) => route.path)).toEqual([]);
 });

@@ -50,7 +50,12 @@ const sellerCsrf = requireCsrf(["seller"]);
 const adminCsrf = requireCsrf(["admin"]);
 
 // ==================== PUBLIC ROUTES ====================
-router.get("/", getAllPublishedBlogs);
+// Row 377: every public read carries the public limiter. The post list and the
+// single post had none, and CodeQL rates an unrated handler that performs
+// authorization - here the status and seller filters inside the handler - as a
+// high-severity finding. Same limiter, same key and same env override for all
+// three: a rule that depends on which route a caller lands on is not a rule.
+router.get("/", blogPublicRateLimiter, getAllPublishedBlogs);
 
 // ==================== AUTHENTICATED USER ROUTES ====================
 router.post("/:blogId/comments", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, addComment);
@@ -111,5 +116,5 @@ router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSe
 // that carries a limiter - a caller chooses the page, so the cost follows the
 // request rather than the row.
 router.get("/:blogId/comments", blogPublicRateLimiter, getBlogComments);
-router.get("/:blogId", getBlogById);
+router.get("/:blogId", blogPublicRateLimiter, getBlogById);
 export default router;

@@ -85,14 +85,14 @@ export const blogAuthenticatedRateLimiter = createRateLimiter({
   message: "Too many blog requests. Please wait a moment before trying again.",
 });
 
-// Row 377: the first public read in this service that takes a page number, so the
-// first whose cost grows with what a caller asks for rather than with the size of
-// one row. Same factory and same key as the authenticated limiter - the client
-// address, IPv6 folded to its /56, counted in Redis so replicas share one bucket -
-// with a lower ceiling, because a reader paging comments does not need 240 a
-// minute and an anonymous caller has no session to answer to. The two older public
-// reads are still unlimited; that gap is filed as its own row rather than fixed
-// here in a way that would leave the rule depending on which route you land on.
+// Row 377: the public reads. It started as the limiter for the one public read
+// that takes a page number, then covered the other two as well, because CodeQL
+// rates an unrated handler that performs authorization as a high-severity finding
+// and the post list and post read were both in that state. Same factory and same
+// key as the authenticated limiter - the client address, IPv6 folded to its /56,
+// counted in Redis so replicas share one bucket - with a lower ceiling, because a
+// reader paging posts does not need 240 a minute and an anonymous caller has no
+// session to answer to.
 const maxPublicFromEnv = (() => {
   const v = parseInt(process.env.RATE_LIMIT_BLOG_PUBLIC_MAX || "", 10);
   return Number.isFinite(v) && v > 0 ? v : 60;
@@ -102,5 +102,5 @@ export const blogPublicRateLimiter = createRateLimiter({
   name: "blog-public",
   windowMs: 60 * 1000,
   maxRequests: maxPublicFromEnv,
-  message: "Too many comment requests. Please wait a moment before trying again.",
+  message: "Too many blog requests. Please wait a moment before trying again.",
 });
