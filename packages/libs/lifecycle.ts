@@ -26,6 +26,12 @@ const jobs = new Map<string, RegisteredJob>();
  * Registers a cron and remembers it, so shutdown can stop the schedule and tell
  * whether a run was still going. Use this instead of cron.schedule.
  *
+ * `noOverlap` is on by default: a tick that arrives while this process is still
+ * running the same job is skipped instead of starting a second run beside it.
+ * That is per process and nothing more. Three replicas each skip their own
+ * overlapping ticks and still run the job three times, so the cross-replica
+ * guarantee rests on the claim in `cron-lock`, not on this.
+ *
  * The wrapper around the handler is what makes "a job was running when SIGTERM
  * arrived" knowable. node-cron's own isBusy() reports its state machine, which
  * stop() flips to 'stopped' even while an execution is still in flight, so it
@@ -35,7 +41,7 @@ export const scheduleJob = (
   name: string,
   expression: string,
   handler: (context?: unknown) => unknown,
-  options: { timezone?: string } = {},
+  options: { timezone?: string; noOverlap?: boolean } = {},
 ): ScheduledTask => {
   const job: RegisteredJob = { running: 0, expression };
 
@@ -48,7 +54,11 @@ export const scheduleJob = (
     }
   };
 
-  const task = cron.schedule(expression, tracked, { ...options, name });
+  const task = cron.schedule(expression, tracked, {
+    ...options,
+    name,
+    noOverlap: options.noOverlap ?? true,
+  });
   job.task = task;
   jobs.set(name, job);
   return task;
