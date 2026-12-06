@@ -12,10 +12,37 @@ const HISTORY_LENGTH = 20;
 const lastKey = (jobId: string) => `cron:last:${jobId}`;
 const historyKey = (jobId: string) => `cron:history:${jobId}`;
 
+export type JobRunRecordHealth = {
+  writeFailures: number;
+  lastWriteFailure: { at: string; jobId: string; error: string } | null;
+};
+
+// A record that could not be written is not nothing: the dashboard goes on
+// showing the previous run, which reads exactly like a job that never ran. So
+// the failure is counted and remembered here and the dashboard can say so
+// (row 402). Process-local, because the point is "this service could not write
+// its own record", not a fleet-wide number.
+let writeFailures = 0;
+let lastWriteFailure: JobRunRecordHealth["lastWriteFailure"] = null;
+
+/** How the record writes have gone, for the surface an operator reads. */
+export const jobRunRecordHealth = (): JobRunRecordHealth => ({
+  writeFailures,
+  lastWriteFailure,
+});
+
+/** Test seam: the counters are module state and a suite shares one module. */
+export const resetJobRunRecordHealth = (): void => {
+  writeFailures = 0;
+  lastWriteFailure = null;
+};
+
 /**
  * Remembers how a scheduled job ran so the admin dashboard can show it.
  * Jobs run in different services, so the record lives in Redis. It never
- * throws: a Redis problem must not break the job itself.
+ * throws: a Redis problem must not break the job itself. A failure is counted
+ * and logged rather than swallowed, so "the job ran and we could not record it"
+ * stops looking like "the job never ran" (row 402).
  */
 export const recordJobRun = async (jobId: string, run: JobRun): Promise<void> => {
   try {
@@ -23,8 +50,55 @@ export const recordJobRun = async (jobId: string, run: JobRun): Promise<void> =>
     await redis.set(lastKey(jobId), value);
     await redis.lpush(historyKey(jobId), value);
     await redis.ltrim(historyKey(jobId), 0, HISTORY_LENGTH - 1);
-  } catch {
-    // ignore
+  } catch (error) {
+    writeFailures += 1;
+    const message = error instanceof Error ? error.message : String(error);
+    lastWriteFailure = { at: new Date().toISOString(), jobId, error: message };
+    console.error(`[job-runs] could not record the ${run.status.toLowerCase()} run of ${jobId}:`, error);
+    await recordRunFailureInMongo(jobId, run, message);
+  }
+};
+
+/**
+ * The Redis record is the dashboard's only source, so a Redis outage is exactly
+ * when the record has to live somewhere else. Mongo is the store the dashboard
+ * already reads from, and an audit row is the shape that survives: the job, its
+ * status and why the write was lost (row 402).
+ *
+ * A fallback that swallows its own failure would leave us where we started with
+ * more code, so this one logs too.
+ */
+
+
+const recordRunFailureInMongo = async (jobId: string, run: JobRun, redisMessage: string): Promise<void> => {
+  try {
+    // Required here rather than imported at the top: every service imports this
+    // module, and both of these build a PrismaClient at module load.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { writeAuditLog, safeAuditMetadata } = require("../audit/audit-log");
+    await writeAuditLog({
+      actorType: "system",
+      action: "job.run_record_failed",
+      targetType: "job",
+      targetId: jobId,
+      // Through the shared sanitiser, which is what keeps free text out of this
+      // table: status and durationMs survive, the Redis message and the start
+      // time are dropped and named in droppedKeys, so the row still says a Redis
+      // error existed without carrying its text. The message itself stays in the
+      // log above, where free text belongs.
+      metadata: safeAuditMetadata({
+        status: run.status,
+        durationMs: run.durationMs,
+        redisError: redisMessage,
+        startedAt: run.startedAt,
+      }),
+    });
+  } catch (fallbackError) {
+    const message = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+    console.error(
+      `[job-runs] the Mongo fallback for the ${run.status.toLowerCase()} run of ${jobId} failed too: ${message}`,
+      fallbackError
+    );
   }
 };
 

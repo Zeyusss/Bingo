@@ -1,7 +1,9 @@
 import prisma from "@packages/libs/prisma";
 
 export type AuditEntry = {
-  actorType: "admin" | "seller";
+  // "system" is the service acting on its own behalf: a scheduled job that could
+  // not record its own run has no admin and no seller behind it (row 402).
+  actorType: "admin" | "seller" | "system";
   actorId?: string | null;
   shopId?: string | null;
   action: string;
