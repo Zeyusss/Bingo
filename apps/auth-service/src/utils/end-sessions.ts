@@ -35,3 +35,27 @@ export const endAllSessionsOrFail = async (role: AuthRole, id: string) => {
     );
   }
 };
+
+// The other half of the same guarantee, for the one window the first half cannot
+// close. The revoke scans the refresh keys, and a login that completes between
+// that scan and the password write issues a key the scan has already passed; once
+// the version has moved, that key mints access tokens carrying the new version,
+// so the session it belongs to outlives the password change. The old order
+// deleted such a key by accident, by revoking after the write.
+//
+// So the password paths call this after the write. Best effort on purpose: the
+// credential has already changed by then, and failing the request here would
+// report a failure for a change that happened. The cost of a failed pass is one
+// stray session, which is the state this exists to shrink, not to create.
+export const endStraySessionsAfterWrite = async (role: AuthRole, id: string) => {
+  try {
+    await revokeAllRefreshTokens(role, id);
+  } catch (error) {
+    console.error(
+      "Password changed, but a session created while it was being written could not be ended for",
+      role,
+      id,
+      error instanceof Error ? error.message : "unknown error",
+    );
+  }
+};

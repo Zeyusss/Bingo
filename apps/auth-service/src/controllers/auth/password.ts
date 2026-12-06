@@ -2,7 +2,10 @@ import { AuthError, ValidationError } from "@packages/error-handler/index";
 import { NextFunction, Request, Response } from "express";
 import { validatePasswordStrength, handleForgetPassword, verifyForgetPasswordOtp, isPasswordResetAllowed, consumePasswordResetGrant, sendPasswordChangedEmail } from "../../utils/auth.helper";
 import prisma from "@packages/libs/prisma";
-import { endAllSessionsOrFail } from "../../utils/end-sessions";
+import {
+  endAllSessionsOrFail,
+  endStraySessionsAfterWrite,
+} from "../../utils/end-sessions";
 import bcrypt from "bcryptjs";
 import { hashPassword } from "../../utils/password-hash";
 
@@ -72,6 +75,9 @@ export const userResetPassword = async (
       where: { email },
       data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
     });
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("user", user.id);
     await sendPasswordChangedEmail(user.email, user.name, "user");
 
     return res.status(200).json({
@@ -148,6 +154,9 @@ export const sellerResetPassword = async (
       where: { email },
       data: { password: hashedPassword, tokenVersion: (seller.tokenVersion ?? 0) + 1 },
     });
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("seller", seller.id);
     await sendPasswordChangedEmail(seller.email, seller.name, "seller");
 
     return res.status(200).json({
@@ -217,6 +226,9 @@ export const updateUserPassword = async (
       where: { id: userId },
       data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
     });
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("user", userId);
     await sendPasswordChangedEmail(user.email, user.name, "user");
 
     res.status(200).json({ message: "password updated successfully" });
@@ -292,6 +304,9 @@ export const updateSellerPassword = async (
         tokenVersion: (seller.tokenVersion ?? 0) + 1,
       },
     });
+    // a login that landed between the revoke and this write has issued a refresh
+    // key the scan already passed: end it, best effort
+    await endStraySessionsAfterWrite("seller", sellerId);
     await sendPasswordChangedEmail(seller.email, seller.name, "seller");
 
     res.status(200).json({ message: "password updated successfully" });

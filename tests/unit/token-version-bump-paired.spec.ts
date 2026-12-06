@@ -46,6 +46,8 @@ const BUMP = /tokenVersion:\s*(?:\{\s*increment:\s*1\s*\}|[^,}\n]*\+\s*1)/g;
 const BLOCK = /^(?:export\s+)?(?:const|let|var|function|async\s+function)\s+([A-Za-z0-9_]+)/gm;
 const REVOKE =
   /(?:endAllSessionsOrFail|revokeAllRefreshTokens|revokeRefreshTokensFromCookies)\s*\(([^)]*)\)/g;
+// The sweep after the write, for a login that landed between the two.
+const STRAY = /endStraySessionsAfterWrite\s*\(([^)]*)\)/g;
 const UPDATE = /prisma\.[A-Za-z]+\.update\s*\(/g;
 // The id the write targets, when the where clause names one.
 const WHERE_ID = /where:\s*\{\s*(?:id\s*:\s*([A-Za-z0-9_]+)|id\s*[,}])/;
@@ -96,6 +98,7 @@ const audit = (sources: Source[]): Audit => {
       if (id === LOGOUT_BUMP) continue;
 
       const start = owner?.start ?? 0;
+      const end = owner?.end ?? text.length;
       const before = text.slice(start, at);
 
       // What the write targets: the account row it bumped, and the id in its
@@ -113,16 +116,26 @@ const audit = (sources: Source[]): Audit => {
       // accept it.
       const writeIndent = update ? lineIndent(text, start + (update.index as number)) : null;
 
-      const paired = [...before.matchAll(REVOKE)].some((revoke) => {
-        const args = revoke[1] ?? "";
-        const targetsSameAccount = [...targets].some((target) =>
+      const namesTarget = (args: string) =>
+        [...targets].some((target) =>
           new RegExp(`(^|[^\\w.])${escapeRe(target)}(?![\\w.])`).test(args),
         );
-        const sameBlock = writeIndent !== null && lineIndent(text, start + (revoke.index as number)) === writeIndent;
-        return targetsSameAccount && sameBlock;
+
+      const paired = [...before.matchAll(REVOKE)].some((revoke) => {
+        const sameBlock =
+          writeIndent !== null && lineIndent(text, start + (revoke.index as number)) === writeIndent;
+        return namesTarget(revoke[1] ?? "") && sameBlock;
       });
 
-      if (!paired) unpaired.push(id);
+      // And the same account is swept again after the write, for a login that
+      // landed between the two and left a key the first scan had already passed.
+      const after = text.slice(at, end);
+      const sweptAfter = [...after.matchAll(STRAY)].some((call) => {
+        const sameBlock = writeIndent !== null && lineIndent(text, at + (call.index as number)) === writeIndent;
+        return namesTarget(call[1] ?? "") && sameBlock;
+      });
+
+      if (!paired || !sweptAfter) unpaired.push(id);
     }
   }
 
@@ -150,13 +163,18 @@ it("a bump is preceded by the revoke that ends the same account's session", () =
 describe("the checker", () => {
   const fixture = (text: string): Source[] => [{ path: "fixture.ts", text }];
 
-  const paired = (revoke: string, bump: string) => `
+  const paired = (
+    revoke: string,
+    bump: string,
+    after = 'await endStraySessionsAfterWrite("user", userId);',
+  ) => `
 export const changeIt = async (user: { id: string; tokenVersion?: number }, userId: string) => {
   ${revoke}
   await prisma.users.update({
     where: { id: userId },
     data: { password: "x", tokenVersion: ${bump} },
   });
+  ${after}
 };
 `;
 
@@ -181,6 +199,13 @@ export const changeIt = async (user: { id: string; tokenVersion?: number }, user
     expect(result.unpaired).toEqual(["fixture.ts:changeIt"]);
   });
 
+  it("flags a write with no sweep after it", () => {
+    const result = audit(
+      fixture(paired('await endAllSessionsOrFail("user", userId);', "{ increment: 1 }", "// nothing after the write")),
+    );
+    expect(result.unpaired).toEqual(["fixture.ts:changeIt"]);
+  });
+
   it("flags a revoke in a branch that may never run", () => {
     const text = `
 export const changeIt = async (flag: boolean, userId: string) => {
@@ -191,6 +216,7 @@ export const changeIt = async (flag: boolean, userId: string) => {
     where: { id: userId },
     data: { password: "x", tokenVersion: { increment: 1 } },
   });
+  await endStraySessionsAfterWrite("user", userId);
 };
 `;
     expect(audit(fixture(text)).unpaired).toEqual(["fixture.ts:changeIt"]);

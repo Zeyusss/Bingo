@@ -7,11 +7,13 @@
 // carrying the *current* version, so the session that was supposed to die came
 // straight back, bump included.
 //
-// The first case in each pair asserts nothing is written when the revoke fails.
-// The second asserts the revoke happens before the write. Both fail on the old
-// order.
+// The cases below pin the four things that make the change hold: nothing is
+// written when the revoke fails, the revoke is awaited before the write, the
+// revoke runs before it, and a refresh key a login created while the handler was
+// writing is gone when the handler returns.
 
 const mockOrder: string[] = [];
+const mockLiveKeys = new Set<string>();
 
 jest.mock("@packages/libs/auth/session-revocation", () => ({
   __esModule: true,
@@ -21,11 +23,8 @@ jest.mock("@packages/libs/auth/session-revocation", () => ({
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
-    scan: jest.fn(async () => {
-      mockOrder.push("revoke");
-      return ["0", []];
-    }),
-    del: jest.fn(async () => 0),
+    scan: jest.fn(),
+    del: jest.fn(),
   },
 }));
 
@@ -84,6 +83,7 @@ const CASES: {
   table: "users" | "sellers";
   account: any;
   compare: boolean;
+  strayKey: string;
   run: () => Promise<unknown>;
 }[] = [
   {
@@ -91,6 +91,7 @@ const CASES: {
     table: "users",
     account: { id: "u1", password: "old", tokenVersion: 2 },
     compare: false,
+    strayKey: "refresh:user:u1:stray",
     run: () =>
       userResetPassword(
         { body: { email: "e@x.com", newPassword: "N3wpass!!" } } as any,
@@ -103,6 +104,7 @@ const CASES: {
     table: "sellers",
     account: { id: "s1", password: "old", tokenVersion: 2 },
     compare: false,
+    strayKey: "refresh:seller:s1:stray",
     run: () =>
       sellerResetPassword(
         { body: { email: "s@x.com", newPassword: "N3wpass!!" } } as any,
@@ -115,6 +117,7 @@ const CASES: {
     table: "users",
     account: { id: "u9", password: "old", tokenVersion: 2 },
     compare: true,
+    strayKey: "refresh:user:u9:stray",
     run: () =>
       updateUserPassword(
         {
@@ -134,6 +137,7 @@ const CASES: {
     table: "sellers",
     account: { id: "s9", password: "old", tokenVersion: 2 },
     compare: true,
+    strayKey: "refresh:seller:s9:stray",
     run: () =>
       updateSellerPassword(
         {
@@ -153,19 +157,25 @@ const CASES: {
 beforeEach(() => {
   jest.clearAllMocks();
   mockOrder.length = 0;
+  mockLiveKeys.clear();
   rds.scan.mockReset();
-  rds.scan.mockImplementation(async () => {
+  rds.scan.mockImplementation(async (_cursor: string, _m: string, pattern: string) => {
     mockOrder.push("revoke");
-    return ["0", []];
+    const prefix = pattern.slice(0, -1); // drop the trailing *
+    return ["0", [...mockLiveKeys].filter((key) => key.startsWith(prefix))];
   });
-  db.users.update.mockImplementation(async () => {
-    mockOrder.push("update");
-    return {};
+  rds.del.mockReset();
+  rds.del.mockImplementation(async (...keys: string[]) => {
+    keys.forEach((key) => mockLiveKeys.delete(key));
+    return keys.length;
   });
-  db.sellers.update.mockImplementation(async () => {
-    mockOrder.push("update");
-    return {};
-  });
+  for (const table of ["users", "sellers"] as const) {
+    db[table].update.mockReset();
+    db[table].update.mockImplementation(async () => {
+      mockOrder.push("update");
+      return {};
+    });
+  }
 });
 
 describe.each(CASES)("$name", (c) => {
@@ -183,13 +193,54 @@ describe.each(CASES)("$name", (c) => {
     expect(error.code).toBe("SESSIONS_NOT_ENDED");
   });
 
-  it("ends the sessions before it writes the new password", async () => {
+  it("ends the sessions before it writes the new password, and again after", async () => {
     db[c.table].findUnique.mockResolvedValue(c.account);
     (bcrypt.compare as jest.Mock).mockResolvedValue(c.compare);
 
     await c.run();
 
     expect(db[c.table].update).toHaveBeenCalledTimes(1);
-    expect(mockOrder).toEqual(["revoke", "update"]);
+    expect(mockOrder).toEqual(["revoke", "update", "revoke"]);
+  });
+
+  it("waits for the revoke before it writes anything", async () => {
+    let release!: () => void;
+    const pending = new Promise<string[]>((resolve) => {
+      release = () => resolve(["0", []]);
+    });
+    rds.scan.mockImplementationOnce(() => {
+      mockOrder.push("revoke");
+      return pending;
+    });
+    db[c.table].findUnique.mockResolvedValue(c.account);
+    (bcrypt.compare as jest.Mock).mockResolvedValue(c.compare);
+
+    const running = c.run();
+    // Give the handler every chance to run past an un-awaited revoke: if the
+    // call is not awaited it reaches the write on the first tick.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(db[c.table].update).not.toHaveBeenCalled();
+
+    release();
+    await running;
+    expect(db[c.table].update).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a session that a login created while the password was being written", async () => {
+    db[c.table].findUnique.mockResolvedValue(c.account);
+    (bcrypt.compare as jest.Mock).mockResolvedValue(c.compare);
+    // The login lands between the revoke and the write, so the first scan has
+    // already passed this key. After the bump it would mint tokens carrying the
+    // new version and the session would survive the change.
+    db[c.table].update.mockImplementation(async () => {
+      mockOrder.push("update");
+      mockLiveKeys.add(c.strayKey);
+      return {};
+    });
+
+    await c.run();
+
+    expect(mockLiveKeys.has(c.strayKey)).toBe(false);
+    expect(mockOrder).toEqual(["revoke", "update", "revoke"]);
   });
 });
