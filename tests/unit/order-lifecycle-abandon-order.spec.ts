@@ -71,7 +71,7 @@ describe("abandonOrder", () => {
 
     expect(claimed).toBe(true);
     expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", status: "pending_payment" },
+      where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
       data: { status: "abandoned" },
     });
     expect(deps.releaseReservation).toHaveBeenCalledWith({
@@ -231,7 +231,11 @@ describe("abandonOrder", () => {
     expect(deps.stripe.paymentIntents.retrieve).toHaveBeenCalledWith("pi_1");
     // First sighting of the charge: stamped, so the grace period runs from now.
     expect(deps.prisma.orders.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "order-1", status: "abandoned", AND: [unset("paidIntentSeenAt")] },
+      where: {
+        id: "order-1",
+        status: "abandoned",
+        AND: [unset("paidIntentSeenAt"), unset("needsReconciliationAt")],
+      },
       data: { paidIntentSeenAt: expect.any(Date) },
     });
   });
@@ -274,7 +278,9 @@ describe("sweepAbandonedOrders", () => {
     expect(orders.findMany).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        where: expect.objectContaining({ AND: [unset("sweepAttemptedAt")] }),
+        where: expect.objectContaining({
+          AND: [unset("sweepAttemptedAt"), unset("needsReconciliationAt")],
+        }),
         orderBy: { checkoutExpiresAt: "asc" },
         take: 50,
       }),
@@ -282,7 +288,10 @@ describe("sweepAbandonedOrders", () => {
     expect(orders.findMany).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        where: expect.objectContaining({ sweepAttemptedAt: { isSet: true } }),
+        where: expect.objectContaining({
+          sweepAttemptedAt: { isSet: true },
+          AND: [unset("needsReconciliationAt")],
+        }),
         orderBy: [{ sweepAttemptedAt: "asc" }, { checkoutExpiresAt: "asc" }],
         take: 50,
       }),
@@ -374,7 +383,7 @@ describe("sweepAbandonedOrders", () => {
     await sweepAbandonedOrders();
 
     expect(orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", status: "pending_payment" },
+      where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
       data: { status: "abandoned" },
     });
     expect(releaseReservation).toHaveBeenCalledWith({
@@ -402,7 +411,7 @@ describe("sweepAbandonedOrders", () => {
 
     expect((stripe as any).paymentIntents.cancel).toHaveBeenCalledWith("pi_2");
     expect(orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-2", status: "abandoned" },
+      where: { id: "order-2", status: "abandoned", AND: [unset("needsReconciliationAt")] },
       data: { paymentIntentId: null },
     });
   });
@@ -440,7 +449,11 @@ describe("sweepAbandonedOrders", () => {
     await sweepAbandonedOrders();
 
     expect(orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", status: "abandoned", AND: [unset("paidIntentSeenAt")] },
+      where: {
+        id: "order-1",
+        status: "abandoned",
+        AND: [unset("paidIntentSeenAt"), unset("needsReconciliationAt")],
+      },
       data: { paidIntentSeenAt: expect.any(Date) },
     });
     expect(orders.updateMany).not.toHaveBeenCalledWith(
@@ -492,7 +505,7 @@ describe("sweepAbandonedOrders", () => {
     // The status write is the lock the webhook competes with, and the refund
     // job picks the order up from here.
     expect(orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-2", status: "abandoned" },
+      where: { id: "order-2", status: "abandoned", AND: [unset("needsReconciliationAt")] },
       data: expect.objectContaining({ status: "Cancelled", refundStatus: "pending" }),
     });
   });
