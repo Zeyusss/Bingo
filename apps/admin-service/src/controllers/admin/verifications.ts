@@ -170,6 +170,7 @@ export const reviewVerification = async (
       select: {
         id: true,
         verificationStatus: true,
+        isBlocked: true,
         termsAccepted: true,
         name: true,
         email: true,
@@ -200,6 +201,17 @@ export const reviewVerification = async (
       return next(
         new ValidationError(
           "A reason is required to revoke an approved seller's verification",
+        ),
+      );
+    }
+
+    // Approving sets isVerified, which is the badge buyers see. A blocked
+    // seller cannot sell, so the badge must not come back on a shut account:
+    // unblock first, then approve. Row 319.
+    if (action === "approve" && seller.isBlocked) {
+      return next(
+        new ValidationError(
+          "Cannot approve verification: this seller is blocked. Unblock the seller first.",
         ),
       );
     }
