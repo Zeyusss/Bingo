@@ -25,7 +25,8 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
  * `details` is for a number only the process itself can answer, such as how many
  * job records it failed to write since it booted (row 402). It is read on every
  * /health call and must be cheap; a details function that throws does not take
- * the liveness answer down with it.
+ * the liveness answer down with it. Keep it to what may be read without auth:
+ * this route is mounted before the internal token check.
  */
 export const mountHealthRoutes = (
   app: Target,
@@ -43,10 +44,14 @@ export const mountHealthRoutes = (
       }
     }
     res.status(200).json({
+      // Details first, so the liveness answer cannot be overwritten by one of
+      // them: a caller passing a key named `status` would otherwise turn a 200
+      // into a body that says the service is down. Details are for extra
+      // numbers, not for redefining what /health answers.
+      ...details,
       status: "ok",
       service,
       uptimeSeconds: Math.round(process.uptime()),
-      ...details,
     });
   });
 

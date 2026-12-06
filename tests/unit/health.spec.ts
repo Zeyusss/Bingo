@@ -104,4 +104,19 @@ describe("/health", () => {
     expect(status).toBe(200);
     expect(Object.keys(body).sort()).toEqual(["service", "status", "uptimeSeconds"]);
   });
+
+  // Shared middleware: a caller passing a key named status must not be able to
+  // turn a 200 into a body that says the service is down.
+  it("lets the liveness answer win over a details key with the same name", async () => {
+    const routes = mount({
+      details: () => ({ status: "down", service: "not-svc", uptimeSeconds: 999, extra: 1 }),
+    });
+    const { status, body } = await call(routes["/health"]);
+    expect(status).toBe(200);
+    expect(body.status).toBe("ok");
+    expect(body.service).toBe("svc");
+    expect(typeof body.uptimeSeconds).toBe("number");
+    expect(body.uptimeSeconds).not.toBe(999);
+    expect(body.extra).toBe(1);
+  });
 });

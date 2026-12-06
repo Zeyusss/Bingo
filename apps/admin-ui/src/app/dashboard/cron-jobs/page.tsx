@@ -57,7 +57,9 @@ interface JobRecordFailures {
 // purpose, so it is read from the service's own /health.
 interface JobRecordHealth {
   writeFailures: number;
-  lastWriteFailure: { at: string; jobId: string; error: string } | null;
+  // No error string: /health is readable without auth, so the service sends the
+  // count and the job, and the failure message stays in the audit row.
+  lastWriteFailure: { at: string; jobId: string } | null;
 }
 
 interface ServiceRecordHealth {

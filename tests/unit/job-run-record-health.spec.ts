@@ -35,9 +35,13 @@ jest.mock("@packages/libs/prisma", () => ({
   default: mockPrisma,
 }));
 
+import fs from "fs";
+import path from "path";
+
 import {
   getJobRecordFailures,
   jobRunRecordHealth,
+  publicJobRecordHealth,
   recordJobRun,
   resetJobRunRecordHealth,
 } from "../../packages/libs/job-runs";
@@ -156,4 +160,56 @@ it("says the read failed rather than reporting an empty list as good news", asyn
 
   expect(result.rows).toEqual([]);
   expect(result.readError).toBe("mongo is down");
+});
+
+// The counter is served from each service's /health, which is mounted before the
+// internal token check and proxied by the gateway, so it is readable without
+// auth. A Redis connect failure puts an internal host and port in its message,
+// and that message must not travel with the count.
+describe("the shape that can be served", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetJobRunRecordHealth();
+    mockRedis.set.mockResolvedValue("OK");
+    mockRedis.sadd.mockResolvedValue(1);
+    mockPrisma.audit_logs.create.mockResolvedValue({});
+    jest.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it("keeps the count and the job, and leaves the failure message behind", async () => {
+    mockRedis.set.mockRejectedValueOnce(
+      new Error("connect ECONNREFUSED 10.0.3.17:6379")
+    );
+
+    await recordJobRun("case_sweep", run);
+
+    // The message is still there for whoever reads the process, and in the audit
+    // row; it is the served copy that drops it.
+    expect(jobRunRecordHealth().lastWriteFailure?.error).toContain("10.0.3.17:6379");
+
+    const served = publicJobRecordHealth();
+    expect(served.writeFailures).toBe(1);
+    expect(served.lastWriteFailure).toEqual({
+      at: expect.any(String),
+      jobId: "case_sweep",
+    });
+    expect(JSON.stringify(served)).not.toContain("10.0.3.17");
+    expect(JSON.stringify(served)).not.toContain("6379");
+  });
+
+  it("serves a clean zero when nothing has been lost", () => {
+    expect(publicJobRecordHealth()).toEqual({ writeFailures: 0, lastWriteFailure: null });
+  });
+
+  // The wiring, not the helper: a service that passed jobRunRecordHealth() to
+  // /health would put the message back on an unauthenticated route.
+  it("is what every service that records runs passes to /health", () => {
+    const root = path.resolve(__dirname, "../..");
+    for (const service of ["order-service", "product-service", "seller-service"]) {
+      const source = fs.readFileSync(path.join(root, "apps", service, "src", "main.ts"), "utf8");
+      expect(source).toContain("jobRecordHealth: publicJobRecordHealth()");
+      expect(source).not.toContain("jobRecordHealth: jobRunRecordHealth()");
+    }
+  });
 });
