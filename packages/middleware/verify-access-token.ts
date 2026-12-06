@@ -40,25 +40,54 @@ export function verifyAccessToken(
   authHeader?: string
 ): DecodedAccessToken {
   const secret = process.env.ACCESS_TOKEN_SECRET as string;
-  let token: string | undefined;
 
+  // Every name the app sets, not two of the three. With two literals a rename
+  // or a third role did not throw: the socket authenticated as nobody, so
+  // presence and delivery stopped for that role and nothing was logged.
+  //
+  // And every candidate is *tried*, not just the first one that exists. Access
+  // cookies are session cookies with no maxAge, so a browser that has logged
+  // into more than one site carries an expired token for the first name and a
+  // live one for a later name. Reading only the first present cookie verified
+  // the stale one, `jwt.verify` threw, and the live session behind it never got
+  // its turn - the admin cookie in particular was a fallback only when the
+  // other two were absent, never when they were stale.
+  const candidates: string[] = [];
   if (cookieHeader) {
     const cookies = parseCookies(cookieHeader);
-    // Every name the app sets, not two of the three. With two literals a rename
-    // or a third role did not throw: the socket authenticated as nobody, so
-    // presence and delivery stopped for that role and nothing was logged.
-    token = SOCKET_COOKIE_ORDER.map((name) => cookies[name]).find(Boolean);
+    for (const name of SOCKET_COOKIE_ORDER) {
+      const value = cookies[name];
+      if (value) candidates.push(value);
+    }
   }
 
-  if (!token && authHeader?.startsWith("Bearer ")) {
-    token = authHeader.slice(7);
+  // A bearer token is the fallback for a client that sends no cookies at all,
+  // which is how it worked before: a browser holding a cookie that fails to
+  // verify is refused rather than re-identified by a header.
+  if (candidates.length === 0 && authHeader?.startsWith("Bearer ")) {
+    candidates.push(authHeader.slice(7));
   }
 
-  if (!token) throw new Error("No access token");
+  if (candidates.length === 0) throw new Error("No access token");
 
-  const decoded = jwt.verify(token, secret) as DecodedAccessToken;
-  if (!decoded?.id || !decoded?.role) throw new Error("Invalid token payload");
-  return decoded;
+  let firstError: unknown;
+  for (const candidate of candidates) {
+    try {
+      const decoded = jwt.verify(candidate, secret) as DecodedAccessToken;
+      if (!decoded?.id || !decoded?.role) {
+        firstError = firstError ?? new Error("Invalid token payload");
+        continue;
+      }
+      return decoded;
+    } catch (error) {
+      // The first failure is the one worth throwing: with a single candidate -
+      // every request that carries one cookie - it is the same error the caller
+      // saw before, TokenExpiredError included.
+      firstError = firstError ?? error;
+    }
+  }
+
+  throw firstError instanceof Error ? firstError : new Error("No access token");
 }
 
 export async function verifyAccessTokenWithDb(
