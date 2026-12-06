@@ -112,6 +112,25 @@ describe("the reconciliation queue screen", () => {
     expect(screen.queryByText("cash")).toBeNull();
   });
 
+  it("does not wrap the action label, and keeps the waiting column in one convention", async () => {
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+    respondWith([
+      row({ id: "ord_01HZX9RECENT", needsReconciliationAt: hoursAgo(7) }),
+      row({ id: "ord_01HZX9OLDONE", needsReconciliationAt: hoursAgo(24 * 3) }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    const button = await waitFor(() => screen.getAllByRole("button", { name: /Complete order/ })[0]);
+    // The label wrapped onto two lines in every row at 1440, which made each row
+    // taller and read as "Complete / order".
+    expect(button.className).toContain("whitespace-nowrap");
+    expect(screen.getByText("7h")).toBeTruthy();
+    expect(screen.getByText("3d")).toBeTruthy();
+    // No mixed units left in the column.
+    expect(screen.queryByText("7 h")).toBeNull();
+    expect(screen.queryByText("3 days")).toBeNull();
+  });
+
   it("draws an empty queue as a sentence, without a table or a pager", async () => {
     respondWith([]);
     render(<ReconciliationQueuePage />);
