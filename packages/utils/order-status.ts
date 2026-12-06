@@ -71,6 +71,13 @@ export const netSaleOrderWhere = ({
 /** The columns a money figure needs, in one place so no caller forgets one. */
 export const NET_MONEY_SELECT = {
   total: true,
+  // `paymentMethod` is here because orderMoneyOf reads it to decide the cash
+  // branch: a cash order carries no platform fee. It used to arrive by accident,
+  // because the shared ORDER_LINE_VIEW happens to select it for every audience,
+  // so a reader that narrowed its projection would have turned a cash order's fee
+  // into 10% of its total with nothing failing. The column the money module reads
+  // is stated by the money select.
+  paymentMethod: true,
   refundedMinor: true,
   refundStatus: true,
   refundUnattributedAt: true,
