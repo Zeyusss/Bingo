@@ -17,7 +17,16 @@ import { sendEmail } from "@packages/mail";
 import { logger } from "./shared";
 import { clearAccountFailures, recordAccountFailure } from "../../middleware/accountAttemptLimiter";
 import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
-import { clearRefreshCookie } from "../../utils/cookies/setCookie";
+import { clearRefreshCookie, clearRefreshCookieNamed } from "../../utils/cookies/setCookie";
+
+// Which role each refresh cookie belongs to. The scan holds a name and a payload
+// and has to know they agree; spelling the pairs out here from the same map the
+// setters use means a renamed cookie cannot leave this behind.
+const ROLE_BY_REFRESH_COOKIE: Record<string, "user" | "seller" | "admin"> = {
+  [REFRESH_COOKIE_BY_ROLE.user]: "user",
+  [REFRESH_COOKIE_BY_ROLE.seller]: "seller",
+  [REFRESH_COOKIE_BY_ROLE.admin]: "admin",
+};
 
 // Register a new user
 export const userRegistration = async (
@@ -346,15 +355,26 @@ export const refreshToken = async (
     // from a client that also stores it in JS-readable storage, which is
     // exactly where it must not live. When the app says which role it is
     // refreshing, only that cookie counts.
-    const refreshCandidates = (
-      wantedRole
-        ? [req.cookies[REFRESH_COOKIE_BY_ROLE[wantedRole]]]
-        : [
-            req.cookies["admin_refresh_token"],
-            req.cookies["refresh_token"],
-            req.cookies["seller_refresh_token"],
-          ]
-    ).filter((value): value is string => Boolean(value));
+    //
+    // The name is kept beside the value, for two things that both need it: a
+    // refusal has to clear the cookies the browser actually sent, and a payload
+    // has to belong to the cookie it arrived in. Values alone cannot answer
+    // either question once they are filtered.
+    const presented: { name: string; value: string | undefined }[] = wantedRole
+      ? [
+          {
+            name: REFRESH_COOKIE_BY_ROLE[wantedRole],
+            value: req.cookies[REFRESH_COOKIE_BY_ROLE[wantedRole]],
+          },
+        ]
+      : [
+          { name: REFRESH_COOKIE_BY_ROLE.admin, value: req.cookies[REFRESH_COOKIE_BY_ROLE.admin] },
+          { name: REFRESH_COOKIE_BY_ROLE.user, value: req.cookies[REFRESH_COOKIE_BY_ROLE.user] },
+          { name: REFRESH_COOKIE_BY_ROLE.seller, value: req.cookies[REFRESH_COOKIE_BY_ROLE.seller] },
+        ];
+    const refreshCandidates = presented.filter(
+      (candidate): candidate is { name: string; value: string } => Boolean(candidate.value),
+    );
 
     let decoded: Awaited<ReturnType<typeof verifyRefreshToken>> = null;
     // The token string that matched, so a session refused below can have its key
@@ -362,15 +382,32 @@ export const refreshToken = async (
     let matchedToken: string | undefined;
 
     for (const candidate of refreshCandidates) {
-      const payload = await verifyRefreshToken(candidate);
-      if (payload && (!wantedRole || payload.role === wantedRole)) {
+      const payload = await verifyRefreshToken(candidate.value);
+      // The token has to live in its own role's cookie. The scan takes the first
+      // token that verifies, so without this a user token sitting in the admin
+      // cookie is accepted - and the name it came from is then the only record of
+      // which cookie to clear when the session is refused.
+      if (
+        payload &&
+        ROLE_BY_REFRESH_COOKIE[candidate.name] === payload.role &&
+        (!wantedRole || payload.role === wantedRole)
+      ) {
         decoded = payload;
-        matchedToken = candidate;
+        matchedToken = candidate.value;
         break;
       }
     }
 
     if (!decoded) {
+      // Everything that refuses here - a password change, a reset, a logout in
+      // another tab, a replayed rotation, a token from the wrong role's cookie -
+      // leaves the browser holding a credential the server will keep refusing, and
+      // the clients only redirect, so the cookies that were presented are cleared.
+      // Only those: a role the app merely asked for may have no cookie at all, and
+      // clearing one it never sent would be a write nobody asked for.
+      for (const candidate of refreshCandidates) {
+        clearRefreshCookieNamed(res, candidate.name);
+      }
       return next(
         new ValidationError("Unauthorized! No refresh token provided"),
       );

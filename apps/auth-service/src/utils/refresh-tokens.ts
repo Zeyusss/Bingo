@@ -36,32 +36,52 @@ export const issueRefreshToken = async (
 type RefreshPayload = { id: string; role: AuthRole; jti: string; tv?: number };
 
 // Returns the payload only if the signature is good and the id is still live.
+//
+// "Not a token I signed" and "I could not ask the store" are different answers,
+// and this function used to give the same one for both: the whole body sat in a
+// try/catch that returned null, so a Redis error looked exactly like a dead key.
+// Callers act on a dead key - the refresh route clears the cookies the browser
+// presented - so one transient error there would have cleared every session on
+// the site in a single request. The catch now covers only the token itself, and a
+// failed lookup is thrown to the caller to answer as an outage.
 export const verifyRefreshToken = async (
   token: string,
 ): Promise<RefreshPayload | null> => {
+  let payload: Partial<RefreshPayload>;
   try {
-    const payload = jwt.verify(
+    payload = jwt.verify(
       token,
       process.env.REFRESH_TOKEN_SECRET as string,
     ) as Partial<RefreshPayload>;
-    if (!payload?.id || !payload?.role || !payload?.jti) return null;
-    const live = await redis.get(keyFor(payload.role, payload.id, payload.jti));
-    if (!live) return null;
-    if (live === "rotated") {
-      // A retired token came back. Outside a parallel-refresh race that means
-      // the token was stolen, so kill every session of the account: the
-      // attacker loses the chain it was minting and the real user just logs
-      // in again. The race itself costs one re-login - accepted tradeoff.
-      console.warn(
-        `Security: rotated refresh token presented again for ${payload.role} ${payload.id}; revoking all of its sessions.`,
-      );
-      await revokeAllRefreshTokens(payload.role, payload.id);
-      return null;
-    }
-    return payload as RefreshPayload;
   } catch {
+    // Not signed by this service, or past its seven days: a verdict on the token.
     return null;
   }
+  if (!payload?.id || !payload?.role || !payload?.jti) return null;
+
+  const live = await redis.get(keyFor(payload.role, payload.id, payload.jti));
+  if (!live) return null;
+  if (live === "rotated") {
+    // A retired token came back. Outside a parallel-refresh race that means
+    // the token was stolen, so kill every session of the account: the
+    // attacker loses the chain it was minting and the real user just logs
+    // in again. The race itself costs one re-login - accepted tradeoff.
+    console.warn(
+      `Security: rotated refresh token presented again for ${payload.role} ${payload.id}; revoking all of its sessions.`,
+    );
+    try {
+      await revokeAllRefreshTokens(payload.role, payload.id);
+    } catch (revokeError) {
+      // The key is retired, so the token is refused either way and the next
+      // presentation tries this again. A 500 here would only hide the refusal.
+      console.warn(
+        `Security: could not revoke sessions for ${payload.role} ${payload.id} after a replayed rotated token; the next presentation retries.`,
+        revokeError,
+      );
+    }
+    return null;
+  }
+  return payload as RefreshPayload;
 };
 
 // Called after a new token has been issued in its place. The old id stays
