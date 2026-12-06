@@ -435,10 +435,36 @@ export const createPaymentIntent = async (
 
     const customerAmount = Math.round(expectedTotal * 100);
     // The same rate and the same rounding the seller and admin screens show,
-    // from packages/utils/platform-fee. What is still missing is the ledger: the
-    // fee is written only into the Stripe intent, so platform income can only be
-    // reconstructed from Stripe, and an order does not carry the fee taken on it.
+    // from packages/utils/platform-fee. The number put on the intent is also
+    // written onto the session's orders below (platformFeeMinor), so income can
+    // be read from an order instead of rebuilt from a rate that may change.
     const platformFee = platformFeeMinorUnits(expectedTotal);
+    // The fee is a record, not a gate: the intent carries it whatever happens
+    // here, so a failed write is logged and the checkout goes on.
+    const recordPlatformFee = async (intentId: string, feeMinor: number) => {
+      try {
+        await prisma.orders.updateMany({
+          where: { sessionId, status: "pending_payment" },
+          data: { platformFeeMinor: feeMinor },
+        });
+      } catch (feeError: any) {
+        // Recoverable from Stripe, but only if the log names both rows: the
+        // orders it failed on and the intent that carries the fee.
+        let orderIds = "unknown (the lookup failed too)";
+        try {
+          const rows = await prisma.orders.findMany({
+            where: { sessionId, status: "pending_payment" },
+            select: { id: true },
+          });
+          orderIds = rows.map((row: { id: string }) => row.id).join(", ") || "none";
+        } catch {
+          /* keep the placeholder */
+        }
+        logger.error(
+          `[payment] Could not record the ${feeMinor} minor-unit platform fee on order(s) ${orderIds} of session ${sessionId}; it is on Stripe intent ${intentId} (${feeError?.message}).`
+        );
+      }
+    };
 
     // Remounts, double clicks and retries must not mint a second chargeable
     // intent for the same checkout. Reuse the intent the session already
@@ -468,6 +494,17 @@ export const createPaymentIntent = async (
               application_fee_amount: platformFee,
             });
           }
+          // What the intent holds, not what the rate says now. Updated above,
+          // it holds platformFee. Left alone, it holds whatever it was minted
+          // with, which is the only number Stripe will charge - recomputing here
+          // would be a second definition of it. Recorded on the unchanged path
+          // too, so a write that failed on an earlier visit is tried again.
+          await recordPlatformFee(
+            existing.id,
+            existing.amount !== customerAmount
+              ? platformFee
+              : (existing.application_fee_amount ?? 0)
+          );
           return res.send({ clientSecret: existing.client_secret });
         }
         if (existing.status === "succeeded") {
@@ -609,6 +646,7 @@ export const createPaymentIntent = async (
       where: { sessionId, status: "pending_payment", AND: [unset("paymentIntentId")] },
       data: { paymentIntentId: paymentIntent.id },
     });
+    await recordPlatformFee(paymentIntent.id, platformFee);
 
     res.send({
       clientSecret: paymentIntent.client_secret,
