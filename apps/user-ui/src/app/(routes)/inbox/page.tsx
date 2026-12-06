@@ -3,6 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWebSocket } from "apps/user-ui/src/context/web-socket-context";
 import useRequireAuth from "apps/user-ui/src/hooks/useRequiredAuth";
 import ChatInput from "apps/user-ui/src/shared/components/chats/chatinput";
+import {
+  applyEcho,
+  lastSettledContent,
+  readSendFailure,
+  splitOptimistic,
+} from "apps/user-ui/src/shared/components/chats/chat-frames";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import Image from "next/image";
@@ -40,12 +46,13 @@ const Page = () => {
   const [chats, setChats] = useState<any[]>([]);
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
+  const [sendError, setSendError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(1);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
   const conversationId = searchParams.get("conversationId");
   const webSocketContext = useWebSocket();
-  const { ws } = webSocketContext || { ws: null };
+  const { ws, wsReady } = webSocketContext || { ws: null, wsReady: false };
 
   const { data: messages = [] } = useQuery({
     queryKey: ["messages", conversationId],
@@ -111,7 +118,37 @@ const Page = () => {
 
   useEffect(() => {
     if (!ws) return;
-    
+
+    // A message the server did not store comes back as an ERROR frame: take
+    // the bubble that is still optimistic off the screen so it stops looking
+    // sent, show the reason, and hand the text back so it is not lost.
+    const handleSendFailure = (data: any) => {
+      const failure = readSendFailure(data);
+      const target = failure.conversationId || conversationId;
+      const cached = target
+        ? queryClient.getQueryData<any[]>(["messages", target])
+        : undefined;
+      setSendError(failure.message);
+      if (!target || !cached) return;
+      const { kept, failed } = splitOptimistic(cached, failure.clientMessageId);
+      queryClient.setQueryData(["messages", target], kept);
+      const lost = failed.find(
+        (msg: any) => typeof msg?.content === "string" && msg.content
+      )?.content;
+      if (lost) setMessage((current) => (current ? current : lost));
+      // The conversation list was drawn from the same bubble, so it goes back
+      // to the newest line the server has confirmed. Refetching it is not
+      // enough: the list the server returns is unchanged, react-query keeps the
+      // same object and the state that holds the optimistic line never updates.
+      const previousLine = lastSettledContent(cached);
+      setChats((prevChats) =>
+        prevChats.map((chat) =>
+          chat.conversationId === target ? { ...chat, lastMessage: previousLine } : chat
+        )
+      );
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    };
+
     const handleMessage = (event: any) => {
       const data = JSON.parse(event.data);
       if (data.type === 'MESSAGE_DELETED') {
@@ -128,38 +165,22 @@ const Page = () => {
         queryClient.invalidateQueries({ queryKey: ["conversations"] });
         return;
       }
+      if (data.type === 'ERROR') {
+        handleSendFailure(data);
+        return;
+      }
       if (data.type === 'NEW_MESSAGE') {
         const newMsg = data.payload;
-        
+        const isOwnMessage = newMsg.senderType === "user" && newMsg.senderId === user?.id;
+
         if (newMsg.conversationId === conversationId) {
+          // The echo settles the bubble this tab drew, and only that one: a
+          // second message still in flight is not wiped by the first answer.
+          // It also keeps one entry per stored id, so a refetch that landed
+          // between the store and the frame does not double the message.
           queryClient.setQueryData(
             ["messages", conversationId],
-            (old: any = []) => {
-              const isOwnMessage = newMsg.senderType === "user" && newMsg.senderId === user?.id;
-              
-              if (isOwnMessage) {
-                const filteredMessages = old.filter((msg: any) => !msg.isOptimistic);
-                return [
-                  ...filteredMessages,
-                  {
-                    content: newMsg.content,
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
-              } else {
-                return [
-                  ...old,
-                  {
-                    content: newMsg.content,
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
-              }
-            }
+            (old: any = []) => applyEcho(old, newMsg, isOwnMessage)
           );
           scrollToBottom();
         }
@@ -206,6 +227,30 @@ const Page = () => {
       ws.onmessage = null;
     };
   }, [ws, queryClient, conversationId]);
+
+  // The socket reconnects on its own when its token expires or the service
+  // restarts, and every frame sent while it was down is gone. The thread on
+  // screen and the conversation list are refetched when it comes back, so a
+  // message stored in that window appears and a bubble that never got its echo
+  // settles instead of hanging. The page cannot listen for the socket's own
+  // open event: it only receives the new socket after that event has fired, and
+  // wsReady is what the provider flips on it. Only a close this tab saw counts,
+  // so a hard load of the inbox - where the socket opens after mount - does not
+  // refetch a thread it has just fetched.
+  const wasReadyRef = useRef(wsReady);
+  const sawCloseRef = useRef(false);
+  useEffect(() => {
+    const wasReady = wasReadyRef.current;
+    if (wasReady && !wsReady) sawCloseRef.current = true;
+    if (wsReady && !wasReady && sawCloseRef.current) {
+      sawCloseRef.current = false;
+      if (conversationId) {
+        queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
+      }
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    }
+    wasReadyRef.current = wsReady;
+  }, [wsReady, conversationId, queryClient]);
 
   useEffect(() => {
     if (messages?.length > 0) scrollToBottom();
@@ -264,14 +309,17 @@ const Page = () => {
   const handleSend = async (e: any) => {
     e.preventDefault();
     if (!message.trim() || !selectedChat) return;
+    setSendError(null);
+    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
       fromUserId: user?.id,
       toUserId: selectedChat?.seller?.id,
       conversationId: selectedChat?.conversationId,
       messageBody: message,
       senderType: "user",
+      // Lets a rejection frame name the bubble this send drew.
+      clientMessageId: tempMessageId,
     };
-    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const optimisticMessage = {
       id: tempMessageId,
       content: payload.messageBody,
@@ -311,15 +359,16 @@ const Page = () => {
   const handleSendImage = (imageUrl: string) => {
     if (!selectedChat || !ws || !user) return;
 
+    setSendError(null);
+    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
       fromUserId: user.id,
       toUserId: selectedChat.seller.id,
       conversationId: selectedChat.conversationId,
       messageBody: imageUrl,
       senderType: "user",
+      clientMessageId: tempMessageId,
     };
-
-    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const optimisticMessage = {
       id: tempMessageId,
       content: imageUrl,
@@ -563,6 +612,18 @@ const Page = () => {
                   <div ref={scrollAnchorRef} />
                 </div>
 
+                {sendError && (
+                  <div className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    <span>{sendError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSendError(null)}
+                      className="shrink-0 text-red-500 hover:text-red-700"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
                 <ChatInput
                   message={message}
                   setMessage={setMessage}

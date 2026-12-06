@@ -1,0 +1,396 @@
+// A chat message is only ever shown as sent once it is stored.
+//
+// The socket used to push NEW_MESSAGE to both sides before the row existed and
+// then swallow the insert failure, so the sender kept a bubble for a message
+// the database never had and the receiver was told about it too. These tests
+// drive the real socket server with the real ws client, a Prisma whose insert
+// can fail, and the same guards production runs.
+
+import { createServer, Server } from "http";
+import { AddressInfo } from "net";
+import { WebSocket } from "ws";
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    conversationGroup: { findUnique: jest.fn() },
+    message: { create: jest.fn(), findFirst: jest.fn() },
+    participant: { updateMany: jest.fn(async () => ({ count: 1 })) },
+  },
+}));
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    set: jest.fn(async () => "OK"),
+    get: jest.fn(async () => null),
+    expire: jest.fn(async () => 1),
+    del: jest.fn(async () => 1),
+  },
+}));
+// One producer object for the whole file, so a test can make the publish fail
+// the way a broker outage does. kafkaEnabled is read at call time, so a test
+// can turn fan-out on without reloading the module.
+jest.mock("@packages/libs/kafka", () => {
+  const producer = {
+    connect: jest.fn(async () => undefined),
+    send: jest.fn(async () => undefined),
+  };
+  return { __esModule: true, kafkaEnabled: false, kafka: { producer: () => producer } };
+});
+jest.mock("@packages/middleware/verify-access-token", () => ({
+  __esModule: true,
+  verifyAccessTokenWithDb: jest.fn(async (cookie: string) => {
+    const now = Math.floor(Date.now() / 1000);
+    if (cookie === "buyer") return { id: "u1", role: "user", exp: now + 600, iat: now };
+    if (cookie === "seller") return { id: "s1", role: "seller", exp: now + 600, iat: now };
+    throw new Error("Unauthorized");
+  }),
+}));
+jest.mock("@packages/libs/auth/session-revocation", () => ({
+  __esModule: true,
+  sessionsWereRevoked: jest.fn(async () => false),
+}));
+jest.mock("@packages/libs/redis/message.redis", () => ({
+  __esModule: true,
+  incrementUnseenCount: jest.fn(async () => undefined),
+  getUnseenCount: jest.fn(async () => 1),
+  clearUnseenCount: jest.fn(async () => undefined),
+  unseenMessageKey: (senderType: string, senderId: string, createdAt: string) =>
+    `${senderType}:${senderId}:${createdAt}`,
+}));
+
+import prisma from "@packages/libs/prisma";
+import * as kafkaLib from "@packages/libs/kafka";
+import { incrementUnseenCount } from "@packages/libs/redis/message.redis";
+import { createWebSocketServer } from "../../apps/chatting-service/src/websocket";
+
+const db = prisma as any;
+const unseen = incrementUnseenCount as jest.Mock;
+const kafka = kafkaLib as any;
+
+const conversation = { id: "c1", participantIds: ["u1", "s1"] };
+
+let server: Server;
+let port = 0;
+let openSockets: WebSocket[] = [];
+
+const waitUntil = async (condition: () => boolean, timeoutMs = 3000) => {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (condition()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return condition();
+};
+
+const connect = (cookie: "buyer" | "seller") =>
+  new Promise<{ ws: WebSocket; frames: any[] }>((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { cookie } });
+    const frames: any[] = [];
+    ws.on("message", (raw) => frames.push(JSON.parse(raw.toString())));
+    ws.on("error", reject);
+    ws.on("open", () => {
+      openSockets.push(ws);
+      resolve({ ws, frames });
+    });
+  });
+
+const of = (frames: any[], type: string) => frames.filter((frame) => frame.type === type);
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  kafka.kafkaEnabled = false;
+  db.conversationGroup.findUnique.mockResolvedValue(conversation);
+  db.message.create.mockResolvedValue({ id: "m1" });
+  jest.spyOn(console, "log").mockImplementation(() => undefined);
+  jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  jest.spyOn(console, "error").mockImplementation(() => undefined);
+
+  server = createServer();
+  await createWebSocketServer(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  port = (server.address() as AddressInfo).port;
+});
+
+afterEach(async () => {
+  openSockets.forEach((ws) => ws.close());
+  openSockets = [];
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  jest.restoreAllMocks();
+});
+
+it("stores the message before either side hears about it", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+
+  let framesOutWhenInserted = -1;
+  db.message.create.mockImplementation(async () => {
+    framesOutWhenInserted =
+      of(buyer.frames, "NEW_MESSAGE").length + of(seller.frames, "NEW_MESSAGE").length;
+    return { id: "m1" };
+  });
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+      clientMessageId: "temp-1",
+    }),
+  );
+
+  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+  const echo = of(buyer.frames, "NEW_MESSAGE")[0];
+  const delivered = of(seller.frames, "NEW_MESSAGE")[0];
+
+  // The row was written before a single frame went out, and the frame carries
+  // the id of the row that now exists.
+  expect(framesOutWhenInserted).toBe(0);
+  expect(echo.payload).toMatchObject({ id: "m1", content: "hello", clientMessageId: "temp-1" });
+  expect(delivered.payload).toMatchObject({ id: "m1", content: "hello" });
+  // The badge is still keyed by the message itself, so the socket's count and
+  // the consumer's count are the same member.
+  expect(unseen).toHaveBeenCalledWith("seller", "c1", expect.stringMatching(/^user:u1:/));
+});
+
+it("tells the sender a message was not stored, and tells the receiver nothing", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  db.message.create.mockRejectedValue(new Error("mongo is down"));
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+      clientMessageId: "temp-2",
+    }),
+  );
+
+  await waitUntil(() => of(buyer.frames, "ERROR").length === 1);
+  const rejection = of(buyer.frames, "ERROR")[0];
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  expect(rejection.payload).toMatchObject({
+    code: "storage_failed",
+    conversationId: "c1",
+    clientMessageId: "temp-2",
+  });
+  expect(of(buyer.frames, "NEW_MESSAGE")).toHaveLength(0);
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(0);
+  expect(of(seller.frames, "UNSEEN_COUNT_UPDATE")).toHaveLength(0);
+});
+
+it("refuses a body over the cap and does not spend a rate-limit slot on it", async () => {
+  const buyer = await connect("buyer");
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "x".repeat(2001),
+      senderType: "user",
+      clientMessageId: "temp-long",
+    }),
+  );
+
+  await waitUntil(() => of(buyer.frames, "ERROR").length === 1);
+  expect(of(buyer.frames, "ERROR")[0].payload).toMatchObject({
+    code: "message_too_long",
+    clientMessageId: "temp-long",
+  });
+  expect(db.message.create).not.toHaveBeenCalled();
+
+  // A full window of messages still fits: the rejected one did not count.
+  for (let i = 0; i < 30; i += 1) {
+    buyer.ws.send(
+      JSON.stringify({
+        toUserId: "s1",
+        conversationId: "c1",
+        messageBody: `message ${i}`,
+        senderType: "user",
+      }),
+    );
+  }
+  await waitUntil(() => db.message.create.mock.calls.length === 30);
+
+  expect(db.message.create).toHaveBeenCalledTimes(30);
+  expect(of(buyer.frames, "ERROR")).toHaveLength(1);
+});
+
+it("refuses a body that is not text before it looks at anything else", async () => {
+  const buyer = await connect("buyer");
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: { a: 1 },
+      senderType: "user",
+    }),
+  );
+
+  await waitUntil(() => of(buyer.frames, "ERROR").length === 1);
+  expect(of(buyer.frames, "ERROR")[0].payload).toMatchObject({ code: "message_not_text" });
+  expect(db.conversationGroup.findUnique).not.toHaveBeenCalled();
+  expect(db.message.create).not.toHaveBeenCalled();
+  expect(of(buyer.frames, "NEW_MESSAGE")).toHaveLength(0);
+});
+
+it("answers every guard that used to return in silence", async () => {
+  const buyer = await connect("buyer");
+
+  // Not a participant.
+  db.conversationGroup.findUnique.mockResolvedValue({ id: "c1", participantIds: ["s1", "u2"] });
+  buyer.ws.send(
+    JSON.stringify({ toUserId: "s1", conversationId: "c1", messageBody: "hi", senderType: "user" }),
+  );
+  await waitUntil(() => of(buyer.frames, "ERROR").length === 1);
+  expect(of(buyer.frames, "ERROR")[0].payload.code).toBe("not_a_participant");
+
+  // The other participant is not the recipient of this conversation.
+  db.conversationGroup.findUnique.mockResolvedValue(conversation);
+  buyer.ws.send(
+    JSON.stringify({ toUserId: "u1", conversationId: "c1", messageBody: "hi", senderType: "user" }),
+  );
+  await waitUntil(() => of(buyer.frames, "ERROR").length === 2);
+  expect(of(buyer.frames, "ERROR")[1].payload.code).toBe("invalid_recipient");
+
+  // A lookup that throws.
+  db.conversationGroup.findUnique.mockRejectedValue(new Error("mongo is down"));
+  buyer.ws.send(
+    JSON.stringify({ toUserId: "s1", conversationId: "c1", messageBody: "hi", senderType: "user" }),
+  );
+  await waitUntil(() => of(buyer.frames, "ERROR").length === 3);
+  expect(of(buyer.frames, "ERROR")[2].payload.code).toBe("server_error");
+
+  expect(db.message.create).not.toHaveBeenCalled();
+  expect(of(buyer.frames, "NEW_MESSAGE")).toHaveLength(0);
+});
+
+it("reports the rate limit with a code the client can act on", async () => {
+  const buyer = await connect("buyer");
+
+  for (let i = 0; i < 31; i += 1) {
+    buyer.ws.send(
+      JSON.stringify({
+        toUserId: "s1",
+        conversationId: "c1",
+        messageBody: `message ${i}`,
+        senderType: "user",
+      }),
+    );
+  }
+
+  await waitUntil(() => of(buyer.frames, "ERROR").length === 1);
+  expect(of(buyer.frames, "ERROR")[0].payload).toMatchObject({
+    code: "rate_limited",
+    conversationId: "c1",
+  });
+  expect(db.message.create).toHaveBeenCalledTimes(30);
+});
+
+it("sends a stored message even when the broker cannot take it", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  kafka.kafkaEnabled = true;
+  kafka.kafka.producer().send.mockRejectedValue(new Error("broker is down"));
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+    }),
+  );
+
+  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  // The row exists, so the message is sent: a broker failure is not a failed
+  // send, and the sender is not told their message was rejected.
+  expect(db.message.create).toHaveBeenCalledTimes(1);
+  expect(of(buyer.frames, "NEW_MESSAGE")).toHaveLength(1);
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+});
+
+it("never reports a failed badge clear as a failed send", async () => {
+  const buyer = await connect("buyer");
+  db.conversationGroup.findUnique.mockRejectedValue(new Error("mongo is down"));
+
+  buyer.ws.send(JSON.stringify({ type: "MARK_AS_SEEN", conversationId: "c1" }));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  // MARK_AS_SEEN draws no bubble, so there is nothing for the client to
+  // correct: an ERROR here would take a stored message off the screen.
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+  expect(db.message.create).not.toHaveBeenCalled();
+});
+
+it("keeps a badge clear inside the same rate limit the messages have", async () => {
+  const buyer = await connect("buyer");
+
+  for (let i = 0; i < 30; i += 1) {
+    buyer.ws.send(
+      JSON.stringify({
+        toUserId: "s1",
+        conversationId: "c1",
+        messageBody: `message ${i}`,
+        senderType: "user",
+      }),
+    );
+  }
+  await waitUntil(() => db.message.create.mock.calls.length === 30);
+  db.conversationGroup.findUnique.mockClear();
+
+  buyer.ws.send(JSON.stringify({ type: "MARK_AS_SEEN", conversationId: "c1" }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  expect(db.conversationGroup.findUnique).not.toHaveBeenCalled();
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+});
+
+it("treats a duplicate insert as stored, not as a failed send", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  // Same sender, same text, same millisecond: the unique index answers for a
+  // row that is already there.
+  db.message.create.mockRejectedValue({ code: "P2002" });
+  db.message.findFirst.mockImplementation(async ({ where }: any) => {
+    // The read-back has to name the row the unique index matched; an empty
+    // where would "find" the wrong message.
+    expect(where).toMatchObject({
+      conversationId: "c1",
+      senderId: "u1",
+      senderType: "user",
+      content: "hello",
+    });
+    expect(where.createdAt).toBeInstanceOf(Date);
+    return { id: "m9" };
+  });
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+      clientMessageId: "temp-3",
+    }),
+  );
+
+  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+  expect(of(buyer.frames, "NEW_MESSAGE")[0].payload).toMatchObject({
+    id: "m9",
+    content: "hello",
+    clientMessageId: "temp-3",
+  });
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
+});
