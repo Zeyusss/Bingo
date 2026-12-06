@@ -1,0 +1,145 @@
+// A Prisma stand-in for the seller abandonment controller.
+//
+// The controller now asks the database for the sums (row 296): it sends an
+// aggregation pipeline through `orders.aggregateRaw` and gets the whole grouped
+// result back in one answer. A fake that returns a prepared list would only test
+// itself, so this evaluates the pipeline the controller actually emits against
+// seeded documents - including the ObjectId shape the group key arrives in.
+//
+// It supports exactly the stages the controller uses and throws on anything else,
+// so a pipeline that grows a stage fails loudly here instead of passing quietly.
+
+export type FakeOrder = {
+  id: string;
+  shopId: string;
+  status: string;
+  isDeleted?: boolean;
+};
+
+export type FakeItem = {
+  orderId: string;
+  productId: string;
+  quantity: number;
+  price: number;
+};
+
+export const state = {
+  orders: [] as FakeOrder[],
+  items: [] as FakeItem[],
+  products: [] as Array<{ id: string; title: string }>,
+  shop: { id: "shop-1", sellerId: "seller-1" } as { id: string; sellerId: string } | null,
+  // The pipelines the controller sent, in order, and how many times it asked.
+  commands: [] as any[],
+  aggregateRawCalled: 0,
+  // A way to answer something other than a list of rows, or to fail the way the
+  // engine does.
+  rawReply: null as null | ((rows: any[]) => any),
+  rawThrows: null as null | Error,
+};
+
+export const reset = () => {
+  state.orders = [];
+  state.items = [];
+  state.products = [];
+  state.shop = { id: "shop-1", sellerId: "seller-1" };
+  state.commands = [];
+  state.aggregateRawCalled = 0;
+  state.rawReply = null;
+  state.rawThrows = null;
+};
+
+const resolve = (expr: any, doc: any): any => {
+  if (typeof expr === "string" && expr.startsWith("$")) {
+    return expr
+      .slice(1)
+      .split(".")
+      .reduce((acc: any, key: string) => (acc == null ? undefined : acc[key]), doc);
+  }
+  if (expr && typeof expr === "object" && Array.isArray(expr.$multiply)) {
+    return expr.$multiply.reduce(
+      (product: number, part: any) => product * Number(resolve(part, doc) ?? 0),
+      1,
+    );
+  }
+  return expr;
+};
+
+const equals = (actual: any, expected: any) =>
+  actual === (expected && typeof expected === "object" && "$oid" in expected ? expected.$oid : expected);
+
+const matches = (doc: any, where: Record<string, any>) =>
+  Object.entries(where).every(([key, expected]) => equals(doc[key], expected));
+
+const runPipeline = (pipeline: any[]): any[] => {
+  // MongoDB's own documents carry `_id`; the seed carries it as `id`, which is
+  // what the lookup joins on.
+  let docs: any[] = state.orders.map((order) => ({ ...order, _id: order.id }));
+
+  for (const stage of pipeline) {
+    if (stage.$match) {
+      docs = docs.filter((doc) => matches(doc, stage.$match));
+    } else if (stage.$lookup) {
+      const { from, localField, foreignField, as } = stage.$lookup;
+      if (from !== "order_items") throw new Error(`fake aggregate: no collection ${from}`);
+      docs = docs.map((doc) => ({
+        ...doc,
+        [as]: state.items.filter((item: any) => item[foreignField] === doc[localField]),
+      }));
+    } else if (stage.$unwind) {
+      const path = String(stage.$unwind).slice(1);
+      const [head, ...rest] = path.split(".");
+      docs = docs.flatMap((doc) => {
+        const value = [head, ...rest].reduce(
+          (acc: any, key: string) => (acc == null ? undefined : acc[key]),
+          doc,
+        );
+        return Array.isArray(value)
+          ? value.map((entry) => ({ ...doc, [head]: entry }))
+          : [];
+      });
+    } else if (stage.$group) {
+      const groups = new Map<string, any>();
+      for (const doc of docs) {
+        const key = resolve(stage.$group._id, doc);
+        const keyId = key && typeof key === "object" && "$oid" in key ? key.$oid : String(key);
+        // MongoDB answers an ObjectId group key as extended JSON.
+        const current = groups.get(keyId) ?? { _id: { $oid: key } };
+        for (const [field, spec] of Object.entries<any>(stage.$group)) {
+          if (field === "_id") continue;
+          const sum = Number(resolve(spec.$sum, doc) ?? 0);
+          current[field] = (current[field] ?? 0) + sum;
+        }
+        groups.set(keyId, current);
+      }
+      docs = [...groups.values()];
+    } else {
+      throw new Error(`fake aggregate: unsupported stage ${JSON.stringify(Object.keys(stage))}`);
+    }
+  }
+
+  return docs;
+};
+
+export const fakePrisma = {
+  shops: {
+    findUnique: async ({ where }: any) =>
+      state.shop && state.shop.sellerId === where.sellerId ? state.shop : null,
+  },
+  orders: {
+    count: async ({ where }: any) => state.orders.filter((order) => matches(order, where)).length,
+    aggregateRaw: async ({ pipeline }: any) => {
+      state.commands.push({ aggregateRaw: pipeline });
+      state.aggregateRawCalled += 1;
+      if (state.rawThrows) throw state.rawThrows;
+      const rows = runPipeline(pipeline);
+      if (state.rawReply) return state.rawReply(rows);
+      return rows;
+    },
+  },
+  products: {
+    findMany: async ({ where }: any) =>
+      state.products.filter((product) => where.id.in.includes(product.id)),
+  },
+  // No $runCommandRaw and no cursor: the controller must not go back to a command
+  // it would have to drain by hand.
+};
