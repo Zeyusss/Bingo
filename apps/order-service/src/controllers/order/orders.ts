@@ -193,6 +193,50 @@ const flagPaidOrdersWithoutStock = async (details: {
   }
 };
 
+// How long one attempt may hold a Stripe event before a delivery that finds the
+// claim still in place treats it as dead. Shorter than the claim's own TTL, so
+// the claim is still there to be judged when the answer matters.
+const CLAIM_TTL_SECONDS = 60;
+const CLAIM_STALE_AFTER_MS = 45_000;
+// What a finished branch leaves behind: a redelivery of the same event is a
+// no-op and a 200 is the right answer.
+const SETTLED_EVENT_STATES = new Set(["processed", "needs-reconciliation", "refund-queued"]);
+
+const claimValueFor = (startedAt: number) => JSON.stringify({ at: startedAt });
+
+// A read that cannot answer is null, not an exception: this runs while deciding
+// whether to answer Stripe 200 or 500, and a Redis hiccup must not turn that
+// decision into a throw.
+const readOrNull = async <T,>(read: () => Promise<T>): Promise<T | null> => {
+  try {
+    const value = await read();
+    return value ?? null;
+  } catch {
+    return null;
+  }
+};
+
+// When the attempt holding this claim started. The value carries it; a claim
+// written before it did ("processing") is aged from how much of the TTL is left.
+// null when neither the value nor the TTL says, which is not the same as fresh.
+export const claimStartedAt = (
+  raw: string | null,
+  ttlSeconds: number | null,
+  nowMs: number
+): number | null => {
+  if (!raw) return null;
+  if (raw !== "processing") {
+    try {
+      const at = Number(JSON.parse(raw)?.at);
+      return Number.isFinite(at) && at > 0 ? at : null;
+    } catch {
+      return null;
+    }
+  }
+  if (ttlSeconds == null || ttlSeconds < 0) return null;
+  return nowMs - Math.max(0, CLAIM_TTL_SECONDS - ttlSeconds) * 1000;
+};
+
 export const createOrder = async (
   req: Request,
   res: Response,
@@ -230,9 +274,32 @@ export const createOrder = async (
     // every branch below replaces it with "processed" (or "needs-reconciliation")
     // for a day, which is what makes a redelivery a no-op.
     const eventKey = `stripe-event:${event.id}`;
-    const claimedEvent = await redis.set(eventKey, "processing", "EX", 60, "NX");
+    const claimedEvent = await redis.set(eventKey, claimValueFor(Date.now()), "EX", CLAIM_TTL_SECONDS, "NX");
     if (claimedEvent === null) {
-      return res.status(200).json({ received: true });
+      // Someone else holds this event. A 200 is right for a redelivery of an
+      // event that already finished, and for the other delivery of a pair that
+      // are racing: the first one is doing the work and a retry would be noise.
+      // It is wrong for a claim that has been sitting there. An attempt that
+      // died mid-way - a crash, an OOM, a deploy - leaves its claim in place for
+      // the rest of the minute, and a 200 tells Stripe the event was handled: no
+      // retry ever comes and the paid event is dropped without a trace. So the
+      // claim's age decides. Past the bound, answer 500 and let Stripe retry;
+      // the retry either finds the claim gone and handles the event, or finds it
+      // still there and asks again.
+      const heldValue = await readOrNull(() => redis.get(eventKey));
+      if (SETTLED_EVENT_STATES.has(heldValue ?? "")) {
+        return res.status(200).json({ received: true });
+      }
+      const heldTtl = await readOrNull(() => redis.ttl(eventKey));
+      const startedAt = claimStartedAt(heldValue ?? null, heldTtl ?? null, Date.now());
+      const ageMs = startedAt == null ? null : Date.now() - startedAt;
+      if (ageMs != null && ageMs <= CLAIM_STALE_AFTER_MS) {
+        return res.status(200).json({ received: true });
+      }
+      logger.error(
+        `Stripe event ${event.id} is claimed${ageMs == null ? " with no readable start time" : ` ${Math.round(ageMs / 1000)}s ago`} and has not finished; answering 500 so Stripe retries instead of acknowledging it as a duplicate.`,
+      );
+      return res.status(500).json({ received: false });
     }
     claimedEventKey = eventKey;
 
