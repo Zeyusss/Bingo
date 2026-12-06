@@ -5,7 +5,8 @@ import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET");
 
-import { installGracefulShutdown } from "@packages/libs/lifecycle";
+import { installGracefulShutdown, registeredJobSpecs } from "@packages/libs/lifecycle";
+import { publishJobRegistry } from "@packages/libs/job-runs";
 import express from 'express';
 import "./jobs/product-cron.job"
 import "./jobs/cart-abandonment.job"
@@ -29,6 +30,12 @@ const swaggerDocument = require('./swagger-output.json');
 
 
 const app = express();
+
+// Row 392: publish the jobs this process actually registered, so the admin cron
+// dashboard lists them from the registry the code uses instead of a list someone
+// keeps by hand. The job modules above have already registered themselves by the
+// time this line runs; a job removed from the code stops being published here.
+void publishJobRegistry("product-service", registeredJobSpecs());
 
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 

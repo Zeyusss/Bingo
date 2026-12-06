@@ -107,11 +107,16 @@ describe("the type-check gate's checks", () => {
 describe("the local gate and CI run the same steps", () => {
   // Read the steps out of ci.yml rather than out of a summary of ci.yml: a step
   // added to CI and not to the script has to fail here, not pass quietly.
-  // The whole type-check job from the per-service loop to the end of the job, not
-  // up to the last step we happen to know about: a step added after the browser
-  // packages has to be visible here, or it would pass silently. Comments inside
-  // the region quote the commands they replaced, so only executable lines parse.
-  const regionStart = ci.indexOf('UNCHECKED="');
+  // The whole type-check job from its first type-check step to the end of the job,
+  // not up to the last step we happen to know about: a step added after the browser
+  // packages has to be visible here, or it would pass silently. Comments inside the
+  // region quote the commands they replaced, so only executable lines parse.
+  //
+  // The anchor is the step name, not the UNCHECKED line it used to be: that line
+  // was deleted along with the skip list, and indexOf then returned -1, so the
+  // region was the last character of the file and every list below compared empty
+  // against empty while the assertions still "passed" their shape.
+  const regionStart = ci.indexOf("- name: Type-check the services");
   const jobEnd = ci.slice(regionStart).search(/\n {2}[a-z-]+:/);
   const region = ci.slice(regionStart, jobEnd === -1 ? undefined : regionStart + jobEnd);
   const ciCode = region
@@ -130,10 +135,20 @@ describe("the local gate and CI run the same steps", () => {
   const templated = tscTargets.filter((target) => target.startsWith("$"));
   const explicit = tscTargets.filter((target) => !target.startsWith("$"));
 
-  it("finds both of CI's type-check steps", () => {
-    // One templated target in the per-service loop, and the two browser packages.
-    expect(templated).toEqual(["$cfg"]);
+  it("anchors on a step that is in ci.yml, and reads a real region of it", () => {
+    expect(regionStart).toBeGreaterThan(-1);
+    // A region of one character is what a missing anchor produced, and it made
+    // every comparison below vacuously true.
+    expect(region.length).toBeGreaterThan(500);
+  });
+
+  it("finds every type-check step CI runs", () => {
+    // Two templated targets, because CI has two loops: the services from
+    // tsconfig.app.json and the UI apps from tsconfig.json. Plus the two browser
+    // packages, which are named outright.
+    expect(templated).toEqual(["$cfg", "$cfg"]);
     expect(ci).toContain('cfg="$dir/tsconfig.app.json"');
+    expect(ci).toContain('cfg="$dir/tsconfig.json"');
     expect(explicit).toEqual(BROWSER_PACKAGE_PROJECTS.map((project: any) => project.config));
   });
 
@@ -153,19 +168,27 @@ describe("the local gate and CI run the same steps", () => {
     expect(tscCalls.some((call) => call.flags.includes("--noEmit"))).toBe(true);
   });
 
-  it("checks every explicit CI project, which is how the browser step cannot be skipped", () => {
+  it("checks every project CI checks, explicit and templated", () => {
     const plan = planFor(["order-service", "admin-ui", "blog-service"]);
     const planned = plan.checked.map((step: any) => step.config);
     for (const target of explicit) expect(planned).toContain(target);
-    // And the per-service loop covers the app config of every service not skipped.
+    // And the per-service loop covers the app config of every service.
     expect(planned).toContain(serviceConfigFor("order-service"));
-    expect(plan.skipped).toEqual(["blog-service"]);
-    // A UI app is not a backend service: CI skips those directories too.
+    expect(planned).toContain(serviceConfigFor("blog-service"));
+    // The UI apps are CI's own step, from each app's tsconfig.json. The service
+    // loop skips those directories, so a plan without this line leaves the third
+    // step unchecked locally while CI checks it.
+    expect(planned).toContain("apps/admin-ui/tsconfig.json");
+    expect(plan.skipped).toEqual([]);
+    // A UI app is not a backend service, so it is not checked from tsconfig.app.json.
     expect(planned).not.toContain(serviceConfigFor("admin-ui"));
   });
 
   it("makes every assertion CI makes, and no fewer", () => {
-    const fromCi = grepTokens.map((token) => token.replace("$name", "${name}"));
+    const tokens = grepTokens.map((token) => token.replace("$name", "${name}"));
+    // The source-files assertion is made in both loops, so the set is what must
+    // match; the number of times CI makes it is asserted separately below.
+    const fromCi = [...new Set(tokens)];
     const ours = [
       ASSERTIONS.sourceFiles,
       ASSERTIONS.prismaClient,
@@ -173,13 +196,25 @@ describe("the local gate and CI run the same steps", () => {
       ...BROWSER_PACKAGE_PROJECTS.map((project: any) => project.source),
     ];
     expect([...ours].sort()).toEqual([...fromCi].sort());
+    // Both loops assert it. Dropping the grep from the UI step would take that
+    // step's only check away while the set above still matched.
+    expect(tokens.filter((token) => token === ASSERTIONS.sourceFiles)).toHaveLength(2);
   });
 
-  it("skips exactly the services CI skips", () => {
-    const match = ci.match(/UNCHECKED="([^"]*)"/);
-    expect(match).not.toBeNull();
-    const fromCi = (match as RegExpMatchArray)[1].trim().split(/\s+/).filter(Boolean);
-    expect([...UNCHECKED].sort()).toEqual(fromCi.sort());
+  it("skips no service, because CI's type-check job skips none", () => {
+    // The skip list is gone from ci.yml and this list is empty to match. Both
+    // sides are asserted, so a skip reintroduced on either one fails here rather
+    // than letting a service go unchecked on one side only.
+    expect(UNCHECKED).toEqual([]);
+    expect(ciCode).not.toMatch(/UNCHECKED/);
+    // The loops' only `continue` is the *-ui guard, which is a directory kind,
+    // not a service being skipped.
+    expect(
+      ciCode
+        .split("\n")
+        .map((line: string) => line.trim())
+        .filter((line: string) => /\bcontinue\b/.test(line)),
+    ).toEqual(['case "$dir" in *-ui) continue ;; esac']);
   });
 
   it("is reachable as one command, and generates the client on install", () => {

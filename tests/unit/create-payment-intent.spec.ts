@@ -89,7 +89,7 @@ import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
 import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
 import { logger } from "../../apps/order-service/src/controllers/order/shared";
-import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
 
 const mockedRedis = redis as any;
@@ -976,6 +976,22 @@ describe("createPaymentIntent", () => {
 
   it("answers 409 when prices changed since the session started", async () => {
     (revalidateSessionTotal as jest.Mock).mockRejectedValueOnce(new PriceChangedError());
+
+    const { res, next } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when the seller made personalization required after the session started", async () => {
+    // Row 314 follow-up: the last step refuses too, so a field turned on between
+    // the session being created and the buyer paying cannot be paid around.
+    (revalidateSessionTotal as jest.Mock).mockRejectedValueOnce(
+      new PersonalizationRequiredAtConfirmError(
+        "Mug needs your personalization details before you can order it. Add them and check out again.",
+      ),
+    );
 
     const { res, next } = await call(validBody);
 

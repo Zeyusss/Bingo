@@ -4,7 +4,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
-import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
+import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
 import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { releaseCouponClaim } from "../../utils/coupon-claim";
@@ -178,6 +178,12 @@ export const confirmCashOnDelivery = async (
       await revalidateSessionTotal(session, { userId: req.user.id });
     } catch (error) {
       if (error instanceof PriceChangedError) {
+        return sendApiError(res, 409, error.message);
+      }
+      // The seller made personalization required after this session started, so
+      // the line cannot be made. Same shape as a price change: 409, back to the
+      // cart, and the order is not placed.
+      if (error instanceof PersonalizationRequiredAtConfirmError) {
         return sendApiError(res, 409, error.message);
       }
       throw error;

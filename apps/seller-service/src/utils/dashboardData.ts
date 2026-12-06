@@ -1,5 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { format, startOfDay, endOfDay, subDays } from "date-fns";
+import { businessDayWhere } from "@packages/utils/day-window";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import {
   NET_MONEY_SELECT,
@@ -180,10 +181,43 @@ export async function fetchShopRevenueData(
   ];
 }
 
+// Why the storefront does not show this shop, in words the seller can act on.
+// Null when it is visible.
+//
+// The three arms are the storefront's own: product-service's visibleShopIds keeps
+// a shop only when its seller is verified, not blocked and not deleted, and the
+// shop itself is not deleted (liveVerifiedSellerIs + notDeletedOptional in
+// @packages/libs/mongo/unset). Written out here because the dashboard needs to
+// name the reason, not just the boolean - and
+// tests/unit/seller-active-listings-status.spec.ts asserts this agrees with the
+// shared clause on every combination.
+export type ShopHiddenReason = "blocked" | "unverified" | "deleted" | null;
+
+export const shopHiddenReasonOf = (shop: {
+  isDeleted?: boolean | null;
+  sellers?: {
+    isVerified?: boolean | null;
+    isBlocked?: boolean | null;
+    isDeleted?: boolean | null;
+  } | null;
+}): ShopHiddenReason => {
+  const seller = shop.sellers;
+  if (shop.isDeleted === true || seller?.isDeleted === true) return "deleted";
+  if (seller?.isBlocked === true) return "blocked";
+  if (seller?.isVerified !== true) return "unverified";
+  return null;
+};
+
 export async function fetchShopStats(sellerId: string) {
   const shop = await prisma.shops.findUnique({
     where: { sellerId },
-    select: { id: true },
+    select: {
+      id: true,
+      isDeleted: true,
+      // The seller's own arms of the storefront's visibility test, read in the
+      // same query that finds the shop so a hidden shop costs nothing extra.
+      sellers: { select: { isVerified: true, isBlocked: true, isDeleted: true } },
+    },
   });
 
   if (!shop) {
@@ -193,8 +227,11 @@ export async function fetchShopStats(sellerId: string) {
       ordersToday: 0,
       totalRevenue: 0,
       conversionRate: 0,
+      shopHiddenReason: null,
     };
   }
+
+  const hiddenReason = shopHiddenReasonOf(shop);
 
   const [
     totalProducts,
@@ -207,19 +244,35 @@ export async function fetchShopStats(sellerId: string) {
     prisma.products.count({
       where: withProductNotDeleted({ shopId: shop.id, }),
     }),
-    prisma.products.count({
-      where: withProductNotDeleted({
-        shopId: shop.id,
-        stock: { gt: 0 },
-      }),
-    }),
+    // "Active listings" is what a buyer can see, so it is the storefront's own
+    // definition: status Active and not deleted (product-service's listings filter
+    // exactly that). It used to be "has stock and is not deleted", which counted
+    // Draft and Pending products as live - a seller read twelve and buyers saw
+    // eight (row 320). Stock is not part of it either way: an Active product with
+    // nothing left is still on the storefront.
+    //
+    // A shop the storefront does not show has no live listings whatever is in its
+    // catalogue, because the storefront filters the shop before it filters the
+    // products. Counting them anyway made the card's "Live on your storefront" a
+    // lie for a blocked or unverified shop: it reported listings buyers could not
+    // reach. The reason travels back with the count so the card can say why it is
+    // zero instead of leaving the seller to wonder where their listings went.
+    hiddenReason
+      ? Promise.resolve(0)
+      : prisma.products.count({
+          where: withProductNotDeleted({
+            shopId: shop.id,
+            status: "Active",
+          }),
+        }),
     prisma.orders.count({
       where: {
         shopId: shop.id,
-        createdAt: {
-          gte: startOfDay(new Date()),
-          lte: endOfDay(new Date()),
-        },
+        // The seller's own day, not the server's: Cairo midnight to Cairo
+        // midnight, read from the timezone database rather than assumed (row 418).
+        // The card says which day it is, because a number that rolls over at a
+        // different hour from the person reading it is a number they cannot trust.
+        createdAt: businessDayWhere(),
         ...saleOrderWhere(),
       },
     }),
@@ -245,10 +298,18 @@ export async function fetchShopStats(sellerId: string) {
     }),
   ]);
 
+  // Paid orders over unique signed-in visitors, and no clamp.
+  //
+  // The clamp at 100 hid the only interesting thing this ratio can say: a rate
+  // above 100% means the denominator is not counting the traffic that placed the
+  // orders, which is true here - the visitor upsert runs in a handler that
+  // requires a signed-in user, so anonymous visitors are never counted at all
+  // (row 409). Clamping turned "the tracking is broken" into a perfect score, and
+  // a perfect score reads as performance. The number is shown as it comes out and
+  // the card names the population it is over.
   let conversionRate = 0;
   if (totalVisitors?.totalVisitors && totalOrders) {
-    const rawConversionRate = (totalOrders / totalVisitors.totalVisitors) * 100;
-    conversionRate = Math.round(Math.min(rawConversionRate, 100));
+    conversionRate = Math.round((totalOrders / totalVisitors.totalVisitors) * 100);
   }
 
   const shopWithRating = await prisma.shops.findUnique({
@@ -263,6 +324,7 @@ export async function fetchShopStats(sellerId: string) {
     totalRevenue: revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0),
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,
+    shopHiddenReason: hiddenReason,
   };
 }
 

@@ -24,7 +24,7 @@ jest.mock("@packages/libs/prisma", () => {
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { set: jest.fn(), del: jest.fn() },
+  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
 }));
 
 jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
@@ -39,6 +39,14 @@ const {
   setFundsFrozen,
   settleManualRefund,
 } = require("../../apps/order-service/src/utils/case-decision");
+
+// The claim is given back through the compare-and-delete, not an unconditional
+// del, and it carries the token this caller took.
+const expectClaimReleased = () => {
+  const claimCall = [...redis.set.mock.calls].reverse().find(([key]: any[]) => key === "case-decision:case-1");
+  expect(claimCall).toBeTruthy();
+  expect(redis.eval).toHaveBeenCalledWith(expect.any(String), 1, "case-decision:case-1", claimCall![1]);
+};
 
 const openCase = {
   id: "case-1",
@@ -64,6 +72,7 @@ beforeEach(() => {
   prisma.ledger_entries.findFirst.mockResolvedValue(null);
   redis.set.mockResolvedValue("OK");
   redis.del.mockResolvedValue(1);
+  redis.eval.mockResolvedValue(1);
   provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
 });
 
@@ -109,9 +118,12 @@ describe("a case is decided once", () => {
     expect(resolveProvider).not.toHaveBeenCalled();
   });
 
-  it("claims the case before it does any work", async () => {
+  it("claims the case before it does any work, with a token the release can be conditioned on", async () => {
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
-    expect(redis.set).toHaveBeenCalledWith("case-decision:case-1", "processing", "EX", 60, "NX");
+    expect(redis.set).toHaveBeenCalledWith("case-decision:case-1", expect.any(String), "PX", 60_000, "NX");
+    // Not a shared constant: two callers writing the same value could not tell
+    // whose claim the release is clearing.
+    expect(redis.set.mock.calls[0][1]).not.toBe("processing");
   });
 });
 
@@ -125,7 +137,7 @@ describe("a bad amount never reaches a provider", () => {
     expect(result).toMatchObject({ ok: false, code: 400, reason });
     expect(resolveProvider).not.toHaveBeenCalled();
     // The claim is given back, so the case is not left locked out.
-    expect(redis.del).toHaveBeenCalledWith("case-decision:case-1");
+    expectClaimReleased();
     expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
   });
 });
@@ -142,7 +154,7 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
     expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
     expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    expect(redis.del).toHaveBeenCalledWith("case-decision:case-1");
+    expectClaimReleased();
   });
 
   it("refuses a case whose order has no payment method at all", async () => {
@@ -500,7 +512,7 @@ describe("a provider failure leaves the case recoverable", () => {
     });
     expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    expect(redis.del).toHaveBeenCalledWith("case-decision:case-1");
+    expectClaimReleased();
   });
 });
 

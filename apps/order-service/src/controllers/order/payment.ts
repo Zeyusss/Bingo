@@ -7,7 +7,7 @@ import redis from "@packages/libs/redis";
 import { ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 
-import { PriceChangedError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
+import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import {
   CLAIM_GRACE_MS,
@@ -406,6 +406,12 @@ export const createPaymentIntent = async (
       await revalidateSessionTotal(session, { userId: session.userId });
     } catch (error) {
       if (error instanceof PriceChangedError) {
+        return sendApiError(res, 409, error.message);
+      }
+      // The seller made personalization required after this session started. The
+      // session holds its stock and the buyer is at the last step, so this is the
+      // same shape as a price change: 409, back to the cart, check out again.
+      if (error instanceof PersonalizationRequiredAtConfirmError) {
         return sendApiError(res, 409, error.message);
       }
       throw error;

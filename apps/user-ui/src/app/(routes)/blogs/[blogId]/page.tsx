@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import SellerStatusNote from "apps/user-ui/src/shared/components/seller-status-note";
 import { useParams } from "next/navigation";
 import Image from "next/image";
 import {
@@ -8,7 +9,7 @@ import {
   useToggleLike,
   useAddComment,
   useBlogComments,
-  useBlogLikes,
+  useMyBlogLike,
   useUpdateComment,
   useDeleteComment,
   useRecentPosts,
@@ -28,7 +29,6 @@ const BlogDetailPage = () => {
 
   const { data: blog, isLoading, error, refetch } = useBlogById(blogId);
   const { data: comments } = useBlogComments(blogId);
-  const { data: likes } = useBlogLikes(blogId);
   const { data: recentPosts } = useRecentPosts();
 
   const sellerId = blog?.author.id;
@@ -49,7 +49,15 @@ const BlogDetailPage = () => {
   const { user } = useUser();
   const userId = user?.id;
 
-  const hasLiked = likes?.some((like) => like.userId === userId) || false;
+  // Row 376: the post payload counts likes and names nobody, so the reader's own
+  // state comes from its own read. A signed-out reader sends no request.
+  const { data: myLike } = useMyBlogLike(blogId, Boolean(userId));
+  const hasLiked = myLike?.liked ?? false;
+  const likesCount = myLike?.likesCount ?? blog?.likesCount ?? 0;
+
+  // Row 375: the payload carries the post's comment total, and the list it also
+  // carries is a page of comments, so its length is not the number to print.
+  const commentsTotal = blog?._count?.comments ?? comments?.length ?? 0;
 
   const handleCommentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -285,6 +293,7 @@ const BlogDetailPage = () => {
                       <span className="text-xs text-gray-500">
                         Author
                       </span>
+                      <SellerStatusNote isBlocked={blog.author.isBlocked} />
                     </div>
                   </div>
                   <div className="h-4 w-px bg-gray-300"></div>
@@ -297,7 +306,7 @@ const BlogDetailPage = () => {
                   <div className="h-4 w-px bg-gray-300"></div>
                   <div className="flex items-center gap-1 text-gray-500">
                     <MessageCircle className="w-4 h-4" />
-                    <span>{comments?.length || 0} comments</span>
+                    <span>{commentsTotal} comments</span>
                   </div>
                 </div>
               </div>
@@ -385,7 +394,7 @@ const BlogDetailPage = () => {
                     </svg>
                     <span>{hasLiked ? "Liked" : "Like"}</span>
                     <span className="ml-2 text-sm font-normal">
-                      ({likes?.length || 0})
+                      ({likesCount})
                     </span>
                   </button>
 
@@ -441,7 +450,7 @@ const BlogDetailPage = () => {
                 {/* Comments Section */}
                 <div className="mt-12 pt-8 border-t border-gray-200">
                   <h2 className="text-2xl font-bold text-gray-900 mb-6">
-                    {comments?.length || 0} Comments
+                    {commentsTotal} Comments
                   </h2>
                   <div className="space-y-6">
                     {comments?.map((comment) => (

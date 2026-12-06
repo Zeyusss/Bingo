@@ -105,7 +105,7 @@ export function useUploadBlogImage() {
   return useMutation<
     { fileId: string; url: string },
     Error,
-    { file: string; fileName: string; folder: string }
+    { file: string; fileName: string }
   >({
     mutationFn: async (uploadData) => {
       const response = await axiosInstance.post("/blogs/upload-image", uploadData, {
