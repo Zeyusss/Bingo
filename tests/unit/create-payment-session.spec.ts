@@ -250,6 +250,24 @@ describe("createPaymentSession", () => {
     // Which is exactly the 130 subtotal less the 20 the session total subtracted.
     expect(totals.reduce((sum: number, value: number) => sum + value, 0)).toBe(110);
 
+    // The facts a refund or a fee calculation reads, pinned: the intent charges
+    // what the orders add up to, and only the order that was discounted carries
+    // the code, for the amount it actually took.
+    // The session's totalAmount is what the payment intent is minted from when
+    // the buyer pays (payment.ts:420-442), so pinning it pins the charge.
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(storedSession.totalAmount).toBe(
+      totals.reduce((sum: number, value: number) => sum + value, 0),
+    );
+    const stamped = db.orders.create.mock.calls.map((call: any[]) => call[0].data);
+    const carrying = stamped.filter((order: any) => order.couponCode);
+    expect(carrying).toHaveLength(1);
+    expect(carrying[0].couponCode).toBe("SAVE20");
+    expect(carrying[0].discountAmount).toBe(20);
+    expect(
+      stamped.filter((order: any) => !order.couponCode).every((order: any) => order.discountAmount === 0),
+    ).toBe(true);
+
     delete (db as any).discount_codes;
     delete (db as any).coupon_claims;
     delete (db as any).coupon_redemptions;
@@ -309,6 +327,24 @@ describe("createPaymentSession", () => {
     // first shop alone leaves 100 here and sums to 100 against a charge of 90.
     const totals = [...byShop.values()];
     expect(totals.reduce((sum: number, value: number) => sum + value, 0)).toBe(90);
+
+    // The intent charges exactly what the orders add up to, and the 20 is split
+    // across them rather than written whole on each.
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(storedSession.totalAmount).toBe(
+      totals.reduce((sum: number, value: number) => sum + value, 0),
+    );
+    const stamped = db.orders.create.mock.calls.map((call: any[]) => call[0].data);
+    const byShopStamp = new Map(stamped.map((order: any) => [order.shopId, order]));
+    // The 20 is split 10 and 10, so both orders carry the code, each for the part
+    // it took, and the two discounts add up to the coupon rather than to twice it.
+    expect((byShopStamp.get("shop-a") as any).couponCode).toBe("SAVE20");
+    expect((byShopStamp.get("shop-a") as any).discountAmount).toBe(10);
+    expect((byShopStamp.get("shop-b") as any).couponCode).toBe("SAVE20");
+    expect((byShopStamp.get("shop-b") as any).discountAmount).toBe(10);
+    expect(
+      stamped.reduce((sum: number, order: any) => sum + Number(order.discountAmount ?? 0), 0),
+    ).toBe(20);
 
     delete (db as any).discount_codes;
     delete (db as any).coupon_claims;
