@@ -1,5 +1,7 @@
 "use client";
 
+import axiosInstance from "../../../utils/axiosInstance";
+
 import React, { useState, useEffect } from "react";
 import { pageToClamp } from "@packages/utils/list-page";
 import { ShoppingCart, Users, TrendingUp, Mail, X, Eye, Search, Filter, ChevronLeft, ChevronRight } from "lucide-react";
@@ -136,23 +138,14 @@ export default function AbandonedCartsPage() {
 
   const sendRecoveryEmail = async (userId: string, _userEmail: string) => {
     try {
-      const response = await fetch(`/product/api/abandoned-cart/admin/force-trigger/${userId}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-      });
+      // The shared instance, not a bare fetch: the admin service refuses a write
+      // that carries no CSRF header, and the instance is the only thing that adds one.
+      await axiosInstance.post(`/product/api/abandoned-cart/admin/force-trigger/${userId}`);
 
-      if (response.ok) {
-        toast.success("Recovery email sent successfully!", {
-          duration: 4000,
-        });
-        fetchAbandonedCarts(); 
-      } else {
-        toast.error("Failed to send recovery email", {
-          duration: 4000,
-        });
-      }
+      toast.success("Recovery email sent successfully!", {
+        duration: 4000,
+      });
+      fetchAbandonedCarts();
     } catch (error) {
       console.error("Error sending recovery email:", error);
       toast.error("Error sending recovery email. Please try again.", {

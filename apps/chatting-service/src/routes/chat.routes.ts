@@ -22,7 +22,7 @@ const userCsrf = requireCsrf(["user"]);
 // identity from the role the request acts as and refuses anything else, so the
 // token has to be the one for whichever session the browser presented. Widening
 // userCsrf to two roles would accept a seller's token on a buyer's request.
-const anyCsrf = requireCsrf();
+const anyCsrf = requireCsrf(["user", "seller"]);
 
  router.post("/create-user-conversationGroup",isAuthenticated,hasUserAccount,userCsrf,newConversation);
  router.get("/get-user-conversations",isAuthenticated,getUserConversations);
