@@ -6,6 +6,22 @@ on:
       - master
   pull_request:
 
+# A superseded run on the same ref has nothing to add, so cancel it: a PR that
+# gets four pushes in a row was holding four runners. Only on a pull request -
+# cancelling an in-flight run on the default branch would leave its state
+# unknown, so push runs keep the group but never cancel.
+#
+# A group holds one running run plus one pending, and a newly queued run replaces
+# the pending one - so a burst of merges A, B, C runs A and C and never tests B.
+# `queue: max` would fix that, and it is not available here: with a
+# cancel-in-progress expression in the same block the workflow fails validation
+# and no job starts at all (run 47612702411, zero jobs, on 8cc87bf). Until that
+# changes, a master push in a burst can be skipped, and that is the trade for
+# cancelling superseded PR runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   actions: read
   contents: read
