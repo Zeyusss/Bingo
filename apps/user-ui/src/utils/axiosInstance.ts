@@ -144,7 +144,7 @@ let isRefreshing = false;
 // meant that when the refresh failed these promises were never settled: the
 // buyer sat on a spinner forever, and the lead request's correct rejection did
 // not help because the parked ones never reached their own error path.
-type RefreshWaiter = { resolve: () => void; reject: (reason: unknown) => void };
+type RefreshWaiter = { resolve: () => void; reject: () => void };
 let refreshSubscribers: RefreshWaiter[] = [];
 
 const handleLogout = () => {
@@ -169,13 +169,13 @@ const onRefreshSuccess = () => {
 };
 
 // Every request that joined the wait gets its own rejection, so it lands in its
-// own catch with its own 401 instead of hanging. The refresh's error is passed
-// along for the log, not as the caller's status: the request's own error is what
-// the page maps.
-const onRefreshFailure = (refreshError: unknown) => {
+// own catch with its own 401 instead of hanging. Each waiter rejects with its
+// own request's error, not the refresh's: the request's own error is what the
+// page maps.
+const onRefreshFailure = () => {
   const parked = refreshSubscribers;
   refreshSubscribers = [];
-  parked.forEach((waiter) => waiter.reject(refreshError));
+  parked.forEach((waiter) => waiter.reject());
 };
 
 const protectedRoutes = [
@@ -393,7 +393,7 @@ axiosInstance.interceptors.response.use(
         isRefreshing = false;
         // Release everyone parked behind this refresh before anything else, or
         // they wait for a refresh that will never come.
-        onRefreshFailure(refreshError);
+        onRefreshFailure();
         // Only a refusal ends the session. A 500, a timeout or a lost connection
         // did not answer the question, so the buyer stays signed in and the
         // request fails on its own (row 285).
