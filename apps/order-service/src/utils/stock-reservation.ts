@@ -351,8 +351,15 @@ export async function releaseReservation(details: {
   sessionId?: string | null;
   items: Array<{ productId: string; quantity: number }>;
   reason: string;
-}): Promise<void> {
+}): Promise<{ released: number; stuck: number }> {
   const { sessionId, items, reason } = details;
+  // `stuck` counts rows whose counter could not cover them and which stayed
+  // held. A caller that can retry - the abandonment sweep - needs that number:
+  // the row is the record, and a release that could not happen must not look
+  // like one that did. `released` counts rows too, not the legacy aggregate
+  // lines, which have no row that can be stuck.
+  let releasedRows = 0;
+  let stuckRows = 0;
 
   if (sessionId) {
     // Any row at all, in any state, means this session is tracked by the
@@ -414,8 +421,10 @@ export async function releaseReservation(details: {
               );
             }
           });
+          releasedRows += 1;
         } catch (error) {
           if (error instanceof ReservationCounterShort) {
+            stuckRows += 1;
             logger.warning(
               `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) stays held: reservedStock does not cover it (${reason}). The reserved stock reconcile raises the counter to the held rows and the next release completes; until then these units are still counted as reserved.`,
             );
@@ -424,9 +433,10 @@ export async function releaseReservation(details: {
           logger.error(
             `Failed to release reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}, ${reason}): ${error}`,
           );
+          stuckRows += 1;
         }
       }
-      return;
+      return { released: releasedRows, stuck: stuckRows };
     }
 
     // A session created before this table existed has no rows at all. One
@@ -472,4 +482,6 @@ export async function releaseReservation(details: {
       );
     }
   }
+
+  return { released: releasedRows, stuck: stuckRows };
 }

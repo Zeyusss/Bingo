@@ -387,13 +387,15 @@ describe("releaseReservation", () => {
   it("skips a line whose reservation is not there instead of failing", async () => {
     db.products.updateMany.mockResolvedValue({ count: 0 });
 
+    // The legacy aggregate path has no row that can be stuck, so it reports no
+    // rows released and nothing stuck.
     await expect(
       releaseReservation({
         sessionId: "session-legacy",
         items: [{ productId: "product-1", quantity: 2 }],
         reason: "test",
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ released: 0, stuck: 0 });
   });
 
   it("keeps releasing the rest when one legacy line errors", async () => {
