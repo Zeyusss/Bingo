@@ -61,10 +61,13 @@ export const addUserAddress = async (
       return next(new ValidationError("You can only have up to 3 addresses."));
     }
     if (isDefault) {
+      // Keyed on the user, not on `isDefault: true`: a row written before the
+      // column existed carries no value, and the connector fills the schema
+      // default on read, so a filter on true could never match it. Two rows then
+      // read as the default and the cart preselected whichever came first.
       await prisma.address.updateMany({
         where: {
           userId,
-          isDefault: true,
         },
         data: {
           isDefault: false,
@@ -120,8 +123,10 @@ export const editUserAddress = async (
       return next(new NotFoundError("Address not found or unauthorized"));
 
     if (parseBoolean(isDefault) === true) {
+      // Keyed on the user for the same reason as the create above: an absent
+      // value cannot be matched by a filter on true.
       await prisma.address.updateMany({
-        where: { userId, isDefault: true },
+        where: { userId },
         data: { isDefault: false },
       });
     }
@@ -242,8 +247,10 @@ export const setDefaultUserAddress = async (
     if (!address) {
       return next(new NotFoundError("Address not found or unauthorized"));
     }
+    // Keyed on the user, so an address whose value is absent is cleared too -
+    // otherwise setting a new default left the old one reading as default.
     await prisma.address.updateMany({
-      where: { userId, isDefault: true },
+      where: { userId },
       data: { isDefault: false },
     });
     await prisma.address.update({
