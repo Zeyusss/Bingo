@@ -16,6 +16,7 @@ import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-cl
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { orderTotalMinor } from '../utils/order-refund-record';
 import { buyerRefundCopy, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
+import { receiptSweepQuery } from '../utils/receipt-reminder-filters';
 import type { RefundProviderState } from '../utils/processRefund';
 import { adminRecipient } from '@packages/libs/notify/admins';
 
@@ -693,20 +694,16 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
   try {
     if (!(await acquireCronLock('order-confirm-delivered', 50 * 60 * 1000))) return { skipped: true as const };
     const candidates = await prisma.orders.findMany({
-      where: {
-        paymentMethod: 'Cash on Delivery',
-        status: 'Pending',
-        deliveryStatus: 'Delivered',
-        deliveredAt: { not: null },
-        AND: [unset('deliveryDisputedAt')],
-      },
+      // Age-ordered page: the oldest delivery first, so an order at day eight
+      // cannot sit behind a hundred newer ones that need nothing yet. The query
+      // and the reason it is ordered live in utils/receipt-reminder-filters.ts.
+      ...receiptSweepQuery(),
       select: {
         id: true,
         userId: true,
         deliveredAt: true,
         deliveryConfirmReminderSentAt: true,
       },
-      take: 100,
     });
 
     const now = Date.now();
