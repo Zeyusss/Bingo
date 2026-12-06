@@ -202,8 +202,16 @@ const Page = () => {
                   <option
                     key={status}
                     value={status}
-                    disabled={idx < currentStatusIdx}
-                    title={idx < currentStatusIdx ? "Cannot revert to previous status" : ""}
+                    // Only the step that follows is offered: the route refuses a
+                    // jump, so offering one would be a control that always fails.
+                    disabled={idx < currentStatusIdx || idx > currentStatusIdx + 1}
+                    title={
+                      idx < currentStatusIdx
+                        ? "Cannot revert to previous status"
+                        : idx > currentStatusIdx + 1
+                          ? "Delivery moves one step at a time"
+                          : ""
+                    }
                   >
                     {status}
                   </option>
