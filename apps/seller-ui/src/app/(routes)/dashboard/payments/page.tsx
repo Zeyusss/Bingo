@@ -13,22 +13,26 @@ import Pagination from 'apps/seller-ui/src/shared/components/pagination/Paginati
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
-import { PLATFORM_FEE_RATE, platformFee } from "@packages/utils/platform-fee";
 
 const fetchPayments = async (queryString: string) => {
-  const paymentsQueryString = `${queryString}&status=Paid`;
-  
-  const res = await axiosInstance.get(`/order/api/get-seller-orders?${paymentsQueryString}`);
-  const orders = res.data.orders || [];
+  // The totals come from the server, over every order the filter matches. This
+  // page used to add up the ten rows it had been handed and call that Total
+  // Revenue, and to recompute the platform fee from a 0.1 literal the server
+  // never sent - so the seller read a number that was neither their revenue nor
+  // the fee they were charged.
+  const res = await axiosInstance.get(`/order/api/get-seller-payments?${queryString}`);
+  const payments = res.data.payments || [];
   const pagination = res.data.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false };
-  
+
   return {
-    payments: orders,
+    payments,
     pagination,
-    summary: {
-      totalRevenue: orders.reduce((sum: number, order: any) => sum + (order.total || 0), 0),
-      totalPayments: orders.length,
-    }
+    summary: res.data.summary || {
+      totalRevenue: 0,
+      totalPayments: 0,
+      platformFeeTotal: 0,
+      sellerEarnings: 0,
+    },
   };
 };
 
@@ -65,7 +69,7 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  const summary = data?.summary || { totalRevenue: 0, totalPayments: 0 }
+  const summary = data?.summary || { totalRevenue: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0 }
 
   const columns = useMemo(
     () => [
@@ -89,37 +93,25 @@ const SellerPayments = () => {
       },
       {
         header: 'Seller Earning',
-        cell: ({ row }: any) => {
-          // Cash on delivery pays you in cash, so the whole total is yours; a
-          // card order pays the platform fee the payment intent charged, from
-          // the same shared rate the server charges it with - so this number
-          // cannot drift from what was actually taken.
-          const isCashOnDelivery = /cash on delivery|cod/i.test(
-            row.original.paymentMethod ?? ''
-          );
-          const adminFee = isCashOnDelivery
-            ? 0
-            : platformFee(row.original.total);
-          const sellerShare = row.original.total - adminFee;
-          return (
-            <span className="text-orange-600 font-semibold">
-              {formatEgp(sellerShare)}
-            </span>
-          );
-        },
+        // What the server says this order paid the shop. The page does not
+        // subtract anything itself: the fee is the platform's to know.
+        cell: ({ row }: any) => (
+          <span className="text-orange-600 font-semibold">
+            {formatEgp(row.original.sellerEarning)}
+          </span>
+        ),
       },
       {
-        header: `Platform Fee (${Math.round(PLATFORM_FEE_RATE * 100)}%)`,
+        header: 'Platform Fee',
         cell: ({ row }: any) => {
-          const isCashOnDelivery = /cash on delivery|cod/i.test(
-            row.original.paymentMethod ?? ''
-          );
-          const adminFee = isCashOnDelivery
-            ? 0
-            : platformFee(row.original.total);
-          return (
+          // A cash order carries no fee: nothing was charged online for it. The
+          // server reports zero, and the page says so in words rather than
+          // printing 0.00 EGP, which reads like a fee that came out to nothing.
+          return row.original.platformFee === 0 ? (
+            <span className="text-gray-600 font-semibold">None (cash)</span>
+          ) : (
             <span className="text-gray-600 font-semibold">
-              {isCashOnDelivery ? 'None (cash)' : formatEgp(adminFee)}
+              {formatEgp(row.original.platformFee)}
             </span>
           );
         },
@@ -182,6 +174,16 @@ const SellerPayments = () => {
           <div className="bg-orange-50 px-4 py-2 rounded-full border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
               Total Revenue: {formatEgp(summary.totalRevenue)}
+            </span>
+          </div>
+          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+            <span className="text-sm text-gray-700 font-[Work Sans]">
+              Platform fees: {formatEgp(summary.platformFeeTotal)}
+            </span>
+          </div>
+          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+            <span className="text-sm text-gray-700 font-[Work Sans]">
+              Your earnings: {formatEgp(summary.sellerEarnings)}
             </span>
           </div>
         </div>
