@@ -205,6 +205,16 @@ export interface SellerAbandonmentData {
   totalRevenueEarned: number;
   totalRevenueLost: number;
   overallConversionRate: number;
+  // Every checkout that started, and what became of it. The rate above is over
+  // `started`, not over completed plus abandoned (row 410).
+  checkoutFunnel?: {
+    started: number;
+    completed: number;
+    abandoned: number;
+    awaitingPayment: number;
+    cancelled?: number;
+    conversionRate: number;
+  };
   products: AbandonmentProductStat[];
 }
 
