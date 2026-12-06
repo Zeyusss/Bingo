@@ -2,6 +2,13 @@ import { checkNameEmail } from "../../utils/name-email";
 import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../utils/admin-audit";
+import {
+  pickFields,
+  pickUserDetail,
+  sellerView,
+  userDetailSelect,
+  userView,
+} from "@packages/libs/user-view";
 import { pathParam } from "@packages/middleware/params";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
 import { SALE_ORDER_STATUS } from "@packages/utils/order-status";
@@ -93,10 +100,10 @@ export const blockUser = async (
         .json({ status: "error", message: "You cannot block your own account." });
     }
 
-    let user;
+    let user: any;
     try {
       user = await prisma.users.update({
-        omit: { password: true },
+        select: userView("adminMutation"),
         where: { id: userId },
         data: { isBlocked, blockedAt: isBlocked ? new Date() : null },
       });
@@ -118,7 +125,7 @@ export const blockUser = async (
     res.status(200).json({
       success: true,
       message: `User ${isBlocked ? "blocked" : "unblocked"} successfully`,
-      user,
+      user: pickFields(user, userView("adminMutation")),
     });
   } catch (error) {
     return next(error);
@@ -209,10 +216,10 @@ export const updateUser = async (
       select: { name: true, email: true, role: true },
     });
 
-    let user;
+    let user: any;
     try {
       user = await prisma.users.update({
-        omit: { password: true },
+        select: userView("adminMutation"),
         where: { id: userId },
         data: { name, email, role },
       });
@@ -248,7 +255,7 @@ export const updateUser = async (
     res.status(200).json({
       success: true,
       message: "User updated successfully",
-      user,
+      user: pickFields(user, userView("adminMutation")),
     });
   } catch (error) {
     return next(error);
@@ -313,33 +320,37 @@ export const getUserDetails = async (
     }
 
     const user = await prisma.users.findUnique({
-      omit: { password: true },
+      // The detail panel's columns, plus the four order fields it prints. A
+      // column added to `users` later must not arrive here by default.
+      select: userDetailSelect(),
       where: { id: userId },
-      include: {
-        orders: true,
-      },
     });
     if (!user)
       return res
         .status(404)
         .json({ success: false, message: "User not found" });
-
     // The panel's Orders and Total Spent are the customer's lifetime value, so
     // they count only the orders that took money. The whole list still goes out:
     // a support agent needs to see the cancelled and unpaid ones too, and the
     // figures are computed here so no client can total them differently.
-    const paidOrders = user.orders.filter(
-      (order) => order.status === SALE_ORDER_STATUS,
+    //
+    // Counted over the picked rows, not the query's: the summary is a count and
+    // a sum of columns the panel already receives, and reading them from the
+    // picked list keeps it from becoming a way for a column outside the view to
+    // reach the response.
+    const picked = pickUserDetail(user);
+    const paidOrders = picked.orders.filter(
+      (order: any) => order.status === SALE_ORDER_STATUS,
     );
 
     res.status(200).json({
       success: true,
       user: {
-        ...user,
+        ...picked,
         ordersSummary: {
           paidOrders: paidOrders.length,
           paidTotal: paidOrders.reduce(
-            (sum, order) => sum + (order.total || 0),
+            (sum: number, order: any) => sum + (order.total || 0),
             0,
           ),
         },
@@ -403,7 +414,7 @@ export const promoteUserToSeller = async (
     let seller;
     try {
       seller = await prisma.sellers.create({
-        omit: { password: true },
+        select: sellerView("adminMutation"),
         data: {
           name: user.name,
           email: user.email,
@@ -433,7 +444,11 @@ export const promoteUserToSeller = async (
 
     res
       .status(200)
-      .json({ success: true, message: "User promoted to seller", seller });
+      .json({
+        success: true,
+        message: "User promoted to seller",
+        seller: pickFields(seller, sellerView("adminMutation")),
+      });
   } catch (error) {
     return next(error);
   }

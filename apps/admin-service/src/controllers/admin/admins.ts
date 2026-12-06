@@ -4,6 +4,7 @@ import { ValidationError } from "@packages/error-handler";
 import { retireSeller } from "./seller-retirement";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { pathParam } from "@packages/middleware/params";
+import { pickFields, userView } from "@packages/libs/user-view";
 
 //get all admins
 export const getAllAdmins = async (
@@ -13,7 +14,9 @@ export const getAllAdmins = async (
 ) => {
   try {
     const admins = await prisma.users.findMany({
-      omit: { password: true },
+      // The staff screen's columns, not the row minus its password: a column
+      // added to `users` later must not arrive here by default.
+      select: userView("adminList"),
       where: {
         role: "admin",
       },
@@ -21,7 +24,7 @@ export const getAllAdmins = async (
 
     res.status(201).json({
       success: true,
-      admins,
+      admins: admins.map((admin: any) => pickFields(admin, userView("adminList"))),
     });
   } catch (error) {
     return next(error);
@@ -48,8 +51,8 @@ export const addNewAdmin = async (
       return next(new ValidationError("Something went wrong!"));
     }
 
-    const updateRole = await prisma.users.update({
-      omit: { password: true },
+    const updateRole: any = await prisma.users.update({
+      select: userView("adminMutation"),
       where: { email },
       data: {
         role,
@@ -64,7 +67,7 @@ export const addNewAdmin = async (
 
     res.status(200).json({
       success: true,
-      updateRole,
+      updateRole: pickFields(updateRole, userView("adminMutation")),
     });
   } catch (error) {
     return next(error);
@@ -99,8 +102,8 @@ export const promoteSellerToAdmin = async (
         message: "User with this email already exists",
       });
     }
-    const user = await prisma.users.create({
-      omit: { password: true },
+    const user: any = await prisma.users.create({
+      select: userView("adminMutation"),
       data: {
         name: seller.name,
         email: seller.email,
@@ -117,7 +120,11 @@ export const promoteSellerToAdmin = async (
 
     res
       .status(200)
-      .json({ success: true, message: "Seller promoted to admin", user });
+      .json({
+        success: true,
+        message: "Seller promoted to admin",
+        user: pickFields(user, userView("adminMutation")),
+      });
   } catch (error) {
     return next(error);
   }
