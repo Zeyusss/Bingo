@@ -403,12 +403,23 @@ export const refreshToken = async (
       return next(new AuthError("Forbidden ! User/Seller not found"));
     }
 
-    // The token's role claim is stale the moment an admin is demoted; the
-    // database is the authority on what this account is right now.
+    // The row is the authority on demotion, never on promotion.
+    //
+    // It used to be read for the role unconditionally, so an account whose row
+    // says admin had its storefront session promoted on refresh: the new access
+    // token went into admin_access_token, which isAuthenticated reads first, and
+    // every later request was an admin one - chat (`req.role !== "user"`) and
+    // the isUser blog routes refused the buyer, while the hasUserAccount routes
+    // kept working because that guard only checks the account exists.
+    //
+    // A session's role is the one it was signed in as. An admin token whose
+    // account is no longer an admin still drops to user, which is the case this
+    // read exists for.
     const effectiveRole: "user" | "seller" | "admin" =
       decoded.role === "seller"
         ? "seller"
-        : (account as { role?: string }).role === "admin"
+        : decoded.role === "admin" &&
+            (account as { role?: string }).role === "admin"
           ? "admin"
           : "user";
 
