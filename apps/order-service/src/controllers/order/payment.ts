@@ -1084,13 +1084,19 @@ export const createPaymentSession = async (
       });
     }
 
-    // Known edge, not handled here: the check-then-pay race. The intent status
-    // is read, and between that read and the claim below the buyer can pay. The
-    // order is then abandoned and its stock released while the money landed.
-    // The only cover is the webhook's replaced-session branch, which refunds a
-    // payment that arrives for a session the buyer has moved on from; there is
-    // no test that drives that sequence, and the stock has already gone back to
-    // the shelf by then.
+    // The check-then-pay race, and what covers it. The intent status is read
+    // before anything is closed, and between that read and the claim below the
+    // buyer can pay. Two things keep that from losing the money: an intent that
+    // is live - succeeded, processing, requires_capture - is never closed here
+    // (closeReplacedSession returns before it releases anything), and the claim
+    // is conditional on the order still reading pending_payment, so a webhook
+    // that landed first wins and this path leaves the order alone.
+    //
+    // Driven by create-payment-session.spec.ts: "leaves the old order pending
+    // when its intent has already been paid", "... when its intent cannot be
+    // read", "cancels every intent the replaced session could charge, once
+    // each", "keeps the old orders when one of its intents may still charge",
+    // and the stale-order sweep cases above.
     //
     // Whatever the pointer says, a buyer has one live checkout. An old
     // checkout whose window ran out (both redis keys expired, the buyer walked
