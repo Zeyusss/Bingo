@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import {
   addUserAddress,
   createShop,
@@ -46,6 +46,7 @@ import { hasUserAccount, isSeller } from '@packages/middleware/authorizeRoles';
 import { changePasswordLimiter, loginRateLimiter, logoutLimiter, otpRateLimiter, refreshRateLimiter, sensitiveRouteLimiter } from '../middleware/loginRateLimiter';
 import { accountAttemptGate } from '../middleware/accountAttemptLimiter';
 import { accountWriteLimit } from '../middleware/accountWriteLimiter';
+import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 
 
 const router: Router = express.Router();
@@ -116,7 +117,30 @@ router.put("/update-profile-phone", isAuthenticatedFresh, userCsrf, hasUserAccou
 router.put("/update-user-profile", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("profile")), updateUserProfile);
 // Follow and unfollow, one bucket: sixty a minute per account. A person follows
 // a shop once; a loop here writes a follow row and a counter per request.
-router.post("/follow-shop", isAuthenticated, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("follows")), followShop);
+// EXPERIMENT (row 328, #637): this one route builds its options as a literal at
+// the registration instead of calling accountWriteLimit("follows"). Same window,
+// same ceiling, same account key, same store. The other eleven stay as they are
+// so one CI run separates the argument shape from everything else.
+router.post(
+  "/follow-shop",
+  isAuthenticated,
+  userCsrf,
+  hasUserAccount,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("auth-follow-write"),
+    keyGenerator: (req: any): string =>
+      `account:${req.user?.id ?? req.seller?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: `Too many follow changes. Please wait a minute and try again.`,
+    },
+  }),
+  followShop
+);
 router.post("/unfollow-shop", isAuthenticated, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("follows")), unfollowShop);
 router.get("/user-followed-shops", isAuthenticated, hasUserAccount, getUserFollowedShops);
 export default router;
