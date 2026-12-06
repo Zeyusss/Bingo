@@ -24,8 +24,8 @@ const PaymentMethodsPanel: React.FC = () => (
     </p>
 
     <p>
-      <strong>14 Days Money Back Guarantee:</strong> Refund requests are
-      accepted within 14 days of purchase.
+      <strong>14 Days Money Back Guarantee (card payments):</strong> Refund
+      requests are accepted within 14 days of purchase.
     </p>
   </div>
 );

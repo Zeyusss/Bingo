@@ -55,3 +55,7 @@ it("makes the refund statement once, under a plain heading", () => {
   expect(html.match(/within 14 days of purchase/g)).toHaveLength(1);
   expect(html).toContain("Payment methods</h4>");
 });
+
+it("scopes the money-back guarantee to card payments", () => {
+  expect(html).toContain("14 Days Money Back Guarantee (card payments)");
+});
