@@ -6,8 +6,8 @@
 // two rows read as default and the cart preselected whichever came first.
 //
 // These cases pin the write shapes: the clear is keyed on the user, never on the
-// field. The schema default flip is held behind the backfill (one deliberate
-// default per account) and is not in this change. The end-to-end case needs a
+// field, and the first address an account saves is the default. The schema
+// default is false, which the writer agrees with. The end-to-end case needs a
 // database and is skipped below.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
