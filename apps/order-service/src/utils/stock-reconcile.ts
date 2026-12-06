@@ -53,6 +53,13 @@ export type StockReconcileResult = {
   excessProducts: number;
   /** Units those products hold beyond their rows. */
   excessUnits: number;
+  /**
+   * The first few products behind `excessProducts`, so the surplus has an
+   * identity an operator can look at. Capped at `MAX_EXCESS_SAMPLES`: two
+   * integers in a job's details are not something anyone can act on, and an
+   * uncapped list is not something a log should carry.
+   */
+  excessSamples: Array<{ id: string; title: string; stored: number; held: number }>;
   /** Held rows pointing at a product that no longer exists. Reported, never written. */
   danglingRows: number;
   danglingUnits: number;
@@ -64,6 +71,10 @@ export type StockReconcileResult = {
 // leaves the rest for the next run. The number is a slice, not a judgement:
 // a backlog that size is worked off, not refused.
 export const MAX_STOCK_FIXES_PER_RUN = 50;
+
+// How many of the products holding a surplus are named in a run. The count and
+// the units are always exact; this is how many of them get a line.
+export const MAX_EXCESS_SAMPLES = 10;
 
 // More held units than this for one product is not believable here. Reported and
 // left alone rather than written into the counter.
@@ -159,6 +170,7 @@ export const reconcileReservedStock = async ({
   }
 
   const differing: Differing[] = [];
+  const excessSamples: StockReconcileResult['excessSamples'] = [];
   let excessProducts = 0;
   let excessUnits = 0;
   const result: StockReconcileResult = {
@@ -169,6 +181,7 @@ export const reconcileReservedStock = async ({
     unwritable: 0,
     excessProducts: 0,
     excessUnits: 0,
+    excessSamples,
     danglingRows,
     danglingUnits,
   };
@@ -188,6 +201,12 @@ export const reconcileReservedStock = async ({
       // Expected on the legacy path, so this is a count and a line, not a fix.
       excessProducts += 1;
       excessUnits += stored - held;
+      if (excessSamples.length < MAX_EXCESS_SAMPLES) {
+        excessSamples.push({ id: product.id, title: product.title, stored, held });
+        logger.warning(
+          `Reserved stock reconcile: product ${product.id} (${product.title}) stores reservedStock ${stored}, held rows say ${held}: ${stored - held} unit(s) beyond its rows. Left alone, because a checkout session from before the reservation table holds units with no row.`,
+        );
+      }
     }
   }
   result.differing = differing.length;
@@ -197,8 +216,14 @@ export const reconcileReservedStock = async ({
   // An absent counter reads as 0 and can never be matched by a conditional
   // write, so those are kept out of the slice: spending the ceiling on products
   // this job cannot fix would leave the fixable ones waiting behind a backlog
-  // that never shrinks. The check is a round trip, so it stops as soon as the
-  // slice is full.
+  // that never shrinks.
+  //
+  // Every differing product is examined, not only the ones that fit in the
+  // slice, because `unwritable` is a number an operator acts on: counting only
+  // the ones reached before the slice filled would report a fraction of the
+  // products that need the backfill script on any run with a backlog. The check
+  // is one count per product whose counter reads 0, which is normally none or a
+  // handful, and it writes nothing.
   const fixable: Differing[] = [];
   for (const item of differing) {
     if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
@@ -208,8 +233,11 @@ export const reconcileReservedStock = async ({
       );
       continue;
     }
+    // The ceiling is checked before the push: a run allowed zero fixes must
+    // write none, and a product past the ceiling is left for the next run
+    // rather than added to a slice that has no room for it.
+    if (fixable.length >= maxFixes) continue;
     fixable.push(item);
-    if (fixable.length >= maxFixes) break;
   }
 
   if (differing.length > fixable.length) {

@@ -6,6 +6,7 @@
 import {
   reconcileReservedStock,
   MAX_STOCK_FIXES_PER_RUN,
+  MAX_EXCESS_SAMPLES,
 } from "../../apps/order-service/src/utils/stock-reconcile";
 
 type Product = { id: string; title: string; reservedStock?: number | null };
@@ -202,6 +203,88 @@ describe("reconcileReservedStock", () => {
     expect(second).toMatchObject({ differing: 0, fixed: 0 });
     expect(second.stopped).toBeUndefined();
     expect(products[0].reservedStock).toBe(4);
+  });
+
+  it("counts an unwritable product past the slice, so the number an operator reads is the real one", async () => {
+    const products: Product[] = [
+      { id: "p1", title: "Fixable one", reservedStock: 0 },
+      { id: "p2", title: "Fixable two", reservedStock: 0 },
+      { id: "p3", title: "Needs the backfill" },
+    ];
+    const { prisma, writes } = makePrisma(
+      products,
+      { p1: 1, p2: 1, p3: 2 },
+      { counterAbsent: ["p3"] },
+    );
+
+    const result = await reconcileReservedStock({
+      prisma,
+      logger: makeLogger(),
+      apply: true,
+      maxFixes: 1,
+    });
+
+    // The slice holds one product; the unwritable one is past it and still counted.
+    expect(writes).toHaveLength(1);
+    expect(result).toMatchObject({ differing: 3, fixed: 1, unwritable: 1 });
+  });
+
+  it("fixes the short product and only reports the surplus one in the same run", async () => {
+    const products: Product[] = [
+      { id: "short", title: "Lamp", reservedStock: 2 },
+      { id: "surplus", title: "Rug", reservedStock: 7 },
+    ];
+    const { prisma, writes } = makePrisma(products, { short: 5, surplus: 2 });
+
+    const result = await reconcileReservedStock({ prisma, logger: makeLogger(), apply: true });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0].where).toEqual({ id: "short", reservedStock: 2 });
+    expect(result).toMatchObject({
+      differing: 1,
+      fixed: 1,
+      excessProducts: 1,
+      excessUnits: 5,
+      excessSamples: [{ id: "surplus", title: "Rug", stored: 7, held: 2 }],
+    });
+  });
+
+  it("names at most ten of the surplus products and counts every one of them", async () => {
+    const products: Product[] = Array.from({ length: 12 }, (_, index) => ({
+      id: `s${index}`,
+      title: `Surplus ${index}`,
+      reservedStock: 5,
+    }));
+    const { prisma, writes } = makePrisma(products, {});
+    const logger = makeLogger();
+
+    const result = await reconcileReservedStock({ prisma, logger, apply: true });
+
+    expect(MAX_EXCESS_SAMPLES).toBe(10);
+    expect(result.excessSamples).toHaveLength(10);
+    expect(result).toMatchObject({ excessProducts: 12, excessUnits: 60, fixed: 0 });
+    expect(writes).toHaveLength(0);
+    const sampleLines = logger.warning.mock.calls.filter(([line]: [string]) =>
+      line.includes("beyond its rows"),
+    );
+    expect(sampleLines).toHaveLength(10);
+  });
+
+  it("writes nothing when the ceiling is zero, even with a short product waiting", async () => {
+    const { prisma, writes } = makePrisma([{ id: "p1", title: "Lamp", reservedStock: 0 }], {
+      p1: 3,
+    });
+
+    const result = await reconcileReservedStock({
+      prisma,
+      logger: makeLogger(),
+      apply: true,
+      maxFixes: 0,
+    });
+
+    expect(writes).toHaveLength(0);
+    expect(result).toMatchObject({ differing: 1, fixed: 0 });
+    expect(result.stopped).toContain("more than the 0 a run may rewrite");
   });
 
   it("leaves a product with no held rows and a zero counter alone", async () => {

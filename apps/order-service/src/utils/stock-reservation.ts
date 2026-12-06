@@ -303,8 +303,11 @@ export async function commitReservation(
       committed.push(item.productId);
     } else {
       // The row is committed but the counter was already short of it, so
-      // reservedStock and the rows now disagree. Only reachable when something
-      // moved the counter outside the rows: a repair case, not a drift path.
+      // reservedStock and the rows now disagree, and the caller takes this line
+      // from available stock. A lost increment or decrement lands exactly here,
+      // so this is a drift path rather than a one-off repair: it recurs on every
+      // commit of that product until the counter is put back in step, which is
+      // what the reserved stock reconcile exists to do.
       logger.warning(
         `Reservation row ${row.id} for product ${item.productId} committed in session ${details.sessionId} (order ${details.orderId}) but the product had no reserved stock to convert; reservedStock is short of its rows.`,
       );
