@@ -105,6 +105,11 @@ it("keeps a buyer session a buyer session when the account's row says admin", as
   // The promotion is what broke chat and the blog routes: the admin cookie is
   // read first, so writing it here is what made every later request an admin one.
   expect(setCookie).not.toHaveBeenCalledWith(res, "admin_access_token", expect.anything());
+  // The refresh cookie is written on its own branch, so it is asserted on its
+  // own: a user access token next to an admin refresh token is the same bug from
+  // the other end, and it would land on the next refresh.
+  expect(setCookie).toHaveBeenCalledWith(res, "refresh_token", "new-refresh");
+  expect(setCookie).not.toHaveBeenCalledWith(res, "admin_refresh_token", expect.anything());
   expect(next).not.toHaveBeenCalled();
 });
 
@@ -117,5 +122,22 @@ it("still drops an admin session to user when the account is no longer an admin"
   expect(signAccessToken).toHaveBeenCalledWith("user-2", "user", 0);
   expect(setCookie).toHaveBeenCalledWith(res, "access_token", "access-for-admin");
   expect(setCookie).not.toHaveBeenCalledWith(res, "admin_access_token", expect.anything());
+  expect(setCookie).toHaveBeenCalledWith(res, "refresh_token", "new-refresh");
+  expect(setCookie).not.toHaveBeenCalledWith(res, "admin_refresh_token", expect.anything());
   expect(retireRefreshToken).toHaveBeenCalled();
+});
+
+it("keeps an admin session an admin session", async () => {
+  const res = await refreshWith(
+    { id: "user-3", role: "admin" },
+    { id: "user-3", role: "admin", tokenVersion: 0, isBlocked: false, isDeleted: false },
+  );
+
+  // The other half of the rule, and the case that stops a future "fix" from
+  // making effectiveRole always "user" and leaving the two cases above green.
+  expect(signAccessToken).toHaveBeenCalledWith("user-3", "admin", 0);
+  expect(setCookie).toHaveBeenCalledWith(res, "admin_access_token", "access-for-admin");
+  expect(setCookie).toHaveBeenCalledWith(res, "admin_refresh_token", "new-refresh");
+  expect(setCookie).not.toHaveBeenCalledWith(res, "access_token", expect.anything());
+  expect(next).not.toHaveBeenCalled();
 });
