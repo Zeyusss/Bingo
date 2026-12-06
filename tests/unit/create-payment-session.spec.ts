@@ -48,6 +48,9 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findMany: jest.fn() },
     orders: { create: jest.fn(), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    // The release gives the units back with one raw conditional write, and asks
+    // whether the counter is absent with a raw find.
+    $runCommandRaw: jest.fn(),
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
       findMany: jest.fn().mockResolvedValue([]),
@@ -118,6 +121,9 @@ beforeEach(() => {
   db.stock_reservations.count.mockResolvedValue(0);
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.$runCommandRaw.mockImplementation(async (command: any) =>
+    command.update ? { n: 1, nModified: 1, ok: 1 } : { cursor: { firstBatch: [] } },
+  );
   mockedRedis.get.mockResolvedValue(null);
   mockedRedis.setex.mockResolvedValue("OK");
   mockedResolveCart.mockResolvedValue({ cart, subtotal: 130 });
@@ -337,10 +343,17 @@ describe("createPaymentSession", () => {
     expect(res.status).toHaveBeenCalledWith(500);
     // The rows are released...
     expect(db.stock_reservations.updateMany).toHaveBeenCalledTimes(2);
-    expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-a", reservedStock: { gte: 2 } },
-      data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
-    });
+    // Each give-back is one conditional raw write, and its filter is what decides
+    // whether the counter covers the row or is not there at all.
+    expect(
+      db.$runCommandRaw.mock.calls
+        .map((call: any[]) => call[0])
+        .filter((command: any) => command.update)
+        .map((command: any) => command.updates[0].q),
+    ).toEqual([
+      { _id: { $oid: "product-a" }, $or: [{ reservedStock: null }, { reservedStock: { $gte: 2 } }] },
+      { _id: { $oid: "product-b" }, $or: [{ reservedStock: null }, { reservedStock: { $gte: 1 } }] },
+    ]);
     // ...and the recovery email for the cart is suppressed, while the orders
     // stay pending_payment so the cron can still release their rows.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
@@ -630,6 +643,22 @@ describe("createPaymentSession", () => {
         if (args.data.quantity?.increment) row.quantity += args.data.quantity.increment;
         if (args.data.quantity?.decrement) row.quantity -= args.data.quantity.decrement;
         return { count: 1 };
+      });
+      // The release's give-back is a raw pipeline write, so the book answers that
+      // command too: the filter it sends is the one that decides whether a counter
+      // covers the row or is absent, and the pipeline is what moves both numbers.
+      db.$runCommandRaw.mockImplementation(async (command: any) => {
+        if (!command.update) return { cursor: { firstBatch: [] } };
+        const update = command.updates[0];
+        const book = products[update.q._id.$oid];
+        if (!book) return { n: 0, nModified: 0, ok: 1 };
+        const quantity = update.u[0].$set.stock.$add[1];
+        const covers =
+          typeof book.reservedStock !== "number" || book.reservedStock >= quantity;
+        if (!covers) return { n: 0, nModified: 0, ok: 1 };
+        book.stock += quantity;
+        if (typeof book.reservedStock === "number") book.reservedStock -= quantity;
+        return { n: 1, nModified: 1, ok: 1 };
       });
       db.products.updateMany.mockImplementation(async (args: any) => {
         const book = products[args.where.id];

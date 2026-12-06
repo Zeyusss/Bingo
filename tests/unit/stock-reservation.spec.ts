@@ -3,13 +3,14 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    products: { updateMany: jest.fn() },
+    products: { updateMany: jest.fn(), findUnique: jest.fn() },
     stock_reservations: {
       count: jest.fn(),
       findMany: jest.fn(),
       updateMany: jest.fn(),
     },
     $transaction: jest.fn(),
+    $runCommandRaw: jest.fn(),
   },
 }));
 
@@ -39,9 +40,24 @@ import { ValidationError } from "@packages/error-handler";
 
 const db = prisma as any;
 
+// The two raw commands the release makes, answered the way Mongo answers them: an
+// update reports how many documents its filter matched, and the absence check is a
+// find that returns the product only when its counter is absent.
+const rawAnswers =
+  ({ matched = 1, absentFor = [] as string[] } = {}) =>
+  async (command: any) => {
+    if (command.update) return { n: matched, nModified: matched, ok: 1 };
+    const id = command.filter?._id?.$oid;
+    return { cursor: { firstBatch: absentFor.includes(id) ? [{ _id: { $oid: id } }] : [] } };
+  };
+const rawUpdates = () => db.$runCommandRaw.mock.calls.filter((call: any[]) => call[0]?.update);
+
 // A transaction handle that talks to the same mocked collections.
 const tx = () => ({
   products: db.products,
+  // The give-back and the absence check both run on the transaction handle: the
+  // driver attaches the session, so the raw write rolls back with the claim.
+  $runCommandRaw: db.$runCommandRaw,
   stock_reservations: {
     ...db.stock_reservations,
     findUnique: jest.fn().mockResolvedValue(null),
@@ -56,6 +72,13 @@ beforeEach(() => {
   // inside it is still visible to the assertions below.
   db.$transaction.mockImplementation(async (fn: any) => fn(tx()));
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  // A product whose counter is there: the miss path distinguishes an absent
+  // counter and a missing product from a counter that is merely short.
+  db.products.findUnique.mockResolvedValue({ id: "product-1", reservedStock: 2 });
+  // No product is missing its counter unless a test says so. Absence is asked
+  // for with a raw command, because Prisma answers the schema default for an
+  // absent field and cannot filter a required field for absence.
+  db.$runCommandRaw.mockImplementation(rawAnswers());
   // No rows by default: a session from before the table existed.
   db.stock_reservations.count.mockResolvedValue(0);
   db.stock_reservations.findMany.mockResolvedValue([]);
@@ -246,9 +269,40 @@ describe("releaseReservation", () => {
       where: { id: "row-1", state: "held" },
       data: { state: "released" },
     });
-    expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", reservedStock: { gte: 2 } },
-      data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
+    // One conditional write moves the counter and the stock together. The filter
+    // matches a counter that covers the row or is not there at all, so a counter
+    // created between the two steps of an older version of this change cannot be
+    // left holding units that went back to the shelf.
+    expect(rawUpdates()).toHaveLength(1);
+    expect(rawUpdates()[0][0]).toEqual({
+      update: "products",
+      updates: [
+        {
+          q: {
+            _id: { $oid: "product-1" },
+            $or: [{ reservedStock: null }, { reservedStock: { $gte: 2 } }],
+          },
+          u: [
+            {
+              $set: {
+                stock: { $add: ["$stock", 2] },
+                reservedStock: {
+                  $cond: [
+                    { $in: [{ $type: "$reservedStock" }, ["missing", "null"]] },
+                    "$$REMOVE",
+                    { $subtract: ["$reservedStock", 2] },
+                  ],
+                },
+                // Prisma applies @updatedAt client-side, so a raw write has to set
+                // it or this product's counter moves without its timestamp moving.
+                updatedAt: "$$NOW",
+              },
+            },
+          ],
+          multi: false,
+          upsert: false,
+        },
+      ],
     });
   });
 
@@ -269,7 +323,10 @@ describe("releaseReservation", () => {
 
     expect(db.$transaction).toHaveBeenCalledTimes(1);
     expect(db.stock_reservations.updateMany).toHaveBeenCalledTimes(1);
-    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    expect(rawUpdates()).toHaveLength(1);
+    // And the give-back went through the transaction handle, not the client, so it
+    // commits with the claim or not at all.
+    expect(db.products.updateMany).not.toHaveBeenCalled();
   });
 
   it("logs a counter move that fails inside the transaction and releases the next row", async () => {
@@ -278,9 +335,11 @@ describe("releaseReservation", () => {
       { id: "row-1", productId: "product-1", quantity: 2 },
       { id: "row-2", productId: "product-2", quantity: 1 },
     ]);
-    // Not a write conflict: that one is retried now, and this test is about a
-    // failure that is not going to clear on a second try.
-    db.products.updateMany.mockRejectedValueOnce(new Error("db hiccup"));
+    // Not a write conflict: that one is retried, and this test is about a failure
+    // that is not going to clear on a second try.
+    db.$runCommandRaw
+      .mockRejectedValueOnce(new Error("db hiccup"))
+      .mockImplementation(rawAnswers());
 
     await releaseReservation({
       sessionId: "session-1",
@@ -291,9 +350,11 @@ describe("releaseReservation", () => {
       reason: "test release",
     });
 
-    // The failed row is rolled back with its claim, and the other row still goes.
+    // The failed row is rolled back with its claim, and the other row still goes:
+    // one give-back that threw, one that moved.
     expect(db.$transaction).toHaveBeenCalledTimes(2);
-    expect(db.products.updateMany).toHaveBeenCalledTimes(2);
+    expect(rawUpdates()).toHaveLength(2);
+    expect(rawUpdates()[1][0].updates[0].q._id).toEqual({ $oid: "product-2" });
   });
 
   it("retries a release that loses a write race instead of calling the counter short", async () => {
@@ -356,7 +417,9 @@ describe("releaseReservation", () => {
     db.stock_reservations.findMany.mockResolvedValue([
       { id: "row-1", productId: "product-1", quantity: 2 },
     ]);
-    db.products.updateMany.mockResolvedValue({ count: 0 });
+    // The counter is there and does not cover the row: the conditional give-back
+    // matches nothing.
+    db.$runCommandRaw.mockImplementation(rawAnswers({ matched: 0 }));
 
     const out = await releaseReservation({
       sessionId: "session-1",
@@ -367,6 +430,157 @@ describe("releaseReservation", () => {
     expect(out).toEqual({ released: 0, stuck: 1 });
     // One attempt: this is the case the reconcile repairs, not a race.
     expect(db.$transaction).toHaveBeenCalledTimes(1);
+    // A write that matched nothing is only a short counter if the product is still
+    // there, so the transaction looks it up once before aborting.
+    expect(db.products.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a row whose product is gone without writing any stock", async () => {
+    // A row whose product no longer exists holds units that cannot exist. Left
+    // held, it is the only thing keeping its order in the abandonment sweep, so
+    // the order would be retried for ever and never finish.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    db.$runCommandRaw.mockImplementation(rawAnswers({ matched: 0 }));
+    db.products.findUnique.mockResolvedValue(null);
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+    // The give-back was attempted and was the only product write: there is nothing
+    // to give the units back to, and no stock was invented for a product that is
+    // not there.
+    expect(rawUpdates()).toHaveLength(1);
+    const logger = (globalThis as any).__logger;
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("released with no stock write"),
+    );
+  });
+
+  it("releases a row whose product has no counter, and puts the units back on the shelf", async () => {
+    // An absent reservedStock can never satisfy the conditional, so without this
+    // the row would stay held for ever and the reconcile would keep counting the
+    // product as unwritable.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    // The shape Prisma actually returns for a product with no reservedStock key:
+    // the schema default, present as a number. A mock returning `null` would be
+    // a shape this model cannot produce.
+    db.products.findUnique.mockResolvedValue({ id: "product-1", reservedStock: 0 });
+    db.$runCommandRaw.mockImplementation(rawAnswers({ absentFor: ["product-1"] }));
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+    // The same conditional write as any other release, and it moved: the filter's
+    // `reservedStock: null` arm is what matches a counter that was never written,
+    // and `$$REMOVE` is what leaves it absent rather than writing a zero.
+    expect(rawUpdates()).toHaveLength(1);
+    const logger = (globalThis as any).__logger;
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("no reservedStock counter"),
+    );
+    // The absence check is a raw find on the same field, asked the way the
+    // reconcile asks it - not a where-clause Prisma would reject for a required
+    // Int - and it only decides which line is logged.
+    expect(db.$runCommandRaw).toHaveBeenCalledWith(
+      expect.objectContaining({
+        find: "products",
+        filter: { _id: { $oid: "product-1" }, reservedStock: null },
+      }),
+    );
+  });
+
+  it("keeps releasing the session's other rows when one row loses every race", async () => {
+    // A release that rejects takes the whole session with it: the loop stops, and
+    // nine of the ten callers bare-await the release, so the throw becomes a 500 on
+    // a cancel path - in shared.ts it lands between closing the orders and telling
+    // the buyer about a refund that was already recorded.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+      { id: "row-2", productId: "product-2", quantity: 1 },
+    ]);
+    const conflict = Object.assign(new Error("Write conflict during plan execution"), {
+      code: "P2034",
+    });
+    db.$transaction
+      // Row 1's three attempts.
+      .mockRejectedValueOnce(conflict)
+      .mockRejectedValueOnce(conflict)
+      .mockRejectedValueOnce(conflict)
+      // Row 2 releases normally.
+      .mockImplementationOnce(async (fn: any) => fn(tx()));
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [
+        { productId: "product-1", quantity: 2 },
+        { productId: "product-2", quantity: 1 },
+      ],
+      reason: "test release",
+    });
+
+    // The caller gets an outcome, not a rejection, and row 1's units are still
+    // counted as reserved because its claim rolled back with every attempt.
+    expect(out).toEqual({ released: 1, stuck: 1 });
+    expect(db.$transaction).toHaveBeenCalledTimes(4);
+    expect(db.stock_reservations.updateMany).toHaveBeenCalledWith({
+      where: { id: "row-2", state: "held" },
+      data: { state: "released" },
+    });
+    const logger = (globalThis as any).__logger;
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to release reservation row row-1"),
+    );
+  });
+
+  it("treats a refused raw write as a failure instead of a release", async () => {
+    // $runCommandRaw answers ok: 1 with n: 0 when it rejects a pipeline and puts
+    // the reason in writeErrors, which reads exactly like "nothing to release".
+    // Inside a transaction the error aborts the transaction instead, but the check
+    // is what keeps a refused write from counting as a release if the driver ever
+    // stops attaching the session - the same failure the rollback spec guards.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    db.$runCommandRaw.mockImplementation(async (command: any) =>
+      command.update
+        ? {
+            n: 0,
+            nModified: 0,
+            ok: 1,
+            writeErrors: [{ index: 0, code: 168, errmsg: "Unrecognized expression" }],
+          }
+        : { cursor: { firstBatch: [] } },
+    );
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 0, stuck: 1 });
+    // Not retried: a refused pipeline is not a race.
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    const logger = (globalThis as any).__logger;
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to release reservation row row-1"),
+    );
   });
 
   it("does nothing the second time it is called for the same session", async () => {
@@ -386,7 +600,8 @@ describe("releaseReservation", () => {
     await releaseReservation(details);
     await releaseReservation(details);
 
-    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    // The second call finds the row already released and never reaches the product.
+    expect(rawUpdates()).toHaveLength(1);
   });
 
   it("releases nothing when the session's rows are all committed or released", async () => {
@@ -602,13 +817,12 @@ describe("releaseReservation when the counter cannot cover the row", () => {
       reason: "test release again",
     });
 
-    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
-    expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", reservedStock: { gte: 2 } },
-      data: {
-        stock: { increment: 2 },
-        reservedStock: { decrement: 2 },
-      },
+    // One give-back for two releases: the second found the row already released
+    // and never reached the product.
+    expect(rawUpdates()).toHaveLength(1);
+    expect(rawUpdates()[0][0].updates[0].q).toEqual({
+      _id: { $oid: "product-1" },
+      $or: [{ reservedStock: null }, { reservedStock: { $gte: 2 } }],
     });
   });
 
@@ -620,7 +834,7 @@ describe("releaseReservation when the counter cannot cover the row", () => {
     db.stock_reservations.findMany.mockResolvedValue([
       { id: "row-1", productId: "product-1", quantity: 2 },
     ]);
-    db.products.updateMany.mockResolvedValue({ count: 0 });
+    db.$runCommandRaw.mockImplementation(rawAnswers({ matched: 0 }));
 
     await releaseReservation({
       sessionId: "session-1",
@@ -634,6 +848,6 @@ describe("releaseReservation when the counter cannot cover the row", () => {
     );
     // Nothing was handed back, so the counter and the row still agree that the
     // units are reserved.
-    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    expect(rawUpdates()).toHaveLength(1);
   });
 });
