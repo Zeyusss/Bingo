@@ -122,19 +122,31 @@ app.use(morgan("dev"));
 // the JSON parser touches the body (order-service verifies the signature with
 // bodyParser.raw on its side). Mount it here even though the rest of /order
 // is proxied below: if the webhook endpoint ever points at the gateway, the
-// signature still verifies. No rate limiter - Stripe retries must get through.
-// The webhook path had no limiter at either end: this mount proxies straight to
-// /api/create-order, so the /order mount below - and its apiLimiter - never sees
-// it. Nothing else calls this path (order-service's handler rejects anything
-// without a stripe-signature header, orders.ts:133), so the only traffic to
-// bound is an unauthenticated flood that would otherwise cost an HMAC and a
-// proxied body per request, forever.
+// signature still verifies.
 //
-// Per IP, like every other limiter here, so Stripe's deliveries are counted
-// against Stripe's own addresses and cannot be throttled by browser traffic
-// anywhere else on the platform. The ceiling is higher than the API one because
-// a bulk event or a backlog replay can deliver a burst of events at once, and a
-// 429 here is a retry Stripe schedules rather than a lost event.
+// The limiter below is the one that used to be missing here: this mount proxies
+// straight to /api/create-order, so the /order mount further down - and its
+// apiLimiter - never sees this path. Nothing else calls it (order-service's
+// handler rejects anything without a stripe-signature header, orders.ts:133), so
+// what is bounded is an unauthenticated flood that would otherwise cost an HMAC
+// and a proxied body per request, forever.
+//
+// The ceiling is higher than the API one because a bulk event or a backlog
+// replay delivers a burst of events at once, and a 429 here is a retry Stripe
+// schedules rather than a lost event. No path is exempt: the skip list is passed
+// per limiter and this one gets none, because a mount-stripped path cannot be
+// matched reliably and an unmetered route into the proxy is the thing this
+// closes.
+//
+// Per IP - which depends on `trust proxy` resolving the real client. The default
+// trusts private and loopback peers, so a load balancer on the private network
+// is fine; behind a public-address proxy without TRUST_PROXY set, every caller
+// shares one bucket and the ceiling protects nothing. DEPLOY.md says so at the
+// TRUST_PROXY entry.
+// The health paths, exempt from the general limiters but not from the webhook
+// one: a health check never arrives on the webhook mount.
+const HEALTH_PATHS = ["/gateway-health", "/health"];
+
 const webhookLimiter = createRateLimiter(
   "webhook",
   60 * 1000,
@@ -196,7 +208,8 @@ const generalLimiter = createRateLimiter(
   "general",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_GENERAL_MAX", 100),
-  'Too many requests. Please wait a moment before trying again.'
+  'Too many requests. Please wait a moment before trying again.',
+  HEALTH_PATHS
 );
 
 
@@ -205,7 +218,8 @@ const apiLimiter = createRateLimiter(
   "api",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_API_MAX", 200),
-  'API rate limit exceeded. Please reduce request frequency.'
+  'API rate limit exceeded. Please reduce request frequency.',
+  HEALTH_PATHS
 );
 
 
@@ -213,7 +227,8 @@ const dashboardLimiter = createRateLimiter(
   "dashboard",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_DASHBOARD_MAX", 500),
-  'Dashboard rate limit exceeded. Reducing polling frequency temporarily.'
+  'Dashboard rate limit exceeded. Reducing polling frequency temporarily.',
+  HEALTH_PATHS
 );
 
 
@@ -221,7 +236,8 @@ const monitoringLimiter = createRateLimiter(
   "monitoring",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_MONITORING_MAX", 1000),
-  'Monitoring rate limit exceeded. Please contact system administrator.'
+  'Monitoring rate limit exceeded. Please contact system administrator.',
+  HEALTH_PATHS
 );
 
 // Refresh sits between login and ordinary API use: it must work every 15
@@ -231,7 +247,8 @@ const refreshLimiter = createRateLimiter(
   "refresh",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_REFRESH_MAX", 30),
-  'Too many session refreshes. Please wait a moment before trying again.'
+  'Too many session refreshes. Please wait a moment before trying again.',
+  HEALTH_PATHS
 );
 
 const authLimiter = rateLimit({

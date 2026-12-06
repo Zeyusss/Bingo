@@ -4,7 +4,17 @@ import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 
 // The gateway's limiter factory, in its own module so a test can build a limiter
 // and drive it without booting the gateway.
-export const createRateLimiter = (name: string, windowMs: number, max: number, message: string) => {
+export const createRateLimiter = (
+  name: string,
+  windowMs: number,
+  max: number,
+  message: string,
+  // Paths this limiter does not count. Passed in rather than matched globally:
+  // under `app.use("/mount", limiter, ...)` Express strips the mount, so a
+  // global compare sees "/" for the mounted route and "/health" for
+  // "/mount/health" - which would exempt a real path into the proxy.
+  skipPaths: string[] = [],
+) => {
   return rateLimit({
     windowMs,
     max,
@@ -37,9 +47,7 @@ export const createRateLimiter = (name: string, windowMs: number, max: number, m
         code: "rate_limited",
       });
     },
-    skip: (req: Request) => {
-      return req.path === "/gateway-health" || req.path === "/health";
-    },
+    skip: (req: Request) => skipPaths.includes(req.path),
   });
 };
 
