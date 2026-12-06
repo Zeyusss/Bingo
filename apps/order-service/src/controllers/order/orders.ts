@@ -4,6 +4,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
+import { adminRecipient } from "@packages/libs/notify/admins";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
@@ -172,10 +173,7 @@ const flagPaidOrdersWithoutStock = async (details: {
   );
 
   try {
-    const adminUser = await prisma.users.findFirst({
-      where: { role: "admin" },
-      select: { id: true },
-    });
+    const adminUser = await adminRecipient(logger);
     if (adminUser) {
       await prisma.notifications.create({
         data: {
@@ -257,10 +255,7 @@ export const createOrder = async (
           `payment_intent.succeeded ${paymentIntent.id} carries no ${missing} in its metadata; no orders were touched. Money taken with no order - needs reconciliation.`
         );
         try {
-          const adminUser = await prisma.users.findFirst({
-            where: { role: "admin" },
-            select: { id: true },
-          });
+          const adminUser = await adminRecipient(logger);
           if (adminUser) {
             await prisma.notifications.create({
               data: {
@@ -331,10 +326,7 @@ export const createOrder = async (
               `Second paid intent ${paymentIntent.id} for session ${sessionId}; the order holds ${handledIntent}. Money taken with no order - needs reconciliation.`
             );
             try {
-              const adminUser = await prisma.users.findFirst({
-                where: { role: "admin" },
-                select: { id: true },
-              });
+              const adminUser = await adminRecipient(logger);
               if (adminUser) {
                 await prisma.notifications.create({
                   data: {
@@ -598,10 +590,7 @@ export const createOrder = async (
         }
 
         try {
-          const adminUser = await prisma.users.findFirst({
-            where: { role: "admin" },
-            select: { id: true },
-          });
+          const adminUser = await adminRecipient(logger);
           if (adminUser) {
             await prisma.notifications.create({
               data: {
@@ -849,10 +838,7 @@ export const createOrder = async (
         const sellerIds = [
           ...new Set(disputedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
         ] as string[];
-        const adminUser = await prisma.users.findFirst({
-          where: { role: "admin" },
-          select: { id: true },
-        });
+        const adminUser = await adminRecipient(logger);
         const receivers = [...sellerIds, ...(adminUser ? [adminUser.id] : [])];
         for (const receiverId of receivers) {
           await prisma.notifications.create({
@@ -1223,10 +1209,7 @@ export const createOrder = async (
         const sellerIds = [
           ...new Set(refundedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
         ] as string[];
-        const adminUser = await prisma.users.findFirst({
-          where: { role: "admin" },
-          select: { id: true },
-        });
+        const adminUser = await adminRecipient(logger);
         const receivers = [...sellerIds, ...(adminUser ? [adminUser.id] : [])];
         for (const receiverId of receivers) {
           await prisma.notifications.create({
@@ -1417,10 +1400,7 @@ export const createOrder = async (
         `${eventType} ${failed.id}: ${amount.toFixed(2)} ${currency} did not reach ${destination ?? "its destination"}. ${failed.failure_message ?? failed.failure_code ?? ""}`
       );
       try {
-        const adminUser = await prisma.users.findFirst({
-          where: { role: "admin" },
-          select: { id: true },
-        });
+        const adminUser = await adminRecipient(logger);
         if (adminUser) {
           await prisma.notifications.create({
             data: {
@@ -1468,10 +1448,7 @@ export const createOrder = async (
                 },
               });
             }
-            const adminUser = await prisma.users.findFirst({
-              where: { role: "admin" },
-              select: { id: true },
-            });
+            const adminUser = await adminRecipient(logger);
             if (adminUser) {
               await prisma.notifications.create({
                 data: {
@@ -2391,7 +2368,7 @@ export const disputeDelivery = async (
           data: { title, message, creatorId: req.user.id, receiverId: order.shop.sellerId, redirect_link: `/dashboard/orders` },
         });
       }
-      const adminUser = await prisma.users.findFirst({ where: { role: "admin" }, select: { id: true } });
+      const adminUser = await adminRecipient(logger);
       if (adminUser) {
         await prisma.notifications.create({
           data: { title, message, creatorId: req.user.id, receiverId: adminUser.id, redirect_link: `/dashboard/orders` },
@@ -3004,10 +2981,7 @@ const alertAdminsRefundNeedsManual = async (
   reason?: string,
 ) => {
   try {
-    const adminUser = await prisma.users.findFirst({
-      where: { role: "admin" },
-      select: { id: true },
-    });
+    const adminUser = await adminRecipient(logger);
     if (!adminUser) return;
     await prisma.notifications.create({
       data: {

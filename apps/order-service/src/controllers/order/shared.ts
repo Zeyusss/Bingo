@@ -2,6 +2,7 @@ import { Request } from "express";
 import Stripe from "stripe";
 import { stripeClientOptions } from "@packages/libs/stripe/client";
 import prisma from "@packages/libs/prisma";
+import { adminRecipient } from "@packages/libs/notify/admins";
 import { REFUND_WAITING_TIME } from "../../utils/buyer-refund-copy";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
@@ -206,7 +207,7 @@ const tellAdminACaseHoldsTheRefund = async (details: {
   productId: string;
 }) => {
   try {
-    const admin = await prisma.users.findFirst({ where: { role: "admin" }, select: { id: true } });
+    const admin = await adminRecipient(logger);
     if (!admin) return;
     await prisma.notifications.create({
       data: {
@@ -623,10 +624,7 @@ export const completeOrders = async (
     // buyer's in-app notification stays here: it is a local write with nothing
     // external to wait on, and the buyer lands on the order page expecting it.
     try {
-      const adminUser = await prisma.users.findFirst({
-        where: { role: "admin" },
-        select: { id: true },
-      });
+      const adminUser = await adminRecipient(logger);
 
       await prisma.notifications.create({
         data: {
