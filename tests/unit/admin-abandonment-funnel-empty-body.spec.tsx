@@ -40,13 +40,15 @@ const renderWithBody = (body: unknown) => {
   return renderToStaticMarkup(<AbandonmentFunnel />);
 };
 
-it("renders a 200 with an empty body instead of throwing", () => {
+it("renders an empty state for a 200 whose body has no funnel", () => {
   const html = renderWithBody({});
 
   expect(html).toContain("Order Funnel Analytics (Last 30 Days)");
-  expect(html).toContain("Checkouts Started");
-  expect(html).toContain("Recovery Emails");
-  // No rows, so the section is absent rather than an empty heading.
+  expect(html).toContain("No checkout activity in the last 30 days.");
+  // Not a zeroed funnel dressed as real data, and not the failure card either:
+  // nothing failed, there is simply no funnel in the body.
+  expect(html).not.toContain("Checkouts Started");
+  expect(html).not.toContain("Failed to load funnel data");
   expect(html).not.toContain("Top Abandoned Products");
 });
 

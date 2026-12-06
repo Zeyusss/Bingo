@@ -95,6 +95,33 @@ export default function AbandonmentFunnel() {
     );
   }
 
+  // A 2xx with no funnel at all is the empty case, and it is rendered as one:
+  // no zeros presented as measurements, and not the failure card either, because
+  // nothing failed. The zeros the normalization below falls back to are for a
+  // funnel that is present and short a field, which is a different body.
+  if (!data.funnel) {
+    return (
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-6">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
+            <TrendingDown className="h-5 w-5 text-orange-500" />
+            Order Funnel Analytics (Last 30 Days)
+          </h2>
+          <button
+            onClick={() => refetch()}
+            className="flex items-center gap-2 text-sm text-gray-500 hover:text-gray-700 border border-gray-200 rounded-lg px-3 py-1.5"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Refresh
+          </button>
+        </div>
+        <div className="flex items-center justify-center h-24">
+          <p className="text-sm text-gray-500">No checkout activity in the last 30 days.</p>
+        </div>
+      </div>
+    );
+  }
+
   // Everything below reads fields off the body, so read them through one
   // normalized view. Per field, not per section: a body that has the funnel but
   // only some of its fields (or sends an explicit null) reached
