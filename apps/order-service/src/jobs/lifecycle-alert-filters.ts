@@ -50,8 +50,10 @@ export const unresolvedIntentAgeWhere = (now: number) => ({
 // is out of the delivery clock by definition, and nagging a seller about one is
 // the wrong kind of noise. The gap that leaves is a row written before
 // orders.isDeleted existed, which no Prisma predicate can reach. The fix is
-// scripts/backfill-legacy-defaults.mjs, which sets the default on those rows;
-// until it is run they stay outside this clock. They are the same rows the
+// scripts/backfill-legacy-defaults.mjs, which sets the default on those rows
+// except the ones that carry deletedAt, which it skips on purpose so a deleted
+// order never comes back as live; those stay outside this clock even after it
+// runs, and nothing here reports them. They are the same rows the
 // unresolved-intent digest names without a marker (see reportUnresolvedIntents
 // in ./lifecycle-alerts.ts).
 export const undeliveredCardWhere = (now: number, days = 5) => ({
