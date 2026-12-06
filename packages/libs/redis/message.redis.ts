@@ -49,16 +49,24 @@ export const incrementUnseenCount = async (
   }
 };
 
+// Zero is a fact: nothing in this conversation is unseen. A read that failed is
+// not that fact, so it comes back as undefined and the caller decides what to
+// publish. Collapsing the two is row 384 - during a Redis blip the send path
+// told the receiver "0 unread" while the member for the message it had just
+// delivered was never added, so the badge stayed wrong until the next message
+// in the thread and nothing ever reconciled it.
 export const getUnseenCount = async (
   receiverType: "user" | "seller",
   conversationId: string
-): Promise<number> => {
+): Promise<number | undefined> => {
   try {
     const count = await redis.scard(unseenKey(receiverType, conversationId));
-    return Number.isFinite(count) ? count : 0;
+    // A non-finite answer is a read we cannot trust either, and publishing it as
+    // a number would be the same lie in a different shape.
+    return Number.isFinite(count) ? count : undefined;
   } catch (error) {
     console.error("Failed to read unseen count:", error);
-    return 0;
+    return undefined;
   }
 };
 

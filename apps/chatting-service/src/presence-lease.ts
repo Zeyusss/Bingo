@@ -122,15 +122,22 @@ export const reapLapsed = async (limit = 100): Promise<Array<{ role: "user" | "s
   });
 };
 
-// Unknown is not offline: a Redis failure reads false here only because the
-// caller has nothing better, and callers must not write lastSeen from it.
-export const isIdentityOnline = async (role: "user" | "seller", id: string): Promise<boolean> => {
+// Unknown is not offline. That sentence was here for months while the catch
+// below returned false, so the comment described behaviour the code did not
+// have: during a Redis outage every counterparty read as offline to every buyer
+// and seller (row 387). A failed read now comes back as undefined, and callers
+// leave the field out rather than publishing a fact they do not have. Callers
+// must not write lastSeen from it either way.
+export const isIdentityOnline = async (
+  role: "user" | "seller",
+  id: string,
+): Promise<boolean | undefined> => {
   try {
     const t = await redis.time();
     const now = Number(t[0]) * 1000 + Math.floor(Number(t[1]) / 1000);
     return (await redis.zcount(leaseKey(role, id), `(${now}`, "+inf")) > 0;
   } catch (error) {
     console.error("Failed to read presence:", error);
-    return false;
+    return undefined;
   }
 };
