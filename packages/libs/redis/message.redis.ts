@@ -83,12 +83,3 @@ export const clearSeenMessages = async (
   }
 };
 
-// Reads an online:* key; answers false when Redis is unreachable.
-export const isOnlineKey = async (key: string): Promise<boolean> => {
-  try {
-    return !!(await redis.get(key));
-  } catch (error) {
-    console.error("Failed to read online status:", error);
-    return false;
-  }
-};

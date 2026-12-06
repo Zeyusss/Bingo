@@ -1,13 +1,21 @@
-import redis from "@packages/libs/redis";
 import { Server as HttpServer } from "http";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
+import { randomUUID } from "crypto";
 import { startHeartbeat } from "./heartbeat";
+import redisClient from "@packages/libs/redis";
+import { onBusReconcile, publishLive, registerDeliver, startLiveBus, stopLiveBus } from "./live-bus";
+import {
+  acquireLease,
+  reapLapsed,
+  refreshLease,
+  releaseLease,
+  REFRESH_MS,
+} from "./presence-lease";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
-import { registerLiveSender } from "./live-events";
 import { presenceRecipientKeys } from "./presence-recipients";
 import {
   clearSeenMessages,
@@ -52,21 +60,43 @@ const reportOnce = (
 const SEEN_KEYS_MAX = 500;
 
 const producer = kafka.producer();
-// A person can be connected from several tabs or devices at once.
-const connectedUsers: Map<string, Set<WebSocket>> = new Map();
 
-const sendToUser = (key: string, payload: string) => {
-  connectedUsers.get(key)?.forEach((socket) => {
+// A person can be connected from several tabs or devices at once. This map is
+// one server's own sockets, and it is deliberately the only thing this process
+// knows about who is connected: there is no cross-replica view to keep in sync.
+type SocketMap = Map<string, Set<WebSocket>>;
+const socketMaps = new Set<SocketMap>();
+const reapTimers = new Set<ReturnType<typeof setInterval>>();
+
+const sendToUser = (sockets: SocketMap, key: string, payload: string) => {
+  sockets.get(key)?.forEach((socket) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(payload);
   });
 };
 
-registerLiveSender(sendToUser);
+const sendToLocalSockets = (key: string, payload: string) => {
+  for (const sockets of socketMaps) sendToUser(sockets, key, payload);
+};
 
-const hasOpenSocket = (key: string) =>
-  Array.from(connectedUsers.get(key) ?? []).some(
-    (socket) => socket.readyState === WebSocket.OPEN,
-  );
+// One frame out. Through the bus when it is up, so whichever replica holds the
+// socket receives it; straight to the caller's own sockets when it is not, which
+// is exactly what a single replica did before the bus existed. The local path is
+// not a second delivery while the bus works: the publisher's own subscription is
+// what brings its frame back. "Own sockets" is the caller's map, not every map in
+// the process - a fallback that swept them all would look like cross-replica
+// delivery while the bus was down, and would pass a test that proves nothing.
+const publishFrame = async (from: SocketMap | null, keys: string[], payload: string) => {
+  if (await publishLive(keys, payload)) return true;
+  for (const key of keys) {
+    if (from) sendToUser(from, key, payload);
+    else sendToLocalSockets(key, payload);
+  }
+  return false;
+};
+
+// Controllers push through here - a deleted message, a new conversation - and
+// they have no sockets and no way to know which replica holds one.
+registerDeliver(sendToLocalSockets);
 
 type IncomingMessage = {
   type?: string;
@@ -138,7 +168,75 @@ const checkMessageShape = (data: any): MessageRejection | null => {
 
 export async function createWebSocketServer(server: HttpServer) {
   const wss = new WebSocketServer({ server });
+  // This server's own sockets. A deployment runs one server per process; the
+  // set of maps exists so a test can run two servers with separate maps against
+  // one real Redis, which is the only way to see a frame cross between them.
+  const socketMap: SocketMap = new Map();
+  socketMaps.add(socketMap);
   void connectProducer();
+
+  // The bus carries frames between replicas. A subscriber that drops and comes
+  // back is a window in which frames went nowhere; pub/sub cannot replay them,
+  // so every local client is told to refetch instead of being left stale.
+  void startLiveBus();
+  onBusReconcile(() => {
+    for (const sockets of socketMaps) {
+      for (const key of sockets.keys()) {
+        sendToUser(sockets, key, JSON.stringify({ type: "RESYNC" }));
+      }
+    }
+  });
+
+  // A replica killed without closing its sockets leaves leases that only expire.
+  // This finds the accounts whose last lease lapsed and announces each one once;
+  // the script claims the transition, so two replicas cannot both announce it.
+  // Only where the client can run the script: a test double that cannot would
+  // log a failure on every tick for no one's benefit.
+  const reapTimer =
+    typeof (redisClient as any).eval === "function"
+      ? setInterval(() => {
+    void (async () => {
+      const lapsed = await reapLapsed().catch((error) => {
+        console.error("Presence reaper failed:", error);
+        return [] as Array<{ role: "user" | "seller"; id: string }>;
+      });
+      for (const person of lapsed) {
+        try {
+          if (person.role === "seller") {
+            await prisma.participant.updateMany({
+              where: { sellerId: person.id },
+              data: { lastSeenAt: new Date() },
+            });
+          } else {
+            await prisma.participant.updateMany({
+              where: { userId: person.id },
+              data: { lastSeenAt: new Date() },
+            });
+          }
+          const recipients = await presenceRecipientKeys({
+            id: person.id,
+            isSeller: person.role === "seller",
+          }).catch(() => [] as string[]);
+          if (recipients.length > 0) {
+            await publishFrame(
+              null,
+              recipients,
+              JSON.stringify({
+                type:
+                  person.role === "seller" ? "SELLER_ONLINE_STATUS" : "USER_ONLINE_STATUS",
+                payload: { userId: person.id, isOnline: false },
+              }),
+            );
+          }
+        } catch (error) {
+          console.error("Failed to announce a lapsed presence lease:", error);
+        }
+      }
+    })();
+      }, 60_000)
+      : null;
+  reapTimer?.unref?.();
+  if (reapTimer) reapTimers.add(reapTimer);
   // Browsers send Origin on cross-site WebSocket handshakes; with cookies
   // doing the auth, a page on another site could otherwise open the socket
   // as the victim. Same rule as the gateway: an Origin we do not know is
@@ -200,9 +298,9 @@ export async function createWebSocketServer(server: HttpServer) {
     const registeredUserId =
       decoded.role === "seller" ? `seller_${decoded.id}` : `user_${decoded.id}`;
 
-    const sockets = connectedUsers.get(registeredUserId) ?? new Set<WebSocket>();
+    const sockets = socketMap.get(registeredUserId) ?? new Set<WebSocket>();
     sockets.add(ws);
-    connectedUsers.set(registeredUserId, sockets);
+    socketMap.set(registeredUserId, sockets);
     console.log(`registered websocket for userId:${registeredUserId}`);
 
     let messageCount = 0;
@@ -213,26 +311,18 @@ export async function createWebSocketServer(server: HttpServer) {
     }, RATE_WINDOW_MS);
 
     const isSeller = decoded.role === "seller";
-    const redisKey = isSeller
-      ? `online:seller:${rawUserId}`
-      : `online:user:${rawUserId}`;
-    void (async () => {
-      try {
-        await redis.set(redisKey, "1");
-        await redis.expire(redisKey, 300);
-      } catch (error) {
-        // Presence is best effort: without Redis everyone shows offline.
-        console.error("Failed to mark socket online:", error);
-      }
+    const presenceRole = isSeller ? "seller" : "user" as const;
 
+    // Presence is worth a bus frame: the people who need to hear it may be
+    // connected to the other replica.
+    const announcePresence = async (isOnlineNow: boolean) => {
       const statusMessage = JSON.stringify({
         type: isSeller ? "SELLER_ONLINE_STATUS" : "USER_ONLINE_STATUS",
         payload: {
           userId: rawUserId,
-          isOnline: true,
+          isOnline: isOnlineNow,
         },
       });
-
       // Only the people this account has a conversation with hear about it. A
       // failed lookup sends nothing: presence is not worth telling the whole
       // platform about because the database was slow.
@@ -240,16 +330,35 @@ export async function createWebSocketServer(server: HttpServer) {
         console.error("Failed to resolve presence recipients:", error);
         return [] as string[];
       });
-      recipients.forEach((key) => sendToUser(key, statusMessage));
+      if (recipients.length > 0) await publishFrame(socketMap, recipients, statusMessage);
+    };
+
+    // One lease per socket. The account is online while any replica holds an
+    // unexpired lease, so this tab closing no longer says the person is offline
+    // while another replica still has them - which is what one key per account
+    // used to say.
+    const leaseMember = `${process.env.HOSTNAME || "replica"}:${randomUUID()}`;
+    void (async () => {
+      try {
+        const transition = await acquireLease(presenceRole, rawUserId, leaseMember);
+        // Only the socket that takes the account from no leases to one says
+        // "online"; a second tab on either replica stays quiet.
+        if (transition.cameOnline) await announcePresence(true);
+      } catch (error) {
+        // Presence is best effort: without Redis nobody knows who is online.
+        console.error("Failed to record presence:", error);
+      }
     })();
 
-    const ttlInterval = setInterval(async () => {
+    // Refreshed well inside the lease, so a live socket never lapses and a
+    // crashed replica's leases lapse after LEASE_TTL_MS at most.
+    const leaseInterval = setInterval(async () => {
       try {
-        await redis.expire(redisKey, 300);
+        await refreshLease(presenceRole, rawUserId, leaseMember);
       } catch {
-        // ignore — socket close will clean up
+        // the next tick tries again; a dead process expires on its own
       }
-    }, 60000);
+    }, REFRESH_MS);
 
     // Same cadence: a socket outlives its token, its account or its session by
     // at most a minute.
@@ -476,9 +585,9 @@ export async function createWebSocketServer(server: HttpServer) {
             senderType === "user" ? `user_${rawUserId}` : `seller_${rawUserId}`;
 
           // Count the message in Redis before anyone is told about it. The
-          // consumer counts the same message again under the same member key,
-          // which is a no-op, so the number the receiver sees is the number the
-          // conversation list will show.
+          // consumer sees the row already there and does not count it again, so
+          // the number the receiver is shown is the number the conversation
+          // list will show.
           await incrementUnseenCount(
             receiverType,
             conversationId,
@@ -499,45 +608,48 @@ export async function createWebSocketServer(server: HttpServer) {
             payload: messagePayload,
           });
 
-          if (hasOpenSocket(receiverKey)) {
-            sendToUser(receiverKey, messageEvent);
-            sendToUser(
-              receiverKey,
-              JSON.stringify({
-                type: "UNSEEN_COUNT_UPDATE",
-                payload: {
-                  conversationId,
-                  count: unseenCount,
-                },
-              }),
-            );
+          // One frame out per event, through the bus, so it reaches whichever
+          // replica holds the receiver's sockets. This process no longer reads
+          // its own map to decide whether someone is "offline": the only facts
+          // it has are that the row is stored and that the frame was published.
+          const published = await publishFrame(socketMap, [receiverKey], messageEvent);
+          await publishFrame(
+            socketMap,
+            [receiverKey],
+            JSON.stringify({
+              type: "UNSEEN_COUNT_UPDATE",
+              payload: {
+                conversationId,
+                count: unseenCount,
+              },
+            }),
+          );
 
-            console.log(`Delivered message + unseen count to ${receiverKey}`);
-          } else {
-            console.log(`User ${receiverKey} is offline. Message queued.`);
-          }
+          console.log(
+            `Stored message ${stored?.id ?? "(already stored)"} for ${receiverKey}; delivered ${
+              published ? "through the live bus" : "to this replica's own sockets"
+            }.`,
+          );
 
-          if (hasOpenSocket(senderKey)) {
-            // The echo carries the id of the stored row and the id of the
-            // bubble this tab drew, so the client settles exactly that bubble
-            // and keeps the id it needs to take the message back.
-            sendToUser(
-              senderKey,
-              JSON.stringify({
-                type: "NEW_MESSAGE",
-                payload: rejected.clientMessageId
-                  ? { ...messagePayload, clientMessageId: rejected.clientMessageId }
-                  : messagePayload,
-              }),
-            );
-            console.log(`Echoed message to sender ${senderKey}`);
-          }
+          // The echo carries the id of the stored row and the id of the bubble
+          // this tab drew, so the client settles exactly that bubble and keeps
+          // the id it needs to take the message back.
+          await publishFrame(
+            socketMap,
+            [senderKey],
+            JSON.stringify({
+              type: "NEW_MESSAGE",
+              payload: rejected.clientMessageId
+                ? { ...messagePayload, clientMessageId: rejected.clientMessageId }
+                : messagePayload,
+            }),
+          );
 
           // Fan-out only, now that the row exists: other services still see
           // the message, and a broker that is down or slow can no longer cost
           // the sender their message. The consumer's insert hits the unique
-          // index and is skipped, then it counts the badge, which is the member
-          // the socket just added.
+          // index, skips the row and leaves the badge alone - the member is
+          // already there and may already have been read.
           if (kafkaEnabled) {
             try {
               await producer.send({
@@ -578,52 +690,48 @@ export async function createWebSocketServer(server: HttpServer) {
 
     ws.on("close", async () => {
       stopHeartbeat();
-      clearInterval(ttlInterval);
+      clearInterval(leaseInterval);
       clearInterval(rateInterval);
       clearInterval(sessionInterval);
-      const userSockets = connectedUsers.get(registeredUserId);
+      const userSockets = socketMap.get(registeredUserId);
       userSockets?.delete(ws);
       if (userSockets && userSockets.size > 0) {
         // still connected from another tab or device
         return;
       }
-      connectedUsers.delete(registeredUserId);
+      socketMap.delete(registeredUserId);
       console.log(`Disconnected user ${registeredUserId}`);
+
+      // Giving up the lease is what decides whether anyone is told anything:
+      // another replica may still hold this person, and then the account never
+      // went offline at all.
+      let wentOffline = false;
       try {
-        await redis.del(redisKey);
+        wentOffline = (await releaseLease(presenceRole, rawUserId, leaseMember)).wentOffline;
       } catch (error) {
-        // The key expires on its own; the last-seen update below still matters.
-        console.error("Failed to clear online status:", error);
+        console.error("Failed to release presence lease:", error);
       }
+      if (!wentOffline) return;
 
-      if (decoded.role === "seller") {
-        await prisma.participant.updateMany({
-          where: { sellerId: rawUserId },
-          data: { lastSeenAt: new Date() },
-        });
-      } else {
-        await prisma.participant.updateMany({
-          where: { userId: rawUserId },
-          data: { lastSeenAt: new Date() },
-        });
+      // Last seen is only written when the account really left, so a tab
+      // closing on one replica cannot stamp a time while another replica has a
+      // live socket.
+      try {
+        if (isSeller) {
+          await prisma.participant.updateMany({
+            where: { sellerId: rawUserId },
+            data: { lastSeenAt: new Date() },
+          });
+        } else {
+          await prisma.participant.updateMany({
+            where: { userId: rawUserId },
+            data: { lastSeenAt: new Date() },
+          });
+        }
+      } catch (error) {
+        console.error("Failed to record last seen:", error);
       }
-
-      // Broadcast offline status to all connected users
-      const statusMessage = JSON.stringify({
-        type: isSeller ? "SELLER_ONLINE_STATUS" : "USER_ONLINE_STATUS",
-        payload: {
-          userId: rawUserId,
-          isOnline: false,
-        },
-      });
-
-      // Same recipient rule as the connect handler: the conversations this
-      // account is in, not every socket on the server.
-      const recipients = await presenceRecipientKeys({ id: rawUserId, isSeller }).catch((error) => {
-        console.error("Failed to resolve presence recipients:", error);
-        return [] as string[];
-      });
-      recipients.forEach((key) => sendToUser(key, statusMessage));
+      await announcePresence(false);
     });
     ws.on("error", (err) => {
       console.error("WebSocket error :", err);
@@ -641,7 +749,9 @@ export async function createWebSocketServer(server: HttpServer) {
  */
 export const closeChatSockets = () => {
   const open: WebSocket[] = [];
-  connectedUsers.forEach((sockets) => {
+  for (const timer of reapTimers) clearInterval(timer);
+  reapTimers.clear();
+  for (const sockets of socketMaps) {
     sockets.forEach((socket) => {
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
         open.push(socket);
@@ -652,7 +762,7 @@ export const closeChatSockets = () => {
         }
       }
     });
-  });
+  }
   if (open.length > 0) {
     const timer = setTimeout(() => {
       for (const socket of open) {
@@ -665,4 +775,6 @@ export const closeChatSockets = () => {
     }, 1000);
     timer.unref?.();
   }
+  socketMaps.clear();
+  void stopLiveBus();
 };
