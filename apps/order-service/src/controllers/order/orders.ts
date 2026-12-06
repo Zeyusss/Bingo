@@ -164,14 +164,20 @@ const notifyAdminsAboutPaidOrders = async (details: {
 //
 // Not the released-stock case below: that one stamps the order as waiting to be
 // completed, and this order is not going to be completed - it is cancelled, and
-// the buyer's money is with the platform. So there is no stamp here. The order's
-// own status is the record, the notice is what a person acts on, and a stamp
-// saying "needs reconciliation, stock was released" on a cancelled order would
-// describe a decision nobody has to make any more.
+// the buyer's money is with the platform. So the order carries no
+// needsReconciliationAt stamp; its own status is the record, and a stamp saying
+// "waiting to be completed" would describe a decision nobody has to make.
+//
+// The debt is recorded where a job can find it, though. A notification is a
+// message that scrolls away; the reconciliation queue is re-read at Stripe and
+// escalated until the money is back. Without this the only trace of a charge on
+// a cancelled order was one notification row.
 const tellAdminsAPaidOrderWasCancelled = async (details: {
   orders: Array<any>;
   sessionId: string;
   paymentIntentId: string;
+  eventId: string;
+  amountMinor: number | null;
 }) => {
   const ids = details.orders.map((order: any) => order.id);
   const total = details.orders.reduce(
@@ -189,6 +195,22 @@ const tellAdminsAPaidOrderWasCancelled = async (details: {
     title: "Paid order was cancelled before it completed",
     message: `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed on order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP) that were cancelled while the payment was in flight. Nothing was completed and nothing was refunded. Decide whether to refund the buyer.`,
   });
+  try {
+    await recordReconciliation({
+      eventId: details.eventId,
+      intentId: details.paymentIntentId,
+      sessionId: details.sessionId,
+      kind: "payment landed on an order that was cancelled while it was in flight",
+      amountMinor: details.amountMinor,
+      orderIds: ids,
+    });
+  } catch (queueError) {
+    // The notice is already written, so a person still hears about it; the queue
+    // is what would chase it without one.
+    logger.error(
+      `Could not queue payment ${details.paymentIntentId} for reconciliation after its order(s) ${ids.join(", ")} were cancelled: ${(queueError as Error)?.message}`
+    );
+  }
 };
 
 // A paid order whose units were given back before the money landed.
@@ -1050,6 +1072,9 @@ export const createOrder = async (
           orders: cancelledWhilePaying,
           sessionId,
           paymentIntentId: paymentIntent.id,
+          eventId: event.id,
+          amountMinor:
+            Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
         });
       }
 

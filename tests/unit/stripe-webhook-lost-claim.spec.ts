@@ -199,11 +199,22 @@ describe("a payment whose order lost its claim after the pre-split", () => {
     expect(notice.message).toContain("order-1");
     expect(notice.receiverId).toBe("admin-1");
 
-    // No reconciliation stamp: the order is cancelled, so "waiting to be
+    // No reconciliation stamp on the order: it is cancelled, so "waiting to be
     // completed" would describe a decision nobody has to make any more.
     for (const call of db.orders.updateMany.mock.calls) {
       expect(call[0]?.data?.needsReconciliationAt).toBeUndefined();
     }
+
+    // But the debt goes in the queue, which is what a job re-reads at Stripe
+    // until the money is back. A notification alone scrolls away.
+    expect(recordReconciliation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: "evt_1",
+        intentId: "pi_1",
+        sessionId: "session-1",
+        orderIds: ["order-1"],
+      }),
+    );
   });
 
   it("flags an order that is still waiting for payment when its claim was lost", async () => {
