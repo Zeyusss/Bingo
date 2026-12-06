@@ -10,6 +10,8 @@ jest.mock("@packages/libs/job-runs", () => ({
   getLastJobRun: jest.fn(async () => null),
   getJobHistory: jest.fn(async () => []),
   getJobRecordFailures: (...args: unknown[]) => mockGetJobRecordFailures(...args),
+  getJobRegistry: jest.fn(async () => []),
+  getRecordedJobIds: jest.fn(async () => []),
 }));
 
 import { getAllCronJobs } from "../../apps/admin-service/src/controllers/cron-jobs";
