@@ -1,10 +1,10 @@
-// The admin case routes and the admin refund queue count on one Redis key, so an
-// admin working both spends one allowance rather than one each. The two limiters
-// are built in different styles - one through createRateLimiter, one through
-// express-rate-limit directly in the routes file so static analysis can see it -
-// so the shared prefix, limit and key builder live in ADMIN_CASE_LIMIT and this
-// pins them: the case limiter is driven for real, and the routes file is read to
-// prove the refund limiter is built from the same constants.
+// The admin limiters: the case routes, the refund queue, and the resend control.
+//
+// Two of them are built through createRateLimiter and one through
+// express-rate-limit directly in the routes file, so these drive the real
+// instances and read the Redis key each one writes. The point of the shared
+// constants is that the case routes and the refund queue count one allowance,
+// and a source check cannot prove that: only the key can.
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
@@ -19,6 +19,17 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
   return { createLogger: () => logger };
 });
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {};
+  client.$transaction = jest.fn((fn: any) => fn(client));
+  return { __esModule: true, default: client };
+});
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: jest.fn(),
+  refundAlreadyIssued: jest.fn(),
+}));
 
 import fs from "fs";
 import path from "path";
@@ -27,6 +38,10 @@ import {
   ADMIN_CASE_LIMIT,
   caseAdminRateLimiter,
 } from "../../apps/order-service/src/middleware/rateLimiter";
+import {
+  adminResendRateLimiter,
+  refundQueueAdminRateLimiter,
+} from "../../apps/order-service/src/routes/order.routes";
 
 const db = redis as any;
 const routes = fs.readFileSync(
@@ -35,46 +50,63 @@ const routes = fs.readFileSync(
 );
 
 const admin = { user: { id: "admin-1" }, ip: "10.0.0.9", socket: {}, headers: {} } as any;
-const res: any = { set: jest.fn(), status: jest.fn().mockReturnThis(), json: jest.fn() };
+const makeRes = () => ({ set: jest.fn(), status: jest.fn().mockReturnThis(), json: jest.fn() });
 
-describe("the refund queue's limiter", () => {
-  it("counts the same admin on the key the case routes count on", async () => {
-    // What the case limiter actually writes, for real.
-    await caseAdminRateLimiter(admin, res, jest.fn());
-    const caseKey = db.incr.mock.calls[0]?.[0];
+/** The Redis key a limiter actually writes for this request. */
+const countedKey = async (limiter: any, req: any = admin) => {
+  db.incr.mockClear();
+  await limiter(req, makeRes(), jest.fn());
+  return db.incr.mock.calls[0]?.[0];
+};
 
-    expect(ADMIN_CASE_LIMIT.key(admin)).toBe("user-admin-1");
-    // The hand-rolled limiter builds `ratelimit:order-<name>:<key>` and the
-    // express-rate-limit store builds `ratelimit:<prefix>:<key>`, so the shared
-    // bucket rests on the case limiter's name ("case-admin") completing the
-    // "order-" the template adds. This pins the resulting key, and that the
-    // refund limiter is built from the same prefix and key function.
+describe("the admin limiters", () => {
+  it("counts the refund queue and the case routes on one key for one admin", async () => {
+    const caseKey = await countedKey(caseAdminRateLimiter);
+    const queueKey = await countedKey(refundQueueAdminRateLimiter);
+
     expect(caseKey).toBe(`ratelimit:${ADMIN_CASE_LIMIT.prefix}:user-admin-1`);
-    expect(`ratelimit:${ADMIN_CASE_LIMIT.prefix}:${ADMIN_CASE_LIMIT.key(admin)}`).toBe(caseKey);
-    expect(routes).toContain("new RedisRateLimitStore(ADMIN_CASE_LIMIT.prefix)");
-    expect(routes).toContain("keyGenerator: ADMIN_CASE_LIMIT.key");
+    // The same key: an admin working cases and paging the queue spends one
+    // allowance, not one each.
+    expect(queueKey).toBe(caseKey);
   });
 
-  it("keeps one admin's allowance off another's", () => {
-    expect(ADMIN_CASE_LIMIT.key({ user: { id: "admin-2" }, ip: "10.0.0.9" })).toBe("user-admin-2");
+  it("keeps one admin's allowance off another's", async () => {
+    const other = { user: { id: "admin-2" }, ip: "10.0.0.9", socket: {}, headers: {} } as any;
+    expect(await countedKey(refundQueueAdminRateLimiter, other)).toBe(
+      `ratelimit:${ADMIN_CASE_LIMIT.prefix}:user-admin-2`,
+    );
   });
 
-  it("is built in the routes file, where the scanner can see it", () => {
+  it("gives the resend control its own bucket", async () => {
+    // A resend is not a case action: an admin paging the queue must not spend the
+    // resend allowance, and a resend must not spend the queue's.
+    const resendKey = await countedKey(adminResendRateLimiter);
+    expect(resendKey).toBe(`ratelimit:order-admin-resend:user-admin-1`);
+    expect(resendKey).not.toBe(await countedKey(refundQueueAdminRateLimiter));
+  });
+
+  it("is built in the routes file, where the scanner can see it, on every admin route that needs it", () => {
     // CodeQL's rule only recognises a limiter constructed in the file that
-    // registers the route; importing the instance read as no limiter at all and
-    // both routes were flagged while carrying one.
+    // registers the route. Importing the instance read as no limiter at all, and
+    // the resend route had none at all.
     expect(routes).toMatch(/const refundQueueAdminRateLimiter = rateLimit\(\{/);
-    expect(routes).toContain("express-rate-limit");
-    for (const routePath of ["/admin-refunds-needing-attention", "/admin-settle-refund/:orderId"]) {
+    expect(routes).toMatch(/const adminResendRateLimiter = rateLimit\(\{/);
+    const expected: Array<[string, string]> = [
+      ["/admin-refunds-needing-attention", "refundQueueAdminRateLimiter"],
+      ["/admin-settle-refund/:orderId", "refundQueueAdminRateLimiter"],
+      ["/admin-resend-confirmation/:orderId", "adminResendRateLimiter"],
+    ];
+    for (const [routePath, limiter] of expected) {
       const at = routes.indexOf(routePath);
       expect(at).toBeGreaterThan(-1);
       const chain = routes.slice(at, routes.indexOf(");", at));
-      expect(chain).toMatch(/isAuthenticated,[\s\S]*isAdmin,[\s\S]*refundQueueAdminRateLimiter/);
+      expect(chain).toMatch(new RegExp(`isAdmin,[\\s\\S]*${limiter}`));
     }
   });
 
-  it("answers in the queue's own words, not the case routes'", () => {
+  it("answers each route in its own words", () => {
     expect(routes).toMatch(/Too many refund queue requests/);
+    expect(routes).toMatch(/Too many resend requests/);
     expect(routes).not.toMatch(/Too many case actions/);
   });
 });

@@ -52,7 +52,8 @@ describe("the limiter key", () => {
   });
 
   it("still counts an anonymous request by address", async () => {
-    const limiter = createRateLimiter({ windowMs: 1000, maxRequests: 5, name: "anon" });
+    // The prefix is the whole Redis prefix: no template adds "order-" to it.
+    const limiter = createRateLimiter({ windowMs: 1000, maxRequests: 5, prefix: "order-anon" });
     await call(limiter, { ip: "10.0.0.7" });
     expect(r.incr.mock.calls[0][0]).toBe("ratelimit:order-anon:10.0.0.7");
   });
