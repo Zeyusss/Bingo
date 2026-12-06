@@ -143,7 +143,7 @@ const flagPaidOrdersWithoutStock = async (details: {
     "Payment captured for an order whose stock is no longer held. The order was not completed; refund or re-source it.";
 
   for (const order of details.orders) {
-    await prisma.orders.updateMany({
+    const stamped = await prisma.orders.updateMany({
       // Claimed on the status it was read in, so an order that moved on between
       // the read and here is not this branch's to write.
       where: { id: order.id, status: order.status },
@@ -157,6 +157,14 @@ const flagPaidOrdersWithoutStock = async (details: {
         paymentMethod: order.paymentMethod ?? "Credit Card",
       },
     });
+    if (stamped.count === 0) {
+      // The order left the status it was read in between the read and here, so
+      // it carries no stamp. It is still named in the notification below, so say
+      // why, rather than leave a person hunting for a stamp that is not there.
+      logger.warn(
+        `Could not stamp order ${order.id} as needing reconciliation: it left ${order.status} before the flag was written. It is named in the notification but carries no stamp.`,
+      );
+    }
   }
 
   logger.error(

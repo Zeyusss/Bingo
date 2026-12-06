@@ -39,7 +39,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
-import { stripe } from "../../apps/order-service/src/controllers/order/shared";
+import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 
 const db = prisma as any;
@@ -270,6 +270,20 @@ describe("a paid order whose units are not held any more", () => {
 
   // A session from before the reservation table has no rows to compare against:
   // it completes the way it always did.
+  // The stamp is claimed on the status it was read in, so an order that moved on
+  // in between carries no stamp at all. It is still named in the admin
+  // notification, so the miss is logged rather than left to be discovered.
+  it("logs when the stamp's claim misses", async () => {
+    db.orders.findMany.mockResolvedValue([threeUnits]);
+    db.stock_reservations.findMany.mockResolvedValue([]);
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await run();
+
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("o3"));
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+  });
+
   it("completes a session with no reservation rows at all", async () => {
     db.orders.findMany.mockResolvedValue([threeUnits]);
     db.stock_reservations.count.mockResolvedValue(0);
