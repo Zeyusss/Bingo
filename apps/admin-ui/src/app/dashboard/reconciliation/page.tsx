@@ -16,7 +16,10 @@
 // decides anything: it shows the queue and sends the decision.
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 
@@ -36,6 +39,28 @@ export type ReconciliationQueueRow = {
 
 const money = (value: number) =>
   new Intl.NumberFormat("en-EG", { style: "currency", currency: "EGP" }).format(Number(value ?? 0));
+
+// What the money was paid with, in words. The column printed the stored value, so
+// a row read "card" beside "EGP 487.00" - one of those two is a database value and
+// the operator reading the row should not have to know which. "Cash on Delivery"
+// is what checkout writes, "cash" is the id the cart panel offers, and a hand edit
+// can say COD; all three are the same method.
+const methodLabel = (method?: string | null) => {
+  if (!method) return "-";
+  const lower = method.toLowerCase();
+  if (lower === "cash" || isCashOnDelivery(method)) return "Cash on delivery";
+  if (lower === "card" || lower === "stripe" || lower === "credit card") return "Card";
+  return method;
+};
+
+// Nearly every row carries the same sentence, so it belongs in the header copy and
+// not in a column of its own. A row shows its reason only when it says something
+// the header does not.
+const ownReason = (reason?: string | null) => {
+  const trimmed = (reason ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed === DEFAULT_RECONCILIATION_REASON ? "" : trimmed;
+};
 
 // How long the order has been waiting. The queue is oldest first, so this is the
 // number that says which row to look at next.
@@ -155,93 +180,108 @@ const ReconciliationQueuePage = () => {
         </div>
       )}
 
-      <div className="mt-6 overflow-x-auto rounded-xl border border-gray-200 bg-white">
-        <table className="min-w-full text-sm">
-          <thead className="bg-gray-50 text-left text-gray-600">
-            <tr>
-              <th className="px-4 py-3 font-medium">Order</th>
-              <th className="px-4 py-3 font-medium">Buyer</th>
-              <th className="px-4 py-3 font-medium">Shop</th>
-              <th className="px-4 py-3 font-medium">Total</th>
-              <th className="px-4 py-3 font-medium">Method</th>
-              <th className="px-4 py-3 font-medium">Waiting</th>
-              <th className="px-4 py-3 font-medium">Why it needs a person</th>
-              <th className="px-4 py-3 font-medium"></th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100">
-            {loading && (
-              <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-gray-500">
-                  Reading the queue...
-                </td>
-              </tr>
-            )}
-            {!loading && error && (
-              <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-red-600">
-                  {error}
-                </td>
-              </tr>
-            )}
-            {!loading && !error && rows.length === 0 && (
-              <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-gray-500">
-                  Nothing is waiting for a decision.
-                </td>
-              </tr>
-            )}
-            {!loading &&
-              !error &&
-              rows.map((row) => (
-                <tr key={row.id}>
-                  <td className="px-4 py-3 font-mono text-xs text-gray-700">{row.id.slice(-6)}</td>
-                  <td className="px-4 py-3">{row.user?.name ?? "No buyer recorded"}</td>
-                  <td className="px-4 py-3">{row.shop?.name ?? "-"}</td>
-                  <td className="px-4 py-3">{money(row.total)}</td>
-                  <td className="px-4 py-3">{row.paymentMethod ?? "-"}</td>
-                  <td className="px-4 py-3">{waitingFor(row.needsReconciliationAt)}</td>
-                  <td className="px-4 py-3 max-w-md text-gray-600">{row.reconciliationReason ?? "-"}</td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      onClick={() => void clear(row)}
-                      disabled={clearing === row.id}
-                      className="inline-flex items-center gap-2 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:opacity-50"
-                    >
-                      <AlertTriangle size={14} />
-                      {clearing === row.id ? "Completing..." : "Clear"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
-        <span>
-          {total} order{total === 1 ? "" : "s"} waiting
-        </span>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page <= 1}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
-          >
-            <ChevronLeft size={16} /> Previous
-          </button>
-          <span>
-            Page {page} of {totalPages}
-          </span>
-          <button
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={page >= totalPages}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
-          >
-            Next <ChevronRight size={16} />
-          </button>
+      {/* An empty queue is a sentence, not a seven-column table with a pager for
+          its single empty page. */}
+      {!loading && !error && rows.length === 0 ? (
+        <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
+          Nothing is waiting for a decision.
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="mt-6 overflow-x-auto rounded-xl border border-gray-200 bg-white">
+            <table className="min-w-full text-sm">
+              <thead className="bg-gray-50 text-left text-gray-600">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Order</th>
+                  <th className="px-4 py-3 font-medium">Buyer</th>
+                  <th className="px-4 py-3 font-medium">Shop</th>
+                  <th className="px-4 py-3 font-medium">Total</th>
+                  <th className="px-4 py-3 font-medium">Method</th>
+                  <th className="px-4 py-3 font-medium">Waiting</th>
+                  <th className="px-4 py-3 font-medium"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {loading && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-gray-500">
+                      Reading the queue...
+                    </td>
+                  </tr>
+                )}
+                {!loading && error && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-red-600">
+                      {error}
+                    </td>
+                  </tr>
+                )}
+                {!loading &&
+                  !error &&
+                  rows.map((row) => (
+                    <tr key={row.id}>
+                      <td className="px-4 py-3">
+                        {/* The 409 for a refused completion says "refund it from the
+                            order", so the order has to be one click away. */}
+                        <Link
+                          href={`/order/${row.id}`}
+                          className="font-mono text-xs text-blue-700 hover:underline"
+                        >
+                          {row.id.slice(-6)}
+                        </Link>
+                        {ownReason(row.reconciliationReason) && (
+                          <div className="mt-1 max-w-xs text-xs text-gray-500">
+                            {ownReason(row.reconciliationReason)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">{row.user?.name ?? "No buyer recorded"}</td>
+                      <td className="px-4 py-3">{row.shop?.name ?? "-"}</td>
+                      <td className="px-4 py-3">{money(row.total)}</td>
+                      <td className="px-4 py-3">{methodLabel(row.paymentMethod)}</td>
+                      <td className="px-4 py-3">{waitingFor(row.needsReconciliationAt)}</td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          onClick={() => void clear(row)}
+                          disabled={clearing === row.id}
+                          className="inline-flex items-center gap-2 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:opacity-50"
+                        >
+                          <AlertTriangle size={14} />
+                          {clearing === row.id ? "Completing..." : "Complete order"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
+            <span>
+              {total} order{total === 1 ? "" : "s"} waiting
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
+              >
+                <ChevronLeft size={16} /> Previous
+              </button>
+              <span>
+                Page {page} of {totalPages}
+              </span>
+              <button
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages}
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50"
+              >
+                Next <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 };
