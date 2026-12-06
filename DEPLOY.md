@@ -2,6 +2,26 @@
 
 Run through this before each release. Nothing here is automated by CI.
 
+## Upgrading an existing deployment
+
+Two settings have to be looked at when upgrading a deployment that predates the
+CSRF token (row 297), because both fail closed at boot:
+
+- **`COOKIE_SAME_HOST=true` on a single-host production deploy.** The boot guard now
+  refuses to start when `CORS_ORIGINS` names any origin and `COOKIE_DOMAIN` is unset,
+  because that is what a split deployment looks like. Every existing deploy sets
+  `CORS_ORIGINS`, so every existing single-host deploy needs `COOKIE_SAME_HOST=true`
+  to say the UIs and the API are on one host. A split deploy sets `COOKIE_DOMAIN`
+  instead (below). Without one of the two the service exits at startup with a message
+  naming both variables.
+- **`COOKIE_DOMAIN` on a split deploy.** `shop.example.com` calling
+  `api.example.com` is one site and does not need `COOKIE_SAME_SITE=none`, but it
+  does need `COOKIE_DOMAIN=.example.com`, or the UI cannot read the CSRF cookie and
+  every write fails while reads keep working.
+
+Nothing else about the upgrade is manual: the token is issued by the server and the
+UIs pick it up on their next read.
+
 ## 1. Environment
 
 Copy `.env.example` and fill every value that has no default. Required in production:
