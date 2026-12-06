@@ -35,6 +35,43 @@ interface PaginationData {
   hasPrev: boolean;
 }
 
+// A run that could not be written to Redis leaves no last-run row, so the job
+// reads exactly like one that never ran. The server reads those back from the
+// store they fell back to (row 402).
+interface JobRecordFailure {
+  jobId: string | null;
+  at: string;
+  status: string | null;
+  droppedKeys: string[];
+}
+
+interface JobRecordFailures {
+  rows: JobRecordFailure[];
+  // A read that failed says so: an empty list and a broken query look the same
+  // in an empty table, and only one of them is good news.
+  readError: string | null;
+}
+
+// The counter each job-running service keeps in its own process: how many
+// records that process failed to write since it booted. Process-local on
+// purpose, so it is read from the service's own /health.
+interface JobRecordHealth {
+  writeFailures: number;
+  lastWriteFailure: { at: string; jobId: string; error: string } | null;
+}
+
+interface ServiceRecordHealth {
+  service: string;
+  health?: JobRecordHealth;
+  error?: string;
+}
+
+const RECORD_HEALTH_SERVICES = [
+  { service: 'order-service', url: '/order/health' },
+  { service: 'product-service', url: '/product/health' },
+  { service: 'seller-service', url: '/seller/health' },
+];
+
 interface CronJobStats {
   total: number;
   active: number;
@@ -55,6 +92,8 @@ export default function CronJobsPage() {
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showJobDetails, setShowJobDetails] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
+  const [recordFailures, setRecordFailures] = useState<JobRecordFailures | null>(null);
+  const [recordHealth, setRecordHealth] = useState<ServiceRecordHealth[]>([]);
   
   
   const [pagination, setPagination] = useState<PaginationData>({
@@ -80,6 +119,11 @@ export default function CronJobsPage() {
     fetchCronJobs();
     fetchCategories();
   }, [pagination.currentPage, searchTerm, statusFilter, categoryFilter]);
+
+  // Once, not per page: this is a number about each process, not about the rows.
+  useEffect(() => {
+    fetchRecordHealth();
+  }, []);
 
   const fetchCronJobs = async () => {
     try {
@@ -117,6 +161,7 @@ export default function CronJobsPage() {
           };
         });
         setStats(statsData.data);
+        setRecordFailures(jobsData.data.recordFailures ?? null);
       } else {
         toast.error('Failed to fetch cron jobs data');
       }
@@ -126,6 +171,28 @@ export default function CronJobsPage() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const fetchRecordHealth = async () => {
+    const rows = await Promise.all(
+      RECORD_HEALTH_SERVICES.map(async ({ service, url }): Promise<ServiceRecordHealth> => {
+        try {
+          const response = await fetch(url);
+          if (!response.ok) {
+            return { service, error: `health answered ${response.status}` };
+          }
+          const data = await response.json();
+          const health = data?.jobRecordHealth;
+          if (!health || typeof health.writeFailures !== 'number') {
+            return { service, error: 'health carried no counter' };
+          }
+          return { service, health };
+        } catch (error) {
+          return { service, error: 'health could not be read' };
+        }
+      })
+    );
+    setRecordHealth(rows);
   };
 
   const fetchCategories = async () => {
@@ -359,6 +426,86 @@ export default function CronJobsPage() {
         </div>
 
        
+        {/* Runs that could not be recorded. A job whose record was not written
+            shows in the table below as "Never", which is what a stopped job
+            shows, so the ones that fell back to Mongo are listed here instead of
+            being inferred from a missing last run. */}
+        {recordFailures && (
+          <div className="bg-white rounded-lg shadow mb-6" data-testid="record-failures">
+            <div className="px-6 py-4 border-b border-gray-200">
+              <h2 className="text-lg font-semibold text-gray-900">Runs that could not be recorded</h2>
+              <p className="text-xs text-gray-500 mt-1">
+                A job that ran while its record could not be written shows below as &quot;Never&quot;, the same as a job that stopped.
+                These are the runs that fell back to the database, most recent first.
+              </p>
+            </div>
+
+            {recordFailures.readError ? (
+              <div className="px-6 py-4 bg-red-50 text-sm text-red-800" data-testid="record-failures-read-error">
+                <span className="font-medium">The failure log could not be read.</span>{' '}
+                {recordFailures.readError}. This is a failed read, not an empty list: no failures and a broken query
+                would otherwise look the same here.
+              </div>
+            ) : recordFailures.rows.length === 0 ? (
+              <div className="px-6 py-4 text-sm text-gray-500" data-testid="record-failures-empty">
+                No runs have failed to record.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full divide-y divide-gray-200">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Job</th>
+                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">When</th>
+                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                      <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Dropped fields</th>
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white divide-y divide-gray-200">
+                    {recordFailures.rows.map((failure, index) => (
+                      <tr key={`${failure.jobId ?? 'unknown'}-${failure.at}-${index}`} className="hover:bg-gray-50">
+                        <td className="px-6 py-3 text-sm font-medium text-gray-900">
+                          {failure.jobId || 'unknown job'}
+                        </td>
+                        <td className="px-3 py-3 text-xs text-gray-900">{formatDate(failure.at)}</td>
+                        <td className="px-3 py-3 text-xs text-gray-900">{failure.status || 'unknown'}</td>
+                        <td className="px-3 py-3 text-xs text-gray-900">
+                          {/* What the sanitiser refused to store. A row that says a field was dropped is
+                              still a row that says the record was lost. */}
+                          {failure.droppedKeys.length > 0 ? (
+                            <span className="font-mono break-words">{failure.droppedKeys.join(', ')}</span>
+                          ) : (
+                            <span className="text-gray-500">none</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {recordHealth.length > 0 && (
+              <div className="px-6 py-3 border-t border-gray-100 text-xs text-gray-600" data-testid="record-health">
+                <span className="font-medium">Records each service failed to write since it started: </span>
+                {recordHealth
+                  .map((row) =>
+                    row.error
+                      ? `${row.service} unavailable (${row.error})`
+                      : `${row.service} ${row.health?.writeFailures ?? 0}${
+                          row.health?.lastWriteFailure ? `, last ${row.health.lastWriteFailure.jobId}` : ''
+                        }`
+                  )
+                  .join(' \u00b7 ')}
+                <p className="text-gray-500 mt-1">
+                  Counted in each service&apos;s own process: other replicas, and anything lost before it started, are not in
+                  these numbers. The table above is the durable record.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="bg-white rounded-lg shadow">
           <div className="overflow-x-auto">
             <table className="w-full divide-y divide-gray-200">

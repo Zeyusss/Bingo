@@ -22,14 +22,32 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
  *   GET /health  the process is up (no dependencies checked)
  *   GET /ready   MongoDB and Redis answer within 2 seconds
  * Pass the clients the service uses (required, so a missing argument is a type error); one that is left out is not checked.
+ * `details` is for a number only the process itself can answer, such as how many
+ * job records it failed to write since it booted (row 402). It is read on every
+ * /health call and must be cheap; a details function that throws does not take
+ * the liveness answer down with it.
  */
 export const mountHealthRoutes = (
   app: Target,
   service: string,
-  deps: { database?: DatabaseClient; redis?: RedisClient },
+  deps: { database?: DatabaseClient; redis?: RedisClient; details?: () => Record<string, unknown> },
 ) => {
   app.get("/health", (_req, res) => {
-    res.status(200).json({ status: "ok", service, uptimeSeconds: Math.round(process.uptime()) });
+    let details: Record<string, unknown> = {};
+    if (deps.details) {
+      try {
+        details = deps.details() ?? {};
+      } catch (error) {
+        console.error(`[${service}] /health: details failed:`, error);
+        details = {};
+      }
+    }
+    res.status(200).json({
+      status: "ok",
+      service,
+      uptimeSeconds: Math.round(process.uptime()),
+      ...details,
+    });
   });
 
   app.get("/ready", async (_req, res) => {

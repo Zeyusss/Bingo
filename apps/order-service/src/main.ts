@@ -14,7 +14,7 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import  cookieParser  from 'cookie-parser';
 import { installGracefulShutdown, registeredJobSpecs } from "@packages/libs/lifecycle";
-import { publishJobRegistry } from "@packages/libs/job-runs";
+import { jobRunRecordHealth, publishJobRegistry } from "@packages/libs/job-runs";
 import express from 'express';
 import cors from "cors"
 import bodyParser from "body-parser";
@@ -71,7 +71,7 @@ applyExpress4Compat(app);
 app.use(cookieParser())
 
 
-mountHealthRoutes(app, "order-service", { database: prisma, redis });
+mountHealthRoutes(app, "order-service", { database: prisma, redis, details: () => ({ jobRecordHealth: jobRunRecordHealth() }) });
 app.use(createLoggingMiddleware('order-service'));
 
 app.use(checkInternalToken);
