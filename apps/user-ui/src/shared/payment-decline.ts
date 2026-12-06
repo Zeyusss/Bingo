@@ -38,7 +38,9 @@ export const declineReason = (raw?: string | null): string | null => {
   // lowercase form read as a fragment mid-sentence. Stripe's own message is
   // left exactly as it wrote it.
   const sentence = message ? reason : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
-  return sentence.endsWith(".") ? sentence : `${sentence}.`;
+  // Stripe writes its own message and some of them end in "!" or "?"; appending
+  // a full stop to those shipped "!." to the buyer.
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
 };
 
 export type PaymentDecline = { reason: string | null; line: string } | null;

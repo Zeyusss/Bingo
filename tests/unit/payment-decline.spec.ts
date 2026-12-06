@@ -26,6 +26,17 @@ describe("declineReason", () => {
     expect(declineReason("insufficient_funds")).toBe("Insufficient funds.");
   });
 
+  it("leaves a sentence that ends in its own punctuation alone", () => {
+    // Stripe writes "Your card was declined!" and "Do you want to try another
+    // card?" - appending a full stop shipped "!." to the buyer.
+    expect(declineReason("card_declined: Your card was declined!")).toBe(
+      "Your card was declined!",
+    );
+    expect(declineReason("card_declined: Do you want to try another card?")).toBe(
+      "Do you want to try another card?",
+    );
+  });
+
   it("adds the full stop Stripe's message may not carry", () => {
     expect(declineReason("card_declined: Your card was declined")).toBe(
       "Your card was declined.",
