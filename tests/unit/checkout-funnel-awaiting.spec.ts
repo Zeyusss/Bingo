@@ -57,9 +57,10 @@ beforeEach(() => {
 });
 
 describe("the admin funnel's denominator (row 410)", () => {
-  const counts = (paid: number, abandoned: number, awaiting: number) => {
+  const counts = (paid: number, abandoned: number, awaiting: number, cancelled = 0) => {
     db.orders.count.mockImplementation(async (args: any) => {
       const status = args?.where?.status;
+      if (status === "Cancelled") return cancelled;
       if (status === "Paid") return paid;
       if (status === "abandoned") return abandoned;
       if (status?.in?.includes("pending_payment")) return awaiting;
@@ -93,6 +94,19 @@ describe("the admin funnel's denominator (row 410)", () => {
     expect(funnel.conversionRate).toBe(33);
   });
 
+  it("counts a cancelled order in the denominator", async () => {
+    // 1 paid, 3 cancelled: old rate 100%, new 25%. Dropping cancellations raised
+    // the rate for exactly the shops that cancel most.
+    counts(1, 0, 0, 3);
+    const res = makeRes();
+    await getAdminAbandonmentAnalytics({} as any, res, jest.fn());
+
+    const funnel = res.json.mock.calls[0][0].funnel;
+    expect(funnel.totalCancelled).toBe(3);
+    expect(funnel.totalCheckoutsStarted).toBe(4);
+    expect(funnel.conversionRate).toBe(25);
+  });
+
   it("reads the two statuses that mean started-and-unpaid, and nothing else", async () => {
     counts(0, 0, 0);
     const res = makeRes();
@@ -110,6 +124,7 @@ describe("the seller's rate uses the same denominator (row 410)", () => {
   it("divides by every checkout that started", async () => {
     db.orders.count.mockImplementation(async (args: any) => {
       const status = args?.where?.status;
+      if (status === "Cancelled") return 1;
       if (status === "Paid") return 1;
       if (status === "abandoned") return 1;
       if (status?.in?.includes("pending_payment")) return 1;
@@ -122,14 +137,15 @@ describe("the seller's rate uses the same denominator (row 410)", () => {
     if (next.mock.calls.length) throw next.mock.calls[0][0];
 
     const body = res.json.mock.calls[0][0];
-    // Old: 1 / (1 + 1) = 50%. New: 1 / 3 = 33%.
-    expect(body.overallConversionRate).toBe(33);
+    // Old: 1 / (1 + 1) = 50%. New: 1 / 4 = 25%.
+    expect(body.overallConversionRate).toBe(25);
     expect(body.checkoutFunnel).toEqual({
-      started: 3,
+      started: 4,
       completed: 1,
       abandoned: 1,
       awaitingPayment: 1,
-      conversionRate: 33,
+      cancelled: 1,
+      conversionRate: 25,
     });
   });
 });

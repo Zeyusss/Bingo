@@ -212,6 +212,7 @@ export interface SellerAbandonmentData {
     completed: number;
     abandoned: number;
     awaitingPayment: number;
+    cancelled?: number;
     conversionRate: number;
   };
   products: AbandonmentProductStat[];
