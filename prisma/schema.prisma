@@ -511,6 +511,12 @@ model orders {
   // never rotates: a skipped order is skipped without a write, so its sort
   // key never changes and it holds the head of the page every run.
   sweepAttemptedAt        DateTime?
+  // When the sweep first saw this order's payment intent in "succeeded" while
+  // the order was still abandoned. The webhook that should have reopened it may
+  // still be retrying, so the sweep waits from this moment and, once the grace
+  // period is up, cancels the order and queues the refund the buyer is owed.
+  // Written once, on the first sighting, so it never means "last looked".
+  paidIntentSeenAt        DateTime?
   // Set when a completed order owes the buyer a confirmation email and the
   // sellers an alert. A job sweeps these rows instead of the webhook sending
   // inline: a stalled SMTP server used to hold Stripe's delivery open. The

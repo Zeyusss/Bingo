@@ -234,7 +234,15 @@ export const createOrder = async (
         // Stripe would never retry, leaving money with no order.
         const anyOrder = await prisma.orders.findFirst({
           where: { sessionId },
-          select: { id: true, paymentIntentId: true },
+          select: { id: true, paymentIntentId: true, status: true, refundStatus: true },
+        });
+        // Asked for explicitly rather than read off anyOrder: findFirst has no
+        // order-by, so a session holding a Paid order beside the sweep-cancelled
+        // one could return the Paid one, skip the branch below and mark this
+        // delivery an ordinary duplicate.
+        const sweepCancelled = await prisma.orders.findFirst({
+          where: { sessionId, status: "Cancelled", refundStatus: { isSet: true } },
+          select: { id: true, paymentIntentId: true, refundStatus: true },
         });
         if (anyOrder) {
           // Duplicate deliveries of the SAME intent are normal; a DIFFERENT
@@ -267,6 +275,21 @@ export const createOrder = async (
               logger.error(`Failed to flag duplicate charge for session ${sessionId}: ${(notifyError as Error)?.message}`);
             }
             await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+            return res.status(200).json({ received: true });
+          }
+          // The paid-intent sweep cancels a charged order whose webhook never
+          // arrived and queues its refund. That refund belongs to the refund
+          // job, and nothing here may reopen the order: a reopened order with a
+          // refund pending is worse than either outcome alone. The status filter
+          // above is what makes this true; the branch exists so the next reader
+          // does not have to infer it from a missing row.
+          if (sweepCancelled && sweepCancelled.paymentIntentId === paymentIntent.id) {
+            logger.warning(
+              `Late succeeded webhook for session ${sessionId} (paymentIntent ${paymentIntent.id}): order ${sweepCancelled.id} was already cancelled with refundStatus ${sweepCancelled.refundStatus} by the paid-intent sweep; completing nothing.`
+            );
+            // Marked apart from an ordinary duplicate, so the key says which
+            // delivery found a sweep-cancelled order rather than a redelivery.
+            await redis.set(`stripe-event:${event.id}`, 'refund-queued', 'EX', 86400);
             return res.status(200).json({ received: true });
           }
           logger.info(`Orders for session ${sessionId} already handled (paymentIntent ${paymentIntent.id}), acknowledging duplicate webhook.`);
