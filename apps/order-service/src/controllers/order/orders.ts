@@ -1354,11 +1354,18 @@ export const getSellerOrders = async (
       // could never have caught that.
       searchConditions.push(...orderIdSearchClause(search));
       
+      // The term is escaped before it becomes a pattern. `contains` on the Mongo
+      // connector is a regex, so an unescaped "buyer+tag@example.com" searched
+      // for a pattern the buyer's address does not match - the buyer is there and
+      // the search finds nothing - and an unescaped "(" or "[" is an invalid
+      // pattern, which threw and answered 500. Both are the same shape as the id
+      // arm above: a search that fails or misses instead of finding nothing.
+      const rx = escapeRegex(search);
       searchConditions.push(
         {
           user: {
             name: {
-              contains: search,
+              contains: rx,
               mode: 'insensitive'
             }
           }
@@ -1366,7 +1373,7 @@ export const getSellerOrders = async (
         {
           user: {
             email: {
-              contains: search,
+              contains: rx,
               mode: 'insensitive'
             }
           }

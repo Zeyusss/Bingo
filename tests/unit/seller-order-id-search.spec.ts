@@ -85,6 +85,30 @@ it("still searches a name, without an id arm", async () => {
   expect(where.OR[0]).toEqual({ user: { name: { contains: "buyer one", mode: "insensitive" } } });
 });
 
+it("escapes the term before it becomes a pattern", async () => {
+  const { where } = await search("buyer+tag@example.com");
+
+  // contains on the Mongo connector is a regex, so the emitted value has to be
+  // the escaped string: the metacharacters are matched literally.
+  expect(where.OR[0]).toEqual({
+    user: { name: { contains: "buyer\\+tag@example\\.com", mode: "insensitive" } },
+  });
+  expect(where.OR[1]).toEqual({
+    user: { email: { contains: "buyer\\+tag@example\\.com", mode: "insensitive" } },
+  });
+});
+
+it("finds the buyer from a term with + and ( in it, instead of erroring or missing", async () => {
+  db.orders.findMany.mockResolvedValue([{ id: "order-1", user: { name: "Buyer+Tag" } }]);
+  db.orders.count.mockResolvedValue(1);
+
+  const { res, where } = await search("buyer+(tag");
+
+  expect(res.statusCode).toBe(200);
+  expect(res.body.orders).toHaveLength(1);
+  expect(where.OR[0].user.name.contains).toBe("buyer\\+\\(tag");
+});
+
 it("does not return a row whose id merely contains the term", async () => {
   const { where } = await search("abcdef");
   const arm = where.OR[0].id;
