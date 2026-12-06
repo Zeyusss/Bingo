@@ -36,7 +36,7 @@ export const auditAdminAction = async (
   },
   metadata: Record<string, any> = {},
 ): Promise<void> => {
-  const adminId = req?.admin?.id ?? req?.user?.id ?? null;
+  const adminId = req?.user?.id ?? null;
   // The durable record first; the log stream below is a copy. The durable row
   // keeps ids and fixed words only: no emails, notes or other free text.
   await writeAuditLog({

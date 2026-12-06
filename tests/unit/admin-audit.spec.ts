@@ -42,7 +42,7 @@ beforeEach(() => {
 
 it("writes an entry naming the admin, the action and the target", async () => {
   await auditAdminAction(
-    { admin: { id: "admin-1" }, requestId: "req-1" },
+    { user: { id: "admin-1" }, requestId: "req-1" },
     "user.block",
     { type: "user", id, label: "u@example.com" },
     { reason: "spam" },
@@ -67,13 +67,13 @@ it("writes an entry naming the admin, the action and the target", async () => {
 it("never fails the action when the log pipeline is down", async () => {
   (sendLog as jest.Mock).mockRejectedValueOnce(new Error("kafka down"));
   await expect(
-    auditAdminAction({ admin: { id: "a1" } }, "user.delete", { type: "user", id }),
+    auditAdminAction({ user: { id: "a1" } }, "user.delete", { type: "user", id }),
   ).resolves.toBeUndefined();
 });
 
 it("records a user block and a user deletion", async () => {
-  await blockUser({ params: { userId: id }, body: { isBlocked: true }, admin: { id: "a1" } } as any, makeRes(), jest.fn());
-  await deleteUser({ params: { userId: id }, admin: { id: "a1" } } as any, makeRes(), jest.fn());
+  await blockUser({ params: { userId: id }, body: { isBlocked: true }, user: { id: "a1" } } as any, makeRes(), jest.fn());
+  await deleteUser({ params: { userId: id }, user: { id: "a1" } } as any, makeRes(), jest.fn());
 
   const actions = (sendLog as jest.Mock).mock.calls.map((c) => c[0].metadata.action);
   expect(actions).toEqual(["user.block", "user.delete"]);
@@ -81,7 +81,7 @@ it("records a user block and a user deletion", async () => {
 
 it("records a seller block", async () => {
   const next = jest.fn();
-  await blockSeller({ params: { sellerId: id }, admin: { id: "a1" } } as any, makeRes(), next);
+  await blockSeller({ params: { sellerId: id }, user: { id: "a1" } } as any, makeRes(), next);
   expect(next).not.toHaveBeenCalled();
 
   expect(sendLog).toHaveBeenCalledWith(
@@ -95,7 +95,7 @@ describe("updateUser", () => {
     db.users.update.mockResolvedValue({ id, email: "u@example.com", role: "admin" });
 
     await updateUser(
-      { admin: { id: "admin-1" }, params: { userId: id }, body: { role: "admin" } } as any,
+      { user: { id: "admin-1" }, params: { userId: id }, body: { role: "admin" } } as any,
       makeRes(),
       jest.fn(),
     );
@@ -119,7 +119,7 @@ describe("updateUser", () => {
     db.users.update.mockResolvedValue({ id, email: "new@example.com", role: "user" });
 
     await updateUser(
-      { admin: { id: "admin-1" }, params: { userId: id }, body: { email: "new@example.com" } } as any,
+      { user: { id: "admin-1" }, params: { userId: id }, body: { email: "new@example.com" } } as any,
       makeRes(),
       jest.fn(),
     );

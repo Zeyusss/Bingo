@@ -71,7 +71,7 @@ describe("restoreUser", () => {
 describe("an admin acting on their own account", () => {
   it("cannot delete it", async () => {
     const res = makeRes();
-    await deleteUser({ params: { userId: uid }, admin: { id: uid } } as any, res, jest.fn());
+    await deleteUser({ params: { userId: uid }, user: { id: uid } } as any, res, jest.fn());
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json.mock.calls[0][0].message).toMatch(/own account/);
@@ -81,12 +81,12 @@ describe("an admin acting on their own account", () => {
   it("cannot block it, but can unblock it and can still delete another user", async () => {
     const { blockUser } = require("../../apps/admin-service/src/controllers/admin/users");
     const res = makeRes();
-    await blockUser({ params: { userId: uid }, body: { isBlocked: true }, admin: { id: uid } } as any, res, jest.fn());
+    await blockUser({ params: { userId: uid }, body: { isBlocked: true }, user: { id: uid } } as any, res, jest.fn());
     expect(res.status).toHaveBeenCalledWith(400);
     expect(db.users.update).not.toHaveBeenCalled();
 
     const other = makeRes();
-    await deleteUser({ params: { userId: uid }, admin: { id: "64b7f0f0f0f0f0f0f0f0f0f1" } } as any, other, jest.fn());
+    await deleteUser({ params: { userId: uid }, user: { id: "64b7f0f0f0f0f0f0f0f0f0f1" } } as any, other, jest.fn());
     expect(other.status).toHaveBeenCalledWith(200);
   });
 });
@@ -94,7 +94,7 @@ describe("an admin acting on their own account", () => {
 describe("admin cannot demote themselves", () => {
   const call = async (role: string, actingId = uid) => {
     const res = makeRes();
-    await updateUser({ params: { userId: uid }, body: { role }, admin: { id: actingId } } as any, res, jest.fn());
+    await updateUser({ params: { userId: uid }, body: { role }, user: { id: actingId } } as any, res, jest.fn());
     return res;
   };
   it("refuses a role change on their own account", async () => {
@@ -112,7 +112,7 @@ describe("admin cannot demote themselves", () => {
 
 it("a role that is not user or admin is a 400, not a database error", async () => {
   const res = makeRes();
-  await updateUser({ params: { userId: uid }, body: { role: "seller" }, admin: { id: "64b7f0f0f0f0f0f0f0f0f0f1" } } as any, res, jest.fn());
+  await updateUser({ params: { userId: uid }, body: { role: "seller" }, user: { id: "64b7f0f0f0f0f0f0f0f0f0f1" } } as any, res, jest.fn());
   expect(res.status).toHaveBeenCalledWith(400);
   expect(db.users.update).not.toHaveBeenCalled();
 });
