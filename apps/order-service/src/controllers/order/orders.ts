@@ -2436,10 +2436,15 @@ export const getRefundsNeedingAttention = async (
 // ledger row, so that one is refused and sent to the case route.
 //
 // "pending" is accepted only when the reconciliation job has stopped retrying it
-// (attempt 4 is the last one that gets a backoff), and only after asking the
-// provider: "pending" means the provider took the refund and has not settled it,
-// so the ordinary case is that the money is already on its way. Recording a hand
-// payout over that refund would pay the buyer twice.
+// (attempt 4 is the last one that gets a backoff).
+//
+// Either way, nothing is recorded before asking the provider, on any row that
+// carries a payment intent: "pending" means the provider took the refund and has
+// not settled it, so the ordinary case is that the money is already on its way,
+// and a "manual" row can be the same refund a day later - the sweep flips a
+// pending refund it cannot confirm to "manual" without asking again. Recording a
+// hand payout over a refund the provider sent, or may still send, pays the buyer
+// twice.
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,
@@ -2486,23 +2491,31 @@ export const settleManualOrderRefund = async (
     }
 
     // What the provider said, for the log line that records the hand payout: a
-    // manual row never asked, and the answer is what allowed or refused this one.
+    // cash refund never asked, and the answer is what allowed or refused this one.
     let probeAnswer = "";
-    // A pending row is not proof that no refund is on its way. The job stopping
-    // at attempt 4 means it stopped looking, not that the provider stopped: a
-    // "pending" refund is one the provider accepted and has not settled. So ask
-    // the same question the job asks before it decides, and never record a hand
-    // payout over a refund the provider is still going to make.
-    if (stuckPending) {
+    // Any row that could have a refund at the provider, not only a pending one.
+    // The sweep flips an unconfirmed pending refund to "manual" after a day
+    // (REFUND_MANUAL_AFTER_MS) without asking the provider again, so a manual row
+    // can be exactly the refund that step 1 could not read. The question and its
+    // three answers are the same for both statuses.
+    const couldHaveProviderRefund = Boolean(order.paymentIntentId);
+    if (couldHaveProviderRefund) {
       const { refundAlreadyIssued } = require("../../utils/processRefund");
       let issued: boolean | null = null;
       try {
-        issued = await refundAlreadyIssued({
-          id: order.id,
-          paymentMethod: order.paymentMethod,
-          paymentIntentId: order.paymentIntentId,
-          total: order.total,
-        });
+        issued = await refundAlreadyIssued(
+          {
+            id: order.id,
+            paymentMethod: order.paymentMethod,
+            paymentIntentId: order.paymentIntentId,
+            total: order.total,
+          },
+          // Read-only: this question must never issue a refund. With the repair
+          // left on, an intent whose refunds all failed got a fresh refund from
+          // Stripe on the click that was recording a hand payout - real money, no
+          // ledger row, and the dialog had just told the admin to pay by hand.
+          { repair: false }
+        );
       } catch {
         // Unknown is not "no": nothing is recorded on a guess.
         issued = null;
@@ -2511,7 +2524,8 @@ export const settleManualOrderRefund = async (
         // The money did move and only the status write was lost. Record that,
         // rather than a second payout for the same refund.
         await prisma.orders.updateMany({
-          where: { id: orderId, refundStatus: "pending" },
+          // The status it read: a sweep that moved the row meanwhile loses here.
+          where: { id: orderId, refundStatus: order.refundStatus as string },
           data: {
             refundStatus: "refunded",
             refundedMinor: Math.max(

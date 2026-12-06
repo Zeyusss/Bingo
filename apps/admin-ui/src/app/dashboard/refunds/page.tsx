@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import RefundsTable from "./RefundsTable";
-import type { RefundQueueRow } from "../../../utils/refund-queue";
+import { settleConfirmText, type RefundQueueRow } from "../../../utils/refund-queue";
 
 const PAGE_SIZE = 20;
 
@@ -68,12 +68,7 @@ const RefundsNeedingAttentionPage = () => {
   // this refund?" reads on a pending row as "yes, the provider sent it", which is
   // the opposite of what the route writes.
   const settle = async (id: string, refundStatus?: string | null) => {
-    const pending = refundStatus === "pending";
-    const sure = window.confirm(
-      pending
-        ? "The payment provider may still be sending this refund. Continue only if you have already paid the buyer by hand: this records your payout, marks the order refunded and takes it off the queue."
-        : "Have you already sent this refund? This marks the order refunded and takes it off the queue."
-    );
+    const sure = window.confirm(settleConfirmText(refundStatus));
     if (!sure) return;
     setSettling(id);
     setSettleError("");
@@ -146,7 +141,7 @@ const RefundsNeedingAttentionPage = () => {
           rows={rows}
           loading={loading}
           error={error}
-          onSettle={(id) => void settle(id)}
+          onSettle={(id, status) => void settle(id, status)}
           settling={settling}
         />
       </div>

@@ -1014,9 +1014,11 @@ await check("a live refund nobody can attribute stops another one being issued",
 // reads "could not be read" for every admin while every unit test stays green.
 // Four shapes are seeded as real rows and read back through the gateway.
 await check("the refund queue lists the refunds a person must settle, with their reasons", async () => {
-  // A card refund the job stopped retrying, on an intent the provider has no
-  // refund for. The route asks the provider before recording a hand payout, so
-  // the row has to look like a card order for that question to mean anything.
+  // A card refund the job stopped retrying, on an intent whose only refund was
+  // cancelled. That is the shape the probe used to issue a fresh refund from: the
+  // route asks the provider before recording a hand payout, so the row has to
+  // look like a card order for that question to mean anything, and the cancelled
+  // attempt is what makes the old repair path reachable.
   const stuckIntent = `pi_queue_stuck_${run}`;
   const stuck = await seedConfirmationOrder("queue-stuck", {
     status: "Cancelled",
@@ -1036,6 +1038,11 @@ await check("the refund queue lists the refunds a person must settle, with their
     refundLastAttemptAt: new Date(Date.now() - 3600_000),
     paymentMethod: "card",
     paymentIntentId: providerIntent,
+  });
+  stripeStub.seedRefund(stuckIntent, {
+    amount: Math.round(state.productA.regular_price * 100),
+    status: "cancelled",
+    metadata: { orderId: stuck.id },
   });
   stripeStub.seedRefund(providerIntent, {
     amount: Math.round(state.productA.regular_price * 100),
@@ -1144,8 +1151,18 @@ await check("the refund queue lists the refunds a person must settle, with their
     liveSettle.status === 409 && /retrying/i.test(JSON.stringify(liveSettle.json)),
     `settling a live pending refund answered ${liveSettle.status}: ${JSON.stringify(liveSettle.json)}`,
   );
+  // The question must not move money: an intent whose refunds all failed used to
+  // get a fresh refund created from this click.
+  const refundCreatesBefore = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds").length;
   const stuckSettle = await call("POST", `/order/api/admin-settle-refund/${stuck.id}`, { jar: adminJar });
   expectStatus(stuckSettle, [200], "settle a stuck pending refund");
+  const refundCreates = stripeStub.calls
+    .filter((c) => c.method === "POST" && c.path === "/v1/refunds")
+    .slice(refundCreatesBefore);
+  expect(
+    refundCreates.length === 0,
+    `settling by hand issued ${refundCreates.length} refund(s) at the provider: ${JSON.stringify(refundCreates.map((c) => c.params))}`,
+  );
   expect(
     stuckSettle.json?.providerRefund !== true,
     `the provider had no refund for this order, but the route answered ${JSON.stringify(stuckSettle.json)}`,

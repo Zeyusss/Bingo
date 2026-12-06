@@ -273,6 +273,20 @@ describe("waitedFor", () => {
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import RefundsTable from "../../apps/admin-ui/src/app/dashboard/refunds/RefundsTable";
+import { settleConfirmText } from "../../apps/admin-ui/src/utils/refund-queue";
+
+// Walk a rendered element tree for the buttons that carry a click handler. The
+// component is a plain function, so this runs its own render without a browser.
+const clicks = (node: any, found: any[] = []): any[] => {
+  if (!node || typeof node !== "object") return found;
+  if (Array.isArray(node)) {
+    node.forEach((child) => clicks(child, found));
+    return found;
+  }
+  if (typeof node.props?.onClick === "function") found.push(node.props.onClick);
+  if (node.props?.children) clicks(node.props.children, found);
+  return found;
+};
 
 describe("the refund queue table", () => {
   const row = {
@@ -314,6 +328,28 @@ describe("the refund queue table", () => {
     );
     expect(html).toContain("Nothing left to refund");
     expect(html).not.toContain("0.00 EGP");
+  });
+
+  it("hands the settle action the row's own status, so the page asks the right question", () => {
+    // The wiring this test exists for: the page chooses its wording from the
+    // status argument, so a table that passed only the id asked a stuck pending
+    // row "Have you already sent this refund?" - the opposite of what the route
+    // records there.
+    const calls: any[] = [];
+    const tree: any = RefundsTable({
+      rows: [
+        { ...row, id: "pending-row", refundStatus: "pending", refundAttempts: 4, canSettle: true },
+        { ...row, id: "manual-row", refundStatus: "manual", canSettle: true },
+      ],
+      onSettle: (id: string, status?: string | null) => calls.push([id, status]),
+    } as any);
+    const handlers = clicks(tree);
+    expect(handlers.length).toBeGreaterThanOrEqual(2);
+    handlers.forEach((handler: any) => handler());
+    expect(calls).toEqual([
+      ["pending-row", "pending"],
+      ["manual-row", "manual"],
+    ]);
   });
 
   it("wraps a long address and a long note instead of widening the page", () => {
@@ -532,12 +568,16 @@ describe("settleManualOrderRefund", () => {
     expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
     // "pending" means the provider took the refund, so the route asks before it
     // records a payout: the answer here is that no refund exists on the order.
-    expect(refundAlreadyIssued).toHaveBeenCalledWith({
-      id: "o1",
-      paymentMethod: "card",
-      paymentIntentId: "pi_1",
-      total: 400,
-    });
+    expect(refundAlreadyIssued).toHaveBeenCalledWith(
+      {
+        id: "o1",
+        paymentMethod: "card",
+        paymentIntentId: "pi_1",
+        total: 400,
+      },
+      // Read-only: this question must never issue a refund of its own.
+      { repair: false }
+    );
     // Guarded on the state it read, which here is "pending".
     expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
       id: "o1",
@@ -597,7 +637,7 @@ describe("settleManualOrderRefund", () => {
       refundedMinor: 40000,
       refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
       paymentMethod: "card",
-      paymentIntentId: null,
+      paymentIntentId: "pi_1",
     });
     (refundAlreadyIssued as jest.Mock).mockResolvedValue(null);
 
@@ -611,13 +651,16 @@ describe("settleManualOrderRefund", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
-  it("does not ask the provider about a manual refund, which the provider refused", async () => {
+  it("does not ask the provider about a refund that never had a payment intent", async () => {
+    // A cash refund: there is no provider side to ask about.
     db.orders.findUnique.mockResolvedValue({
       id: "o1",
       refundStatus: "manual",
       refundOwedMinor: 40000,
       total: 400,
       refundedMinor: 40000,
+      paymentMethod: "Cash on Delivery",
+      paymentIntentId: null,
     });
     db.orders.updateMany.mockResolvedValue({ count: 1 });
 
@@ -625,6 +668,49 @@ describe("settleManualOrderRefund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(refundAlreadyIssued).not.toHaveBeenCalled();
+  });
+
+  it("asks the provider about a manual card refund, which the 24h flip makes", async () => {
+    // The sweep turns a pending refund it could not confirm into "manual" after a
+    // day, without asking the provider again. Settling that by hand without the
+    // question would record a payout over a refund the provider may still send.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(null);
+
+    const { res } = await settle();
+
+    expect(refundAlreadyIssued).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toMatch(/could not be read/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("pays out a manual card refund when the provider reports nothing issued", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(false);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.ledger_entries.create).toHaveBeenCalled();
   });
 
   it("refuses a pending refund the job is still retrying", async () => {
@@ -700,12 +786,15 @@ describe("the refund queue page", () => {
   });
 
   it("asks a pending row a different question from a manual one", () => {
-    // On a pending row the provider may still be sending the refund, and what
-    // the action records is a payout made by hand. "Have you already sent this
-    // refund?" reads there as "yes, the provider sent it" - the opposite of what
-    // the route writes.
-    expect(page).toMatch(/may still be sending this refund/i);
-    expect(page).toMatch(/paid the buyer by hand/i);
+    // The copy itself, called the way the page calls it.
+    expect(settleConfirmText("pending")).toMatch(/may still be sending this refund/i);
+    expect(settleConfirmText("pending")).toMatch(/paid the buyer by hand/i);
+    expect(settleConfirmText("manual")).toMatch(/Have you already sent this refund\?/);
+    expect(settleConfirmText(null)).toMatch(/Have you already sent this refund\?/);
+    // The page chooses its words from the status it is handed, and says so when
+    // the provider had already refunded the order.
+    expect(page).toMatch(/settleConfirmText\(refundStatus\)/);
+    expect(page).toMatch(/onSettle=\{\(id, status\) =>/);
     expect(page).toMatch(/providerRefund/);
   });
 

@@ -28,6 +28,17 @@ export interface RefundQueueRow {
   shop?: { id?: string | null; name?: string | null } | null;
 }
 
+/**
+ * What to ask before a row is marked settled. A pending refund is one the
+ * provider took and may still be sending, and what the action records there is a
+ * payout made by hand; "Have you already sent this refund?" reads on that row as
+ * "yes, the provider sent it", the opposite of what the route writes.
+ */
+export const settleConfirmText = (refundStatus?: string | null): string =>
+  refundStatus === "pending"
+    ? "The payment provider may still be sending this refund. Continue only if you have already paid the buyer by hand: this records your payout, marks the order refunded and takes it off the queue."
+    : "Have you already sent this refund? This marks the order refunded and takes it off the queue.";
+
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
   switch (order.refundStatus) {
