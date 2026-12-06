@@ -1,0 +1,206 @@
+// Row 10: an operator cancelling a buyer's order.
+//
+// It is the buyer's cancellation run for an admin - same claim, same restock,
+// same refund - so these drive the mounted route and assert the state it writes
+// and the provider call it makes, on both sides of the boundary: a Paid order
+// cancelled once with its stock back, an order that has been packed or delivered
+// refused with nothing written and no provider call, and a second call that
+// cannot refund twice.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn(),
+    del: jest.fn(),
+    set: jest.fn(),
+    incr: jest.fn().mockResolvedValue(1),
+    pexpire: jest.fn().mockResolvedValue(1),
+    pttl: jest.fn().mockResolvedValue(60_000),
+    decr: jest.fn().mockResolvedValue(0),
+  },
+}));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+
+const tx = {
+  orders: { updateMany: jest.fn() },
+  products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  coupon_redemptions: {
+    findMany: jest.fn().mockResolvedValue([]),
+    deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    create: jest.fn().mockResolvedValue({}),
+  },
+  discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
+};
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    $transaction: jest.fn((fn: any) => fn(tx)),
+    orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
+    order_items: { findMany: jest.fn() },
+    shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
+    users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+    notifications: { create: jest.fn().mockResolvedValue({}) },
+    audit_logs: { create: jest.fn().mockResolvedValue({}) },
+  },
+}));
+const processRefund = jest.fn();
+const refundAlreadyIssued = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => processRefund(...a),
+  refundAlreadyIssued: (...a: any[]) => refundAlreadyIssued(...a),
+}));
+
+// Signed in as an admin unless the request says otherwise, so a refused request
+// is refused where the app refuses it.
+const refuse = (req: any, res: any, next: any) => {
+  if (req.headers["x-test-no-admin"]) {
+    res.status(403).json({ message: "Forbidden" });
+    return;
+  }
+  req.user = { id: "admin-1" };
+  next();
+};
+jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({ __esModule: true, default: refuse }));
+jest.mock("@packages/middleware/isAuthenticated", () => ({ __esModule: true, default: refuse }));
+jest.mock("@packages/middleware/authorizeRoles", () => ({
+  isAdmin: (req: any, res: any, next: any) => refuse(req, res, next),
+  isSeller: (_req: any, _res: any, next: any) => next(),
+  hasUserAccount: (_req: any, _res: any, next: any) => next(),
+}));
+
+import express from "express";
+import { once } from "events";
+import prisma from "@packages/libs/prisma";
+import router from "../../apps/order-service/src/routes/order.routes";
+
+const db = prisma as any;
+const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+const app = express();
+app.use(express.json());
+app.use("/order", router);
+
+let server: any;
+let base = "";
+
+beforeAll(async () => {
+  server = app.listen(0);
+  await once(server, "listening");
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+afterAll(() => server?.close());
+
+const paidOrder = (extra: Record<string, any> = {}) => ({
+  id: oid,
+  userId: "buyer-1",
+  isDeleted: false,
+  status: "Paid",
+  total: 100,
+  paymentMethod: "Credit Card",
+  paymentIntentId: "pi_1",
+  deliveryStatus: null,
+  refundStatus: null,
+  refundedMinor: 0,
+  ...extra,
+});
+
+const cancel = (body: any = { reason: "buyer asked on WhatsApp" }, headers: Record<string, string> = {}) =>
+  fetch(`${base}/order/admin-cancel-order/${oid}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+  db.orders.findUnique.mockResolvedValue(paidOrder());
+  tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  processRefund.mockResolvedValue({ refunded: true, pending: false, message: "refunded" });
+  refundAlreadyIssued.mockResolvedValue(false);
+});
+
+it("cancels a paid order once, gives the stock back and refunds it", async () => {
+  const res = await cancel();
+
+  expect(res.status).toBe(200);
+  // The claim: cancelled, with the refund pending and the operator's reason on it.
+  const claim = tx.orders.updateMany.mock.calls[0][0];
+  expect(claim.data.status).toBe("Cancelled");
+  expect(claim.data.refundStatus).toBe("pending");
+  expect(claim.data.refundNote).toContain("buyer asked on WhatsApp");
+  // The stock is back.
+  expect(tx.products.updateMany).toHaveBeenCalled();
+  // One refund, for the order.
+  expect(processRefund).toHaveBeenCalledTimes(1);
+  expect(processRefund.mock.calls[0][0].id).toBe(oid);
+  // And an audit row naming the admin.
+  expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
+  expect(db.audit_logs.create.mock.calls[0][0].data.action).toBe("order.cancelled_by_operator");
+});
+
+it("refuses an order that has been packed, and writes nothing", async () => {
+  db.orders.findUnique.mockResolvedValue(paidOrder({ deliveryStatus: "Packed" }));
+
+  const res = await cancel();
+
+  expect(res.status).toBe(400);
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  expect(processRefund).not.toHaveBeenCalled();
+  expect(db.audit_logs.create).not.toHaveBeenCalled();
+});
+
+it("refuses a delivered order: that is a return, not a cancellation", async () => {
+  db.orders.findUnique.mockResolvedValue(paidOrder({ deliveryStatus: "Delivered" }));
+
+  const res = await cancel();
+
+  expect(res.status).toBe(400);
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  expect(processRefund).not.toHaveBeenCalled();
+});
+
+it("cannot refund twice: an order already being refunded is refused", async () => {
+  db.orders.findUnique.mockResolvedValue(paidOrder({ refundStatus: "pending" }));
+
+  const res = await cancel();
+
+  expect(res.status).toBe(409);
+  expect(processRefund).not.toHaveBeenCalled();
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
+});
+
+it("refuses a request with no admin session before anything is written", async () => {
+  const res = await cancel(undefined as any, { "x-test-no-admin": "1" });
+
+  expect(res.status).toBe(403);
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  expect(processRefund).not.toHaveBeenCalled();
+});
+
+it("refuses an operator cancellation with no reason", async () => {
+  const res = await cancel({ reason: "   " });
+
+  expect(res.status).toBe(400);
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  expect(processRefund).not.toHaveBeenCalled();
+});
+
+it("cancels an unpaid order without asking the provider for a refund", async () => {
+  db.orders.findUnique.mockResolvedValue(paidOrder({ status: "Pending", paymentIntentId: null }));
+
+  const res = await cancel();
+
+  expect(res.status).toBe(200);
+  expect(tx.orders.updateMany).toHaveBeenCalled();
+  // Nothing was taken, so the provider is never asked and the order settles with
+  // no refund status: a "manual" or a "pending" left on it would put an unpaid
+  // order in the queue of refunds a person has to send.
+  expect(processRefund).not.toHaveBeenCalled();
+  expect(db.orders.update.mock.calls[0][0].data).toEqual({ refundStatus: null });
+});
