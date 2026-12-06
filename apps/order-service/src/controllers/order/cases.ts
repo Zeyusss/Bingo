@@ -31,6 +31,13 @@ import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefund
 
 const logger = createLogger("order-service");
 
+/**
+ * Another open took the request while this one was reading it. Not a failure:
+ * the answer is the same 409 a second open gets, and it is thrown inside the
+ * transaction so nothing this one created is left behind.
+ */
+class CaseAlreadyClaimed extends Error {}
+
 const isCashOrder = (order: any) => !order?.paymentIntentId;
 
 
@@ -360,9 +367,23 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const now = new Date();
-    let created: any;
-    try {
-      created = await prisma.$transaction(async (tx: any) => {
+    const openOnce = () =>
+      prisma.$transaction(async (tx: any) => {
+        // The flag is the claim on the request, and it is taken before anything
+        // is created: the condition is the field it sets, so two opens cannot
+        // both match it and the loser leaves no case row and no freeze behind.
+        // The condition is caseOpenedAt alone - a seller who already answered
+        // does not stop the buyer opening a case, and that stays true.
+        //
+        // The request is read above and claimed here, so a flag set in between
+        // is what this refuses; the read is what makes the sentences friendly,
+        // not what makes the claim safe.
+        const claim = await tx.help_requests.updateMany({
+          where: { id: helpRequest!.id, AND: [unset("caseOpenedAt")] },
+          data: { caseOpenedAt: now },
+        });
+        if (claim.count === 0) throw new CaseAlreadyClaimed();
+
         const orderCase = await tx.order_cases.create({
           data: {
             orderId: order.id,
@@ -384,7 +405,6 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
                 : "seller_window_elapsed",
           },
         });
-        await tx.help_requests.update({ where: { id: helpRequest!.id }, data: { caseOpenedAt: now } });
         await tx.case_events.create({
           data: {
             caseId: orderCase.id,
@@ -402,7 +422,33 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         await setFundsFrozen({ orderId: order.id, caseId: orderCase.id, frozen: true, now, tx });
         return orderCase;
       });
+
+    let created: any;
+    try {
+      try {
+        created = await openOnce();
+      } catch (conflict: any) {
+        // The seller's answer and this open both write this request, and Mongo
+        // aborts one of the two as a write conflict. One retry settles it: the
+        // answer wrote a different field, so the claim is free to take and the
+        // case opens, which is the order the buyer's own sequence would give.
+        if (!isWriteConflict(conflict)) throw conflict;
+        created = await openOnce();
+      }
     } catch (error: any) {
+      if (error instanceof CaseAlreadyClaimed) {
+        return sendApiError(res, 409, "This order already has a case open.");
+      }
+      if (isWriteConflict(error)) {
+        // Conflicted twice, so the document is being written right now by
+        // someone else. If it is claimed, the case is theirs; if it is not,
+        // there is no answer here to give and the failure is a real one.
+        const after = await prisma.help_requests.findUnique({ where: { id: helpRequest!.id } });
+        if (after?.caseOpenedAt) {
+          return sendApiError(res, 409, "This order already has a case open.");
+        }
+        throw error;
+      }
       // helpRequestId is unique: a second open for the same ask is this, not a
       // second case.
       if (String(error?.code) === "P2002") {
