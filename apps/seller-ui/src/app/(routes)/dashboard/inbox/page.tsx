@@ -212,20 +212,29 @@ const ChatPageInner = () => {
       // The reconnect banner already says the thread may be stale, and a reader
       // at the newest page still gets the refetch.
       if (conversationId && page === 1) {
-        setNeedsReload(false);
-        // The thread has to be marked again, and only once the refetch has
-        // landed: dropping the marker before it resolves lets the next pass mark
-        // the cache as it was, whose keys are already cleared.
+        // The line comes down only once the refetch has actually landed: a
+        // failed refetch resolves in TanStack Query 5 too, and taking the line
+        // away there would leave the old thread on screen with nothing saying it
+        // is old - the failure keeps the line up, which is also the way back to
+        // a retry.
         void queryClient
           .invalidateQueries({ queryKey: ["messages", conversationId] })
-          .then(() =>
+          .then(() => {
+            if (queryClient.getQueryState(["messages", conversationId])?.status === "error") {
+              setNeedsReload(true);
+              return;
+            }
+            setNeedsReload(false);
+            // The thread has to be marked again, and only once the refetch has
+            // landed: dropping the marker before it resolves lets the next pass
+            // mark the cache as it was, whose keys are already cleared.
             setMarkedAsSeenConversations((prev) => {
               if (!prev.has(conversationId)) return prev;
               const next = new Set(prev);
               next.delete(conversationId);
               return next;
-            })
-          );
+            });
+          });
       } else if (conversationId) {
         // Paged back, so nothing was refetched: say so and stay saying it. The
         // badge stays too - it is the only signal that a message arrived.
@@ -246,19 +255,30 @@ const ChatPageInner = () => {
   // invalidation would have done.
   const reloadThread = () => {
     if (!conversationId) return;
-    setNeedsReload(false);
-    // This refetch is what puts the missed message on screen, so the badge has
-    // to stop counting it in the same breath - otherwise the blue "1" sits on
-    // the open thread beside the very message it is counting, which is row 201
-    // the other way round. The marking pass above cannot do it: it is guarded by
-    // markedAsSeenConversations, and this visit spent that mark on the first
-    // load, so the count would only clear after switching threads and coming
-    // back. So the thread is marked here, and only once the refetch has landed -
-    // for the same reason the reconnect path waits: marking before it resolves
-    // names the cache as it was, whose keys are already cleared.
+    // The line stays up until the refetch has actually landed. A refetch that
+    // fails resolves the same as one that succeeds in TanStack Query 5, so
+    // dropping the line here would leave the old thread on screen with nothing
+    // saying it is old and no control to try again - and the mark below would
+    // name keys already on screen while the server never hears about the missed
+    // message, which is how the badge comes back with nothing to explain it.
     void queryClient
       .invalidateQueries({ queryKey: ["messages", conversationId] })
       .then(() => {
+        if (queryClient.getQueryState(["messages", conversationId])?.status === "error") {
+          setNeedsReload(true);
+          return;
+        }
+        setNeedsReload(false);
+        // This refetch is what puts the missed message on screen, so the badge
+        // has to stop counting it in the same breath - otherwise the blue "1"
+        // sits on the open thread beside the very message it is counting, which
+        // is row 201 the other way round. The marking pass above cannot do it:
+        // it is guarded by markedAsSeenConversations, and this visit spent that
+        // mark on the first load, so the count would only clear after switching
+        // threads and coming back. So the thread is marked here, and only once
+        // the refetch has landed - for the same reason the reconnect path waits:
+        // marking before it resolves names the cache as it was, whose keys are
+        // already cleared.
         const reloaded = queryClient.getQueryData(["messages", conversationId]) as
           | any[]
           | undefined;
