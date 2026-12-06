@@ -37,7 +37,7 @@ const sameSiteProblem = (sameSite, secure, corsOrigins, cookieDomain, nodeEnv, s
   if (value === "none" && !cors) {
     return "COOKIE_SAME_SITE=none sends the auth cookie on cross-site requests, so the gateway's Origin check is the only CSRF control left, and CORS_ORIGINS is what that check compares against. Set CORS_ORIGINS, or leave COOKIE_SAME_SITE unset (SameSite=Lax).";
   }
-  if (domain && /[\/:]/.test(domain)) {
+  if (domain && /[/:]/.test(domain)) {
     return `COOKIE_DOMAIN="${domain}" contains a scheme or a path. It is sent verbatim as the cookie's Domain attribute, so the browser drops the cookie; use the parent domain alone, for example .example.com.`;
   }
   if (value === "none" && !domain) {

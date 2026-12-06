@@ -88,12 +88,12 @@ export async function csrfFetch(
     });
   const first = await send();
   if (first.status !== 403) return first;
-  let body: any = null;
+  let code: unknown;
   try {
-    body = await first.clone().json();
+    code = ((await first.clone().json()) as { code?: unknown })?.code;
   } catch {
     return first;
   }
-  if (body?.code !== CSRF_FAILURE_CODE) return first;
+  if (code !== CSRF_FAILURE_CODE) return first;
   return send();
 }

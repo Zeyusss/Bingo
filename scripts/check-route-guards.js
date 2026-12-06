@@ -160,7 +160,6 @@ const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
 // renamed or added without one fails here rather than shipping the gap quietly.
 // The no-session routes are exempt because there is no cookie to ride yet - but
 // refresh and both logouts read the cookies with no guard, so they are not.
-const CSRF_CHECK = /Csrf/;
 // The three checks that actually verify something, by exact name.
 const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "anyCsrf"];
 const CSRF_ISSUER = /^issueCsrfCookie\b/;

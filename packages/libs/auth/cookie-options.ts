@@ -115,7 +115,7 @@ export function cookieSameSiteProblem(
   // The value goes into the cookie as-is: a scheme or a path makes the browser
   // drop the attribute and the cookie with it, which is the same outage by a
   // different route. Catch the copy-paste at boot.
-  if (domain && /[\/:]/.test(domain)) {
+  if (domain && /[/:]/.test(domain)) {
     return `COOKIE_DOMAIN="${domain}" contains a scheme or a path. It is sent verbatim as the cookie's Domain attribute, so the browser drops the cookie; use the parent domain alone, for example .example.com.`;
   }
   if (value === "none" && !domain) {
