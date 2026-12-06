@@ -1,5 +1,6 @@
 import express, {Router} from "express";
 import cookieParser from "cookie-parser";
+import { requireCsrf } from "@packages/middleware/csrf";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
@@ -28,6 +29,7 @@ const router: Router = express.Router();
 router.get(
   "/get-recommendation-products",
   cookieParser(),
+  requireCsrf(["user"]),
   isAuthenticated,
   hasUserAccount,
   requireBrowserOrigin,
