@@ -75,9 +75,14 @@ export const MetricsOverview: React.FC = () => {
       icon: <DollarSign className="h-5 w-5" />,
     },
     {
+      // The denominator is unique signed-in visitors, not sessions and not
+      // anonymous traffic: the visitor counter is written only for a signed-in
+      // user (row 409). The description says which population it counts, so a
+      // rate above 100% reads as what it is - the denominator missing traffic -
+      // rather than as a perfect score.
       title: "Conversion Rate",
       value: `${stats?.conversionRate || 0}%`,
-      description: "Visitor to buyer",
+      description: "Paid orders per signed-in visitor",
       icon: <TrendingUp className="h-5 w-5" />,
     },
     {
