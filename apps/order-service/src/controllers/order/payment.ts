@@ -123,7 +123,11 @@ export const SESSION_GONE_MESSAGE =
 // rejection straight out of the handler's catch - the request would hang
 // instead of answering. A failed lookup has to surface as the 5xx the page
 // retries, not as a silent hang and never as a claim about the money.
-export const sendSessionGone = async (res: Response, sessionId: string) => {
+export const sendSessionGone = async (
+  res: Response,
+  sessionId: string,
+  userId: string,
+) => {
   // Required, not optional: a caller that omits it would answer the false 404
   // without looking, which is the gap this function exists to close. Every
   // caller already holds the session id.
@@ -131,11 +135,17 @@ export const sendSessionGone = async (res: Response, sessionId: string) => {
   // apart: a Paid row is money that moved, and the first row of a session that
   // has none is an order nobody paid for - a declined card, an abandoned form,
   // a buyer who came back after the session ran out.
-  const paid = await paidOrderOf(sessionId);
+  // Scoped to the caller. The session id was the only thing this answer keyed
+  // on, and the cash-on-delivery handler reaches here before its ownership
+  // check, so a buyer presenting someone else's session id learned
+  // paid-vs-unpaid and got the order id back - the order page's own check then
+  // stopped them, but the answer was not theirs to have. With the user id in the
+  // filter a foreign session answers exactly like an unknown one.
+  const paid = await paidOrderOf(sessionId, userId);
   if (paid?.id) {
-    return sendAlreadyPaid(res, sessionId, paid.id);
+    return sendAlreadyPaid(res, sessionId, paid.id, userId);
   }
-  const pending = await firstOrderOf(sessionId);
+  const pending = await firstOrderOf(sessionId, userId);
   if (pending?.id) {
     return sendCheckoutGoneWithOrder(res, pending.id);
   }
@@ -158,9 +168,10 @@ const sendCheckoutNotHeld = async (
   res: Response,
   reason: "expired" | "session-gone" | "not-held",
   sessionId: string,
+  userId: string,
 ) => {
   if (reason !== "not-held") {
-    return await sendSessionGone(res, sessionId);
+    return await sendSessionGone(res, sessionId, userId);
   }
   return res.status(503).json({
     status: "error",
@@ -183,9 +194,9 @@ const sendCheckoutNotHeld = async (
 // so the status alone does not single out a row. (createdAt, id) makes the same
 // order come back on every read instead of whichever one the server returns
 // first.
-const paidOrderOf = async (sessionId: string) =>
+const paidOrderOf = async (sessionId: string, userId: string) =>
   prisma.orders.findFirst({
-    where: { sessionId, status: "Paid", isDeleted: false },
+    where: { sessionId, userId, status: "Paid", isDeleted: false },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true },
   });
@@ -194,15 +205,18 @@ const paidOrderOf = async (sessionId: string) =>
 // still has a checkout to be sent to. The session's first order is the one to
 // open, and the tie is broken by id so two reads of the same session never
 // disagree about which row that is.
-const firstOrderOf = async (sessionId: string) =>
+const firstOrderOf = async (sessionId: string, userId: string) =>
   prisma.orders.findFirst({
-    where: { sessionId, isDeleted: false },
+    where: { sessionId, userId, isDeleted: false },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true },
   });
 
-const orderToOpen = async (sessionId: string) =>
-  (await paidOrderOf(sessionId)) ?? (await firstOrderOf(sessionId));
+// The owner is required here too: every caller of these lookups passes it, so
+// "no caller reads them unscoped" holds by construction rather than because the
+// ownership check happens to run first in each handler.
+const orderToOpen = async (sessionId: string, userId: string) =>
+  (await paidOrderOf(sessionId, userId)) ?? (await firstOrderOf(sessionId, userId));
 
 // The buyer has already paid for this checkout: the payment succeeded and the
 // order is only waiting for its webhook. The 409 carries the order id so the
@@ -210,9 +224,10 @@ const orderToOpen = async (sessionId: string) =>
 const sendAlreadyPaid = async (
   res: Response,
   sessionId: string,
-  orderId?: string | null
+  orderId: string | null,
+  userId: string
 ) => {
-  const id = orderId ?? (await orderToOpen(sessionId))?.id;
+  const id = orderId ?? (await orderToOpen(sessionId, userId))?.id;
   return res.status(409).json({
     status: "error",
     message: "The payment for this order has already gone through.",
@@ -241,8 +256,12 @@ const sendCheckoutGoneWithOrder = (res: Response, orderId: string) =>
 
 // The payment is on its way and cannot be started again. The order id rides
 // along so the buyer can tap through instead of being told to look around.
-const sendPaymentProcessing = async (res: Response, sessionId: string) => {
-  const id = (await orderToOpen(sessionId))?.id;
+const sendPaymentProcessing = async (
+  res: Response,
+  sessionId: string,
+  userId: string
+) => {
+  const id = (await orderToOpen(sessionId, userId))?.id;
   return res.status(409).json({
     status: "error",
     message: "This payment is still being processed. Check your order in a moment.",
@@ -255,12 +274,16 @@ const sendPaymentProcessing = async (res: Response, sessionId: string) => {
 // not on an empty cart being told to start again: the cart was cleared when the
 // order completed, so "start again from your cart" is a dead end for exactly the
 // person the payment worked for.
-const sendCheckoutClosed = async (res: Response, sessionId: string) => {
+const sendCheckoutClosed = async (
+  res: Response,
+  sessionId: string,
+  userId: string
+) => {
   // Asked for by status rather than picked as "newest": see paidOrderOf above
   // for the tie that makes "newest" the wrong question.
-  const paid = await paidOrderOf(sessionId);
+  const paid = await paidOrderOf(sessionId, userId);
   if (paid?.id) {
-    return sendAlreadyPaid(res, sessionId, paid.id);
+    return sendAlreadyPaid(res, sessionId, paid.id, userId);
   }
   return res.status(409).json({
     status: "error",
@@ -294,7 +317,7 @@ export const createPaymentIntent = async (
     const sessionKey = `payment-session:${sessionId}`;
     const sessionData = await redis.get(sessionKey);
     if (!sessionData) {
-      return await sendSessionGone(res, sessionId);
+      return await sendSessionGone(res, sessionId, req.user.id);
     }
 
     const session = JSON.parse(sessionData);
@@ -307,7 +330,7 @@ export const createPaymentIntent = async (
     // TTL the session write below carries.
     const window = await slideCheckoutWindow(sessionId, session);
     if (!window.ok) {
-      return await sendCheckoutNotHeld(res, window.reason, sessionId);
+      return await sendCheckoutNotHeld(res, window.reason, sessionId, req.user.id);
     }
 
     const validSeller = session.sellers?.find(
@@ -373,7 +396,7 @@ export const createPaymentIntent = async (
       },
     });
     if (!payableOrders) {
-      return sendCheckoutClosed(res, sessionId);
+      return sendCheckoutClosed(res, sessionId, req.user.id);
     }
 
     // Re-resolve prices before charging anything: the session froze prices at
@@ -448,10 +471,10 @@ export const createPaymentIntent = async (
           return res.send({ clientSecret: existing.client_secret });
         }
         if (existing.status === "succeeded") {
-          return sendAlreadyPaid(res, sessionId);
+          return sendAlreadyPaid(res, sessionId, null, req.user.id);
         }
         if (existing.status === "processing") {
-          return sendPaymentProcessing(res, sessionId);
+          return sendPaymentProcessing(res, sessionId, req.user.id);
         }
         if (existing.status !== "canceled") {
           // A status this code does not know: stop rather than mint a second
@@ -512,10 +535,10 @@ export const createPaymentIntent = async (
     // been paid. The page would then show a payment form for money already
     // taken.
     if (paymentIntent.status === "succeeded") {
-      return sendAlreadyPaid(res, sessionId);
+      return sendAlreadyPaid(res, sessionId, null, req.user.id);
     }
     if (paymentIntent.status === "processing") {
-      return sendPaymentProcessing(res, sessionId);
+      return sendPaymentProcessing(res, sessionId, req.user.id);
     }
 
     // The live-order check above is a read-then-act, and the session write lands
@@ -540,7 +563,7 @@ export const createPaymentIntent = async (
           `[payment] Minted ${paymentIntent.id} for session ${sessionId} after its orders closed, and could not cancel it: ${cancelError?.message}. It is payable and needs reconciliation.`
         );
       }
-      return sendCheckoutClosed(res, sessionId);
+      return sendCheckoutClosed(res, sessionId, req.user.id);
     }
 
     // Remember the intent on the session: retries reuse it, and the webhook
@@ -1401,14 +1424,29 @@ export const verifyingPaymentSession = async (
     if (!sessionId) {
       return sendApiError(res, 400, "Session ID is required.");
     }
+    const userId = (req as any).user?.id as string | undefined;
     const sessionKey = `payment-session:${sessionId}`;
     const sessionData = await redis.get(sessionKey);
     if (!sessionData) {
-      return await sendSessionGone(res, sessionId);
+      // No user id, no order to look at. The answer has to be the generic one
+      // rather than an unscoped lookup: an empty string in the filter is a
+      // Malformed ObjectID, and dropping the field would widen the read to
+      // every buyer's orders.
+      if (!userId) {
+        return res.status(404).json({
+          status: "error",
+          message: SESSION_GONE_MESSAGE,
+          code: "checkout_session_gone",
+        });
+      }
+      return await sendSessionGone(res, sessionId, userId);
     }
 
     const session = JSON.parse(sessionData);
-    if (session.userId !== (req as any).user?.id) {
+    if (session.userId !== userId) {
+      return sendApiError(res, 403, "Forbidden");
+    }
+    if (!userId) {
       return sendApiError(res, 403, "Forbidden");
     }
 
@@ -1424,7 +1462,7 @@ export const verifyingPaymentSession = async (
       (session as any).totalAmount === undefined ||
       (session as any).totalAmount === null
     ) {
-      return await sendSessionGone(res, sessionId);
+      return await sendSessionGone(res, sessionId, userId);
     }
 
     const window = await slideCheckoutWindow(sessionId, session);
@@ -1436,7 +1474,7 @@ export const verifyingPaymentSession = async (
       if (window.reason === "expired") {
         await redis.del(sessionKey);
       }
-      return await sendCheckoutNotHeld(res, window.reason, sessionId);
+      return await sendCheckoutNotHeld(res, window.reason, sessionId, userId);
     }
 
     return res.status(200).json({
