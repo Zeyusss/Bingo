@@ -14,6 +14,14 @@
 import http from "http";
 import { WebSocket } from "ws";
 
+// Presence is a lease per socket now: one member of a per-account set, and the
+// account is online while the set has an unexpired member. This fake answers the
+// same contract as the real script - [count before, count after, was the identity
+// active] - and the real script itself runs against a real Redis in
+// chat-bus-presence.spec.ts.
+const leaseSets = new Map<string, Set<string>>();
+const activeIndex = new Set<string>();
+
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
@@ -21,6 +29,31 @@ jest.mock("@packages/libs/redis", () => ({
     expire: jest.fn().mockResolvedValue(1),
     del: jest.fn().mockResolvedValue(1),
     get: jest.fn().mockResolvedValue(null),
+    time: jest.fn(async () => [Math.floor(Date.now() / 1000), 0]),
+    eval: jest.fn(
+      async (
+        _script: string,
+        _keys: number,
+        key: string,
+        _index: string,
+        op: string,
+        member: string,
+        _ttl: string,
+        identity: string,
+      ) => {
+        const set = leaseSets.get(key) ?? new Set<string>();
+        leaseSets.set(key, set);
+        // Read before the write, as the real script does: the write can take the
+        // identity out of the index, and that index is the record of what peers know.
+        const wasActive = activeIndex.has(identity) ? 1 : 0;
+        const before = set.size;
+        if (op === "remove") set.delete(member);
+        else set.add(member);
+        if (set.size > 0) activeIndex.add(identity);
+        else activeIndex.delete(identity);
+        return [before, set.size, wasActive];
+      },
+    ),
   },
 }));
 
@@ -111,6 +144,11 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let server: http.Server;
 let port: number;
+
+beforeEach(() => {
+  leaseSets.clear();
+  activeIndex.clear();
+});
 
 beforeAll(async () => {
   process.env.CORS_ORIGINS = "https://shop.example";

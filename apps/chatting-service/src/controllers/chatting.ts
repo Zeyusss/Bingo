@@ -8,10 +8,10 @@ import prisma from "@packages/libs/prisma";
 import { pushToParticipants } from "../live-events";
 import {
   clearSeenMessages,
-  isOnlineKey,
   getUnseenCount,
   unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
+import { isIdentityOnline } from "../presence-lease";
 import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
@@ -148,7 +148,7 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
     const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
 
     const onlineChecks = await Promise.all(
-      allParticipants.map((p) => p.sellerId ? isOnlineKey(`online:seller:${p.sellerId}`) : Promise.resolve(false))
+      allParticipants.map((p) => p.sellerId ? isIdentityOnline("seller", p.sellerId) : Promise.resolve(false))
     );
     const onlineMap = new Map(allParticipants.map((p, i) => [p.sellerId, !!onlineChecks[i]]));
 
@@ -220,7 +220,7 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
     const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
 
     const onlineChecks = await Promise.all(
-      allParticipants.map((p) => p.userId ? isOnlineKey(`online:user:${p.userId}`) : Promise.resolve(false))
+      allParticipants.map((p) => p.userId ? isIdentityOnline("user", p.userId) : Promise.resolve(false))
     );
     const onlineMap = new Map(allParticipants.map((p, i) => [p.userId, !!onlineChecks[i]]));
 
@@ -313,7 +313,7 @@ export const fetchMessages = async (
         },
       });
 
-      isOnline = await isOnlineKey(`online:seller:${sellerParticipant.sellerId}`);
+      isOnline = await isIdentityOnline("seller", sellerParticipant.sellerId);
     }
     const messages = await prisma.message.findMany({
       where: { conversationId, AND: [unset("deletedAt")] },
@@ -397,7 +397,7 @@ export const fetchSellerMessages = async (
         },
       });
 
-      isOnline = await isOnlineKey(`online:user:${userParticipant.userId}`);
+      isOnline = await isIdentityOnline("user", userParticipant.userId);
     }
     const messages = await prisma.message.findMany({
       where: { conversationId, AND: [unset("deletedAt")] },
