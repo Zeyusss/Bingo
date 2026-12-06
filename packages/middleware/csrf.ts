@@ -1,9 +1,11 @@
 import { NextFunction, Request, Response } from "express";
 import {
+  ACCESS_COOKIE_BY_ROLE,
   CSRF_COOKIE_BY_ROLE,
   CSRF_HEADER,
   REFRESH_COOKIE_BY_ROLE,
   getAuthCookieOptions,
+  getCsrfCookieOptions,
 } from "../libs/auth/cookie-options";
 import { csrfTokenForVerifiedRefreshToken, safeEqual } from "../libs/auth/csrf";
 
@@ -45,11 +47,26 @@ const expectedTokens = (req: Request, roles: readonly CsrfRole[]) => {
 const issueCookies = (req: Request, res: Response, roles: readonly CsrfRole[]) => {
   for (const { role, token } of expectedTokens(req, roles)) {
     res.cookie(CSRF_COOKIE_BY_ROLE[role], token, {
-      ...getAuthCookieOptions(),
-      httpOnly: false,
+      ...getCsrfCookieOptions(),
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
   }
+};
+
+// A browser holding a live access token but no refresh session cannot satisfy the
+// check, and no retry will help it: nothing is going to write a token. That is not
+// a CSRF refusal, it is the absence of a session, so it answers the way every
+// client already knows how to recover - 401, with the dead access cookies cleared.
+// The "a CSRF refusal is never a 401" rule is about the refusal that has a session
+// behind it, which stays a 403.
+const endSession = (res: Response, roles: readonly CsrfRole[]) => {
+  const options = getAuthCookieOptions();
+  for (const role of roles) res.clearCookie(ACCESS_COOKIE_BY_ROLE[role], options);
+  return res.status(401).json({
+    status: "error",
+    code: "SESSION_MISSING",
+    message: "Your session has ended. Sign in again.",
+  });
 };
 
 export type CsrfOptions = {
@@ -71,7 +88,10 @@ export const requireCsrf = (
     const sent = req.headers[CSRF_HEADER];
     const value = Array.isArray(sent) ? sent[0] : sent;
     const expected = expectedTokens(req, roles);
-    if (expected.length === 0 && options.skipWhenNoSession) return next();
+    if (expected.length === 0) {
+      if (options.skipWhenNoSession) return next();
+      return endSession(res, roles);
+    }
     let ok = false;
     if (typeof value === "string" && value) {
       // Every candidate is compared, no early exit on the first match.

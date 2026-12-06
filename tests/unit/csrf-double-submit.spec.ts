@@ -103,7 +103,7 @@ describe("requireCsrf", () => {
 
   it("does not hand out a token when there is no valid session to bind it to", () => {
     const { res } = run(requireCsrf(["user"]), {});
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(401);
     expect(res.cookies[CSRF_COOKIE_BY_ROLE.user]).toBeUndefined();
   });
 
@@ -156,6 +156,8 @@ describe("requireCsrf", () => {
   });
 
   it("ignores a refresh cookie it did not sign", () => {
+    // A cookie that does not verify is no session at all, so this is the 401
+    // path, not a refusal with a token behind it.
     const foreign = signRefresh("user", "session-a", { secret: "some-other-secret" });
     const { res, next } = run(
       requireCsrf(["user"]),
@@ -163,7 +165,8 @@ describe("requireCsrf", () => {
       { [CSRF_HEADER]: userToken },
     );
     expect(next).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.cookies[CSRF_COOKIE_BY_ROLE.user]).toBeUndefined();
   });
 
   it("ignores an expired refresh cookie", () => {
@@ -174,7 +177,7 @@ describe("requireCsrf", () => {
       { [CSRF_HEADER]: userToken },
     );
     expect(next).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(401);
   });
 
   it("does not let one role's token pass a route scoped to another", () => {
@@ -186,7 +189,8 @@ describe("requireCsrf", () => {
       { [CSRF_HEADER]: sellerToken },
     );
     expect(refused.next).not.toHaveBeenCalled();
-    expect(refused.res.status).toHaveBeenCalledWith(403);
+    // No user session was presented, so this is the 401 path, not a refusal.
+    expect(refused.res.status).toHaveBeenCalledWith(401);
 
     // The seller's own route accepts it...
     const accepted = run(
@@ -208,10 +212,17 @@ describe("requireCsrf", () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses a request that carries no refresh session at all", () => {
-    const { res, next } = run(requireCsrf(), {}, { [CSRF_HEADER]: userToken });
+  it("ends the session instead of asking for a token when there is no session to bind to", () => {
+    // A browser with a live access cookie and no refresh session cannot satisfy
+    // the check and no retry will help it, so it gets the answer every client
+    // already recovers from: 401, with the dead access cookie cleared.
+    const { res, next } = run(requireCsrf(["user"]), {}, { [CSRF_HEADER]: userToken });
     expect(next).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ code: "SESSION_MISSING" });
+    const cleared = res.clearCookie.mock.calls.map((c: any[]) => c[0]);
+    expect(cleared).toContain("access_token");
+    expect(cleared).not.toContain("seller_access_token");
   });
 
   it("lets the handler answer a sessionless request where the route opted in", () => {
@@ -241,7 +252,36 @@ describe("requireCsrf", () => {
       { [CSRF_HEADER]: userToken },
     );
     expect(refused.next).not.toHaveBeenCalled();
-    expect(refused.res.status).toHaveBeenCalledWith(403);
+    expect(refused.res.status).toHaveBeenCalledWith(401);
+    expect(refused.res.cookies[CSRF_COOKIE_BY_ROLE.seller]).toBeUndefined();
+  });
+});
+
+describe("the csrf cookie's own options", () => {
+  it("takes COOKIE_DOMAIN so a UI host can read it, and the auth cookies do not", () => {
+    const previous = process.env.COOKIE_DOMAIN;
+    process.env.COOKIE_DOMAIN = " .example.com ";
+    try {
+      const session = signRefresh("user", "session-dom");
+      const res = makeRes();
+      setRefreshCookie(res, "user", session);
+      const csrfSet = res.cookie.mock.calls.find((c: any[]) => c[0] === CSRF_COOKIE_BY_ROLE.user);
+      const refreshSet = res.cookie.mock.calls.find((c: any[]) => c[0] === REFRESH_COOKIE_BY_ROLE.user);
+      expect(csrfSet[2]).toMatchObject({ domain: ".example.com", httpOnly: false });
+      expect(refreshSet[2]).not.toHaveProperty("domain");
+      expect(refreshSet[2]).toMatchObject({ httpOnly: true });
+
+      // Clearing has to use the same options, or the cookie stays behind.
+      const out = makeRes();
+      clearAuthCookies(out);
+      const csrfClear = out.clearCookie.mock.calls.find((c: any[]) => c[0] === CSRF_COOKIE_BY_ROLE.user);
+      const refreshClear = out.clearCookie.mock.calls.find((c: any[]) => c[0] === REFRESH_COOKIE_BY_ROLE.user);
+      expect(csrfClear[1]).toMatchObject({ domain: ".example.com" });
+      expect(refreshClear[1]).not.toHaveProperty("domain");
+    } finally {
+      if (previous === undefined) delete process.env.COOKIE_DOMAIN;
+      else process.env.COOKIE_DOMAIN = previous;
+    }
   });
 });
 

@@ -4,6 +4,7 @@ import {
   CSRF_COOKIE_BY_ROLE,
   REFRESH_COOKIE_BY_ROLE,
   getAuthCookieOptions,
+  getCsrfCookieOptions,
 } from "@packages/libs/auth/cookie-options";
 import { csrfTokenForRefreshToken } from "@packages/libs/auth/csrf";
 
@@ -45,8 +46,7 @@ export const setCsrfCookie = (res: Response, role: AuthRole, refreshToken: strin
   const token = csrfTokenForRefreshToken(role, refreshToken);
   if (!token) return;
   res.cookie(CSRF_COOKIE_BY_ROLE[role], token, {
-    ...getAuthCookieOptions(),
-    httpOnly: false,
+    ...getCsrfCookieOptions(),
     maxAge: DEFAULT_MAX_AGE,
   });
 };
@@ -69,8 +69,12 @@ export const clearRefreshCookieNamed = (res: Response, name: string) => {
 /** Must match setCookie options or browsers won't clear secure cookies in production. */
 export const clearAuthCookies = (res: Response) => {
   const options = getAuthCookieOptions();
+  // The csrf cookie was set with its own options (it may carry a Domain), and a
+  // clear that does not match the set leaves the cookie behind.
+  const csrfOptions = getCsrfCookieOptions();
   for (const name of AUTH_COOKIE_NAMES) {
-    res.clearCookie(name, options);
+    const isCsrf = (Object.values(CSRF_COOKIE_BY_ROLE) as string[]).includes(name);
+    res.clearCookie(name, isCsrf ? csrfOptions : options);
   }
 };
 

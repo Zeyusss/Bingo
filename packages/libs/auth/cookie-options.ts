@@ -40,6 +40,26 @@ export const CSRF_COOKIE_BY_ROLE = {
 
 export const CSRF_HEADER = "x-csrf-token";
 
+// The CSRF cookie is the one auth cookie a script has to read, and a cookie is
+// scoped to a host, not to a site: a UI on shop.example.com cannot read a cookie
+// set host-only by api.example.com. So it alone takes a Domain, from
+// COOKIE_DOMAIN, and the three auth cookies stay host-only.
+//
+// Widening it is safe because of what the cookie holds: the server only ever
+// accepts a value equal to the HMAC of a refresh session the request itself
+// presents, so a sibling subdomain reading it or overwriting it gains nothing -
+// it cannot mint a token, and a token it plants is refused. Without COOKIE_DOMAIN
+// the cookie stays host-only, which is right when one host serves the UIs and the
+// API (localhost ports, or path routing).
+export function getCsrfCookieOptions() {
+  const domain = (process.env.COOKIE_DOMAIN ?? "").trim();
+  return {
+    ...getAuthCookieOptions(),
+    httpOnly: false,
+    ...(domain ? { domain } : {}),
+  } as const;
+}
+
 export function getAuthCookieOptions() {
   const nodeEnv = process.env.NODE_ENV || "development";
   const envSecure = process.env.COOKIE_SECURE;

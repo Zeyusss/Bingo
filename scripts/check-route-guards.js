@@ -161,6 +161,21 @@ const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
 // The no-session routes are exempt because there is no cookie to ride yet - but
 // refresh and both logouts read the cookies with no guard, so they are not.
 const CSRF_CHECK = /Csrf/;
+// The three checks that actually verify something, by exact name.
+const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "anyCsrf"];
+const CSRF_ISSUER = /^issueCsrfCookie\b/;
+// Which identity guard each role-scoped check needs on the route.
+const CSRF_ROLE_GUARDS = {
+  userCsrf: ["user-account", "user"],
+  sellerCsrf: ["seller", "seller+verified"],
+};
+// anyCsrf accepts a token for any of the browser's sessions, so it belongs only
+// where the route serves whichever session the cookie holds.
+const CSRF_ANY_ROUTES = new Set([
+  "POST /api/refresh-token",
+  "POST /api/logout-user",
+  "POST /api/logout-seller",
+]);
 const CSRF_EXEMPT = new Set(
   [...NO_SESSION_ROUTES].filter(
     (r) => !["POST /api/refresh-token", "POST /api/logout-user", "POST /api/logout-seller"].includes(r),
@@ -934,17 +949,74 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
     }
 
     // 2b. Cookie-reading writes carry a CSRF check (row 297).
+    //
+    // Exact names, not a pattern: issueCsrfCookie only sets a token and checks
+    // nothing, so a route that carried it alone would read as covered while every
+    // request through it went unchecked.
     if (
       route.file.startsWith("apps/auth-service/") &&
       ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
-      !CSRF_EXEMPT.has(`${route.method} ${route.path}`) &&
-      !(route.middleware || []).some((n) => CSRF_CHECK.test(n))
+      !CSRF_EXEMPT.has(`${route.method} ${route.path}`)
     ) {
-      violations.push({
-        rule: "missing-csrf",
-        route,
-        message: `${route.method} ${route.path} reads the auth cookies and changes something but carries no CSRF check (userCsrf, sellerCsrf or anyCsrf from packages/middleware/csrf.ts)`,
-      });
+      const carried = (route.middleware || []).filter((n) => CSRF_CHECKS.includes(n));
+      const labelled = `${route.method} ${route.path}`;
+      if ((route.middleware || []).includes("issueCsrfCookie") || CSRF_ISSUER.test(route.handler || "")) {
+        violations.push({
+          rule: "csrf-issuer-on-write",
+          route,
+          message: `${labelled} carries issueCsrfCookie, which sets a token and checks nothing; a write needs userCsrf, sellerCsrf or anyCsrf`,
+        });
+      } else if (CSRF_CHECKS.some((n) => route.handler === n)) {
+        // router.post("/x", handler, userCsrf): the check is the last argument,
+        // so Express runs the controller first and the check never runs.
+        violations.push({
+          rule: "csrf-position",
+          route,
+          message: `${labelled} has the CSRF check after the controller, where it never runs; put it in the middleware list`,
+        });
+      } else if (carried.length === 0) {
+        violations.push({
+          rule: "missing-csrf",
+          route,
+          message: `${labelled} reads the auth cookies and changes something but carries no CSRF check (userCsrf, sellerCsrf or anyCsrf from packages/middleware/csrf.ts)`,
+        });
+      } else {
+        // Presence is not enough: router.post("/x", handler, userCsrf) carries the
+        // check and never runs it, because Express runs the arguments in order. The
+        // reader keeps the middleware in source order, so the line itself says
+        // whether the check sits before the controller.
+        const line = (fs.readFileSync(path.join(ROOT, route.file), "utf8").split("\n")[route.line - 1] || "");
+        const handlerAt = line.indexOf(route.handler);
+        for (const name of carried) {
+          const csrfAt = line.indexOf(name);
+          if (handlerAt >= 0 && csrfAt > handlerAt) {
+            violations.push({
+              rule: "csrf-position",
+              route,
+              message: `${route.method} ${route.path} puts ${name} after the controller, so it never runs; put it before the handler`,
+            });
+          }
+        }
+        // A check scoped to one role on a route that wants another refuses every
+        // legitimate caller: a seller route carrying userCsrf is a permanent 401.
+        for (const name of carried) {
+          const wants = CSRF_ROLE_GUARDS[name];
+          if (wants && !route.guards.some((g) => wants.includes(g))) {
+            violations.push({
+              rule: "csrf-role-mismatch",
+              route,
+              message: `${labelled} carries ${name}, which only accepts a ${name === "sellerCsrf" ? "seller" : "user"} session, but the route has ${route.guards.length ? route.guards.join(", ") : "no identity guard"}`,
+            });
+          }
+          if (name === "anyCsrf" && !CSRF_ANY_ROUTES.has(labelled)) {
+            violations.push({
+              rule: "csrf-any-too-wide",
+              route,
+              message: `${labelled} carries anyCsrf, which accepts any of the browser's sessions; that is only for the session-plumbing routes (${[...CSRF_ANY_ROUTES].join(", ")})`,
+            });
+          }
+        }
+      }
     }
 
     // 2. What the path acts on implies the role.
