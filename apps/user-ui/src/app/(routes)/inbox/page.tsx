@@ -55,9 +55,9 @@ const Page = () => {
   const threadScroll = useRef<{
     conversationId: string | null;
     firstId: string | null;
-    count: number;
     scrollHeight: number;
-  }>({ conversationId: null, firstId: null, count: 0, scrollHeight: 0 });
+    firstOffsetTop: number;
+  }>({ conversationId: null, firstId: null, scrollHeight: 0, firstOffsetTop: 0 });
   const queryClient = useQueryClient();
 
   const [chats, setChats] = useState<any[]>([]);
@@ -507,11 +507,19 @@ const Page = () => {
   //
   // - a different thread, or its first page arriving: start at the newest
   //   message, which is what opening a thread means;
-  // - a page prepended above what is on screen: hold the reader where they were
-  //   by moving scrollTop by exactly the height those rows added, so the row
-  //   they were looking at stays under their eyes;
+  // - rows inserted above the first row that was on screen: hold the reader
+  //   where they were by moving scrollTop by the distance that row moved, so the
+  //   row they were looking at stays under their eyes. It is measured on the row
+  //   itself rather than on the list's height, because the same commit can also
+  //   append a message at the end - the height would count that message too and
+  //   move the reader one row too far;
   // - a message appended at the end: follow it only when the reader was already
   //   at the bottom, so paging back is not undone by an arriving message.
+  //
+  // The measurement is read once, synchronously, in this effect. A prepended row
+  // that grows after it lands - an avatar, an attachment, a web font - moves the
+  // rows below it with no correction from here, so this holds the reader to the
+  // row, not to the pixel.
   useEffect(() => {
     const rows = messages ?? [];
     if (rows.length === 0) return;
@@ -519,20 +527,23 @@ const Page = () => {
     const previous = threadScroll.current;
     const firstId = rows[0]?.id ?? null;
     const sameThread = previous.conversationId === conversationId;
-    const grew = rows.length > previous.count;
-    const prepended = sameThread && grew && firstId !== previous.firstId;
     // A height is only useful if it was measured on this thread's list. If the
-    // first page arrived before the thread area mounted there is none, and a
-    // prepend cannot be measured against nothing - so the reader gets the
-    // behaviour a first render has: the newest message.
+    // first page arrived before the thread area mounted there is none, and
+    // nothing can be measured against it - so the reader gets the behaviour a
+    // first render has: the newest message.
     const measured = sameThread && previous.scrollHeight > 0;
+    const rowOf = (id: string | null) =>
+      container && id
+        ? (container.querySelector(`[data-message-id="${id}"]`) as HTMLElement | null)
+        : null;
+    const anchor = rowOf(previous.firstId);
+    const moved = anchor ? anchor.offsetTop - previous.firstOffsetTop : 0;
 
     if (!measured) {
       atBottomRef.current = true;
       scrollToBottom();
-    } else if (prepended && container) {
-      const added = container.scrollHeight - previous.scrollHeight;
-      if (added > 0) container.scrollTop = container.scrollTop + added;
+    } else if (container && moved > 0) {
+      container.scrollTop = container.scrollTop + moved;
     } else if (atBottomRef.current) {
       scrollToBottom();
     }
@@ -540,8 +551,8 @@ const Page = () => {
     threadScroll.current = {
       conversationId: conversationId ?? null,
       firstId,
-      count: rows.length,
       scrollHeight: container?.scrollHeight ?? 0,
+      firstOffsetTop: rowOf(firstId)?.offsetTop ?? 0,
     };
   }, [messages, conversationId]);
 
@@ -598,6 +609,11 @@ const Page = () => {
     }
   };
 
+  // How far from the end a reader can be and still be following the thread.
+  // Sized against one message row, so a reader parked within a row of the newest
+  // message is treated as reading it, rather than as having left and being left
+  // behind by the next arrival.
+  const AT_BOTTOM_SLACK_PX = 80;
   const scrollToBottom = () => {
     requestAnimationFrame(() => {
       setTimeout(() => {
@@ -619,7 +635,7 @@ const Page = () => {
     const container = messageContainerRef.current;
     if (!container) return;
     atBottomRef.current =
-      container.scrollHeight - container.scrollTop - container.clientHeight <= 80;
+      container.scrollHeight - container.scrollTop - container.clientHeight <= AT_BOTTOM_SLACK_PX;
     threadScroll.current.scrollHeight = container.scrollHeight;
   };
 

@@ -1031,6 +1031,18 @@ describe("row 306: paging back does not move the list under the reader", () => {
         scrollTop = value;
       },
     });
+    // Each row sits 100px below the one before it, which is the offset the page
+    // reads to hold the reader's row in place.
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute?.("data-message-id")) return 0;
+        const box = this.closest(".overflow-y-auto");
+        if (!box) return 0;
+        const rows = Array.from(box.querySelectorAll("[data-message-id]"));
+        return Math.max(0, rows.indexOf(this)) * 100;
+      },
+    });
     return container;
   };
 
@@ -1073,6 +1085,50 @@ describe("row 306: paging back does not move the list under the reader", () => {
     expect(container.scrollTop).toBe(400);
     // And not at the end, which is what the old effect did: 1400 - 100.
     expect(container.scrollTop).not.toBe(container.scrollHeight - container.clientHeight);
+  });
+
+  it("moves the reader by the rows inserted above, not by a message that arrived in the same update", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    const container = giveTheThreadALayout();
+    fireEvent.scroll(container);
+    expect(container.scrollTop).toBe(0);
+
+    // An older page and a new message land together, which is what happens when
+    // a socket frame arrives while the older page is in flight. Measuring the
+    // list's height would count both and move the reader one row too far; the
+    // row they were looking at moved by the four rows inserted above it, 400px.
+    const key = keyOf(["messages", "c1"]);
+    const current = store.get(key) ?? [];
+    const older = ["m1", "m2", "m3", "m4"].map((id) => ({
+      id,
+      content: `message ${id.slice(1)}`,
+      senderType: "seller",
+      senderId: "s1",
+      seen: true,
+      createdAt: "2026-12-06T08:00:00.000Z",
+    }));
+    await act(async () => {
+      setData(key, [
+        ...older,
+        ...current,
+        {
+          id: "m15",
+          content: "a message that lands",
+          senderType: "seller",
+          senderId: "s1",
+          seen: true,
+          createdAt: "2026-12-06T09:30:00.000Z",
+        },
+      ]);
+    });
+    await settle();
+
+    expect(container.querySelectorAll("[data-message-id]")).toHaveLength(15);
+    expect(container.scrollTop).toBe(400);
   });
 
   it("follows an arriving message only when the reader is already at the bottom", async () => {
