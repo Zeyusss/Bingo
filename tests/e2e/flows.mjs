@@ -427,6 +427,18 @@ await check("a cookie-authenticated write is refused without the CSRF token", as
   expect(ok.status !== 403, `write with a token was still refused: ${ok.status}`);
 });
 
+await check("a refresh without the CSRF token is refused, and one with it is not", async () => {
+  // The refresh route is the one that matters most: it is what keeps a session
+  // alive, and it is the call each axios instance makes through withCsrfRetry.
+  // Pinned by behaviour so a later merge that drops the wrapper fails here rather
+  // than after fifteen minutes in production.
+  const refused = await call("POST", "/api/refresh-token", { jar: userJar, csrf: false, body: { role: "user" } });
+  expect(refused.status === 403, `refresh without a token returned ${refused.status}`);
+  expect(refused.json?.code === "CSRF_TOKEN_MISSING", `code was ${JSON.stringify(refused.json?.code)}`);
+  const allowed = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
+  expectStatus(allowed, [200, 201], "refresh with the token");
+});
+
 await check("the CSRF token rotates with the session", async () => {
   const before = userJar.c.csrf_token;
   const r = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
