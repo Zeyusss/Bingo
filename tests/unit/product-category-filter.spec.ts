@@ -57,7 +57,10 @@ it("escapes the category before it becomes a pattern", async () => {
   expect(where.category).toEqual({ contains: "Home \\(Decor\\)", mode: "insensitive" });
 });
 
-it("finds the products in a category whose name has brackets", async () => {
+// Named for what it proves: the mocked prisma returns the row whatever the where
+// says, so this pins the escaped clause and a 200, not that the database found
+// anything - the escaped-value test above is the one that carries the behaviour.
+it("answers 200 for a category whose name has brackets, with the escaped clause", async () => {
   db.products.count.mockResolvedValue(1);
   db.products.findMany.mockResolvedValue([{ id: "p1", category: "Home (Decor)" }]);
 
