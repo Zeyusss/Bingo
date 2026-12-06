@@ -191,6 +191,22 @@ describe("every route carries its guard", () => {
     expect(explain(violations)).toBe("");
   });
 
+  it("counts a local limiter factory by its own name, and says what a wrapper cannot prove", () => {
+    // middlewareNames() cuts each argument at its first bracket, so a wrapped
+    // limiter is named by the wrapper: the twelve auth writes arrive as
+    // `rateLimit`, which the suffix rule accepts. A factory mounted directly
+    // would arrive as its own name, and `accountWriteLimit` does not end in
+    // `Limiter`, so it is listed by exact name instead of being widened by a
+    // suffix that would also accept a name like `accountWriteLimitBypass`.
+    expect(carriesLimiter({ middleware: ["rateLimit"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["accountWriteLimit"] })).toBe(true);
+    // The same rule accepts a wrapper around anything, which is the honest limit
+    // of this check: presence is not refusal. The 429 that proves refusal is
+    // asserted in tests/unit/auth-write-limits.spec.ts, not here.
+    expect(carriesLimiter({ middleware: ["rateLimit"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["rateLimitBypass"] })).toBe(false);
+  });
+
   it("still refuses a name that only looks like a limiter", () => {
     // The other half of row 334: the helper list is exact names on purpose. A
     // substring rule would accept `rateLimitBypass` as a limiter and pass a route

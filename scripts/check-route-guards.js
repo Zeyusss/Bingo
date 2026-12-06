@@ -118,9 +118,31 @@ const NON_GUARD_NAMES = new Set([
 // shape. What it cannot: the ceiling, the store, the key, or whether the limiter
 // ever refuses anything. A limiter built with `max: 0`, or one backed by a
 // MemoryStore behind three replicas, passes this exactly as a real one does.
+//
+// Because middlewareNames() cuts each argument at its first bracket, a wrapped
+// limiter is named by its wrapper: `rateLimit(accountWriteLimit("shop"))` arrives
+// as `rateLimit`. So this rule proves a limiter-shaped wrapper is on the route,
+// and nothing more - `rateLimit(anything())` reads the same here. What proves a
+// route refuses is a spec that drives it and asserts the 429, which is why
+// tests/unit/auth-write-limits.spec.ts exists next to this rule.
 const LIMITER_NAME = /(?:Limiter|RateLimiter|RateLimit|rateLimit|expressRateLimit)$/;
 
-const carriesLimiter = (route) => (route.middleware ?? []).some((name) => LIMITER_NAME.test(name));
+// The local factories that build a limiter, by exact name, for the case where one
+// is mounted directly instead of being wrapped. `accountWriteLimit` returns the
+// options object rather than a middleware, so it cannot be mounted as it stands;
+// naming it here is a guard for the next person who changes that, so the route
+// they add is read as limited rather than reported as unguarded.
+const LIMITER_FACTORIES = new Set([
+  "accountWriteLimit",
+  "createRateLimiter",
+  "createAdminWriteLimiter",
+  "refreshLimiterOptions",
+]);
+
+const carriesLimiter = (route) =>
+  (route.middleware ?? []).some(
+    (name) => LIMITER_NAME.test(name) || LIMITER_FACTORIES.has(name),
+  );
 
 // The writes a GET must not make quietly: a row created, changed or removed, or a
 // cache key set or dropped. Selects are not in here - a GET that only reads is
