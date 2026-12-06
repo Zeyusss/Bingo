@@ -602,12 +602,7 @@ model address {
   state     String?
   zip       String
   country   String
-  // The writer decides this: an address is the default when the form asks for
-  // it, and not otherwise. The column default said true, which the writer never
-  // used - and, because the connector fills a schema default on a row that does
-  // not carry the field, it made every legacy row read as the default while no
-  // `where: { isDefault: true }` could match it.
-  isDefault Boolean     @default(false)
+  isDefault Boolean     @default(true)
   createdAt DateTime    @default(now())
 
   @@index([userId])

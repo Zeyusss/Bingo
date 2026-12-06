@@ -1,12 +1,14 @@
-// address.isDefault had two definitions of "default address": the schema said
-// true by default while the writer wrote false unless the form asked, and the
+// address.isDefault had two definitions of "default address": the schema says
+// true by default while the writer writes false unless the form asks, and the
 // clearing write asked for `isDefault: true`, which cannot match a row whose
 // field is absent. The connector fills the schema default on such a row, so it
-// read as the default while no filter could see it - after a new default was
-// set, two rows read as default and the cart preselected whichever came first.
+// reads as the default while no filter can see it - after a new default is set,
+// two rows read as default and the cart preselected whichever came first.
 //
 // These cases pin the write shapes: the clear is keyed on the user, never on the
-// field. The end-to-end case needs a database and is skipped below.
+// field. The schema default flip is held behind the backfill (one deliberate
+// default per account) and is not in this change. The end-to-end case needs a
+// database and is skipped below.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -96,7 +98,7 @@ describe("the clear-the-previous-default write", () => {
   });
 });
 
-describe("the writer and the schema default", () => {
+describe("the writer", () => {
   it("writes the field explicitly on create, so the column default is never the decision", async () => {
     await addUserAddress(
       { user: { id: "user-1" }, body: { ...body } } as any,
