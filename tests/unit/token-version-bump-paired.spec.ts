@@ -4,9 +4,11 @@
 // account's *current* version, so a bump with no revoke in front of it is
 // decoration - the session refreshes straight back in, with the new version.
 //
-// This spec reads the bump sites out of the source instead of a list someone
-// keeps up to date. A fifth bump site that ships without its revoke fails here on
-// the day it lands, whether or not its author read the row that added the rule.
+// The checker below reads the bump sites out of the source instead of a list
+// someone keeps up to date, and it is tested against fixtures at the bottom: a
+// bump with no revoke, a revoke for another account, and a revoke inside a branch
+// that may never run all have to be caught, or a clean scan over the real tree
+// means nothing.
 
 import fs from "fs";
 import path from "path";
@@ -27,17 +29,35 @@ const walk = (dir: string, out: string[] = []): string[] => {
   return out;
 };
 
-const SOURCES = SCAN_ROOTS.flatMap((root) => walk(path.join(ROOT, root)));
+type Source = { path: string; text: string };
 
-// The write that moves an account's session generation, in the shape every site
-// uses: a value derived from the current one plus one.
-const BUMP = /tokenVersion:\s*[^,}\n]*\+\s*1/g;
+const tree = (): Source[] =>
+  SCAN_ROOTS.flatMap((root) => walk(path.join(ROOT, root))).map((file) => ({
+    path: path.relative(ROOT, file),
+    text: fs.readFileSync(file, "utf8"),
+  }));
+
+// The write that moves an account's session generation, in both spellings the
+// codebase can use: read-then-write, and Prisma's own increment.
+const BUMP = /tokenVersion:\s*(?:\{\s*increment:\s*1\s*\}|[^,}\n]*\+\s*1)/g;
 // A top-level declaration. Anything nested belongs to the declaration above it,
-// which is the unit that has to be paired: the handler or the helper.
+// which is the unit that has to be paired: the handler or the helper. Nested
+// function bodies are not separate units - see the known limit in the PR body.
 const BLOCK = /^(?:export\s+)?(?:const|let|var|function|async\s+function)\s+([A-Za-z0-9_]+)/gm;
-const REVOKE = /(?:endAllSessionsOrFail|revokeAllRefreshTokens|revokeRefreshTokensFromCookies)\s*\(/;
-const LOGOUT_CALL = /bumpTokenVersionFromCookies\s*\(/g;
-const COOKIE_REVOKE = /revokeRefreshTokensFromCookies\s*\(/;
+const REVOKE =
+  /(?:endAllSessionsOrFail|revokeAllRefreshTokens|revokeRefreshTokensFromCookies)\s*\(([^)]*)\)/g;
+const UPDATE = /prisma\.[A-Za-z]+\.update\s*\(/g;
+// The id the write targets, when the where clause names one.
+const WHERE_ID = /where:\s*\{\s*(?:id\s*:\s*([A-Za-z0-9_]+)|id\s*[,}])/;
+// The account row the bump reads its current version from, when it reads one.
+const ACCOUNT_VAR = /([A-Za-z0-9_]+)\.tokenVersion/;
+
+const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const lineIndent = (text: string, at: number) => {
+  const start = text.lastIndexOf("\n", at - 1) + 1;
+  return (/^[ \t]*/.exec(text.slice(start)) as RegExpExecArray)[0];
+};
 
 const blocksOf = (text: string) => {
   const blocks: { name: string; start: number; end: number }[] = [];
@@ -53,32 +73,61 @@ const blocksOf = (text: string) => {
 const ownerOf = (blocks: { name: string; start: number; end: number }[], at: number) =>
   [...blocks].reverse().find((block) => block.start <= at);
 
-type Site = { id: string; revokeBefore: boolean };
-
-const bumpSites = (): Site[] => {
-  const sites: Site[] = [];
-  for (const file of SOURCES) {
-    const text = fs.readFileSync(file, "utf8");
-    const blocks = blocksOf(text);
-    for (const match of text.matchAll(BUMP)) {
-      const at = match.index as number;
-      const owner = ownerOf(blocks, at);
-      const start = owner?.start ?? 0;
-      const end = owner?.end ?? text.length;
-      const revokeAt = text.slice(start, end).search(REVOKE);
-      sites.push({
-        id: `${path.relative(ROOT, file)}:${owner?.name ?? "(top level)"}`,
-        revokeBefore: revokeAt >= 0 && revokeAt < at - start,
-      });
-    }
-  }
-  return sites;
-};
-
 // The one bump that is not paired inside its own function: logout revokes the
-// caller's refresh token in the route, before it calls the bump, which the third
+// caller's refresh token in the route, before it calls the bump, which the last
 // case here pins.
 const LOGOUT_BUMP = "apps/auth-service/src/utils/logout-sessions.ts:bumpTokenVersionFromCookies";
+
+type Audit = { sites: string[]; unpaired: string[] };
+
+const audit = (sources: Source[]): Audit => {
+  const sites: string[] = [];
+  const unpaired: string[] = [];
+
+  for (const source of sources) {
+    const text = source.text;
+    const blocks = blocksOf(text);
+
+    for (const bump of text.matchAll(BUMP)) {
+      const at = bump.index as number;
+      const owner = ownerOf(blocks, at);
+      const id = `${source.path}:${owner?.name ?? "(top level)"}`;
+      sites.push(id);
+      if (id === LOGOUT_BUMP) continue;
+
+      const start = owner?.start ?? 0;
+      const before = text.slice(start, at);
+
+      // What the write targets: the account row it bumped, and the id in its
+      // where clause when there is one. A revoke for any other account leaves
+      // this one's session alive, so it does not count.
+      const accountVar = ACCOUNT_VAR.exec(bump[0]);
+      const update = [...before.matchAll(UPDATE)].pop();
+      const whereId = update ? WHERE_ID.exec(text.slice(start + (update.index as number), at)) : null;
+      const targets = new Set<string>();
+      if (accountVar) targets.add(`${accountVar[1]}.id`);
+      if (whereId) targets.add(whereId[1] ?? "id");
+
+      // The write is the statement the revoke has to share a block with: a revoke
+      // indented inside an if or a catch may never run, and text order alone would
+      // accept it.
+      const writeIndent = update ? lineIndent(text, start + (update.index as number)) : null;
+
+      const paired = [...before.matchAll(REVOKE)].some((revoke) => {
+        const args = revoke[1] ?? "";
+        const targetsSameAccount = [...targets].some((target) =>
+          new RegExp(`(^|[^\\w.])${escapeRe(target)}(?![\\w.])`).test(args),
+        );
+        const sameBlock = writeIndent !== null && lineIndent(text, start + (revoke.index as number)) === writeIndent;
+        return targetsSameAccount && sameBlock;
+      });
+
+      if (!paired) unpaired.push(id);
+    }
+  }
+
+  return { sites, unpaired };
+};
 
 const EXPECTED = [
   "apps/auth-service/src/controllers/auth/password.ts:sellerResetPassword",
@@ -89,31 +138,99 @@ const EXPECTED = [
 ];
 
 it("finds every place that moves a session generation", () => {
-  expect(bumpSites().map((site) => site.id).sort()).toEqual([...EXPECTED].sort());
+  expect(audit(tree()).sites.sort()).toEqual([...EXPECTED].sort());
 });
 
-it("a bump is preceded by the revoke that ends the session it is meant to end", () => {
-  const unpaired = bumpSites()
-    .filter((site) => !site.revokeBefore && site.id !== LOGOUT_BUMP)
-    .map((site) => site.id);
-  expect(unpaired).toEqual([]);
+it("a bump is preceded by the revoke that ends the same account's session", () => {
+  expect(audit(tree()).unpaired).toEqual([]);
 });
 
-it("the logout routes revoke the refresh tokens before they bump the version", () => {
+// The checker has to catch the shapes it is meant to catch, or the clean result
+// above is a property of the matcher and not of the code.
+describe("the checker", () => {
+  const fixture = (text: string): Source[] => [{ path: "fixture.ts", text }];
+
+  const paired = (revoke: string, bump: string) => `
+export const changeIt = async (user: { id: string; tokenVersion?: number }, userId: string) => {
+  ${revoke}
+  await prisma.users.update({
+    where: { id: userId },
+    data: { password: "x", tokenVersion: ${bump} },
+  });
+};
+`;
+
+  it("accepts the read-then-write spelling when it is paired", () => {
+    const result = audit(fixture(paired('await endAllSessionsOrFail("user", user.id);', "(user.tokenVersion ?? 0) + 1")));
+    expect(result.unpaired).toEqual([]);
+  });
+
+  it("accepts Prisma's increment spelling when it is paired", () => {
+    const result = audit(fixture(paired('await endAllSessionsOrFail("user", userId);', "{ increment: 1 }")));
+    expect(result.sites).toEqual(["fixture.ts:changeIt"]);
+    expect(result.unpaired).toEqual([]);
+  });
+
+  it("flags a bump with no revoke in front of it", () => {
+    const result = audit(fixture(paired("// no revoke here", "{ increment: 1 }")));
+    expect(result.unpaired).toEqual(["fixture.ts:changeIt"]);
+  });
+
+  it("flags a revoke for another account", () => {
+    const result = audit(fixture(paired('await endAllSessionsOrFail("user", other.id);', "{ increment: 1 }")));
+    expect(result.unpaired).toEqual(["fixture.ts:changeIt"]);
+  });
+
+  it("flags a revoke in a branch that may never run", () => {
+    const text = `
+export const changeIt = async (flag: boolean, userId: string) => {
+  if (flag) {
+    await endAllSessionsOrFail("user", userId);
+  }
+  await prisma.users.update({
+    where: { id: userId },
+    data: { password: "x", tokenVersion: { increment: 1 } },
+  });
+};
+`;
+    expect(audit(fixture(text)).unpaired).toEqual(["fixture.ts:changeIt"]);
+  });
+});
+
+// The logout bump is paired by its caller, so the caller's order is what gets
+// pinned: the same cookies go to the revoke before they go to the bump.
+const LOGOUT_CALL = /bumpTokenVersionFromCookies\s*\(([^)]*)\)/g;
+const COOKIE_REVOKE = /revokeRefreshTokensFromCookies\s*\(([^)]*)\)/g;
+
+const unpairedLogoutRoutes = (sources: Source[]): string[] => {
   const offenders: string[] = [];
-  for (const file of SOURCES) {
-    const text = fs.readFileSync(file, "utf8");
-    const blocks = blocksOf(text);
-    for (const match of text.matchAll(LOGOUT_CALL)) {
-      const at = match.index as number;
+  for (const source of sources) {
+    const blocks = blocksOf(source.text);
+    for (const call of source.text.matchAll(LOGOUT_CALL)) {
+      const at = call.index as number;
       const owner = ownerOf(blocks, at);
       const start = owner?.start ?? 0;
-      const end = owner?.end ?? text.length;
-      const revokeAt = text.slice(start, end).search(COOKIE_REVOKE);
-      if (!(revokeAt >= 0 && revokeAt < at - start)) {
-        offenders.push(`${path.relative(ROOT, file)}:${owner?.name ?? "(top level)"}`);
-      }
+      const before = source.text.slice(start, at);
+      const args = (call[1] ?? "").trim();
+      const revokedFirst = [...before.matchAll(COOKIE_REVOKE)].some(
+        (revoke) => (revoke[1] ?? "").trim() === args,
+      );
+      if (!revokedFirst) offenders.push(`${source.path}:${owner?.name ?? "(top level)"}`);
     }
   }
-  expect(offenders).toEqual([]);
+  return offenders;
+};
+
+it("the logout routes revoke the same cookies before they bump the version", () => {
+  expect(unpairedLogoutRoutes(tree())).toEqual([]);
+});
+
+it("the logout checker flags a route that bumps first", () => {
+  const text = `
+export const logout = async (req: any, res: any) => {
+  const { failed } = await bumpTokenVersionFromCookies(req.cookies);
+  await revokeRefreshTokensFromCookies(req.cookies);
+};
+`;
+  expect(unpairedLogoutRoutes([{ path: "route.ts", text }])).toEqual(["route.ts:logout"]);
 });
