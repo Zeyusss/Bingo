@@ -36,6 +36,7 @@ import {
   clearUnattributedRefund,
   clearReconciliation,
 } from "../controllers/order";
+import { getSellerPayments } from "../controllers/seller-payments";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
@@ -153,6 +154,39 @@ router.get("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRo
 router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
+// The payments page's own read: the same rows as the list above, with the totals
+// the page reports computed on the server instead of from the rows on screen
+// (row 16).
+// The payments read totals every paid order in the shop to answer "what have I
+// earned", so it reads more than a page and it gets a bucket of its own:
+// sixty a minute, far past a person working the page and still a bound on a
+// loop. The limiter is written here as a literal call, not built above and
+// registered by name, for the reason the resend route below records: static
+// analysis counts a limiter it can see constructed where the route is
+// registered, and a name it cannot resolve reads as no limiter at all. Built
+// above as a const, this route raised a CodeQL "authorization but not
+// rate-limited" alert even though the limiter was right there in the chain.
+router.get(
+  "/get-seller-payments",
+  isAuthenticated,
+  isSeller,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("order-seller-payments"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    // After isAuthenticated, so the account is what is counted, not the address.
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many payments refreshes. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getSellerPayments
+);
 router.get("/get-order-details/:id", isAuthenticated, getOrderDetails);
 router.get("/whatsapp-link/:orderId", isAuthenticated, getOrderWhatsAppLink);
 router.put(
