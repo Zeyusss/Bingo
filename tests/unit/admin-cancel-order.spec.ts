@@ -62,7 +62,21 @@ const refuse = (req: any, res: any, next: any) => {
     return;
   }
   req.role = "admin";
-  req.user = { id: "admin-1", role: "admin" };
+  if (req.headers["x-test-bearer-admin"]) {
+    // The bearer case, which is the only way this state is reachable: the
+    // candidate list is fixed with admin_access_token first, so with cookies
+    // alone the admin is primary and `req.user` is the admin. The buyer is on
+    // `req.user` only when the admin identity arrives as an Authorization bearer
+    // behind a live buyer cookie - isAuthenticated loads the buyer as `req.user`
+    // and sets `req.admin` beside it, and authorizeRoles only fills `req.user`
+    // from `req.admin` when it is still empty.
+    // What this test proves is the handler's behaviour given that state, not
+    // that a two-cookie browser can produce it.
+    req.user = { id: "buyer-1", role: "user" };
+    req.admin = { id: "admin-1", role: "admin" };
+  } else {
+    req.user = { id: "admin-1", role: "admin" };
+  }
   next();
 };
 jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({ __esModule: true, default: refuse }));
@@ -144,6 +158,17 @@ it("cancels a paid order once, gives the stock back and refunds it", async () =>
   // And an audit row naming the admin.
   expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
   expect(db.audit_logs.create.mock.calls[0][0].data.action).toBe("order.cancelled_by_operator");
+});
+
+it("records the operator, not the buyer, when the browser also holds a buyer session", async () => {
+  // The audit row answers "who cancelled this" when a refund is disputed. With
+  // the admin arriving as a bearer behind a buyer cookie, `req.user` is the
+  // buyer, so writing `req.user.id` names the buyer and no operator at all.
+  const res = await cancel({ reason: "buyer asked on WhatsApp" }, { "x-test-bearer-admin": "1" });
+
+  expect(res.status).toBe(200);
+  expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
+  expect(db.audit_logs.create.mock.calls[0][0].data.actorId).toBe("admin-1");
 });
 
 it("refuses an order that has been packed, and writes nothing", async () => {

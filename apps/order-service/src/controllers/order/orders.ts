@@ -3326,9 +3326,18 @@ export const cancelOrder = async (
     // order and what the money did. The reason itself stays on the order: the
     // audit collection keeps only fixed-vocabulary values, by design.
     if (opts.asAdmin) {
+      // The operator, not whoever else the request is signed in as. The admin
+      // identity is not always on `req.user`: when it arrives as an Authorization
+      // bearer behind a live buyer cookie, isAuthenticated puts the buyer on
+      // `req.user` and the admin on `req.admin`, and authorizeRoles only fills
+      // `req.user` from `req.admin` when it is still empty. Filing this row
+      // against `req.user` then says the buyer cancelled their own order and
+      // names no operator, which is the first thing asked when a refund is
+      // disputed. (Cookies alone cannot produce this: the candidate list is fixed
+      // with admin_access_token first, so a live admin cookie is always primary.)
       await writeAuditLog({
         actorType: "admin",
-        actorId: req.user.id,
+        actorId: req.admin?.id ?? req.user?.id,
         action: "order.cancelled_by_operator",
         targetType: "order",
         targetId: order.id,
