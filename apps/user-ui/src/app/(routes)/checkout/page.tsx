@@ -190,6 +190,18 @@ function CheckoutContent() {
                     router.push(`/order/${refusal.details.orderId}`);
                     return;
                 }
+                // A paid order whose session key is gone lands here, not on the
+                // intent call: the succeeded handler deletes the session. It is
+                // the same instruction as the intent branch above - open the
+                // order - and the server sends details on both paid codes.
+                if (
+                    (refusal?.code === "payment_already_succeeded" ||
+                        refusal?.code === "payment_processing") &&
+                    refusal?.details?.orderId
+                ) {
+                    router.push(`/order/${refusal.details.orderId}`);
+                    return;
+                }
                 // A 5xx, or a request that never landed, is not a refusal: the
                 // error middleware answers with "Internal Server Error" and no
                 // code. Nothing was charged and the same request can be asked

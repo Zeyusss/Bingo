@@ -200,3 +200,52 @@ describe("a session that expired with an order nobody paid for", () => {
     expect(screen.queryByText(/Could not place the order/)).toBeNull();
   });
 });
+
+// The succeeded handler deletes the session key, so a paid buyer who reloads the
+// checkout page meets the verify GET, not the intent call. The server answers
+// payment_already_succeeded with the order id, and this catch used to fall
+// through to "Something went wrong while preparing your payment." - or, before
+// the lookup existed, to the gone screen telling them nothing had been charged.
+describe("a paid buyer who reloads the checkout page", () => {
+  it("opens the order from the verify call instead of the gone screen", async () => {
+    getMock.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          status: "error",
+          message: "The payment for this order has already gone through.",
+          code: "payment_already_succeeded",
+          details: { orderId: "order-paid" },
+        },
+      },
+    });
+
+    render(<CheckoutPage />);
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/order/order-paid"));
+    expect(screen.queryByText("This checkout has closed")).toBeNull();
+    expect(screen.queryByText(/Something went wrong while preparing your payment/)).toBeNull();
+    expect(screen.queryByText(/nothing has been charged/)).toBeNull();
+  });
+
+  // The other code the verify catch routes. Without its own case the `||` could
+  // be narrowed to payment_already_succeeded and everything would stay green.
+  it("opens the order when the verify call says the payment is still settling", async () => {
+    getMock.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          status: "error",
+          message: "This payment is still being processed. Check your order in a moment.",
+          code: "payment_processing",
+          details: { orderId: "order-settling" },
+        },
+      },
+    });
+
+    render(<CheckoutPage />);
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/order/order-settling"));
+    expect(screen.queryByText(/Something went wrong while preparing your payment/)).toBeNull();
+  });
+});

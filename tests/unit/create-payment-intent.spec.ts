@@ -561,6 +561,73 @@ describe("createPaymentIntent", () => {
     });
   });
 
+  // The answer is scoped to the caller. The cash-on-delivery handler reaches
+  // sendSessionGone before its ownership check, so an unscoped lookup let a
+  // buyer presenting someone else's session id learn whether it was paid and
+  // get the order id back. The order page's own check stopped them opening it,
+  // but the answer itself was not theirs. A foreign session now answers exactly
+  // like an unknown one.
+  it("answers another buyer's session id the same way as an unknown one", async () => {
+    mockedRedis.get.mockResolvedValueOnce(null);
+    // The only order on this session belongs to user-2. The fake answers the
+    // way the database would: it returns that row unless the filter names a
+    // different user, so an unscoped read returns it and the case fails for the
+    // right reason rather than only on the shape assertion.
+    db.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.userId && args.where.userId !== "user-2"
+        ? null
+        : { id: "other-buyer-order" },
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "This checkout is no longer open, so nothing has been charged. Please start again from your cart.",
+      code: "checkout_session_gone",
+    });
+    // And the read that answered it was the caller's, not the session's alone.
+    expect(db.orders.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ sessionId: "session-1", userId: "user-1" }),
+      }),
+    );
+  });
+
+  // A request with no user id must not reach the lookups at all. An empty
+  // string in the filter is a Malformed ObjectID, and dropping the field would
+  // widen the read to every buyer's orders, so this answers the generic 404
+  // without asking the database anything.
+  it("answers a request with no user id as a gone session, without a lookup", async () => {
+    mockedRedis.get.mockResolvedValueOnce(null);
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: undefined } as any,
+      res,
+      next,
+    );
+
+    expect(db.orders.findFirst).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "This checkout is no longer open, so nothing has been charged. Please start again from your cart.",
+      code: "checkout_session_gone",
+    });
+  });
+
   // The control: a session with no paid order is still a start-again, and the
   // paid lookup must not turn every expired checkout into an order page.
   it("still answers an unpaid expired session as a start-again", async () => {

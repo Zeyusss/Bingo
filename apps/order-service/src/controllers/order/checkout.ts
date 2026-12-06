@@ -104,7 +104,7 @@ export const confirmCashOnDelivery = async (
       //
       // A session that is gone can still belong to a paid order, and then this
       // is a buyer who has already paid being told to start again.
-      return await sendSessionGone(res, sessionId);
+      return await sendSessionGone(res, sessionId, req.user.id);
     }
     const session = JSON.parse(sessionData);
     if (session.userId !== req.user.id) {
