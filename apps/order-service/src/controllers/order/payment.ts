@@ -506,6 +506,14 @@ export const createPaymentSession = async (
     // Mongo answers that with a transient write conflict rather than a lost
     // update. The loser retries: the same cart either gets its hold or finds
     // the stock gone, which is the 409 the buyer can act on.
+    // Load-bearing for the coupon limit, not only for stock. The conditional
+    // update in claimCouponForCheckout decides who gets the last use, but two
+    // checkouts that reach it together collide on the usage document and Mongo
+    // answers with a write conflict. This retry is what turns that conflict into
+    // an answer the buyer can act on: without it the loser gets a 500 instead of
+    // the 409. Removing it cannot hand out a second use - the condition still
+    // refuses - so the failure direction holds either way; only the shape of the
+    // failure changes.
     const isWriteConflict = (error: any) =>
       error?.code === "P2034" ||
       // A duplicate key inside a MongoDB transaction aborts it, so the whole
