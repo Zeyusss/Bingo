@@ -722,7 +722,22 @@ export const createPaymentSession = async (
             // Claim the transition, so the cron and this path can never both
             // release the same order's reservation.
             const claimed = await prisma.orders.updateMany({
-              where: { id: replaced.id, status: "pending_payment" },
+              // Not a stamped order: needsReconciliationAt means the
+              // reconciliation already took this order's units back, and the
+              // stamp leaves the status it read, so a stamped order can still
+              // read pending_payment and look claimable here. Claiming it would
+              // abandon it and write recoveryEmailSentAt, which suppresses the
+              // recovery email for an order the sweep has already handed to a
+              // person. The release this path would also make is a no-op for any
+              // session the reservation table tracks - releaseReservation only
+              // moves rows still in "held", and the sweep already moved them -
+              // so what the guard saves is the status and the stamp, not a
+              // second counter move.
+              where: {
+                id: replaced.id,
+                status: "pending_payment",
+                AND: [unset("needsReconciliationAt")],
+              },
               data: {
                 status: "abandoned",
                 updatedAt: new Date(),
