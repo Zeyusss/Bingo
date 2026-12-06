@@ -32,6 +32,7 @@ const fetchPayments = async (queryString: string) => {
       totalPayments: 0,
       platformFeeTotal: 0,
       sellerEarnings: 0,
+      unrecordedFeePayments: 0,
     },
   };
 };
@@ -69,7 +70,7 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  const summary = data?.summary || { totalRevenue: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0 }
+  const summary = data?.summary || { totalRevenue: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0 }
 
   const columns = useMemo(
     () => [
@@ -95,18 +96,30 @@ const SellerPayments = () => {
         header: 'Seller Earning',
         // What the server says this order paid the shop. The page does not
         // subtract anything itself: the fee is the platform's to know.
-        cell: ({ row }: any) => (
-          <span className="text-orange-600 font-semibold">
-            {formatEgp(row.original.sellerEarning)}
-          </span>
-        ),
+        cell: ({ row }: any) =>
+          // null is "this order's fee was never recorded", so the shop's share
+          // is not known either. A dash is the honest answer; 0.00 would read as
+          // an order that earned nothing.
+          row.original.sellerEarning == null ? (
+            <span className="text-gray-500 font-semibold">Not recorded</span>
+          ) : (
+            <span className="text-orange-600 font-semibold">
+              {formatEgp(row.original.sellerEarning)}
+            </span>
+          ),
       },
       {
         header: 'Platform Fee',
         cell: ({ row }: any) => {
-          // A cash order carries no fee: nothing was charged online for it. The
-          // server reports zero, and the page says so in words rather than
-          // printing 0.00 EGP, which reads like a fee that came out to nothing.
+          // Three answers, not two. A cash order carries no fee: nothing was
+          // charged online for it, and the server reports a recorded zero, which
+          // the page says in words rather than printing 0.00 EGP. An order whose
+          // fee was never recorded reports null - the column defaults to 0, so a
+          // card order reading 0 cannot be told apart from one that was never
+          // written, and printing "None (cash)" there would invent an answer.
+          if (row.original.feeRecorded === false) {
+            return <span className="text-gray-500 font-semibold">Not recorded</span>;
+          }
           return row.original.platformFee === 0 ? (
             <span className="text-gray-600 font-semibold">None (cash)</span>
           ) : (
@@ -171,9 +184,13 @@ const SellerPayments = () => {
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} payments</span>
           </div>
+          {/* The three figures are after refunds, and the labels say so: the
+              dashboard's "Total Revenue" card is the same net figure, and a badge
+              that said only "Total Revenue" over a gross sum was the same words
+              for a different number (row 407). */}
           <div className="bg-orange-50 px-4 py-2 rounded-full border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
-              Total Revenue: {formatEgp(summary.totalRevenue)}
+              Total Revenue (after refunds): {formatEgp(summary.totalRevenue)}
             </span>
           </div>
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
@@ -183,9 +200,20 @@ const SellerPayments = () => {
           </div>
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm text-gray-700 font-[Work Sans]">
-              Your earnings: {formatEgp(summary.sellerEarnings)}
+              Your earnings (after refunds): {formatEgp(summary.sellerEarnings)}
             </span>
           </div>
+          {/* A total that leaves rows out has to say so, or it reads as the whole
+              figure. These are the orders whose fee was never recorded: their
+              revenue is counted above, their fee and earning are not, because
+              nobody recorded them. */}
+          {summary.unrecordedFeePayments > 0 && (
+            <div className="bg-amber-50 px-4 py-2 rounded-full border border-amber-200 shadow-sm">
+              <span className="text-sm text-amber-800 font-[Work Sans]">
+                {summary.unrecordedFeePayments} {summary.unrecordedFeePayments === 1 ? "order" : "orders"} left out: no recorded fee
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

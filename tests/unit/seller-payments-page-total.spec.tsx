@@ -96,3 +96,36 @@ describe("seller payments totals", () => {
     });
   });
 });
+
+describe("an order whose fee was never recorded", () => {
+  it("says so in both columns, and says the totals leave it out", async () => {
+    // The column defaults to 0, so a card order reading 0 cannot be told apart
+    // from one that was never written. The server answers null, and the page has
+    // to print words: 0.00 would claim the platform took nothing on this order,
+    // and "None (cash)" would claim it was paid at the door.
+    http.get.mockResolvedValue({
+      data: {
+        payments: [
+          { ...pageRow("legacy", 1000, 0), platformFee: null, sellerEarning: null, feeRecorded: false },
+        ],
+        pagination: { page: 1, limit: 10, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
+        summary: {
+          totalRevenue: 1000,
+          totalPayments: 1,
+          platformFeeTotal: 0,
+          sellerEarnings: 0,
+          unrecordedFeePayments: 1,
+        },
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("Not recorded");
+      expect(text).toContain("1 order left out: no recorded fee");
+      expect(text).not.toContain("None (cash)");
+    });
+  });
+});

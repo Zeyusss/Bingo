@@ -1,0 +1,146 @@
+// What one order is worth to the shop and to the platform, in EGP.
+//
+// Two screens used to answer this separately and disagree: the seller's
+// Payments page summed `total` and recomputed the fee from the shared rate,
+// while the seller dashboard's "Total Revenue" card summed `netRevenueOf`. With
+// no refunds the two agreed, which is why a fresh shop never noticed - the
+// definition was only wrong once money went back, and then it was wrong in the
+// direction that reads as more earnings (row 407).
+//
+// The money question has one answer, so it is asked here once:
+//
+//   net revenue  what the order kept, refunds subtracted - `netRevenueOf`, the
+//                function the dashboards already use, including its rule that a
+//                refund committed but not settled is a reservation and not money
+//                returned.
+//   fee          the platform's cut, read off the order: `orders.platformFeeMinor`
+//                is written when the payment intent is minted (payment.ts, from
+//                `platformFeeMinorUnits`) and it is the same number the intent
+//                carries as `application_fee_amount`. A cash order carries no fee
+//                because nothing was taken online for it.
+//   earning      what is left for the shop.
+//
+// The fee used to be the shared rate applied to the amount kept. That was right
+// only while `PLATFORM_FEE_RATE` had not moved since the order was paid: the rate
+// is read at render time, so changing it retroactively restated every historical
+// order's fee, and it disagreed with the refund, which follows the recorded fee -
+// `processRefund` sends `refund_application_fee` from the intent's own
+// `application_fee_amount` (processRefund.ts). Two numbers, one about money the
+// platform has already taken and one about money it will give back.
+//
+// So the recorded fee is the answer, and the refund is split against it the way
+// Stripe splits it: proportionally to the part of the charge that went back. A
+// fully refunded card order leaves no fee behind, and a partial refund leaves the
+// same share of the fee that the buyer left behind.
+//
+// The rate is still imported by `packages/utils/platform-fee` for the intent and
+// for nothing else; nothing here recomputes a fee from it. A row whose fee was
+// never recorded - one written before the column existed, or one whose write in
+// `payment.ts` failed and was logged - answers `null` for the fee and for the
+// earning, and a screen has to say "not recorded" rather than print a number.
+// The remedy for such a row is a backfill, not a second definition of the fee
+// computed at render time.
+import { netRevenueOf } from "./order-status";
+import { isCashOnDelivery } from "./payment-method";
+
+export type OrderMoney = {
+  /** What the order kept, in EGP. */
+  netRevenue: number;
+  /**
+   * The platform's cut of what was kept, in EGP, or null when this order is a
+   * card order whose fee was never recorded. Null is not zero: zero is a claim
+   * that nothing was taken, and that is a guess here in the same way the
+   * recomputed rate was.
+   */
+  platformFee: number | null;
+  /** The shop's share of what was kept, in EGP, or null when the fee is unknown. */
+  sellerEarning: number | null;
+  /** Whether the fee is a recorded fact about this order. */
+  feeRecorded: boolean;
+  /**
+   * True when the order's refund is committed but has not settled: the whole
+   * total is recorded as refunded under a status that is not "refunded". That is
+   * a reservation `netRevenueOf` keeps at full value, and a screen that prints
+   * the money beside it has to say so, or it reads as settled money.
+   */
+  refundReserved: boolean;
+};
+
+/** An order's total in minor units, the unit the fee is recorded in. */
+const totalMinorOf = (total?: number | null): number => Math.round(Number(total ?? 0) * 100);
+
+/**
+ * The fee recorded on the order, split by the part of the charge that was kept.
+ *
+ * `keptMinor` comes from `netRevenueOf`, so the fee follows the same refund rule
+ * the revenue does: a reservation keeps the whole order and therefore the whole
+ * fee, and money that went back takes its share of the fee with it.
+ */
+const recordedFeeMinor = (order: {
+  total?: number | null;
+  paymentMethod?: string | null;
+  platformFeeMinor?: number | null;
+}, keptMinor: number, totalMinor: number): number | null => {
+  // A cash order has no intent and no fee: the seller collected the whole amount
+  // at the door. The column says the same, and this branch is here because the
+  // question "was anything taken online" is asked of the payment method, not of a
+  // column that defaults to 0.
+  if (isCashOnDelivery(order.paymentMethod)) return 0;
+
+  // Nothing recorded: the fee is unknown, not zero. A row written before the
+  // column existed, and a row whose write in `payment.ts` failed and was logged,
+  // both read 0 there, and the column's default is 0 - so 0 on a card order
+  // cannot be told apart from "never recorded". Reporting it as no fee would
+  // hand the platform's cut to the shop on the screen where the shop reads its
+  // earnings, which is the direction this row exists to stop.
+  const recorded = order.platformFeeMinor;
+  if (typeof recorded !== "number" || !Number.isFinite(recorded) || recorded <= 0) return null;
+  if (totalMinor <= 0) return null;
+
+  // Nothing went back: the recorded fee, unchanged.
+  if (keptMinor >= totalMinor) return Math.round(recorded);
+
+  // Stripe reverses the application fee proportionally to the refunded part of
+  // the charge, and this splits the recorded fee the same way. It rounds to the
+  // nearest piastre, so a contrived split can differ from Stripe's reversal by
+  // one piastre - the same note the row's body carries.
+  const share = Math.round((recorded * Math.max(0, keptMinor)) / totalMinor);
+  return Math.max(0, Math.min(Math.round(recorded), share));
+};
+
+/** Is this order's refund a reservation - committed, not settled? */
+export const refundReservedOf = (order: {
+  total?: number | null;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+}): boolean => {
+  const totalMinor = totalMinorOf(order.total);
+  const recorded = order.refundedMinor ?? null;
+  return (
+    totalMinor > 0 &&
+    recorded !== null &&
+    recorded === totalMinor &&
+    order.refundStatus !== "refunded"
+  );
+};
+
+export const orderMoneyOf = (order: {
+  total?: number | null;
+  paymentMethod?: string | null;
+  platformFeeMinor?: number | null;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+  refundUnattributedAt?: Date | string | null;
+}): OrderMoney => {
+  const netRevenue = netRevenueOf(order);
+  const totalMinor = totalMinorOf(order.total);
+  const feeMinor = recordedFeeMinor(order, Math.round(netRevenue * 100), totalMinor);
+  const platformFee = feeMinor === null ? null : feeMinor / 100;
+  return {
+    netRevenue,
+    platformFee,
+    sellerEarning: platformFee === null ? null : netRevenue - platformFee,
+    feeRecorded: feeMinor !== null,
+    refundReserved: refundReservedOf(order),
+  };
+};
