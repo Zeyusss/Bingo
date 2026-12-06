@@ -1,7 +1,12 @@
 import prisma from "@packages/libs/prisma";
 import { format, startOfDay, endOfDay, subDays } from "date-fns";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
-import { saleOrderWhere } from "@packages/utils/order-status";
+import {
+  NET_MONEY_SELECT,
+  netRevenueOf,
+  netSaleOrderWhere,
+  saleOrderWhere,
+} from "@packages/utils/order-status";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -137,7 +142,9 @@ export async function fetchShopRevenueData(
       ...saleOrderWhere(),
       shop: { sellerId },
     },
-    select: { total: true, createdAt: true },
+    // Net of refunds: a refunded order keeps `Paid`, so a chart summed over
+    // total showed money that had already been given back.
+    select: { total: true, refundedMinor: true, refundStatus: true, createdAt: true },
   });
 
   const revenueByLabel = new Map(dataPoints.map((d) => [d.label, 0]));
@@ -148,7 +155,7 @@ export async function fetchShopRevenueData(
     if (point) {
       revenueByLabel.set(
         point.label,
-        (revenueByLabel.get(point.label) || 0) + (order.total || 0),
+        (revenueByLabel.get(point.label) || 0) + netRevenueOf(order),
       );
     }
   }
@@ -187,7 +194,7 @@ export async function fetchShopStats(sellerId: string) {
     totalProducts,
     activeListings,
     ordersToday,
-    totalRevenue,
+    revenueRows,
     totalVisitors,
     totalOrders,
   ] = await Promise.all([
@@ -210,12 +217,15 @@ export async function fetchShopStats(sellerId: string) {
         ...saleOrderWhere(),
       },
     }),
-    prisma.orders.aggregate({
+    // A sum the database cannot do: the figure is total minus refundedMinor, and
+    // _sum cannot subtract a second per-row column. findMany plus reduce, the
+    // shape the charts in this file already use.
+    prisma.orders.findMany({
       where: {
         shopId: shop.id,
-        ...saleOrderWhere(),
+        ...netSaleOrderWhere(),
       },
-      _sum: { total: true },
+      select: NET_MONEY_SELECT,
     }),
     prisma.shopAnalytics.findUnique({
       where: { shopId: shop.id },
@@ -244,7 +254,7 @@ export async function fetchShopStats(sellerId: string) {
     totalProducts,
     activeListings,
     ordersToday,
-    totalRevenue: totalRevenue._sum.total || 0,
+    totalRevenue: revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0),
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,
   };

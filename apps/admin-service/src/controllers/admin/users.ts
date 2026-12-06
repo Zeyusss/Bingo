@@ -11,7 +11,7 @@ import {
 } from "@packages/libs/user-view";
 import { pathParam } from "@packages/middleware/params";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
-import { SALE_ORDER_STATUS } from "@packages/utils/order-status";
+import { SALE_ORDER_STATUS, netRevenueOf } from "@packages/utils/order-status";
 
 // get all users
 export const getAllUsers = async (
@@ -350,7 +350,7 @@ export const getUserDetails = async (
         ordersSummary: {
           paidOrders: paidOrders.length,
           paidTotal: paidOrders.reduce(
-            (sum: number, order: any) => sum + (order.total || 0),
+            (sum: number, order: any) => sum + netRevenueOf(order),
             0,
           ),
         },

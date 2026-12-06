@@ -6,7 +6,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     shops: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     followers: { count: jest.fn() },
-    orders: { groupBy: jest.fn() },
+    orders: { groupBy: jest.fn(), findMany: jest.fn() },
   },
 }));
 
@@ -31,6 +31,11 @@ beforeEach(() => {
   db.shops.findMany.mockResolvedValue([]);
   db.followers.count.mockResolvedValue(0);
   db.orders.groupBy.mockResolvedValue([]);
+  // The top-shops ranking reads rows, not a grouped sum, so it can subtract a
+  // per-row refund; one ranked shop keeps the shops query on the path.
+  db.orders.findMany.mockResolvedValue([
+    { shopId: "shop-1", total: 10, refundedMinor: null, refundStatus: null },
+  ]);
 });
 
 it("requires a verified seller on the storefront lookup", async () => {

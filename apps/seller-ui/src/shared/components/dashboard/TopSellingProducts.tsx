@@ -134,7 +134,7 @@ export default function TopSellingProducts() {
               <div className="flex items-center gap-2 mb-2">
                 <DollarSign className="h-4 w-4 text-orange-600" />
                 <span className="text-sm font-medium text-orange-900">
-                  Total Revenue
+                  Total Revenue (before refunds)
                 </span>
               </div>
               <div className="text-xl font-bold text-orange-900">
