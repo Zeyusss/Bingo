@@ -319,7 +319,11 @@ const Page = () => {
     if (wasReady && !wsReady) sawCloseRef.current = true;
     if (wsReady && !wasReady && sawCloseRef.current) {
       sawCloseRef.current = false;
-      if (conversationId) {
+      // A reader who has paged back keeps what they loaded: re-reading page one
+      // would throw the older pages away and snap the thread to the newest ten.
+      // The reconnect banner already says the thread may be stale, and a reader
+      // at the newest page still gets the refetch.
+      if (conversationId && page === 1) {
         // The thread on screen has to be marked again, and only once the
         // refetch has landed. The conversations above come back with their
         // server counts and the one mark this visit had for this conversation is
@@ -340,7 +344,7 @@ const Page = () => {
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     }
     wasReadyRef.current = wsReady;
-  }, [wsReady, conversationId, queryClient]);
+  }, [wsReady, conversationId, queryClient, page]);
 
   useEffect(() => {
     if (messages?.length > 0) scrollToBottom();
@@ -557,8 +561,16 @@ const Page = () => {
                             height={44}
                             className="rounded-full object-cover border-2 border-white shadow-sm w-11 h-11"
                           />
-                          {chat.seller?.isOnline && (
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-green-500 border-2 border-white" />
+                          {/* One condition for the dot and the line: a green
+                              dot beside an amber "may be out of date" reads as
+                              online at a glance, which is the disagreement this
+                              fixes. */}
+                          {(!wsReady || chat.seller?.isOnline) && (
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                                wsReady ? "bg-green-500" : "bg-amber-400"
+                              }`}
+                            />
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -604,8 +616,12 @@ const Page = () => {
                       height={48}
                       className="rounded-full border-2 border-white shadow-sm object-cover w-12 h-12"
                     />
-                    {selectedChat.seller?.isOnline && (
-                      <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-green-500 border-2 border-white" />
+                    {(!wsReady || selectedChat.seller?.isOnline) && (
+                      <span
+                        className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white ${
+                          wsReady ? "bg-green-500" : "bg-amber-400"
+                        }`}
+                      />
                     )}
                   </div>
                   <div>
@@ -632,7 +648,7 @@ const Page = () => {
                           beside "Chat is reconnecting" reads as a fact the page
                           cannot support. */}
                       {!wsReady
-                        ? "Presence may be out of date"
+                        ? "Online status may be out of date"
                         : selectedChat.seller?.isOnline
                           ? "Online"
                           : formatLastSeen(selectedChat.seller?.lastSeenAt)}
@@ -649,7 +665,7 @@ const Page = () => {
                     role="status"
                     className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
                   >
-                    Chat is reconnecting. Messages may be out of date until it does.
+                    Chat is reconnecting. Messages may be out of date until it reconnects.
                   </div>
                 )}
 

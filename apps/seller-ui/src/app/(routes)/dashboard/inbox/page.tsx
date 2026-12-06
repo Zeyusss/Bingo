@@ -203,7 +203,11 @@ const ChatPageInner = () => {
     if (wasReady && !wsReady) sawCloseRef.current = true;
     if (wsReady && !wasReady && sawCloseRef.current) {
       sawCloseRef.current = false;
-      if (conversationId) {
+      // A reader who has paged back keeps what they loaded: re-reading page one
+      // would throw the older pages away and snap the thread to the newest ten.
+      // The reconnect banner already says the thread may be stale, and a reader
+      // at the newest page still gets the refetch.
+      if (conversationId && page === 1) {
         // The thread has to be marked again, and only once the refetch has
         // landed: dropping the marker before it resolves lets the next pass mark
         // the cache as it was, whose keys are already cleared.
@@ -221,7 +225,7 @@ const ChatPageInner = () => {
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     }
     wasReadyRef.current = wsReady;
-  }, [wsReady, conversationId, queryClient]);
+  }, [wsReady, conversationId, queryClient, page]);
 
   // Take back one of your own messages. The server hides it for both sides and
   // pushes MESSAGE_DELETED, which removes it from every open tab; it is also
@@ -527,8 +531,16 @@ const ChatPageInner = () => {
                             height={44}
                             className="rounded-full object-cover border-2 border-white shadow-sm w-11 h-11"
                           />
-                          {chat.user?.isOnline && (
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-green-500 border-2 border-white" />
+                          {/* One condition for the dot and the line: a green
+                              dot beside an amber "may be out of date" reads as
+                              online at a glance, which is the disagreement this
+                              fixes. */}
+                          {(!wsReady || chat.user?.isOnline) && (
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                                wsReady ? "bg-green-500" : "bg-amber-400"
+                              }`}
+                            />
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -574,8 +586,12 @@ const ChatPageInner = () => {
                       height={48}
                       className="rounded-full border-2 border-white shadow-sm object-cover w-12 h-12"
                     />
-                    {selectedChat.user?.isOnline && (
-                      <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-green-500 border-2 border-white" />
+                    {(!wsReady || selectedChat.user?.isOnline) && (
+                      <span
+                        className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white ${
+                          wsReady ? "bg-green-500" : "bg-amber-400"
+                        }`}
+                      />
                     )}
                   </div>
                   <div>
@@ -602,7 +618,7 @@ const ChatPageInner = () => {
                           "Online" right beside "Chat is reconnecting" reads as
                           a fact the page cannot support. */}
                       {!wsReady
-                        ? "Presence may be out of date"
+                        ? "Online status may be out of date"
                         : selectedChat.user?.isOnline
                           ? "Online"
                           : formatLastSeen(selectedChat.user?.lastSeenAt)}
@@ -619,7 +635,7 @@ const ChatPageInner = () => {
                     role="status"
                     className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
                   >
-                    Chat is reconnecting. Messages may be out of date until it does.
+                    Chat is reconnecting. Messages may be out of date until it reconnects.
                   </div>
                 )}
 
