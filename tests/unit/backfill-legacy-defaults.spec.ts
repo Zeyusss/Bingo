@@ -10,7 +10,11 @@ describe("backfill-legacy-defaults script", () => {
   it("targets exactly the three legacy fields, with the real collection names", () => {
     expect(script).toContain('{ collection: "productReviews", field: "hidden", value: false }');
     expect(script).toContain('{ collection: "shopReviws", field: "hidden", value: false }');
-    expect(script).toContain('{ collection: "discount_codes", field: "usedCount", value: 0 }');
+    // discount_codes is not a constant: writing 0 to a code that has already
+    // been redeemed hands its whole quota back. It is counted per row instead.
+    expect(script).toContain('console.log("\\ndiscount_codes.usedCount");');
+    expect(script).toContain('query: { couponCode: code }');
+    expect(script).toContain("HELD: usage above the limit, needs a decision");
   });
 
   it("backfills orders.isDeleted only on rows with no deletedAt either", () => {
@@ -26,6 +30,15 @@ describe("backfill-legacy-defaults script", () => {
     expect(script).toContain("if (apply && found.n > 0)");
     expect(script).toContain("{ [field]: null, ...(also ?? {}) }");
     expect(script).toContain("multi: true");
+  });
+
+  it("chooses one default address per account instead of writing a constant", () => {
+    // An account with several addresses and no default must not be left with
+    // none: the most recently created address becomes the default and the rest
+    // are written false, with the ids printed.
+    expect(script).toContain('console.log("\\naddress.isDefault");');
+    expect(script).toContain('{ $group: { _id: "$userId", ids: { $push: "$_id" }, newest: { $first: "$_id" } } }');
+    expect(script).toContain("most recently created");
   });
 
   it("keeps the public review filter, absent rows included", () => {

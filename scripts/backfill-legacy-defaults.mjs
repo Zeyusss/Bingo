@@ -116,7 +116,9 @@ if (usedFound.n > 0) {
     const overLimit = maxUses !== null && used > maxUses;
     console.log(
       `  ${code}: maxUses ${maxUses === null ? "unlimited" : maxUses}, orders referencing it ${used}` +
-        (overLimit ? "  HELD: usage above the limit, needs a decision" : ""),
+        (overLimit
+          ? `  HELD: usage above the limit. Honest value is ${used} - the orders that name it - not 0 and not ${maxUses}`
+          : ""),
     );
     if (overLimit) {
       held.push({ id: String(row._id), code, used, maxUses });
@@ -133,6 +135,56 @@ if (usedFound.n > 0) {
   if (held.length > 0) {
     console.log(`  ${held.length} rows held out of the apply:`);
     for (const row of held) console.log(`    ${row.code} (${row.id}): used ${row.used}, maxUses ${row.maxUses}`);
+  }
+}
+
+// address.isDefault, one default per account. A row written before the column
+// existed carries no value; the connector fills the schema default on read, so it
+// reads as the default while no `where: { isDefault: true }` can match it. The
+// honest value is not a constant: writing false to every such row would leave an
+// account with several addresses and no default, and the cart would fall back to
+// whichever comes first - a wrong delivery address nobody chose.
+//
+// So this one decides: per account, the most recently created address becomes the
+// default and every other address of that account is written false. The rule is
+// printed with the ids so it can be read and disagreed with.
+console.log("\naddress.isDefault");
+const addrFilter = { isDefault: null };
+const addrFound = await prisma.$runCommandRaw({ count: "address", query: addrFilter });
+console.log(`  filter: ${JSON.stringify(addrFilter)}`);
+console.log(`  ${addrFound.n} address rows have isDefault absent or null.`);
+
+if (addrFound.n > 0) {
+  const grouped = await prisma.$runCommandRaw({
+    aggregate: "address",
+    pipeline: [
+      { $match: addrFilter },
+      { $sort: { createdAt: -1 } },
+      { $group: { _id: "$userId", ids: { $push: "$_id" }, newest: { $first: "$_id" } } },
+    ],
+    cursor: {},
+  });
+  for (const group of grouped.cursor?.firstBatch ?? []) {
+    const ids = (group.ids ?? []).map((id) => String(id));
+    const chosen = String(group.newest);
+    console.log(
+      `  user ${group._id}: ${ids.length} addresses without a value, default -> ${chosen} (most recently created)`,
+    );
+    console.log(`    ids: ${ids.join(", ")}`);
+    if (apply) {
+      await prisma.$runCommandRaw({
+        update: "address",
+        updates: [{ q: { _id: group.newest }, u: { $set: { isDefault: true } } }],
+      });
+      const others = (group.ids ?? []).filter((id) => String(id) !== chosen);
+      if (others.length > 0) {
+        await prisma.$runCommandRaw({
+          update: "address",
+          updates: [{ q: { _id: { $in: others } }, u: { $set: { isDefault: false } }, multi: true }],
+        });
+      }
+      console.log(`    wrote true to ${chosen}, false to ${others.length} others`);
+    }
   }
 }
 
