@@ -198,6 +198,74 @@ unless `--apply` is passed:
 This is for looking, and for a deliberate repair after an incident. Do not edit
 `usedCount` by hand: the next run puts it back to the counted rows anyway.
 
+## 2e. The first admin on an empty database
+
+Nothing seeds a staff account. The one thing that writes on boot is the
+gateway's `initializeSiteConfig`, which creates the `site_config` singleton and
+the category tree; every other admin row is created from an endpoint only an
+admin may call. On a brand-new database there is therefore no path to the first
+one, and until it exists nobody can open the dashboard, verify a seller or edit
+a category.
+
+**Boot order.** Start the stack once and let the gateway come up, so
+`initializeSiteConfig` writes `site_config` and the categories. Then create the
+admin against that database. The row itself does not depend on the site config;
+the order is so the dashboard has something to render the first time it is
+opened.
+
+**Hash the password with bcrypt at cost 10**, the cost every route in
+auth-service writes (`PASSWORD_HASH_COST` in
+`apps/auth-service/src/utils/password-hash.ts`). Another cost still logs in -
+the first successful sign-in rewrites the hash at 10 - but a hash at a
+different cost makes that login's timing differ from a miss, which is what the
+dummy compare in `loginAdmin` exists to hide. Read the password without putting
+it in your shell history:
+
+    read -rs ADMIN_PASSWORD
+    node -e "console.log(require('bcryptjs').hashSync(process.argv[1], 10))" "$ADMIN_PASSWORD"
+
+**Insert the row.**
+
+    use bingo                      # the database named in DATABASE_URL
+    db.users.insertOne({
+      _id: ObjectId(),
+      name: "Site admin",
+      email: "admin@example.com",
+      password: "<the hash printed above>",
+      role: "admin",
+      isBlocked: false,
+      isDeleted: false,
+      deletedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+
+`users.email` is unique, so a second insert with the same address fails on the
+duplicate key. That is the guard against overwriting an account that already
+exists, not a step to work around; there is no update path here on purpose.
+
+**What silently fails if a field is wrong.** None of these answer with an error
+at write time.
+
+- `role` left at `user`, or `password` stored as plain text: `loginAdmin` runs
+  `bcrypt.compare` against whatever the column holds and answers the same
+  "Invalid email or password" for both. Nothing logs which of the two it was.
+- `isBlocked` or `isDeleted` missing: the row can still log in, because both
+  flags read as falsy, and it is invisible to every admin list and queue, which
+  filter `isDeleted: false` - Prisma cannot match a document that does not carry
+  a required field. Write both explicitly, as `false`.
+- `createdAt` missing: the recipient of every admin notification is the oldest
+  admin by `createdAt` (`packages/libs/notify/admins.ts`), and a document
+  without that field sorts as the oldest, so this row takes every alert. That
+  is the opposite of the "one admin among several" the rule is for.
+- `isBlocked: true` or `isDeleted: true`: the login proves the password and then
+  answers 403 "your account is currently restricted". That message is different
+  from a wrong password on purpose, and it is the only way to tell a blocked
+  account from a mistyped password.
+
+`phone`, `avatarId`, `avatarLastChanged` and `tokenVersion` are optional and can
+be left out.
+
 ## 3. Build
 
 Next.js 16 across all three apps. Build each:
