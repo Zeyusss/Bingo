@@ -186,8 +186,10 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(prisma.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         title: "We could not refund this order automatically",
+        // Cash on delivery: the refund is handed over, so the message must not
+        // tell this buyer to watch a card statement.
         message:
-          "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.",
+          "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. We will arrange the refund with you.",
       }),
     });
   });

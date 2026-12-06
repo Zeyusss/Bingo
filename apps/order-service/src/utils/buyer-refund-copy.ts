@@ -33,8 +33,12 @@ export type BuyerRefundState = Exclude<SettleState, "skipped"> | "none";
 // what is happening, which reads as a refusal.
 export const MANUAL_REFUND_PROMISE_BUYER =
   "You will still be refunded; our team has been told and will review it.";
+// Stored without a leading capital, so a sentence that has to splice it mid-line
+// does not get a capital letter in the middle and a proper noun is not mangled.
+export const MANUAL_REFUND_PROMISE_SELLER_CLAUSE =
+  "its refund is still owed; our team has been told and will settle it";
 export const MANUAL_REFUND_PROMISE_SELLER =
-  "Its refund is still owed; our team has been told and will settle it.";
+  MANUAL_REFUND_PROMISE_SELLER_CLAUSE.charAt(0).toUpperCase() + MANUAL_REFUND_PROMISE_SELLER_CLAUSE.slice(1);
 
 /**
  * What the calling path does after this message, which decides what the message
@@ -60,6 +64,12 @@ export type BuyerRefundCopyOptions = {
    * that all of it came back when 200 did.
    */
   scope?: "order" | "agreed";
+  /**
+   * How the money would reach the buyer. A card refund lands on a statement; a
+   * cash refund is handed over. Defaults to "card", which is every path where a
+   * provider took the money.
+   */
+  method?: "card" | "cash";
 };
 
 const openingClause = ({ orderId, by, lead }: BuyerRefundCopyOptions): string => {
@@ -103,7 +113,13 @@ export const buyerRefundCopy: Record<
     // The money is still owed: the order records the amount and the refund queue
     // exists to pay it. Saying only what is happening reads as a refusal, which
     // is the one thing this message must not do.
-    message: `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} Once it is sent, it can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
+    // Cash on delivery is handed over, not sent to a card: telling that buyer to
+    // watch a statement for 5 to 10 business days describes a mechanism the money
+    // is not going through.
+    message:
+      options.method === "cash"
+        ? `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you.`
+        : `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} Once it is sent, it can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
   }),
 
   none: (options) => ({

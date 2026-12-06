@@ -315,6 +315,23 @@ describe("settlePendingRefund", () => {
     expect(deps.processRefund).not.toHaveBeenCalled();
   });
 
+  it("notifies nobody when its own manual write did not land", async () => {
+    // Another writer moved the order off "pending" between the read and this
+    // write. The claim landed, so the branch runs, but the decision is not this
+    // branch's: it must not tell an admin or the buyer that it made one.
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, message: "No paymentIntentId on record." }),
+    });
+    deps.prisma.orders.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    const result = await settlePendingRefund(makeOrder({ paymentIntentId: null }), deps);
+
+    expect(result.state).toBe("skipped");
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+  });
+
   it("keeps a pending answer pending, and calls it neither refunded nor manual", async () => {
     // Stripe accepted the refund and has not settled it. Recording "refunded"
     // says the money is back while it is still at Stripe; "manual" stops the job

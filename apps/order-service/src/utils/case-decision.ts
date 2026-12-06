@@ -15,6 +15,7 @@
 // under the same key.
 import prisma from "@packages/libs/prisma";
 import { buyerRefundCopy } from "./buyer-refund-copy";
+import { isCashOnDelivery } from "./payment-method";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { resolveProvider } from "./payment-provider";
@@ -47,6 +48,7 @@ const tellBuyerAboutTheDecision = async (
   outcome: string,
   amountMinor: number,
   refundStatus: string,
+  paymentMethod?: string | null,
 ) => {
   if (!orderCase.userId) return;
   const amount = (amountMinor / 100).toFixed(2);
@@ -71,7 +73,14 @@ const tellBuyerAboutTheDecision = async (
     const lead = `A refund of ${amount} EGP was agreed for this order`;
     const copy = buyerRefundCopy[
       refundStatus === "manual_pending" ? "manual" : refundStatus === "pending" ? "pending" : "refunded"
-    ]({ lead, followUp: "none", scope: "agreed" });
+    ]({
+      lead,
+      followUp: "none",
+      scope: "agreed",
+      // A cash refund is handed over, so the closing line must not describe a
+      // card statement.
+      method: isCashOnDelivery(paymentMethod) ? "cash" : "card",
+    });
     title = copy.title;
     message = copy.message;
   }
@@ -665,6 +674,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
-  await tellBuyerAboutTheDecision(existing, input.outcome, check.refunds ? check.amountMinor : 0, refundStatus);
+  await tellBuyerAboutTheDecision(
+    existing,
+    input.outcome,
+    check.refunds ? check.amountMinor : 0,
+    refundStatus,
+    order.paymentMethod,
+  );
   return { ok: true, alreadyDecided: false, amountMinor: check.amountMinor, refundStatus };
 };

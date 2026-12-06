@@ -22,6 +22,7 @@ import {
   buyerRefundCopy,
   type BuyerRefundState,
   MANUAL_REFUND_PROMISE_SELLER,
+  MANUAL_REFUND_PROMISE_SELLER_CLAUSE,
   REFUND_WAITING_TIME,
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
@@ -2049,8 +2050,8 @@ export const resolveDeliveryDispute = async (
           ? " and the payment was refunded"
           : refundOutcome === "pending" && refundAccepted
             ? " and the refund was accepted and is still settling with the payment provider, so it has not appeared yet"
-            : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER.toLowerCase()}`;
-    const message =
+            : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}`;
+    const buyerMessage =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
         : // Same words the cancel path uses when it could not confirm the refund,
@@ -2058,13 +2059,19 @@ export const resolveDeliveryDispute = async (
           refundUnknown
           ? buyerRefundCopy.pending({ orderId: order.id }).message
           : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
+    // The seller does not get the buyer's promise with it: the confirmation the
+    // pending message promises is sent to the buyer alone when the sweep settles
+    // the refund, so the seller's line says only what is known.
+    const sellerMessage = refundUnknown
+      ? `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled and its refund has not been confirmed with the payment provider yet.`
+      : buyerMessage;
     try {
       const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
       for (const receiverId of receivers) {
         await prisma.notifications.create({
           data: {
             title,
-            message,
+            message: receiverId === order.userId ? buyerMessage : sellerMessage,
             creatorId: req.user.id,
             receiverId,
             redirect_link: `/order/${order.id}`,
