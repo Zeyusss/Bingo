@@ -14,6 +14,7 @@ import { isProtected } from "apps/user-ui/src/utils/protected";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { withoutUnread } from "@packages/utils/chat-badge";
 import {
   incomingMessageKeys,
   seenMessageKeys,
@@ -298,18 +299,22 @@ const Page = () => {
     if (wsReady && !wasReady && sawCloseRef.current) {
       sawCloseRef.current = false;
       if (conversationId) {
-        // The thread on screen has to be marked again once it has refetched.
-        // The conversations above come back with their server counts, and the
-        // one mark this visit had for this conversation is already spent, so
-        // without this the open thread shows a badge next to messages that are
-        // on screen until something else happens to draw a zero.
-        setMarkedAsSeenConversations((prev) => {
-          if (!prev.has(conversationId)) return prev;
-          const next = new Set(prev);
-          next.delete(conversationId);
-          return next;
-        });
-        queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
+        // The thread on screen has to be marked again, and only once the
+        // refetch has landed. The conversations above come back with their
+        // server counts and the one mark this visit had for this conversation is
+        // already spent - but dropping the marker here, before the refetch
+        // resolves, lets the next pass mark the cache as it was, whose keys are
+        // already cleared, and spend the marker before the new messages are in.
+        void queryClient
+          .invalidateQueries({ queryKey: ["messages", conversationId] })
+          .then(() =>
+            setMarkedAsSeenConversations((prev) => {
+              if (!prev.has(conversationId)) return prev;
+              const next = new Set(prev);
+              next.delete(conversationId);
+              return next;
+            })
+          );
       }
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     }
@@ -330,11 +335,12 @@ const Page = () => {
       // before it goes - which is why the thread is a dependency below: this
       // runs again, empty-handed, once the messages arrive.
       if (chat && ws && !markedAsSeenConversations.has(conversationId)) {
-        setChats((prev) =>
-          prev.map((c) =>
-            c.conversationId === conversationId ? { ...c, unreadCount: 0 } : c
-          )
-        );
+        // A no-op when there is nothing to zero. This runs on every pass where
+        // the page has no keyable message - a thread the buyer wrote and the
+        // seller has not answered, an empty thread, a socket that is not OPEN -
+        // and returning a fresh array each time re-triggers the effect that
+        // called it, because the conversation list is one of its dependencies.
+        setChats((prev) => withoutUnread(prev, conversationId));
         if (markSeen(conversationId, messages) > 0) {
           setMarkedAsSeenConversations(prev => new Set(prev).add(conversationId));
         }

@@ -8,13 +8,27 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
+// The client behind the real module, so requiring it does not open a connection.
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    sadd: jest.fn(),
+    srem: jest.fn(),
+    scard: jest.fn(),
+    del: jest.fn(),
+    expire: jest.fn(),
+    get: jest.fn(),
+  },
+}));
+
+// The real formatter, so the expectation is the member the write path builds
+// rather than a copy of its format that can drift from it.
 jest.mock("@packages/libs/redis/message.redis", () => ({
+  ...jest.requireActual("@packages/libs/redis/message.redis"),
   clearSeenMessages: jest.fn(),
   clearUnseenCount: jest.fn(),
   isOnlineKey: jest.fn(),
   getUnseenCount: jest.fn(),
-  unseenMessageKey: (senderType: string, senderId: string, createdAt: string) =>
-    `${senderType}:${senderId}:${createdAt}`,
 }));
 
 jest.mock("@packages/error-handler", () => ({
@@ -25,7 +39,10 @@ jest.mock("@packages/error-handler", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { clearSeenMessages } from "@packages/libs/redis/message.redis";
+import {
+  clearSeenMessages,
+  unseenMessageKey,
+} from "@packages/libs/redis/message.redis";
 import { registerLiveSender } from "../../apps/chatting-service/src/live-events";
 import { deleteMessage } from "../../apps/chatting-service/src/controllers/chatting";
 
@@ -234,7 +251,7 @@ describe("deleteMessage", () => {
     // delete is the only place that can take it back out - without this the
     // thread opens empty and still says one, for as long as later messages keep
     // refreshing the set's TTL.
-    const key = "user:user-1:2026-12-06T09:00:00.000Z";
+    const key = unseenMessageKey("user", "user-1", "2026-12-06T09:00:00.000Z");
     expect(clearSeenMessages).toHaveBeenCalledWith("user", "conv-1", [key]);
     expect(clearSeenMessages).toHaveBeenCalledWith("seller", "conv-1", [key]);
   });

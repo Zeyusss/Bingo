@@ -7,6 +7,7 @@ import { useWebSocket } from "apps/seller-ui/src/context/web-socket-context";
 import useSeller from "apps/seller-ui/src/hooks/useSeller";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { withoutUnread } from "@packages/utils/chat-badge";
 import {
   incomingMessageKeys,
   seenMessageKeys,
@@ -101,11 +102,11 @@ const ChatPageInner = () => {
       // before it goes - which is why the thread is a dependency below: this
       // runs again, empty-handed, once the messages arrive.
       if (chat && ws && ws.readyState === WebSocket.OPEN && !markedAsSeenConversations.has(conversationId)) {
-        setChats((prev) =>
-          prev.map((c) =>
-            c.conversationId === conversationId ? { ...c, unreadCount: 0 } : c
-          )
-        );
+        // A no-op when there is nothing to zero: this runs on every pass where
+        // the page has no keyable message, and returning a fresh array each time
+        // re-triggers the effect that called it, because the conversation list
+        // is one of its dependencies.
+        setChats((prev) => withoutUnread(prev, conversationId));
         if (markSeen(conversationId, messages) > 0) {
           setMarkedAsSeenConversations(prev => new Set(prev).add(conversationId));
         }
