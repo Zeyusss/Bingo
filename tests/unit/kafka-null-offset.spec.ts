@@ -93,3 +93,35 @@ it("still commits past a message that is not valid JSON", async () => {
     { topic: TOPIC, partition: 0, offset: "10" },
   ]);
 });
+
+it("waits for a batch that is being written instead of returning at once", async () => {
+  // The shutdown calls processQueue() in onDrained. It used to return
+  // immediately while a batch was mid-write, which is the one case it exists
+  // for: disconnect then raced the commit and process.exit cut it.
+  const { updateUserAnalytics } = require("../../apps/kafka-service/src/services/analytics.service");
+  let release: () => void = () => {};
+  updateUserAnalytics.mockImplementation(
+    () => new Promise<void>((resolve) => { release = resolve; }),
+  );
+
+  await queueKafkaMessage(
+    message("20", Buffer.from(JSON.stringify({ action: "product_view", userId: "u1" }))),
+  );
+
+  const first = processQueue();
+  let secondResolved = false;
+  const second = processQueue().then(() => {
+    secondResolved = true;
+  });
+
+  await Promise.resolve();
+  expect(secondResolved).toBe(false);
+
+  release();
+  await first;
+  await second;
+
+  expect(mockConsumer.commitOffsets).toHaveBeenCalledWith([
+    { topic: TOPIC, partition: 0, offset: "21" },
+  ]);
+});
