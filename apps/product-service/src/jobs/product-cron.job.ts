@@ -70,6 +70,163 @@ export const cleanupPurgedProductImages = async (
     return { rows: deletable.length, files, failed: failedFiles.size };
 };
 
+// Did the database refuse a write because another transaction got there first?
+// Order-service has the same predicate in order-refund-record.ts; there is no
+// shared home for it yet, and this job needs its own rather than reaching across
+// an app boundary.
+const isWriteConflict = (error: any): boolean => {
+    const code = error?.code ?? error?.meta?.code;
+    return code === "P2034" || /write conflict|deadlock/i.test(String(error?.message ?? ""));
+};
+
+// A reserve writes the same product document this job deletes, so a hold that
+// lands between the gate read and the delete makes one of the two abort. That is
+// the mechanism, not a side effect: the retry then reads a snapshot that
+// contains the hold.
+const PURGE_ATTEMPTS = 3;
+
+const TERMINAL_RESERVATION_STATES = new Set([
+    "released",
+    "committed",
+    "transferred",
+]);
+
+export type PurgeResult = {
+    /** Products this run really deleted. */
+    purged: string[];
+    deleted: number;
+    deferredForReservations: number;
+};
+
+/**
+ * Delete the doomed products, and nothing else, in one transaction.
+ *
+ * The gate read, the dependent deletes and the product delete are one
+ * transaction so that a checkout cannot land between them. A reserve decrements
+ * the very product document this deletes, so either it committed before this
+ * snapshot - and the gate read sees its held row and defers the product - or it
+ * commits after, and this transaction loses to a write conflict and re-reads a
+ * snapshot that contains the hold. Reading the gate outside the transaction and
+ * deleting inside it would leave exactly the window this closes.
+ *
+ * The gate itself, and why it is written the safe way round:
+ *
+ * A product is purged only when every one of its reservation rows is terminal:
+ * released, committed, or transferred. The gate tests the state alone and not
+ * the quantity - only the transfer writes "transferred" and it writes a
+ * zero-quantity marker, so a transferred row holds nothing today; if the
+ * transfer ever stops writing zero, tighten this to check the quantity too.
+ * Anything else - held, an unknown state, or a row with no state at all -
+ * defers the product to a later run.
+ *
+ * That direction is deliberate. The row is the only record that units are
+ * reserved, and the purge cannot tell a live hold from a dead one: a restore
+ * clears isDeleted inside the deletion window (the admin restore and the seller
+ * reinstatement both do it), so a product that looked gone can come back after
+ * its rows were removed, and its reservedStock then counts units nothing holds.
+ * An excess is never lowered, so those units would be unsellable for good. A
+ * deferred product costs a delayed purge - it is already invisible and past its
+ * window - while a wrongly purged one costs a live hold and its reviews.
+ *
+ * A state that is absent is deferred too. Mongo's `notIn` never matches an
+ * absent field, so a gate written as "not one of the terminal states" would
+ * purge exactly the rows nobody can account for.
+ */
+export const purgeDoomedProducts = async (
+    db: any,
+    stillDoomed: string[],
+    doomed: Record<string, unknown>,
+): Promise<PurgeResult> => {
+    if (stillDoomed.length === 0) {
+        return { purged: [], deleted: 0, deferredForReservations: 0 };
+    }
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            return await db.$transaction(async (tx: any) => {
+                const rows: Array<{ productId: string; state?: string | null }> =
+                    await tx.stock_reservations.findMany({
+                        where: { productId: { in: stillDoomed } },
+                        select: { productId: true, state: true },
+                    });
+                const deferred = new Set<string>();
+                for (const row of rows) {
+                    if (
+                        typeof row.state !== "string" ||
+                        !TERMINAL_RESERVATION_STATES.has(row.state)
+                    ) {
+                        deferred.add(row.productId);
+                    }
+                }
+                const purgeable = stillDoomed.filter(
+                    (id: string) => !deferred.has(id),
+                );
+                if (purgeable.length === 0) {
+                    return { purged: [], deleted: 0, deferredForReservations: deferred.size };
+                }
+
+                // The dependent rows are removed explicitly instead of trusting
+                // Prisma to emulate the schema's cascade inside a deleteMany on
+                // MongoDB. Left behind, they point at a product that no longer
+                // exists, and the cart reader dereferenced it: one dead product
+                // broke that buyer's whole cart page. They are keyed on the
+                // products this run is deleting, not on every doomed one: a
+                // deferred product is still there, and a restore can bring it
+                // back, so its reviews and cart rows have to survive with it.
+                await tx.cart_items.deleteMany({ where: { productId: { in: purgeable } } });
+                await tx.wishlist_items.deleteMany({ where: { productId: { in: purgeable } } });
+                await tx.productReviews.deleteMany({ where: { productsId: { in: purgeable } } });
+                await tx.productAnalytics.deleteMany({ where: { productId: { in: purgeable } } });
+
+                const result = await tx.products.deleteMany({
+                    where: { ...doomed, id: { in: purgeable } },
+                });
+                // A revived product (count below the list) is looked up inside
+                // the same transaction, so only products that are really gone
+                // lose their remaining rows.
+                let purged = purgeable;
+                if (result.count !== purgeable.length) {
+                    const left = new Set<string>(
+                        (
+                            await tx.products.findMany({
+                                where: { id: { in: purgeable } },
+                                select: { id: true },
+                            })
+                        ).map((product: { id: string }) => product.id),
+                    );
+                    purged = purgeable.filter((id: string) => !left.has(id));
+                }
+                // The reservation rows of the products that are really gone,
+                // after they are gone: a row is removed only once its product is
+                // absent, never before, so no row is destroyed for a product
+                // that can still be restored. Only terminal states - a released
+                // or committed row holds nothing, so removing it cannot move a
+                // counter - and a "transferred" row is a marker, not a hold: it
+                // is often the only row left for its session, and deleting it
+                // makes a session that still holds units through another tab
+                // look untracked again. A held row never reaches here, because
+                // its product was not purged.
+                if (purged.length > 0) {
+                    await tx.stock_reservations.deleteMany({
+                        where: {
+                            productId: { in: purged },
+                            state: { in: ["released", "committed"] },
+                        },
+                    });
+                }
+                return { purged, deleted: result.count, deferredForReservations: deferred.size };
+            });
+        } catch (error: any) {
+            if (isWriteConflict(error) && attempt < PURGE_ATTEMPTS) {
+                // A hold landed in the window, or another purge is running: wait
+                // for the other transaction to settle and read again.
+                await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+                continue;
+            }
+            throw error;
+        }
+    }
+};
+
 export const runProductCleanup = async (
     deps: ProductCleanupDeps = { prisma, recordJobRun },
 ) => {
@@ -104,124 +261,25 @@ export const runProductCleanup = async (
                       })
                   ).map((product: { id: string }) => product.id);
 
-        // A product is purged only when every one of its reservation rows is
-        // terminal: released, committed, or transferred. The gate tests the
-        // state alone and not the quantity: only the transfer writes
-        // "transferred" and it writes a zero-quantity marker, so a transferred
-        // row holds nothing today. A unit-bearing transferred row would be let
-        // through by this gate and would outlive its product as a dangling row,
-        // so if the transfer ever stops writing zero, tighten this to check the
-        // quantity as well.
-        // Anything else - held, an unknown state, or a row with no state at all
-        // - defers the product to a later run.
-        //
-        // This is deliberately the safe direction. The row is the only record
-        // that units are reserved, and the purge cannot tell a live hold from a
-        // dead one: a restore clears isDeleted inside the deletion window (the
-        // admin restore and the seller reinstatement both do it), so a product
-        // that looked gone can come back after its rows were removed, and its
-        // reservedStock then counts units nothing holds. An excess is never
-        // lowered, so those units would be unsellable for good. A deferred
-        // product costs a delayed purge - it is already invisible and past its
-        // window - while a wrongly purged one costs a live hold and its reviews.
-        //
-        // A state that is absent is deferred too. Mongo's `notIn` never matches
-        // an absent field, so a gate written as "not one of the terminal states"
-        // would purge exactly the rows nobody can account for.
-        const reservationRows =
-            stillDoomed.length === 0
-                ? []
-                : await db.stock_reservations.findMany({
-                      where: { productId: { in: stillDoomed } },
-                      select: { productId: true, state: true },
-                  });
-        const TERMINAL_RESERVATION_STATES = new Set([
-            "released",
-            "committed",
-            "transferred",
-        ]);
-        const deferredForRows = new Set<string>();
-        for (const row of reservationRows as Array<{
-            productId: string;
-            state?: string | null;
-        }>) {
-            if (
-                typeof row.state !== "string" ||
-                !TERMINAL_RESERVATION_STATES.has(row.state)
-            ) {
-                deferredForRows.add(row.productId);
-            }
-        }
-        const purgeable = stillDoomed.filter(
-            (id: string) => !deferredForRows.has(id),
-        );
-
-        // The dependent rows are removed explicitly, in the same run, instead
-        // of trusting Prisma to emulate the schema's cascade inside a
-        // deleteMany on MongoDB. Left behind, they point at a product that no
-        // longer exists, and the cart reader dereferenced it: one dead product
-        // broke that buyer's whole cart page.
-        // Keyed on the products this run is deleting, not on every doomed one:
-        // a deferred product is still there, and a restore can bring it back, so
-        // its reviews and cart rows have to survive with it.
-        if (purgeable.length > 0) {
-            await db.cart_items.deleteMany({ where: { productId: { in: purgeable } } });
-            await db.wishlist_items.deleteMany({ where: { productId: { in: purgeable } } });
-            // Reviews and analytics are not relations on the product either,
-            // so nothing cascades: left behind, a review stays readable on the
-            // page of a product that no longer exists.
-            await db.productReviews.deleteMany({ where: { productsId: { in: purgeable } } });
-            await db.productAnalytics.deleteMany({ where: { productId: { in: purgeable } } });
-        }
-
-        const result = await db.products.deleteMany({
-            where: { ...doomed, id: { in: purgeable } },
-        });
-        // Images go after the products: a product that failed to delete keeps
-        // its pictures. A revived product (count below the list) is looked up so
-        // only products that are really gone lose their images.
+        const purge = await purgeDoomedProducts(db, stillDoomed, doomed);
+        // Images go after the products and outside the transaction: ImageKit is
+        // an external call, and a product that failed to delete keeps its
+        // pictures.
         let images = { rows: 0, files: 0, failed: 0 };
         try {
-            let purged = purgeable;
-            if (result.count !== purgeable.length) {
-                const left = new Set<string>(
-                    (
-                        await db.products.findMany({
-                            where: { id: { in: purgeable } },
-                            select: { id: true },
-                        })
-                    ).map((product: { id: string }) => product.id),
-                );
-                purged = purgeable.filter((id: string) => !left.has(id));
-            }
-            // The reservation rows of the products that are really gone, after
-            // they are gone: a row is removed only once its product is absent,
-            // never before, so no row is destroyed for a product that can still
-            // be restored. Only terminal states - a released or committed row
-            // holds nothing, so removing it cannot move a counter - and a
-            // "transferred" row is a marker, not a hold: it is often the only
-            // row left for its session, and deleting it makes a session that
-            // still holds units through another tab look untracked again. A
-            // held row never reaches here, because its product was not purged.
-            if (purged.length > 0) {
-                await db.stock_reservations.deleteMany({
-                    where: { productId: { in: purged }, state: { in: ["released", "committed"] } },
-                });
-            }
-            images = await cleanupPurgedProductImages(db, purged, deleteImageFile);
+            images = await cleanupPurgedProductImages(db, purge.purged, deleteImageFile);
         } catch (error: any) {
-            // Best effort: the products are already gone and the job
-            // succeeded, so neither the leftover rows nor the leftover images
-            // are worth failing the run for.
-            console.log("Product cleanup of rows and images failed:", error);
+            // Best effort: the products are already gone and the job succeeded,
+            // so a leftover image is not worth failing the run for.
+            console.log("Product image cleanup failed:", error);
         }
         await record("product_deletion_cleanup", {
             status: "Success",
             startedAt: new Date(started).toISOString(),
             durationMs: Date.now() - started,
             details: {
-                deleted: result.count,
-                deferredForReservations: deferredForRows.size,
+                deleted: purge.deleted,
+                deferredForReservations: purge.deferredForReservations,
                 imageRows: images.rows,
                 imageFiles: images.files,
                 imageFilesFailed: images.failed,
