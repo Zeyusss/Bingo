@@ -20,7 +20,26 @@ import { PrismaClient } from "@prisma/client";
 const INDEX_NAME = "order_cases_one_open_per_order";
 const prisma = new PrismaClient();
 
+// What is actually on the collection, read rather than inferred from a reply.
+// Creating an index that exists answers ok:1 with no error, so a second run used
+// to print "Created" again: idempotent in effect, a lie in the deploy log.
+const indexNames = async () => {
+  try {
+    const result = await prisma.$runCommandRaw({ listIndexes: "order_cases" });
+    return (result?.cursor?.firstBatch ?? []).map((index) => String(index?.name ?? ""));
+  } catch (error) {
+    // A collection that has never been written has no indexes to list.
+    if (String(error?.message ?? error).includes("ns does not exist")) return [];
+    throw error;
+  }
+};
+
 const main = async () => {
+  if ((await indexNames()).includes(INDEX_NAME)) {
+    console.log(`${INDEX_NAME} is already present; nothing to do.`);
+    return 0;
+  }
+
   try {
     await prisma.$runCommandRaw({
       createIndexes: "order_cases",
@@ -33,13 +52,8 @@ const main = async () => {
         },
       ],
     });
-    console.log(`Created ${INDEX_NAME}: one order can hold one open case.`);
   } catch (error) {
     const message = String(error?.message ?? error);
-    if (message.includes("already exists")) {
-      console.log(`${INDEX_NAME} already exists; nothing to do.`);
-      return 0;
-    }
     if (message.includes("E11000") || message.toLowerCase().includes("duplicate")) {
       console.error("Refused: an order already holds more than one open case.");
       console.error("Run node scripts/check-open-cases-per-order.mjs, close all but one case on each order it lists, then run this again.");
@@ -47,6 +61,13 @@ const main = async () => {
     }
     throw error;
   }
+
+  // The reply said ok; the collection says whether it is there.
+  if (!(await indexNames()).includes(INDEX_NAME)) {
+    console.error(`${INDEX_NAME} is not on order_cases after the create. Check the server log before deploying.`);
+    return 1;
+  }
+  console.log(`Created ${INDEX_NAME}: one order can hold one open case.`);
   return 0;
 };
 

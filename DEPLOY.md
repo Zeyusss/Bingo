@@ -155,7 +155,7 @@ Four unique indexes fail to build if old data already breaks them. Run this step
        node scripts/check-open-cases-per-order.mjs      # must exit 0; otherwise it lists the orders that block it
        node scripts/create-open-case-index.mjs
 
-   Each blocking order is listed with its open cases, newest last: a person decides which case is the real one and closes the other, because closing the wrong one drops a buyer's claim. The filter covers the two open statuses only, so a decided or closed case leaves the index and a legitimate reopen returns to `open` and is covered again. Running the create twice is safe.
+   Each blocking order is listed with its open cases, newest last: a person decides which case is the real one and closes the other, because closing the wrong one drops a buyer's claim. A case attaches to the newest help request on the order, by `createdAt` - the request the buyer's button was shown for - and that request is the one that carries `caseOpenedAt`. The filter covers the two open statuses only, so a decided or closed case leaves the index and a legitimate reopen returns to `open` and is covered again. Running the create twice is safe.
 
 ## 2a. Backfill legacy defaults
 

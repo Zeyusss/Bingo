@@ -30,12 +30,15 @@ const main = async () => {
   const blocking = [...byOrder.entries()].filter(([, list]) => list.length > 1);
 
   if (blocking.length === 0) {
-    console.log(`${cases.length} open cases across ${byOrder.size} orders: no order holds more than one.`);
+    const casesWord = cases.length === 1 ? "open case" : "open cases";
+    const ordersWord = byOrder.size === 1 ? "order" : "orders";
+    console.log(`${cases.length} ${casesWord} across ${byOrder.size} ${ordersWord}: no order holds more than one.`);
     console.log("The partial unique index will build.");
     return 0;
   }
 
-  console.error(`${blocking.length} order(s) hold more than one open case. Close all but one before creating the index:`);
+  const blockingWord = blocking.length === 1 ? "order holds" : "orders hold";
+  console.error(`${blocking.length} ${blockingWord} more than one open case. Close all but one before creating the index:`);
   for (const [orderId, list] of blocking) {
     console.error(`  order ${orderId}`);
     for (const row of list) {
