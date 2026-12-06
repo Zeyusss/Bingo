@@ -9,6 +9,18 @@ export const ACCESS_COOKIE_BY_ROLE = {
   admin: "admin_access_token",
 } as const;
 
+// Every cookie an access token can arrive in, in the order the role guards read
+// them: admin first is what makes an admin cookie the primary identity when
+// several sessions are live, and the rest of the guards depend on that order.
+// Exported so a reader that only needs the names cannot spell two of them by
+// hand and drop the third - which is how the websocket came to refuse an admin
+// session, silently.
+export const ACCESS_TOKEN_COOKIE_NAMES = [
+  ACCESS_COOKIE_BY_ROLE.admin,
+  ACCESS_COOKIE_BY_ROLE.user,
+  ACCESS_COOKIE_BY_ROLE.seller,
+] as const;
+
 export const REFRESH_COOKIE_BY_ROLE = {
   user: "refresh_token",
   seller: "seller_refresh_token",
