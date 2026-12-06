@@ -28,6 +28,13 @@ function CheckoutContent() {
     // either, so it is not offered. On any other refusal the session is alive
     // and cash is still a real option.
     const [checkoutClosed,setCheckoutClosed] = useState(false);
+    // The server could not hold the checkout open. Nothing was charged, the
+    // session is still alive, and the same page can ask again - so this refusal
+    // gets a retry instead of the dead end the other card refusals are.
+    const [cardNotHeld,setCardNotHeld] = useState(false);
+    // Bumped by that retry: the effect below re-runs the intent call for the
+    // same session.
+    const [cardAttempt,setCardAttempt] = useState(0);
     const [placingOrder,setPlacingOrder] = useState(false);
     // A failed cash-on-delivery placement (a price change, a stock change) is
     // shown on the page, not instead of it, so the buyer can try again or pay
@@ -86,17 +93,42 @@ function CheckoutContent() {
                     }
                     setCardUnavailableReason(refusal?.message ?? null);
                     setCheckoutClosed(refusal?.code === "checkout_closed");
+                    // A hold that could not be extended is worth retrying: the
+                    // server refused before any money moved, and the same
+                    // session can be asked again.
+                    setCardNotHeld(refusal?.code === "checkout_not_held");
                     setCardUnavailable(true);
                 }
-            } catch (error) {
+            } catch (error: any) {
                 console.error(error)
+                const refusal = error?.response?.data;
+                // The server could not hold the checkout open. It keeps the
+                // session alive on purpose so the same page can ask again, so
+                // this is a retry and not a failed payment: "Payment Failed"
+                // here would be a lie about money that was never taken.
+                if (refusal?.code === "checkout_not_held") {
+                    setCardUnavailableReason(refusal?.message ?? null);
+                    setCardNotHeld(true);
+                    setCardUnavailable(true);
+                    return;
+                }
                 setError("Something went wrong while preparing your payment.")
             } finally{
                 setLoading(false);
             }
         };
         fetchSessionAndClientSecret()
-    },[sessionId])
+    },[sessionId,cardAttempt])
+
+    // Re-run the same request for the same session. The session is alive; only
+    // the hold could not be slid forward, so asking again is the whole fix.
+    const retryCardPayment = () => {
+        setCardUnavailable(false);
+        setCardUnavailableReason(null);
+        setCardNotHeld(false);
+        setLoading(true);
+        setCardAttempt((attempt) => attempt + 1);
+    };
 
     const appearance : Appearance = {
         theme:"stripe",
@@ -173,7 +205,12 @@ Back to Cart
         ) : (
           cardUnavailable && (
             <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-              {cardUnavailableReason ?? "Card payment is not available for this order right now. Cash on delivery is still available."}
+              {cardUnavailableReason ?? "Card payment is not available for this order right now. Cash on delivery is still available."}{" "}
+              {cardNotHeld && (
+                <button type="button" className="underline font-semibold" onClick={retryCardPayment}>
+                  Try again
+                </button>
+              )}
             </p>
           )
         )}

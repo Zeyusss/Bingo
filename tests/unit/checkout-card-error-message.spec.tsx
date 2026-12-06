@@ -6,7 +6,7 @@
 // reached the buyer as one generic line. This drives the real page and looks at
 // the screen.
 import React from "react";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 const mockPush = jest.fn();
 jest.mock("next/navigation", () => ({
@@ -56,6 +56,9 @@ afterEach(cleanup);
 
 beforeEach(() => {
   mockPush.mockClear();
+  // Call history is per test: a count asserted below must not include the
+  // requests the tests before it made.
+  postMock.mockClear();
   getMock.mockResolvedValue(sessionBody);
 });
 
@@ -154,4 +157,56 @@ it("falls back to its own sentence when the server gave none", async () => {
       screen.getByText(/Card payment is not available for this order right now/),
     ).toBeTruthy(),
   );
+});
+
+// The server could not hold the checkout open. Nothing was charged and the
+// session is alive, so the sentence used to sit on the page with nothing behind
+// it: the effect is keyed on the session id, so nothing ever asked again.
+it("offers a retry when the checkout could not be held", async () => {
+  postMock.mockRejectedValue({
+    response: {
+      status: 503,
+      data: {
+        status: "error",
+        message: "We could not hold this checkout open, so nothing has been charged. Please try again in a moment.",
+        code: "checkout_not_held",
+      },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  // The session is alive and nothing was charged, so cash on delivery is still a
+  // real option next to the retry.
+  expect(screen.getByText("Pay cash on delivery")).toBeTruthy();
+
+  postMock.mockResolvedValue({ data: { clientSecret: "secret_1" } });
+  fireEvent.click(retry);
+
+  await waitFor(() => expect(screen.getByText("card form")).toBeTruthy());
+  expect(postMock).toHaveBeenCalledTimes(2);
+});
+
+// The verify call can refuse the same way. That used to fall into the generic
+// catch and render "Payment Failed" over a payment that was never attempted.
+it("does not call a payment failed when the checkout could not be held", async () => {
+  getMock.mockRejectedValue({
+    response: {
+      status: 503,
+      data: {
+        status: "error",
+        message: "We could not hold this checkout open, so nothing has been charged. Please try again in a moment.",
+        code: "checkout_not_held",
+      },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/could not hold this checkout open/)).toBeTruthy(),
+  );
+  expect(screen.queryByText("Payment Failed")).toBeNull();
+  expect(postMock).not.toHaveBeenCalled();
 });
