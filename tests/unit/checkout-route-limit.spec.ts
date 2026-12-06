@@ -104,7 +104,8 @@ const routes: Array<[string, () => Promise<Response>]> = [
   ],
   [
     "verify-payment-session",
-    () => fetch(`${base}/order/verify-payment-session?session_id=cs_test_1`),
+    () =>
+      fetch(`${base}/order/verify-payment-session?session_id=cs_test_1`, { method: "POST" }),
   ],
   [
     "confirm-cod-order",

@@ -85,7 +85,7 @@ function CheckoutContent() {
             }
 
             try {
-                const verifyRes = await axiosInstance.get(`/order/api/verify-payment-session?sessionId=${sessionId}`);
+                const verifyRes = await axiosInstance.post(`/order/api/verify-payment-session?sessionId=${sessionId}`);
 
                 const verified = verifyRes?.data?.session;
                 const {totalAmount, sellers,cart,coupon} = verified ?? {};
