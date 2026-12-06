@@ -78,6 +78,29 @@ export const refundQueueAdminRateLimiter = rateLimit({
   },
 });
 
+// Minting a payment intent is the route here that reaches Stripe and writes the
+// session back on every request, so it carries its own bucket. Built in this file
+// for the same reason as the refund queue's limiter above: static analysis only
+// recognises a limiter constructed in the file that registers the route, and an
+// imported one read as no limiter at all. CodeQL flagged this route as "a
+// database access, but is not rate-limited" (order.routes.ts:106), which was
+// true: it had none.
+export const paymentIntentRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  store: new RedisRateLimitStore('order-payment-intent'),
+  standardHeaders: true,
+  legacyHeaders: false,
+  // After isAuthenticatedFresh, so the account is what is counted, not the
+  // address: two buyers behind one carrier NAT must not share a bucket.
+  keyGenerator: (req: any) => `user-${(req as any).user?.id ?? String((req as any).ip ?? '')}`,
+  message: {
+    success: false,
+    message: "Too many payment attempts. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+
 const router: Router = express.Router();
 
 // Help requests and cases. A buyer asks, waits out the seller's window, then
@@ -104,7 +127,7 @@ router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdmin
 // where the money went, so the action that unblocks them is the admin's too.
 router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, clearUnattributedRefund);
 
-router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
+router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentIntentRateLimiter, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);
 router.get("/verify-payment-session", isAuthenticated, hasUserAccount, verifyingPaymentSession);
 router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, confirmCashOnDelivery);
