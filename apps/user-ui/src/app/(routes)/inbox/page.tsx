@@ -366,8 +366,30 @@ const Page = () => {
   const reloadThread = () => {
     if (!conversationId) return;
     setNeedsReload(false);
-    void queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
-    queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    // This refetch is what puts the missed message on screen, so the badge has
+    // to stop counting it in the same breath - otherwise the blue "1" sits on
+    // the open thread beside the very message it is counting, which is row 201
+    // the other way round. The marking pass above cannot do it: it is guarded by
+    // markedAsSeenConversations, and this visit spent that mark on the first
+    // load, so the count would only clear after switching threads and coming
+    // back. So the thread is marked here, and only once the refetch has landed -
+    // for the same reason the reconnect path waits: marking before it resolves
+    // names the cache as it was, whose keys are already cleared.
+    void queryClient
+      .invalidateQueries({ queryKey: ["messages", conversationId] })
+      .then(() => {
+        const reloaded = queryClient.getQueryData(["messages", conversationId]) as
+          | any[]
+          | undefined;
+        if (markSeen(conversationId, reloaded ?? []) > 0) {
+          setChats((prev) => withoutUnread(prev, conversationId));
+          setMarkedAsSeenConversations((prev) => new Set(prev).add(conversationId));
+        }
+        // After the mark, not before: the list read back here then carries the
+        // count the server has already been told to clear, rather than restoring
+        // the badge that was just dropped.
+        queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      });
   };
 
   useEffect(() => {
