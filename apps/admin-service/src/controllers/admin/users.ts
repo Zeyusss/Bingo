@@ -3,6 +3,7 @@ import { Request, Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { pathParam } from "@packages/middleware/params";
+import { SALE_ORDER_STATUS } from "@packages/utils/order-status";
 
 // get all users
 export const getAllUsers = async (
@@ -313,7 +314,28 @@ export const getUserDetails = async (
       return res
         .status(404)
         .json({ success: false, message: "User not found" });
-    res.status(200).json({ success: true, user });
+
+    // The panel's Orders and Total Spent are the customer's lifetime value, so
+    // they count only the orders that took money. The whole list still goes out:
+    // a support agent needs to see the cancelled and unpaid ones too, and the
+    // figures are computed here so no client can total them differently.
+    const paidOrders = user.orders.filter(
+      (order) => order.status === SALE_ORDER_STATUS,
+    );
+
+    res.status(200).json({
+      success: true,
+      user: {
+        ...user,
+        ordersSummary: {
+          paidOrders: paidOrders.length,
+          paidTotal: paidOrders.reduce(
+            (sum, order) => sum + (order.total || 0),
+            0,
+          ),
+        },
+      },
+    });
   } catch (error) {
     return next(error);
   }

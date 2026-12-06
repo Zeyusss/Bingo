@@ -1,6 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { format, startOfDay, endOfDay, subDays } from "date-fns";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { saleOrderWhere } from "@packages/utils/order-status";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -133,7 +134,7 @@ export async function fetchShopRevenueData(
   const orders = await prisma.orders.findMany({
     where: {
       createdAt: { gte: startDate, lte: endDate },
-      status: "Paid",
+      ...saleOrderWhere(),
       shop: { sellerId },
     },
     select: { total: true, createdAt: true },
@@ -206,12 +207,13 @@ export async function fetchShopStats(sellerId: string) {
           gte: startOfDay(new Date()),
           lte: endOfDay(new Date()),
         },
+        ...saleOrderWhere(),
       },
     }),
     prisma.orders.aggregate({
       where: {
         shopId: shop.id,
-        status: "Paid",
+        ...saleOrderWhere(),
       },
       _sum: { total: true },
     }),
@@ -222,7 +224,7 @@ export async function fetchShopStats(sellerId: string) {
     prisma.orders.count({
       where: {
         shopId: shop.id,
-        status: "Paid",
+        ...saleOrderWhere(),
       },
     }),
   ]);
@@ -303,7 +305,7 @@ export async function fetchShopWorldActivity(sellerId: string) {
   const ordersData = await prisma.orders.findMany({
     where: {
       shopId: shop.id,
-      status: "Paid",
+      ...saleOrderWhere(),
       shippingAddressSnapshot: { not: null },
     },
     select: {
@@ -551,8 +553,11 @@ export async function fetchShopTopSellingProducts(sellerId: string) {
   });
 
   const productIds = products.map((p) => p.id);
+  // Sold units and revenue, so only lines whose order took money. Without the
+  // order filter an abandoned or cancelled cart ranks a product as a best
+  // seller and books revenue nobody paid.
   const orderItems = await prisma.order_items.findMany({
-    where: { productId: { in: productIds } },
+    where: { productId: { in: productIds }, order: saleOrderWhere() },
     select: {
       productId: true,
       quantity: true,

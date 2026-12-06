@@ -10,6 +10,7 @@ import {
 import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
+import { saleOrderWhere } from "@packages/utils/order-status";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -39,7 +40,7 @@ export async function fetchRevenueData() {
             gte: m.start,
             lte: m.end,
           },
-          status: "Paid",
+          ...saleOrderWhere(),
         },
         select: { total: true },
       });
@@ -167,6 +168,7 @@ export async function fetchSystemStats() {
           gte: startOfDay(new Date()),
           lte: endOfDay(new Date()),
         },
+        ...saleOrderWhere(),
       },
     }),
     pingDatabase(),
