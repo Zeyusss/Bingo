@@ -1,4 +1,4 @@
-import { unresolvedIntentAgeWhere } from './lifecycle-alert-filters';
+import { unresolvedIntentAgeWhere, undeliveredCardWhere } from './lifecycle-alert-filters';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
@@ -30,4 +30,62 @@ export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => 
     } });
   }
   return count;
+};
+
+
+export const CARD_DELIVERY_ALERT_TITLE = 'Paid card orders need delivery review';
+export const CARD_DELIVERY_REMINDER_TITLE = 'Paid order awaiting delivery';
+
+// Remind the seller from day 5 and escalate from day 7. Never mark delivered,
+// refund, or cancel automatically: age alone cannot prove what happened.
+export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now()) => {
+  const due = undeliveredCardWhere(now);
+  let cursor: string | undefined;
+  let reminded = 0;
+  // Stable ID pagination, not a fixed oldest page which could starve new work.
+  for (;;) {
+    const orders = await prisma.orders.findMany({
+      where: due, select: { id: true, shop: { select: { sellerId: true } } },
+      orderBy: { id: 'asc' }, take: 100,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    for (const order of orders) {
+      const sellerId = order.shop?.sellerId;
+      if (!sellerId) continue;
+      const link = `/order/${order.id}`;
+      const recent = await prisma.notifications.findFirst({ where: {
+        receiverId: sellerId, title: CARD_DELIVERY_REMINDER_TITLE, redirect_link: link,
+        createdAt: { gte: new Date(now - DAY_MS) },
+      }, select: { id: true } });
+      if (recent) continue;
+      await prisma.notifications.create({ data: {
+        title: CARD_DELIVERY_REMINDER_TITLE,
+        message: `Paid order ${order.id} is at least 5 days old and is not marked delivered. Check fulfillment and update the buyer. Do not mark delivered without evidence.`,
+        creatorId: sellerId, receiverId: sellerId, redirect_link: link,
+      } });
+      reminded++;
+    }
+    if (orders.length < 100) break;
+    cursor = orders[orders.length - 1].id;
+  }
+  const where = undeliveredCardWhere(now, 7);
+  const overdue = await prisma.orders.count({ where });
+  if (overdue) {
+    const admins = await prisma.users.findMany({
+      where: { role: 'admin', isDeleted: false, isBlocked: false }, select: { id: true },
+    });
+    for (const admin of admins) {
+      const recent = await prisma.notifications.findFirst({ where: {
+        receiverId: admin.id, title: CARD_DELIVERY_ALERT_TITLE,
+        createdAt: { gte: new Date(now - DAY_MS) },
+      }, select: { id: true } });
+      if (recent) continue;
+      await prisma.notifications.create({ data: {
+        title: CARD_DELIVERY_ALERT_TITLE,
+        message: `${overdue} paid card order(s) are at least 7 days old and not marked delivered. Review fulfillment with the seller and buyer; use the order support actions if needed. No order was cancelled, refunded or marked delivered by this job.`,
+        creatorId: admin.id, receiverId: admin.id, redirect_link: '/dashboard/orders',
+      } });
+    }
+  }
+  return { reminded, overdue };
 };

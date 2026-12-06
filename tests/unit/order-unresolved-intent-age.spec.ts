@@ -15,7 +15,7 @@ jest.mock('@packages/libs/logs/structured-logger', () => ({ createLogger: () => 
 jest.mock('../../apps/order-service/src/controllers/order/shared', () => ({ stripe: {} }));
 
 import prisma from '@packages/libs/prisma';
-import { cleanupAbandonedOrders } from '../../apps/order-service/src/jobs/order-lifecycle.job';
+import { cleanupAbandonedOrders, checkCardDelivery } from '../../apps/order-service/src/jobs/order-lifecycle.job';
 import { unset } from '@packages/libs/mongo/unset';
 
 const db = prisma as any;
@@ -73,4 +73,18 @@ describe('unresolved intent age escape (row 184)', () => {
     expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
   });
 
+});
+
+
+it('the exported card job entry point actually runs the card escalation helper', async () => {
+  jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([]);
+  db.orders.count.mockResolvedValue(2);
+  db.notifications.findFirst.mockResolvedValue(null);
+  db.notifications.create.mockResolvedValue({});
+  db.users.findMany.mockResolvedValue([{ id: 'admin-1' }]);
+  await expect(checkCardDelivery()).resolves.toEqual({ details: { reminded: 0, overdue: 2 } });
+  expect(db.notifications.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    title: 'Paid card orders need delivery review', receiverId: 'admin-1',
+  }) });
 });

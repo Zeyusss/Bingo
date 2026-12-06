@@ -1,4 +1,4 @@
-import { reportUnresolvedIntents } from './lifecycle-alerts';
+import { reportUnresolvedIntents, reportUndeliveredCardOrders } from './lifecycle-alerts';
 import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
@@ -1404,3 +1404,12 @@ export const reconcileReservedStockJob = scheduleJob('order-reconcile-reserved-s
 }));
 
 export { markAbandonedJob, sendRecoveryEmailsJob, cleanupAbandonedOrdersJob };
+
+
+// Card money is already paid, unlike the COD receipt job. Age triggers human
+// follow-up only and never constitutes evidence of delivery or a refund.
+export const checkCardDelivery = async () => {
+  if (!(await acquireCronLock('order-card-delivery', 50 * 60 * 1000))) return { skipped: true as const };
+  return { details: await reportUndeliveredCardOrders(prisma) };
+};
+export const cardDeliveryJob = scheduleJob('order-card-delivery', '37 * * * *', trackedRun('order_card_delivery', checkCardDelivery));
