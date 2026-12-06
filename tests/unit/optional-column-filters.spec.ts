@@ -16,6 +16,7 @@ import {
   stillOwed,
 } from "../../apps/order-service/src/utils/order-notify-filters";
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
+import { sellerDeliveryWhere } from "../../apps/order-service/src/utils/order-list-filters";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -116,5 +117,41 @@ describe("the logout token-version guard", () => {
   it("guards on the exact version this call read when the row carries one", () => {
     expect(tokenVersionGuard({ tokenVersion: 4 }, 4)).toEqual({ tokenVersion: 4 });
     expect(tokenVersionGuard({ tokenVersion: 0 }, 0)).toEqual({ tokenVersion: 0 });
+  });
+});
+
+describe("the seller order list's delivery filter", () => {
+  it("pairs the null arm with the absent arm for Ordered, and the walker sees the pair", () => {
+    const where = sellerDeliveryWhere({ shopId: "s1", isDeleted: false }, "Ordered");
+
+    expect(where.shopId).toBe("s1");
+    expect(where.AND).toEqual([
+      {
+        OR: [
+          { deliveryStatus: "Ordered" },
+          { deliveryStatus: null },
+          { deliveryStatus: { isSet: false } },
+        ],
+      },
+    ]);
+    // The clause lives in utils so this walker can reach it: inline in the
+    // handler, a bare null arm would never be seen by the one check for it.
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("keeps an existing AND that is a single clause instead of spreading it", () => {
+    const where = sellerDeliveryWhere({ AND: { status: "Paid" } }, "Ordered");
+
+    expect(Array.isArray(where.AND)).toBe(true);
+    expect(where.AND).toHaveLength(2);
+    expect(where.AND[1]).toEqual({ status: "Paid" });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("leaves every other delivery word as a plain equality", () => {
+    const where = sellerDeliveryWhere({ shopId: "s1" }, "Packed");
+
+    expect(where).toEqual({ shopId: "s1", deliveryStatus: "Packed" });
+    expect(where).not.toHaveProperty("AND");
   });
 });

@@ -5,6 +5,8 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
+import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
+import { sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 import { releaseReservation } from "../../utils/stock-reservation";
 import { unset } from "@packages/libs/mongo/unset";
@@ -1331,7 +1333,7 @@ export const getSellerOrders = async (
     const skip = (page - 1) * limit;
 
 
-    const whereClause: any = {
+    let whereClause: any = {
       shopId: shop.id,
       // The lifecycle cron soft-deletes abandoned orders; they are not part of
       // the seller's history.
@@ -1382,10 +1384,16 @@ export const getSellerOrders = async (
     }
 
     if (status !== "all" && status) {
-      const validStatuses = ["Paid", "Pending", "Cancelled"];
-      if (validStatuses.includes(status)) {
-        whereClause.status = status;
+      // Same set as the admin list and as the dropdown: every word an order can
+      // hold. This list has the same isDeleted:false rows, and a value outside
+      // the set used to be dropped without a word, so the filter answered with
+      // the unfiltered list.
+      if (!isOrderStatus(status)) {
+        return res.status(400).json({
+          message: `Unknown order status "${status}". Use one of: ${ORDER_STATUSES.join(", ")}, or "all".`,
+        });
       }
+      whereClause.status = status;
     }
 
     if (deliveryStatus !== "all" && deliveryStatus) {
@@ -1399,21 +1407,9 @@ export const getSellerOrders = async (
           message: `Unknown deliveryStatus "${deliveryStatus}". Use one of: ${DELIVERY_STATUSES.join(", ")}, or "all".`,
         });
       }
-      if (deliveryStatus === "Ordered") {
-        // "Ordered" is also what an order whose deliveryStatus was never written
-        // means: checkout wrote those before the field existed, and every reader
-        // in the product treats absent as Ordered. Mongo matches a plain null
-        // against nothing, so the plain equality hid exactly those rows from the
-        // seller who is looking for what to pack. The clause is an AND arm, not
-        // a second OR: the search owns OR above, and assigning it here would
-        // drop the search term whenever a seller searched and filtered together.
-        whereClause.AND = [
-          ...(whereClause.AND ?? []),
-          { OR: [{ deliveryStatus: "Ordered" }, ...unset("deliveryStatus").OR] },
-        ];
-      } else {
-        whereClause.deliveryStatus = deliveryStatus;
-      }
+      // The clause itself lives in utils/order-list-filters.ts, where the
+      // optional-column walker can see it.
+      whereClause = sellerDeliveryWhere(whereClause, deliveryStatus);
     }
 
     if (dateFrom && isNaN(new Date(dateFrom).getTime())) {
@@ -2284,7 +2280,6 @@ const MAX_ORDER_SEARCH = 80;
 
 // The statuses an order can hold. Anything else is refused rather than run as a
 // filter that matches nothing: a typo would otherwise look like "no orders".
-const ADMIN_ORDER_STATUSES = ["Pending", "Paid", "Cancelled"] as const;
 
 export const getAdminOrders = async (
   req: any,
@@ -2302,9 +2297,13 @@ export const getAdminOrders = async (
     // the query now, and they combine: a status and a search narrow together.
     const q = String(req.query.q ?? "").trim().slice(0, MAX_ORDER_SEARCH);
     const status = String(req.query.status ?? "all").trim() || "all";
-    if (status !== "all" && !(ADMIN_ORDER_STATUSES as readonly string[]).includes(status)) {
+    // The accepted set is every word an order can hold, which is what the list
+    // itself returns: isDeleted:false includes the two words a checkout writes
+    // before money arrives, and this filter used to refuse them, so an operator
+    // could see those rows in "all" and neither select nor hide them.
+    if (status !== "all" && !isOrderStatus(status)) {
       throw new ValidationError(
-        `Unknown order status "${status}". Use one of ${ADMIN_ORDER_STATUSES.join(", ")}, or all.`,
+        `Unknown order status "${status}". Use one of ${ORDER_STATUSES.join(", ")}, or all.`,
       );
     }
 
