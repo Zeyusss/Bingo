@@ -103,8 +103,9 @@ server.listen(process.env.PORT || 6008 , ()=>{
   console.log(`Logger ServiceListening at http://localhost:6008/api`)
 })
 
-// start kafka consumer
-consumeKafkaMessages()
+// start kafka consumer. The one place it is started: logger-consumer.ts used to
+// call this at module load as well, so every boot started it twice (row 401).
+void consumeKafkaMessages()
 
 // The admin log stream is a WebSocket, which a server close does not end.
 installGracefulShutdown({
