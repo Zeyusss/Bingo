@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWebSocket } from "apps/user-ui/src/context/web-socket-context";
 import useRequireAuth from "apps/user-ui/src/hooks/useRequiredAuth";
 import ChatInput from "apps/user-ui/src/shared/components/chats/chatinput";
+import { readSendFailure, splitOptimistic } from "apps/user-ui/src/shared/components/chats/chat-frames";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import Image from "next/image";
@@ -40,6 +41,7 @@ const Page = () => {
   const [chats, setChats] = useState<any[]>([]);
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
+  const [sendError, setSendError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(1);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
@@ -111,7 +113,28 @@ const Page = () => {
 
   useEffect(() => {
     if (!ws) return;
-    
+
+    // A message the server did not store comes back as an ERROR frame: take
+    // the bubble that is still optimistic off the screen so it stops looking
+    // sent, show the reason, and hand the text back so it is not lost.
+    const handleSendFailure = (data: any) => {
+      const failure = readSendFailure(data);
+      const target = failure.conversationId || conversationId;
+      const cached = target
+        ? queryClient.getQueryData<any[]>(["messages", target])
+        : undefined;
+      setSendError(failure.message);
+      if (!target || !cached) return;
+      const { kept, failed } = splitOptimistic(cached, failure.clientMessageId);
+      queryClient.setQueryData(["messages", target], kept);
+      const lost = failed.find(
+        (msg: any) => typeof msg?.content === "string" && msg.content
+      )?.content;
+      if (lost) setMessage((current) => (current ? current : lost));
+      // The sidebar's last line was drawn from the same bubble.
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    };
+
     const handleMessage = (event: any) => {
       const data = JSON.parse(event.data);
       if (data.type === 'MESSAGE_DELETED') {
@@ -128,37 +151,33 @@ const Page = () => {
         queryClient.invalidateQueries({ queryKey: ["conversations"] });
         return;
       }
+      if (data.type === 'ERROR') {
+        handleSendFailure(data);
+        return;
+      }
       if (data.type === 'NEW_MESSAGE') {
         const newMsg = data.payload;
-        
+        const settled = {
+          id: newMsg.id,
+          content: newMsg.content,
+          senderType: newMsg.senderType,
+          seen: false,
+          createdAt: newMsg.createdAt || new Date().toISOString(),
+        };
+
         if (newMsg.conversationId === conversationId) {
           queryClient.setQueryData(
             ["messages", conversationId],
             (old: any = []) => {
               const isOwnMessage = newMsg.senderType === "user" && newMsg.senderId === user?.id;
-              
-              if (isOwnMessage) {
-                const filteredMessages = old.filter((msg: any) => !msg.isOptimistic);
-                return [
-                  ...filteredMessages,
-                  {
-                    content: newMsg.content,
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
-              } else {
-                return [
-                  ...old,
-                  {
-                    content: newMsg.content,
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
-              }
+              // The echo settles the bubble this tab drew, and only that one:
+              // a second message still in flight is not wiped by the first
+              // answer. Without the id, fall back to every optimistic bubble.
+              if (!isOwnMessage) return [...old, settled];
+              const withoutTheSentOne = newMsg.clientMessageId
+                ? old.filter((msg: any) => msg.id !== newMsg.clientMessageId)
+                : old.filter((msg: any) => !msg.isOptimistic);
+              return [...withoutTheSentOne, settled];
             }
           );
           scrollToBottom();
@@ -264,14 +283,17 @@ const Page = () => {
   const handleSend = async (e: any) => {
     e.preventDefault();
     if (!message.trim() || !selectedChat) return;
+    setSendError(null);
+    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
       fromUserId: user?.id,
       toUserId: selectedChat?.seller?.id,
       conversationId: selectedChat?.conversationId,
       messageBody: message,
       senderType: "user",
+      // Lets a rejection frame name the bubble this send drew.
+      clientMessageId: tempMessageId,
     };
-    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const optimisticMessage = {
       id: tempMessageId,
       content: payload.messageBody,
@@ -311,15 +333,16 @@ const Page = () => {
   const handleSendImage = (imageUrl: string) => {
     if (!selectedChat || !ws || !user) return;
 
+    setSendError(null);
+    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
       fromUserId: user.id,
       toUserId: selectedChat.seller.id,
       conversationId: selectedChat.conversationId,
       messageBody: imageUrl,
       senderType: "user",
+      clientMessageId: tempMessageId,
     };
-
-    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const optimisticMessage = {
       id: tempMessageId,
       content: imageUrl,
@@ -563,6 +586,18 @@ const Page = () => {
                   <div ref={scrollAnchorRef} />
                 </div>
 
+                {sendError && (
+                  <div className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    <span>{sendError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSendError(null)}
+                      className="shrink-0 text-red-500 hover:text-red-700"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
                 <ChatInput
                   message={message}
                   setMessage={setMessage}

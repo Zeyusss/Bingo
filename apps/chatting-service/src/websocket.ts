@@ -39,11 +39,14 @@ type IncomingMessage = {
   messageBody: string;
   conversationId: string;
   senderType: string;
+  // The id the client drew for its own optimistic bubble. Echoed back in the
+  // echo and in a rejection so the client can settle exactly that bubble.
+  clientMessageId?: string;
 };
 
 const connectProducer = async () => {
   if (!kafkaEnabled) {
-    console.log("kafka is off, chat messages are saved directly");
+    console.log("kafka is off, chat messages are stored without fan-out");
     return;
   }
   for (;;) {
@@ -56,6 +59,40 @@ const connectProducer = async () => {
       await new Promise((resolve) => setTimeout(resolve, 5000));
     }
   }
+};
+
+const MAX_MESSAGE_LENGTH = 2000;
+
+type MessageRejection = { code: string; message: string };
+
+// The shape check for an outgoing chat message. It runs once, at the edge,
+// before any lookup, counter or write, and answers what to tell the sender.
+const checkMessageShape = (data: any): MessageRejection | null => {
+  if (!data || typeof data !== "object") {
+    return { code: "invalid_message", message: "That message could not be read." };
+  }
+  if (typeof data.toUserId !== "string" || !data.toUserId) {
+    return { code: "invalid_recipient", message: "That message has no recipient." };
+  }
+  if (typeof data.conversationId !== "string" || !data.conversationId) {
+    return { code: "invalid_conversation", message: "That message has no conversation." };
+  }
+  // A body that is not text used to reach the client: {a:1}.length is
+  // undefined, so the length cap did not catch it, the echo carried the
+  // object, and the buyer's inbox crashed rendering it.
+  if (typeof data.messageBody !== "string") {
+    return { code: "message_not_text", message: "A message has to be text." };
+  }
+  if (!data.messageBody.trim()) {
+    return { code: "empty_message", message: "A message cannot be empty." };
+  }
+  if (data.messageBody.length > MAX_MESSAGE_LENGTH) {
+    return {
+      code: "message_too_long",
+      message: `A message can be at most ${MAX_MESSAGE_LENGTH} characters.`,
+    };
+  }
+  return null;
 };
 
 export async function createWebSocketServer(server: HttpServer) {
@@ -177,6 +214,24 @@ export async function createWebSocketServer(server: HttpServer) {
       if (!(await sessionStillValid())) closeDeadSession("session expired or revoked");
     }, 60000);
 
+    // One shape for "your message was not sent", so the client has a single
+    // branch: it drops the bubble that is still optimistic and shows the
+    // reason. Every rejection below answers the sender with this frame.
+    const rejectMessage = (
+      code: string,
+      message: string,
+      extra: { conversationId?: string; clientMessageId?: string } = {},
+    ) => {
+      const payload: Record<string, unknown> = { code, message };
+      if (extra.conversationId) payload.conversationId = extra.conversationId;
+      if (extra.clientMessageId) payload.clientMessageId = extra.clientMessageId;
+      try {
+        ws.send(JSON.stringify({ type: "ERROR", payload }));
+      } catch (error) {
+        console.error("Failed to tell the sender the message was rejected:", error);
+      }
+    };
+
     ws.on("message", async (rawMessage) => {
       // A closed session must not get one more message through.
       if (!(await sessionStillValid())) {
@@ -184,21 +239,27 @@ export async function createWebSocketServer(server: HttpServer) {
         return;
       }
 
-      messageCount++;
-      if (messageCount > RATE_LIMIT) {
-        ws.send(
-          JSON.stringify({
-            type: "ERROR",
-            message: "Rate limit exceeded. Slow down.",
-          }),
-        );
+      let data: any;
+      try {
+        data = JSON.parse(rawMessage.toString());
+      } catch {
+        rejectMessage("invalid_message", "That message could not be read.");
         return;
       }
-      try {
-        const messageStr = rawMessage.toString();
-        const data: IncomingMessage = JSON.parse(messageStr);
 
-        if (data.type === "MARK_AS_SEEN") {
+      // What a rejection says back: which thread it belonged to, and which
+      // bubble the client should take off the screen.
+      const rejected = {
+        conversationId:
+          typeof data?.conversationId === "string" ? data.conversationId : undefined,
+        clientMessageId:
+          typeof data?.clientMessageId === "string" && data.clientMessageId
+            ? data.clientMessageId
+            : undefined,
+      };
+
+      try {
+        if (data?.type === "MARK_AS_SEEN") {
           if (!data.conversationId) return;
 
           const conversation = await prisma.conversationGroup.findUnique({
@@ -215,12 +276,29 @@ export async function createWebSocketServer(server: HttpServer) {
           return;
         }
 
-        const { toUserId, messageBody, conversationId } = data;
-        const senderType = decoded.role;
-        if (!data || !toUserId || !messageBody || !conversationId) {
-          console.warn("Invalid message format :", data);
+        // A chat message is checked once, here, before any lookup, any counter
+        // and any write. The old order spent a rate-limit slot before the
+        // length check and let a non-string body through to the client.
+        const shape = checkMessageShape(data);
+        if (shape) {
+          rejectMessage(shape.code, shape.message, rejected);
           return;
         }
+
+        // Only a message that passed the check spends a rate-limit slot.
+        if (messageCount >= RATE_LIMIT) {
+          rejectMessage(
+            "rate_limited",
+            "You are sending messages too fast. Wait a moment and try again.",
+            rejected,
+          );
+          return;
+        }
+        messageCount++;
+
+        // The check above guarantees the body is text and the ids are there.
+        const { toUserId, messageBody, conversationId } = data as IncomingMessage;
+        const senderType = decoded.role;
 
         const conversation = await prisma.conversationGroup.findUnique({
           where: { id: conversationId },
@@ -229,122 +307,159 @@ export async function createWebSocketServer(server: HttpServer) {
           console.warn(
             `Unauthorized message attempt by ${rawUserId} on conversation ${conversationId}`,
           );
+          rejectMessage(
+            "not_a_participant",
+            "You are not part of this conversation.",
+            rejected,
+          );
           return;
         }
         if (toUserId === rawUserId || !conversation.participantIds.includes(toUserId)) {
           console.warn(
             `Rejected message from ${rawUserId}: ${toUserId} is not the other participant of ${conversationId}`,
           );
-          return;
-        }
-
-        if (!messageBody || messageBody.length > 2000) {
-          console.warn(
-            `Message rejected: body missing or exceeds 2000 chars from ${rawUserId}`,
+          rejectMessage(
+            "invalid_recipient",
+            "That person is not in this conversation.",
+            rejected,
           );
           return;
         }
 
-        const now = new Date().toISOString();
-        const messagePayload = {
-          conversationId,
-          senderId: rawUserId,
-          senderType,
-          content: messageBody,
-          createdAt: now,
-        };
+        const createdAt = new Date().toISOString();
 
-        const messageEvent = JSON.stringify({
-          type: "NEW_MESSAGE",
-          payload: messagePayload,
-        });
-
-        const receiverKey =
-          senderType === "user" ? `seller_${toUserId}` : `user_${toUserId}`;
-        const senderKey =
-          senderType === "user" ? `user_${rawUserId}` : `seller_${rawUserId}`;
-
-        // Count the message in Redis before anyone is told about it. The
-        // consumer counts the same message again under the same member key,
-        // which is a no-op, so the number the receiver sees is the number the
-        // conversation list will show.
-        const receiverType = senderType === "user" ? "seller" : "user";
-        await incrementUnseenCount(
-          receiverType,
-          conversationId,
-          unseenMessageKey(senderType, rawUserId, messagePayload.createdAt),
-        );
-        const unseenCount = await getUnseenCount(receiverType, conversationId);
-
-        if (hasOpenSocket(receiverKey)) {
-          sendToUser(receiverKey, messageEvent);
-          sendToUser(
-            receiverKey,
-            JSON.stringify({
-              type: "UNSEEN_COUNT_UPDATE",
-              payload: {
-                conversationId,
-                count: unseenCount,
-              },
-            }),
-          );
-
-          console.log(`Delivered message + unseen count to ${receiverKey}`);
-        } else {
-          console.log(`User ${receiverKey} is offline. Message queued.`);
-        }
-
-        if (hasOpenSocket(senderKey)) {
-          sendToUser(senderKey, messageEvent);
-          console.log(`Echoed message to sender ${senderKey}`);
-        }
-
-        // With no broker - or a broker that dies mid-session - the message is
-        // saved directly. Otherwise it would live only in the sockets and be
-        // gone for anyone who was offline.
-        const persistDirectly = async () => {
-          try {
-            await prisma.message.create({
-              data: {
-                conversationId: messagePayload.conversationId,
-                senderId: messagePayload.senderId,
-                senderType: messagePayload.senderType,
-                content: messagePayload.content,
-                createdAt: new Date(messagePayload.createdAt),
-              },
-            });
-            const receiverType = senderType === "user" ? "seller" : "user";
-            await incrementUnseenCount(
-              receiverType,
-              conversationId,
-              unseenMessageKey(senderType, rawUserId, messagePayload.createdAt),
-            );
-          } catch (persistError) {
-            console.error("Failed to save chat message without kafka:", persistError);
-          }
-        };
-
-        if (!kafkaEnabled) {
-          await persistDirectly();
-          return;
-        }
+        // The row is the source of truth. Nothing is pushed to either side
+        // until it exists: the frames used to go out first and the write came
+        // later, so a failed insert left the sender's bubble standing and the
+        // receiver holding a message that was never stored.
+        let stored: { id?: string } | undefined;
         try {
-          await producer.send({
-            topic: "chat.new_message",
-            messages: [
-              {
-                key: conversationId,
-                value: JSON.stringify(messagePayload),
-              },
-            ],
+          stored = await prisma.message.create({
+            data: {
+              conversationId,
+              senderId: rawUserId,
+              senderType,
+              content: messageBody,
+              createdAt: new Date(createdAt),
+            },
           });
-          console.log(`message queued to kafka: ${conversationId}`);
-        } catch (sendError) {
-          console.error("Kafka publish failed; saving the chat message directly:", sendError);
-          await persistDirectly();
+        } catch (storageError) {
+          console.error("Failed to store chat message:", storageError);
+          rejectMessage(
+            "storage_failed",
+            "Your message could not be saved. Try again.",
+            rejected,
+          );
+          return;
+        }
+
+        // Stored. From here a failure is a missed live update, never a lost
+        // message, so it is logged rather than reported as a failed send.
+        try {
+          const receiverType = senderType === "user" ? "seller" : "user";
+          const receiverKey =
+            senderType === "user" ? `seller_${toUserId}` : `user_${toUserId}`;
+          const senderKey =
+            senderType === "user" ? `user_${rawUserId}` : `seller_${rawUserId}`;
+
+          // Count the message in Redis before anyone is told about it. The
+          // consumer counts the same message again under the same member key,
+          // which is a no-op, so the number the receiver sees is the number the
+          // conversation list will show.
+          await incrementUnseenCount(
+            receiverType,
+            conversationId,
+            unseenMessageKey(senderType, rawUserId, createdAt),
+          );
+          const unseenCount = await getUnseenCount(receiverType, conversationId);
+
+          const messagePayload = {
+            id: stored?.id,
+            conversationId,
+            senderId: rawUserId,
+            senderType,
+            content: messageBody,
+            createdAt,
+          };
+          const messageEvent = JSON.stringify({
+            type: "NEW_MESSAGE",
+            payload: messagePayload,
+          });
+
+          if (hasOpenSocket(receiverKey)) {
+            sendToUser(receiverKey, messageEvent);
+            sendToUser(
+              receiverKey,
+              JSON.stringify({
+                type: "UNSEEN_COUNT_UPDATE",
+                payload: {
+                  conversationId,
+                  count: unseenCount,
+                },
+              }),
+            );
+
+            console.log(`Delivered message + unseen count to ${receiverKey}`);
+          } else {
+            console.log(`User ${receiverKey} is offline. Message queued.`);
+          }
+
+          if (hasOpenSocket(senderKey)) {
+            // The echo carries the id of the stored row and the id of the
+            // bubble this tab drew, so the client settles exactly that bubble
+            // and keeps the id it needs to take the message back.
+            sendToUser(
+              senderKey,
+              JSON.stringify({
+                type: "NEW_MESSAGE",
+                payload: rejected.clientMessageId
+                  ? { ...messagePayload, clientMessageId: rejected.clientMessageId }
+                  : messagePayload,
+              }),
+            );
+            console.log(`Echoed message to sender ${senderKey}`);
+          }
+
+          // Fan-out only, now that the row exists: other services still see
+          // the message, and a broker that is down or slow can no longer cost
+          // the sender their message. The consumer's insert hits the unique
+          // index and is skipped, then it counts the badge, which is the member
+          // the socket just added.
+          if (kafkaEnabled) {
+            try {
+              await producer.send({
+                topic: "chat.new_message",
+                messages: [
+                  {
+                    key: conversationId,
+                    value: JSON.stringify({
+                      conversationId,
+                      senderId: rawUserId,
+                      senderType,
+                      content: messageBody,
+                      createdAt,
+                    }),
+                  },
+                ],
+              });
+              console.log(`message queued to kafka: ${conversationId}`);
+            } catch (sendError) {
+              console.error(
+                "Kafka publish failed after the message was stored:",
+                sendError,
+              );
+            }
+          }
+        } catch (error) {
+          console.error("Message stored, but the live update failed:", error);
         }
       } catch (error) {
         console.error("Error processing WebSocket message :", error);
+        rejectMessage(
+          "server_error",
+          "Your message could not be sent. Try again.",
+          rejected,
+        );
       }
     });
 
