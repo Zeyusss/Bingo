@@ -283,3 +283,21 @@ describe("row 24: a quiet re-check, and a notice instead of an error", () => {
     expect(page).toMatch(/count: 0 \};\s*setCouponNotice\(""\)/);
   });
 });
+
+describe("row 24: a fresh coupon clears the old notice", () => {
+  const page = () =>
+    require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/page.tsx"),
+      "utf8",
+    );
+
+  it("clears the re-check notice on every apply attempt, beside the error", () => {
+    // A rejected code leaves no discount in the totals, so the old "we could not
+    // re-check it, it is still applied" notice must not survive the attempt and
+    // sit next to the rejection. Both are cleared at the top of the handler.
+    expect(page()).toMatch(
+      /const couponCodeApplyHandler = async \(\) => \{\s*setError\(""\);\s*(?:\/\/[^\n]*\n\s*)*setCouponNotice\(""\);/,
+    );
+  });
+
+});

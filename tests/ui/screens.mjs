@@ -76,6 +76,7 @@ const cartSnapshot = async (page) => {
     strip: line(/Free shipping at[^\n]*/i),
     toGo: line(/[^\n]*to go[^\n]*/i),
     perItem: line(/[^\n]*per item[^\n]*/i),
+    lineTotal: line(/Line total\s*\n?\s*[^\n]*/i),
     anyError: line(/(?:could not|cannot|can't|not enough|out of stock|only \d+ (?:left|in stock)|something went wrong)[^\n]*/i),
   };
 };
@@ -182,6 +183,23 @@ async function main() {
   await page.waitForTimeout(3000);
   const afterRefusal = await cartSnapshot(page);
   await capture(page, "cart after the server refused the quantity change", JSON.stringify({ stillEnabled, ...afterRefusal }));
+
+  // 4b. The same cart at the two widths the review measured. 390 is a phone:
+  // the five-column table could not hold the title, the price, the quantity and
+  // the line total at once, so the numbers a buyer is meant to add up were the
+  // ones pushed off the screen. Each width gets its own screenshot and its own
+  // reading of what the page says.
+  for (const width of [390, 1366]) {
+    const widthCtx = await browser.newContext({
+      viewport: { width, height: width === 390 ? 844 : 900 },
+    });
+    await loginViaApi(widthCtx, "/api/login-user", data.buyer.email);
+    const widthPage = await widthCtx.newPage();
+    await widthPage.goto(`${USER_UI}/cart`, { waitUntil: "domcontentloaded" });
+    await widthPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+    await capture(widthPage, `cart at ${width}px wide`, JSON.stringify(await cartSnapshot(widthPage)));
+    await widthCtx.close();
+  }
 
   // 5. Seller dashboard and the product card
   const sellerCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
