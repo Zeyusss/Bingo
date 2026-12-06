@@ -15,17 +15,57 @@ import {
   checkRouteGuards,
   checkNotFoundHandlers,
   entryProblems,
+  carriesLimiter,
+  gatewayLimiterMounts,
+  LIMITER_BASELINE,
   ALLOWED,
   MOUNT,
 } from "../../scripts/check-route-guards";
 
 const FIXTURES = path.join(__dirname, "fixtures/route-guards");
-const fixture = (name: string) => path.join(FIXTURES, name);
+
+// The fixture sources carry a .txt suffix on top of their real extension, so the
+// scanner never reads them: every tree here is deliberately wrong, and a CodeQL
+// finding inside one is the rule working rather than a defect. Renaming them back
+// is the only thing this helper does, and it does it once per case per run - the
+// copy is what makes the extension trick free, and a per-case copy was the reason
+// this looked like the wrong trade the first time.
+const MATERIALISED = new Map<string, string>();
+
+const materialise = (from: string, to: string) => {
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name);
+    if (entry.isDirectory()) {
+      fs.mkdirSync(path.join(to, entry.name), { recursive: true });
+      materialise(source, path.join(to, entry.name));
+    } else if (entry.name.endsWith(".ts.txt")) {
+      fs.copyFileSync(source, path.join(to, entry.name.slice(0, -4)));
+    } else {
+      fs.copyFileSync(source, path.join(to, entry.name));
+    }
+  }
+};
+
+const fixture = (name: string) => {
+  const ready = MATERIALISED.get(name);
+  if (ready) return ready;
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), `route-guards-${name}-`));
+  materialise(path.join(FIXTURES, name), target);
+  MATERIALISED.set(name, target);
+  return target;
+};
+
+afterAll(() => {
+  for (const dir of MATERIALISED.values()) fs.rmSync(dir, { recursive: true, force: true });
+  MATERIALISED.clear();
+});
 
 const explain = (violations: { route?: any; file?: string; message: string }[]) =>
   violations.map((v) => `${v.route?.file ?? v.file}:${v.route?.line ?? ""} ${v.message}`).join("\n");
 
-const fixtureViolations = (name: string) => checkRouteGuards(fixture(name)).violations;
+// The register is passed empty: a fixture tree is not the real tree, so every
+// entry in LIMITER_BASELINE would be a dead one there.
+const fixtureViolations = (name: string) => checkRouteGuards(fixture(name), ALLOWED, []).violations;
 const fixtureRules = (name: string) => fixtureViolations(name).map((v) => v.rule);
 
 describe("route guards", () => {
@@ -146,7 +186,7 @@ describe("every route carries its guard", () => {
     // `rateLimit` nor `RateLimiter`, so a correctly limited route failed closed as
     // "neither a known guard nor a known helper" and the route never reached the
     // rules that matter (row 334). This fixture is a tree the checker must accept.
-    const { routes, violations } = checkRouteGuards(fixture("express-rate-limit-helper"), []);
+    const { routes, violations } = checkRouteGuards(fixture("express-rate-limit-helper"), [], []);
     expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /order/api/get-user-orders"]);
     expect(explain(violations)).toBe("");
   });
@@ -178,7 +218,7 @@ describe("every route carries its guard", () => {
   });
 
   it("accepts the same write when the route carries the per-handler origin check", () => {
-    const { routes, violations } = checkRouteGuards(fixture("state-changing-get-allowed"), []);
+    const { routes, violations } = checkRouteGuards(fixture("state-changing-get-allowed"), [], []);
     expect(routes).toHaveLength(1);
     expect(explain(violations)).toBe("");
   });
@@ -189,7 +229,7 @@ describe("every route carries its guard", () => {
 
   describe("an allowlist entry waives only what its basis proves", () => {
     const rulesWith = (name: string, allowed: object[]) =>
-      checkRouteGuards(fixture(name), allowed as any).violations.map((v) => v.rule);
+      checkRouteGuards(fixture(name), allowed as any, []).violations.map((v) => v.rule);
 
     it("holds every real entry to its basis", () => {
       const problems = ALLOWED.flatMap((e) => entryProblems(e as any));
@@ -445,5 +485,95 @@ describe("the mount table", () => {
     const { violations } = checkRouteGuards();
     expect(violations.filter((v) => v.rule === "unmounted-route-file")).toEqual([]);
     expect(Object.keys(MOUNT).length).toBeGreaterThanOrEqual(13);
+  });
+});
+
+describe("every state-changing route carries a limiter", () => {
+  // The mount every fixture route lives under, as the gateway would limit it.
+  const edge = [{ prefix: "/order/api", limiter: "apiLimiter" }];
+  const exemption = (path: string, extra: Record<string, unknown> = {}) => [
+    { method: "POST", path, basis: "edge-limiter", reason: "a probe entry for the checker", ...extra },
+  ];
+  const rulesWith = (name: string, baseline: object[], mounts = edge) =>
+    checkRouteGuards(fixture(name), [], baseline as any, mounts).violations.map((v) => v.rule);
+
+  it("fails on a write with no limiter", () => {
+    expect(fixtureRules("missing-limiter")).toContain("missing-limiter");
+  });
+
+  it("passes the same write when it carries one (positive control)", () => {
+    expect(checkRouteGuards(fixture("limiter-present"), [], []).violations).toEqual([]);
+  });
+
+  it("accepts a write on the register while the edge limits its mount", () => {
+    expect(rulesWith("missing-limiter", exemption("/order/api/limiter-probe"))).toEqual([]);
+  });
+
+  it("fails when the mount an exemption rests on carries no limiter", () => {
+    // The exemption is a claim about the edge, so removing the edge's limiter has
+    // to break it. Without this the register would outlive the thing it cites.
+    expect(rulesWith("missing-limiter", exemption("/order/api/limiter-probe"), [])).toContain(
+      "limiter-exemption-basis",
+    );
+  });
+
+  it("fails on an exemption for a route that no longer exists", () => {
+    expect(rulesWith("missing-limiter", exemption("/order/api/gone"))).toContain("dead-limiter-exemption");
+  });
+
+  it("fails on an exemption whose route carries a limiter now", () => {
+    // Left in place, the entry would cover the route again the moment someone
+    // deleted the limiter, and nothing would notice.
+    expect(rulesWith("limiter-present", exemption("/order/api/limiter-probe"))).toContain(
+      "stale-limiter-exemption",
+    );
+  });
+
+  it("refuses an exemption basis it cannot prove", () => {
+    const rules = rulesWith("missing-limiter", exemption("/order/api/limiter-probe", { basis: "guarded" }));
+    expect(rules).toContain("limiter-exemption-basis");
+  });
+
+  it("reads a limiter by name, anchored, not by the substring the guard filter uses", () => {
+    expect(carriesLimiter({ middleware: ["adminWriteLimiter"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["rateLimit"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["expressRateLimit"] })).toBe(true);
+    expect(carriesLimiter({ middleware: ["rateLimitBypass"] })).toBe(false);
+    expect(carriesLimiter({ middleware: ["isAuthenticated"] })).toBe(false);
+  });
+
+  it("reads the gateway's own mounts rather than a list kept here", () => {
+    const mounts = gatewayLimiterMounts();
+    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiLimiter" });
+    expect(mounts).toContainEqual({ prefix: "/api", limiter: "authRouteLimiter" });
+  });
+
+  it("holds every entry in the register it ships with to the edge basis", () => {
+    expect(LIMITER_BASELINE.length).toBeGreaterThan(60);
+    for (const entry of LIMITER_BASELINE) {
+      expect(entry.basis).toBe("edge-limiter");
+      expect(entry.reason.length).toBeGreaterThan(12);
+    }
+    // And every one of them is still a route with no limiter, which the main
+    // "gives every handler the guard" test proves by passing.
+  });
+});
+
+describe("the fixture trees stay out of the scanner's reach", () => {
+  it("carries no file the scanner would read as code", () => {
+    // The trees under fixtures/route-guards are the inputs to this rule, and every
+    // one of them is wrong on purpose. A .ts file here is a route the scanner
+    // analyses and reports on, which costs an alert per case and has to be
+    // dismissed by hand. The convention is enforced here rather than remembered.
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx|js|mjs|jsx|cjs)$/.test(entry.name)) offenders.push(path.relative(FIXTURES, full));
+      }
+    };
+    walk(FIXTURES);
+    expect(offenders).toEqual([]);
   });
 });
