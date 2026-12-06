@@ -55,6 +55,18 @@ const targets = [
   // shop-visibility.ts for that reason alone. No deletedAt guard here: setting
   // isBlocked false on a soft-deleted seller changes nothing a read can see.
   { collection: "sellers", field: "isBlocked", value: false },
+  // The rest of the required Booleans that were added to a collection which
+  // already had rows. Each one was found by walking the schema's history: the
+  // model arrived first, the field later, so rows written in between carry no
+  // value and `{ field: false }` cannot match them.
+  //   users.isBlocked      2025-07-24 (users: 2025-07-03)
+  //   sellers.isVerified   2025-08-11 (sellers: 2025-07-05)
+  //   sellers.termsAccepted 2025-08-11 (sellers: 2025-07-05)
+  //   abandoned_carts.emailOptOut 2026-12-02 (abandoned_carts: 2025-08-13)
+  { collection: "users", field: "isBlocked", value: false },
+  { collection: "sellers", field: "isVerified", value: false },
+  { collection: "sellers", field: "termsAccepted", value: false },
+  { collection: "abandoned_carts", field: "emailOptOut", value: false },
 ];
 
 if (apply) console.log("--apply: writing. Make sure the database is backed up.");
