@@ -72,11 +72,18 @@ const makeDeps = (candidates: any[], rows: any[]) => {
       findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }),
     },
     shops: {
-      findMany: jest.fn().mockResolvedValue([
-        { id: "shop-1", sellerId: "seller-1" },
-        { id: "shop-2", sellerId: "seller-2" },
-        { id: "shop-3", sellerId: "seller-3" },
-      ]),
+      // Honours the where, the way the database does: the confirmation names the
+      // shops of this session, and a mock that returned every shop would name
+      // shops the buyer never bought from.
+      findMany: jest.fn().mockImplementation(async ({ where }: any) => {
+        const all = [
+          { id: "shop-1", sellerId: "seller-1", name: "Cairo Bazaar" },
+          { id: "shop-2", sellerId: "seller-2", name: "Nile Goods" },
+          { id: "shop-3", sellerId: "seller-3", name: "Delta Supply" },
+        ];
+        const wanted = where?.id?.in;
+        return Array.isArray(wanted) ? all.filter((shop) => wanted.includes(shop.id)) : all;
+      }),
     },
     products: {
       findMany: jest.fn().mockResolvedValue([
@@ -333,5 +340,57 @@ describe("the admin alerts when there is no admin account", () => {
     expect(deps.logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("the notice that its confirmation could not be sent was not written"),
     );
+  });
+});
+
+// Row 220: the confirmation used to promise a shipping email that is never sent
+// and quote "3-5 business days" that no shop committed to. What the job puts in
+// the mail is what these pin: a date only when the order carries one, and
+// otherwise the shop that ships it.
+describe("the confirmation's delivery line", () => {
+  it("names the shop that ships the order when no date was set", async () => {
+    const { deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA]);
+
+    await runOrderNotifications(deps);
+
+    const data = (deps.sendEmail as jest.Mock).mock.calls[0][3];
+    expect(data.estimatedDeliveryAt).toBeNull();
+    expect(data.shipsFromNote).toBe("This order ships from Cairo Bazaar.");
+  });
+
+  it("renders the date the order carries, and not the shop line", async () => {
+    const { deps } = makeDeps(
+      [{ id: "o1", sessionId: "sess-1" }],
+      [{ ...orderA, estimatedDeliveryAt: new Date("2026-12-12T00:00:00Z") }],
+    );
+
+    await runOrderNotifications(deps);
+
+    const data = (deps.sendEmail as jest.Mock).mock.calls[0][3];
+    expect(data.estimatedDeliveryAt).toBe("12 Dec 2026");
+  });
+
+  it("names every shop when a session spans more than one", async () => {
+    const { deps } = makeDeps([{ id: "o1", sessionId: "sess-1" }], [orderA, orderB]);
+
+    await runOrderNotifications(deps);
+
+    const data = (deps.sendEmail as jest.Mock).mock.calls[0][3];
+    expect(data.shipsFromNote).toBe("Each shop sends its own delivery: Cairo Bazaar, Nile Goods.");
+  });
+
+  // A group that spans shops must not quote the earlier commitment as if it
+  // applied to both, so a partly-dated group falls back to the shop line.
+  it("falls back to the shop line when only some of the orders carry a date", async () => {
+    const { deps } = makeDeps(
+      [{ id: "o1", sessionId: "sess-1" }],
+      [{ ...orderA, estimatedDeliveryAt: new Date("2026-12-12T00:00:00Z") }, orderB],
+    );
+
+    await runOrderNotifications(deps);
+
+    const data = (deps.sendEmail as jest.Mock).mock.calls[0][3];
+    expect(data.estimatedDeliveryAt).toBeNull();
+    expect(data.shipsFromNote).toContain("Each shop sends its own delivery");
   });
 });
