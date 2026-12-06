@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import {
   getJobHistory,
+  getJobRecordFailures,
   getJobRegistry,
   getLastJobRun,
   getRecordedJobIds,
@@ -297,6 +298,11 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
           hasPrev: Number(page) > 1,
         },
         stats,
+        // A job whose run could not be recorded leaves no last-run row at all,
+        // so it reads exactly like a job that never ran. These are the ones that
+        // fell back to Mongo, reported beside the stats rather than inferred
+        // from a "Never" (row 402).
+        recordFailures: await getJobRecordFailures(),
       },
     });
   } catch (error: any) {
