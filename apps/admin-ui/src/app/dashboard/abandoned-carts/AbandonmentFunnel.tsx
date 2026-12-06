@@ -37,6 +37,7 @@ interface AdminAbandonmentData {
   }[];
 }
 
+
 export default function AbandonmentFunnel() {
   const { data, isLoading, error, refetch } = useQuery<AdminAbandonmentData>({
     queryKey: ["admin-abandonment-analytics"],
@@ -64,7 +65,11 @@ export default function AbandonmentFunnel() {
     );
   }
 
-  if (error || !data) {
+  // A 2xx that carries `success: false` is a failed request the transport did
+  // not fail: rendering it as zeros would put an all-zero funnel on screen that
+  // reads as real data, which is the same lie as a test that passes for the
+  // wrong reason.
+  if (error || !data || data.success === false) {
     return (
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-6">
         <div className="flex items-center justify-between mb-4">
@@ -89,6 +94,59 @@ export default function AbandonmentFunnel() {
       </div>
     );
   }
+
+  // A 2xx with no funnel at all is the empty case, and it is rendered as one:
+  // no zeros presented as measurements, and not the failure card either, because
+  // nothing failed. The zeros the normalization below falls back to are for a
+  // funnel that is present and short a field, which is a different body.
+  if (!data.funnel) {
+    return (
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-6">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
+            <TrendingDown className="h-5 w-5 text-orange-500" />
+            Order Funnel Analytics (Last 30 Days)
+          </h2>
+          <button
+            onClick={() => refetch()}
+            className="flex items-center gap-2 text-sm text-gray-500 hover:text-gray-700 border border-gray-200 rounded-lg px-3 py-1.5"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Refresh
+          </button>
+        </div>
+        <div className="flex items-center justify-center h-24">
+          <p className="text-sm text-gray-500">No checkout activity in the last 30 days.</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Everything below reads fields off the body, so read them through one
+  // normalized view. Per field, not per section: a body that has the funnel but
+  // only some of its fields (or sends an explicit null) reached
+  // `.toLocaleString()` on undefined, which is the same crash one level down.
+  const funnel = {
+    totalCheckoutsStarted: data.funnel?.totalCheckoutsStarted ?? 0,
+    totalCompleted: data.funnel?.totalCompleted ?? 0,
+    totalAbandoned: data.funnel?.totalAbandoned ?? 0,
+    conversionRate: data.funnel?.conversionRate ?? 0,
+    abandonmentRate: data.funnel?.abandonmentRate ?? 0,
+  };
+  const recovery = {
+    emailsSent: data.recovery?.emailsSent ?? 0,
+    pendingRecovery: data.recovery?.pendingRecovery ?? 0,
+  };
+  const revenue = {
+    earned: data.revenue?.earned ?? 0,
+    lost: data.revenue?.lost ?? 0,
+  };
+  const last7Days = {
+    conversionRate: data.last7Days?.conversionRate ?? 0,
+    completed: data.last7Days?.completed ?? 0,
+    abandoned: data.last7Days?.abandoned ?? 0,
+  };
+  const topAbandonedProducts = data.topAbandonedProducts ?? [];
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-6">
@@ -118,7 +176,7 @@ export default function AbandonmentFunnel() {
             <ShoppingCart className="h-4 w-4 text-blue-600" />
             <span className="text-xs font-medium text-blue-700">Checkouts Started</span>
           </div>
-          <div className="text-2xl font-bold text-blue-900">{data.funnel.totalCheckoutsStarted.toLocaleString()}</div>
+          <div className="text-2xl font-bold text-blue-900">{funnel.totalCheckoutsStarted.toLocaleString()}</div>
           <div className="text-xs text-blue-600 mt-1">Last 30 days</div>
         </div>
 
@@ -127,8 +185,8 @@ export default function AbandonmentFunnel() {
             <TrendingUp className="h-4 w-4 text-green-600" />
             <span className="text-xs font-medium text-green-700">Completed</span>
           </div>
-          <div className="text-2xl font-bold text-green-900">{data.funnel.totalCompleted.toLocaleString()}</div>
-          <div className="text-xs text-green-600 mt-1">{data.funnel.conversionRate}% conversion</div>
+          <div className="text-2xl font-bold text-green-900">{funnel.totalCompleted.toLocaleString()}</div>
+          <div className="text-xs text-green-600 mt-1">{funnel.conversionRate}% conversion</div>
         </div>
 
         <div className="bg-red-50 rounded-lg p-4 border border-red-100">
@@ -136,8 +194,8 @@ export default function AbandonmentFunnel() {
             <TrendingDown className="h-4 w-4 text-red-600" />
             <span className="text-xs font-medium text-red-700">Abandoned</span>
           </div>
-          <div className="text-2xl font-bold text-red-900">{data.funnel.totalAbandoned.toLocaleString()}</div>
-          <div className="text-xs text-red-600 mt-1">{data.funnel.abandonmentRate}% abandonment</div>
+          <div className="text-2xl font-bold text-red-900">{funnel.totalAbandoned.toLocaleString()}</div>
+          <div className="text-xs text-red-600 mt-1">{funnel.abandonmentRate}% abandonment</div>
         </div>
 
         <div className="bg-orange-50 rounded-lg p-4 border border-orange-100">
@@ -145,8 +203,8 @@ export default function AbandonmentFunnel() {
             <Mail className="h-4 w-4 text-orange-600" />
             <span className="text-xs font-medium text-orange-700">Recovery Emails</span>
           </div>
-          <div className="text-2xl font-bold text-orange-900">{data.recovery.emailsSent.toLocaleString()}</div>
-          <div className="text-xs text-orange-600 mt-1">{data.recovery.pendingRecovery} pending</div>
+          <div className="text-2xl font-bold text-orange-900">{recovery.emailsSent.toLocaleString()}</div>
+          <div className="text-xs text-orange-600 mt-1">{recovery.pendingRecovery} pending</div>
         </div>
       </div>
 
@@ -157,34 +215,34 @@ export default function AbandonmentFunnel() {
             <DollarSign className="h-4 w-4 text-gray-600" />
             <span className="text-xs font-medium text-gray-600">Revenue Earned</span>
           </div>
-          <div className="text-xl font-bold text-gray-900">{formatEgp(data.revenue.earned)}</div>
+          <div className="text-xl font-bold text-gray-900">{formatEgp(revenue.earned)}</div>
         </div>
         <div className="bg-red-50 rounded-lg p-4 border border-red-100">
           <div className="flex items-center gap-2 mb-1">
             <DollarSign className="h-4 w-4 text-red-600" />
             <span className="text-xs font-medium text-red-700">Revenue Lost</span>
           </div>
-          <div className="text-xl font-bold text-red-900">{formatEgp(data.revenue.lost)}</div>
+          <div className="text-xl font-bold text-red-900">{formatEgp(revenue.lost)}</div>
         </div>
         <div className="bg-purple-50 rounded-lg p-4 border border-purple-100">
           <div className="flex items-center gap-2 mb-1">
             <TrendingUp className="h-4 w-4 text-purple-600" />
             <span className="text-xs font-medium text-purple-700">Last 7 Days Conversion</span>
           </div>
-          <div className="text-xl font-bold text-purple-900">{data.last7Days.conversionRate}%</div>
-          <div className="text-xs text-purple-600 mt-1">{data.last7Days.completed} completed • {data.last7Days.abandoned} abandoned</div>
+          <div className="text-xl font-bold text-purple-900">{last7Days.conversionRate}%</div>
+          <div className="text-xs text-purple-600 mt-1">{last7Days.completed} completed • {last7Days.abandoned} abandoned</div>
         </div>
       </div>
 
       {/* Top abandoned products */}
-      {data.topAbandonedProducts.length > 0 && (
+      {topAbandonedProducts.length > 0 && (
         <div>
           <h3 className="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
             <ShoppingCart className="h-4 w-4" />
             Top Abandoned Products
           </h3>
           <div className="space-y-2">
-            {data.topAbandonedProducts.map((product, index) => (
+            {topAbandonedProducts.map((product, index) => (
               <div
                 key={product.productId}
                 className="flex items-center justify-between p-3 bg-gray-50 rounded-lg border border-gray-100 hover:bg-gray-100 transition-colors"

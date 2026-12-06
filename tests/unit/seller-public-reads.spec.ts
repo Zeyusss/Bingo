@@ -255,7 +255,9 @@ describe("GET /seller/api/get-seller/:id", () => {
   it("answers 200 for a slug as well as an id", async () => {
     const res = await callGetSellerInfo("nour-crafts");
     expect(res.statusCode).toBe(200);
-    expect(db.shops.findFirst.mock.calls[0][0].where.AND[0]).toEqual({ slug: "nour-crafts" });
+    // Membership, not index: the not-deleted clause now heads the AND list, and
+    // what this pins is that the slug reached the lookup as a clause of it.
+    expect(db.shops.findFirst.mock.calls[0][0].where.AND).toContainEqual({ slug: "nour-crafts" });
   });
 });
 

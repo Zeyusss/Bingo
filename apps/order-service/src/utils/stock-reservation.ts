@@ -2,6 +2,7 @@ import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { isWriteConflict } from "./order-refund-record";
+import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 const logger = createLogger("order-service");
 
@@ -189,12 +190,15 @@ export class ReservationRaceError extends Error {
  *
  * `isDeleted` is optional on products and a document written without it is not
  * deleted, so an absent field has to match as well. On Mongo `{ not: true }`
- * alone matches nothing when the column is absent, which is why the two arms
- * are here - the same pair the catalogue readers use.
+ * alone matches nothing when the column is absent, which is why the shared
+ * two-arm clause is used rather than a single-arm filter.
+ *
+ * It goes through `withProductNotDeleted`, which puts the clause in the where's
+ * AND list. Spread as a top-level OR it would have worked only until this where
+ * grew an OR of its own - a sale-price or starting-date arm, both of which
+ * exist in the catalogue reads - and then the guard would have been replaced
+ * silently by whichever OR came last.
  */
-const notPurged = () => ({
-  OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
-});
 
 export async function reserveCartStock(
   tx: any,
@@ -257,7 +261,7 @@ export async function reserveCartStock(
       // A deleted product matches nothing here, so the line fails as short and
       // the transaction takes the row back with it. The buyer is told the item
       // is not available instead of paying for one the purge is removing.
-      where: { id: productId, stock: { gte: toReserve }, ...notPurged() },
+      where: withProductNotDeleted({ id: productId, stock: { gte: toReserve } }),
       data: {
         stock: { decrement: toReserve },
         reservedStock: { increment: toReserve },

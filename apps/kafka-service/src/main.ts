@@ -124,10 +124,23 @@ export const queueKafkaMessage = async ({
     // still queued (as an empty event) so its offset gets committed
     event = {};
   }
+  // JSON.parse accepts any JSON value, not just an object: the bytes `null`
+  // parse to null, and `5` to a number. `event.action` on either throws inside
+  // the batch, after the queue has been emptied and before the commit, so the
+  // batch is lost and the same records come back on every pass. Same fallback
+  // as a parse failure, so the offset still moves.
+  if (!event || typeof event !== "object") event = {};
   eventQueue.push({ event, topic, partition, offset: message.offset });
 };
 
-setInterval(processQueue, 3000); // 3 sec
+// The interval only starts the next pass, so it does not await this one, and the
+// promise can reject: a payload that parses to something other than an object
+// used to throw in the batch, and any future throw there has the same shape.
+// Without a catch that rejection is unhandled, and Node reports it and exits;
+// with one it is a logged error and the next pass still runs.
+setInterval(() => {
+  processQueue().catch((error) => console.error("Error draining users-events:", error));
+}, 3000); // 3 sec
 
 //kafka consumer
 export const consumeKafkaMessages = async () => {
