@@ -552,6 +552,57 @@ export const createOrder = async (
             await redis.set(`stripe-event:${event.id}`, 'refund-queued', 'EX', 86400);
             return res.status(200).json({ received: true });
           }
+          // A cancelled order that never recorded this payment is money with no
+          // order. The checkout was closed before the payment landed, so nothing
+          // here will ever complete it, and the branches above only cover the
+          // cases where an intent or a refund is already written on the row.
+          // Falling through used to log "already handled", mark the event
+          // processed and answer 200 - a charge no row, no queue and no person
+          // knew about, and no redelivery could revisit.
+          const tookMoney =
+            Number(
+              (paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0,
+            ) > 0;
+          if (
+            anyOrder.status === "Cancelled" &&
+            !anyOrder.refundStatus &&
+            anyOrder.paymentIntentId !== paymentIntent.id &&
+            tookMoney
+          ) {
+            logger.error(
+              `Payment ${paymentIntent.id} succeeded for session ${sessionId}, whose order ${anyOrder.id} is Cancelled and records neither this intent nor a refund. Nothing was completed and nothing was refunded: needs a person.`
+            );
+            await notifyAdminsAboutPaidOrders({
+              orderIds: [anyOrder.id],
+              total:
+                Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) / 100,
+              sessionId,
+              paymentIntentId: paymentIntent.id,
+              title: "Paid order was cancelled before it completed",
+              message: `Payment ${paymentIntent.id} for checkout session ${sessionId} landed on order ${anyOrder.id}, which is cancelled and records neither this payment nor a refund. Nothing was completed and nothing was refunded. Decide whether to refund the buyer.`,
+            });
+            try {
+              await recordReconciliation({
+                eventId: event.id,
+                intentId: paymentIntent.id,
+                sessionId,
+                kind: "payment landed on a cancelled order that recorded no intent and no refund",
+                amountMinor:
+                  Number(
+                    (paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0,
+                  ) || null,
+                orderIds: [anyOrder.id],
+              });
+            } catch (queueError) {
+              logger.error(
+                `Could not queue payment ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
+              );
+            }
+            // Not "processed": this delivery found money with no order, and the
+            // key says so, the same way the second-intent branch does.
+            await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
+            return res.status(200).json({ received: true });
+          }
           logger.info(`Orders for session ${sessionId} already handled (paymentIntent ${paymentIntent.id}), acknowledging duplicate webhook.`);
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
           return res.status(200).json({ received: true });

@@ -59,6 +59,13 @@ jest.mock("@packages/mail", () => ({
   sendEmail: jest.fn().mockResolvedValue(undefined),
 }));
 
+// The queue is where a job re-reads the charge at Stripe and escalates until the
+// money is back. A notification is only a message, so the queue call is the part
+// that has to be there.
+jest.mock("../../apps/order-service/src/utils/reconciliation-queue", () => ({
+  recordReconciliation: jest.fn(async () => ({})),
+}));
+
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({
     info: jest.fn(),
@@ -71,6 +78,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
+import { recordReconciliation } from "../../apps/order-service/src/utils/reconciliation-queue";
 import { createOrder } from "../../apps/order-service/src/controllers/order";
 
 const db = prisma as any;
@@ -92,6 +100,21 @@ const sessionOrder = {
 };
 
 const claimValue = () => expect.stringMatching(/^\{"at":\d+\}$/);
+
+// The same event with the amount Stripe puts on it. A payment intent that took
+// money carries it, and that is what tells the handler the charge is real.
+const paidEvent = {
+  id: "evt_1",
+  type: "payment_intent.succeeded",
+  data: {
+    object: {
+      id: "pi_1",
+      amount: 20000,
+      amount_received: 20000,
+      metadata: { sessionId: "session-1", userId: "user-1" },
+    },
+  },
+};
 
 const makeRes = () => {
   const res: any = {};
@@ -224,5 +247,60 @@ describe("a payment whose order lost its claim after the pre-split", () => {
     for (const call of db.orders.updateMany.mock.calls) {
       expect(call[0]?.data?.needsReconciliationAt).toBeUndefined();
     }
+  });
+});
+
+describe("a payment that lands on a cancelled order with nothing recorded", () => {
+  it("records the debt and says so, instead of acknowledging it as a duplicate", async () => {
+    // The session's live orders are gone (the read filters to pending_payment and
+    // abandoned), so the handler falls into the any-order branch. The order it
+    // finds is Cancelled and records neither this payment nor a refund, which
+    // used to fall through to "already handled" - event marked processed, 200
+    // returned, and a charge nothing would ever revisit.
+    constructEvent.mockReturnValue(paidEvent);
+    db.orders.findMany.mockImplementation(async () => []);
+    db.orders.findFirst.mockImplementation(async (args: any) => {
+      // The sweep-cancelled lookup asks for a refundStatus; this order has none.
+      if (args?.where?.refundStatus) return null;
+      return { id: "order-9", paymentIntentId: null, status: "Cancelled", refundStatus: null };
+    });
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // Not "processed": this delivery found money with no order.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "needs-reconciliation", "EX", 86400);
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+
+    const notice = noticeWithTitle("Paid order was cancelled before it completed");
+    expect(notice).toBeDefined();
+    expect(notice.message).toContain("order-9");
+
+    expect(recordReconciliation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: "evt_1",
+        intentId: "pi_1",
+        sessionId: "session-1",
+        orderIds: ["order-9"],
+      }),
+    );
+  });
+
+  it("still acknowledges an ordinary duplicate when the order records this payment", async () => {
+    // The same branch, one field different: the cancelled order already holds
+    // this intent, so the sweep or a refund job owns it and there is nothing new
+    // to queue.
+    constructEvent.mockReturnValue(paidEvent);
+    db.orders.findMany.mockImplementation(async () => []);
+    db.orders.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.refundStatus) return null;
+      return { id: "order-9", paymentIntentId: "pi_1", status: "Cancelled", refundStatus: null };
+    });
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+    expect(recordReconciliation).not.toHaveBeenCalled();
   });
 });
