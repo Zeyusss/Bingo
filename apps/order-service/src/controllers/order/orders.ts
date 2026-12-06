@@ -1399,7 +1399,21 @@ export const getSellerOrders = async (
           message: `Unknown deliveryStatus "${deliveryStatus}". Use one of: ${DELIVERY_STATUSES.join(", ")}, or "all".`,
         });
       }
-      whereClause.deliveryStatus = deliveryStatus;
+      if (deliveryStatus === "Ordered") {
+        // "Ordered" is also what an order whose deliveryStatus was never written
+        // means: checkout wrote those before the field existed, and every reader
+        // in the product treats absent as Ordered. Mongo matches a plain null
+        // against nothing, so the plain equality hid exactly those rows from the
+        // seller who is looking for what to pack. The clause is an AND arm, not
+        // a second OR: the search owns OR above, and assigning it here would
+        // drop the search term whenever a seller searched and filtered together.
+        whereClause.AND = [
+          ...(whereClause.AND ?? []),
+          { OR: [{ deliveryStatus: "Ordered" }, ...unset("deliveryStatus").OR] },
+        ];
+      } else {
+        whereClause.deliveryStatus = deliveryStatus;
+      }
     }
 
     if (dateFrom && isNaN(new Date(dateFrom).getTime())) {

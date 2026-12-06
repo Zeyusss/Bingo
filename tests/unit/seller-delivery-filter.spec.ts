@@ -3,8 +3,10 @@
 // Row 46 of the merged audit: the filter accepted "Processing", which no order
 // has ever held, and silently dropped "Ordered" and "Cancelled", so choosing one
 // of them returned the unfiltered list - a wrong answer that looks like a right
-// one. These tests pin the accepted set to the words an order can hold, and pin
-// that an unknown word is refused instead of ignored.
+// one. These tests pin the accepted set to the words an order can hold, pin that
+// an unknown word is refused instead of ignored, and pin that "Ordered" also
+// finds the orders whose deliveryStatus was never written, which is what absent
+// means everywhere else in the product.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -44,7 +46,47 @@ const call = async (query: Record<string, string> = {}) => {
   const res = makeRes();
   const next = jest.fn();
   await getSellerOrders(req, res, next);
-  return { res, next };
+  // The last call, not the first: one test asks several filters in a row.
+  return { res, next, where: db.orders.findMany.mock.calls.at(-1)?.[0]?.where };
+};
+
+// Evaluates a where against a row the way Mongo does for the clauses these
+// filters build: AND every clause, OR any clause, a null matches null or absent,
+// isSet:false matches absent, and anything else is equality. A mocked client can
+// never prove what a filter means; this can.
+const matchesValue = (value: any, actual: any): boolean => {
+  if (value === null) return actual === null || actual === undefined;
+  if (value && typeof value === "object") {
+    if ("isSet" in value) {
+      const absent = actual === undefined;
+      return (value.isSet === false) === absent;
+    }
+    if ("contains" in value) {
+      if (typeof actual !== "string") return false;
+      const needle = String(value.contains);
+      return value.mode === "insensitive"
+        ? actual.toLowerCase().includes(needle.toLowerCase())
+        : actual.includes(needle);
+    }
+    if (actual === null || typeof actual !== "object") return false;
+    return matches(value, actual);
+  }
+  return actual === value;
+};
+
+const matches = (where: any, row: Record<string, any>): boolean => {
+  for (const [key, value] of Object.entries(where)) {
+    if (key === "AND") {
+      if (!(value as any[]).every((clause) => matches(clause, row))) return false;
+      continue;
+    }
+    if (key === "OR") {
+      if (!(value as any[]).some((clause) => matches(clause, row))) return false;
+      continue;
+    }
+    if (!matchesValue(value, row[key])) return false;
+  }
+  return true;
 };
 
 beforeEach(() => {
@@ -70,24 +112,73 @@ describe("getSellerOrders delivery filter", () => {
   it.each(DELIVERY_STATUSES.map((status) => [status]))(
     "filters on %s, the way the screen offers it",
     async (status) => {
-      const { res, next } = await call({ deliveryStatus: status });
+      const { res, next, where } = await call({ deliveryStatus: status });
 
       expect(next).not.toHaveBeenCalled();
       expect(res.statusCode).toBe(200);
-      expect(db.orders.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ deliveryStatus: status }) }),
-      );
-      expect(db.orders.count).toHaveBeenCalledWith({
-        where: expect.objectContaining({ deliveryStatus: status }),
-      });
+      if (status === "Ordered") {
+        // Ordered carries the absent arm, so it is an AND clause rather than a
+        // plain equality; the next test pins what it matches.
+        expect(where).not.toHaveProperty("deliveryStatus");
+        expect(where.AND).toEqual([
+          {
+            OR: [
+              { deliveryStatus: "Ordered" },
+              { deliveryStatus: null },
+              { deliveryStatus: { isSet: false } },
+            ],
+          },
+        ]);
+      } else {
+        expect(where).toEqual(expect.objectContaining({ deliveryStatus: status }));
+      }
+      expect(db.orders.count).toHaveBeenCalledWith({ where });
     },
   );
 
-  it("filters on Ordered, which every new order holds and the old list dropped", async () => {
-    await call({ deliveryStatus: "Ordered" });
+  it("finds an order whose deliveryStatus was never written under Ordered, and only under Ordered", async () => {
+    const base = { shopId: "shop-1", isDeleted: false, status: "Paid" };
+    const rows = [
+      { ...base, id: "legacy" },
+      { ...base, id: "ordered", deliveryStatus: "Ordered" },
+      { ...base, id: "packed", deliveryStatus: "Packed" },
+      { ...base, id: "delivered", deliveryStatus: "Delivered" },
+    ];
+    const idsFor = async (deliveryStatus: string) => {
+      const { where } = await call({ deliveryStatus });
+      return rows.filter((row) => matches(where, row)).map((row) => row.id);
+    };
 
-    const where = db.orders.findMany.mock.calls[0][0].where;
-    expect(where.deliveryStatus).toBe("Ordered");
+    expect(await idsFor("Ordered")).toEqual(["legacy", "ordered"]);
+    expect(await idsFor("Packed")).toEqual(["packed"]);
+    expect(await idsFor("Delivered")).toEqual(["delivered"]);
+    expect(await idsFor("all")).toEqual(["legacy", "ordered", "packed", "delivered"]);
+  });
+
+  it("keeps the search term when a seller searches and filters on Ordered together", async () => {
+    const { where } = await call({ deliveryStatus: "Ordered", search: "ada" });
+
+    // The search owns OR; the delivery clause must be an AND arm, or assigning
+    // OR here would silently drop the search term.
+    expect(where.OR).toBeDefined();
+    expect(Array.isArray(where.AND)).toBe(true);
+    expect(where.AND).toEqual(
+      expect.arrayContaining([
+        {
+          OR: [
+            { deliveryStatus: "Ordered" },
+            { deliveryStatus: null },
+            { deliveryStatus: { isSet: false } },
+          ],
+        },
+      ]),
+    );
+
+    const base = { shopId: "shop-1", isDeleted: false, status: "Paid" };
+    const legacyAda = { ...base, id: "a", user: { name: "Ada" } };
+    const orderedBob = { ...base, id: "b", deliveryStatus: "Ordered", user: { name: "Bob" } };
+    expect(matches(where, legacyAda)).toBe(true);
+    expect(matches(where, orderedBob)).toBe(false);
   });
 
   it("refuses an unknown delivery status instead of returning the unfiltered list", async () => {
@@ -103,17 +194,17 @@ describe("getSellerOrders delivery filter", () => {
   });
 
   it("applies no delivery clause for all, and still reads the list", async () => {
-    const { res } = await call({ deliveryStatus: "all" });
+    const { res, where } = await call({ deliveryStatus: "all" });
 
     expect(res.statusCode).toBe(200);
-    const where = db.orders.findMany.mock.calls[0][0].where;
     expect(where).not.toHaveProperty("deliveryStatus");
+    expect(where).not.toHaveProperty("AND");
   });
 
   it("applies no delivery clause when the parameter is absent", async () => {
-    await call();
+    const { where } = await call();
 
-    const where = db.orders.findMany.mock.calls[0][0].where;
     expect(where).not.toHaveProperty("deliveryStatus");
+    expect(where).not.toHaveProperty("AND");
   });
 });
