@@ -98,6 +98,12 @@ describe("every route file is read", () => {
     expect(explain(fixtureViolations("inline-router"))).toContain("api");
   });
 
+  it("fails on a router built in a service main and mounted on the app", () => {
+    // Not a route file, but order-service's main is read and /order is
+    // forwarded unauthenticated, so a router built there hides routes too.
+    expect(fixtureRules("main-router")).toContain("unsupported-construct");
+  });
+
   it("fails on a router built in this file and mounted with no path", () => {
     // router.use(zzInner) read as a base guard, and zzInner's routes were
     // invisible.

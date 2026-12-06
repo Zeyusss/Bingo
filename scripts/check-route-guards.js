@@ -370,28 +370,44 @@ function readFile(file, prefix, root = ROOT) {
     // (a raw body parser for the Stripe webhook, rate limiters) and that is not
     // a router registration. What this rule exists for is a router mount inside
     // a route file, where the routes it carries are the ones nobody reads.
-    if (m[2] === "use" && args.length === 2 && MOUNT[rel] !== undefined) {
+    if (m[2] === "use" && args.length === 2) {
       const mounted = args[1].trim();
       if (/^[A-Za-z_$][\w$]*$/.test(mounted)) {
         const importedFrom = routerImports.get(mounted);
+        // A router built in this same file, mounted here. Refused whatever the
+        // file is: order-service's main is in APP_LEVEL and the gateway forwards
+        // /order unauthenticated, so a router built there and mounted on the app
+        // hides its routes exactly as one built in a route file would.
+        if (localRouters.has(mounted)) {
+          unsupported.push({
+            file: rel,
+            line: lineOf(src, m.index),
+            message: `${mounted} is a router built in this file and mounted at ${pathLit[1]}; this check only follows router. and app., so the routes on it are read by nothing - register them on router itself`,
+          });
+          continue;
+        }
         if (importedFrom !== undefined && MOUNT[importedFrom] !== undefined) continue;
+        // In a route file, a mount that is neither local nor a MOUNT import is
+        // the same hole; in a service main it is a middleware mount and not a
+        // router registration.
+        if (MOUNT[rel] !== undefined) {
+          unsupported.push({
+            file: rel,
+            line: lineOf(src, m.index),
+            message: `${mounted} is mounted at ${pathLit[1]} but is not imported from a route file in MOUNT, so nothing reads the routes it carries; import it from its own route file or register its routes here`,
+          });
+          continue;
+        }
+      } else if (MOUNT[rel] !== undefined) {
+        // `use("/x", require("./y").default)` is a mount this reader cannot
+        // follow either; the silent continue was the same hole in another shape.
         unsupported.push({
           file: rel,
           line: lineOf(src, m.index),
-          message: localRouters.has(mounted)
-            ? `${mounted} is a router built in this file and mounted at ${pathLit[1]}; this check only follows router. and app., so the routes on it are read by nothing - register them on router itself`
-            : `${mounted} is mounted at ${pathLit[1]} but is not imported from a route file in MOUNT, so nothing reads the routes it carries; import it from its own route file or register its routes here`,
+          message: `use(${pathLit[1]}, ...) mounts something that is not a bare identifier, which this check cannot follow; mount an imported router or register the routes here`,
         });
         continue;
       }
-      // `use("/x", require("./y").default)` is a mount this reader cannot
-      // follow either; the silent continue was the same hole in another shape.
-      unsupported.push({
-        file: rel,
-        line: lineOf(src, m.index),
-        message: `use(${pathLit[1]}, ...) mounts something that is not a bare identifier, which this check cannot follow; mount an imported router or register the routes here`,
-      });
-      continue;
     }
     if (m[2] === "use") continue;
     const rest = args.slice(1);
