@@ -55,9 +55,16 @@ export const WebSocketProvider =({
           // Get a fresh access token first: an expired one is the usual reason
           // the socket closed, and reconnecting with it is refused again.
           try {
+            // The role is explicit here, the same as on the axios refresh. Without
+            // it the server reads whichever refresh cookie comes first, and a
+            // browser still holding an admin cookie re-minted an admin session
+            // from the storefront's socket reconnect - which is what kept chat and
+            // the blog refusing a buyer after his role changed.
             await fetch(`${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
               method: "POST",
               credentials: "include",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ role: "user" }),
             });
           } catch {
             // Offline, or the refresh failed; the backoff below still applies.

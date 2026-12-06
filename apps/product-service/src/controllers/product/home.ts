@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE, stockFilterFromQuery } from "./shared";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { visibleShopIds } from "../../utils/shop-visibility";
-import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { notDeletedOptional, withNotDeleted, withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // top shops
@@ -29,14 +29,13 @@ export const topShops = async (
     });
     const topShopIds = salesAgg.map((s) => s.shopId as string);
     const shops = await prisma.shops.findMany({
-      where: {
+      where: withNotDeleted({
         id: { in: topShopIds },
         // soft-deleted shops stay out of the public listing
         AND: [
-          { OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] },
           { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: false } } },
         ],
-      },
+      }),
       select: {
         id: true,
         name: true,

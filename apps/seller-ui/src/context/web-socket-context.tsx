@@ -50,9 +50,15 @@ export const WebSocketProvider =({
           if (closedByUs) return;
 
           try {
+            // The role is explicit here, the same as on the axios refresh. Without
+            // it the server reads whichever refresh cookie comes first, so a
+            // browser holding another session's cookie would refresh that one
+            // instead of the seller session this socket belongs to.
             await fetch(`${process.env.NEXT_PUBLIC_SERVER_URL}/api/refresh-token`, {
               method: "POST",
               credentials: "include",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ role: "seller" }),
             });
           } catch {
             // Offline, or the refresh failed; the backoff below still applies.
