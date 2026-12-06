@@ -96,6 +96,9 @@ export default function CronJobsPage() {
   const [categories, setCategories] = useState<string[]>([]);
   const [recordFailures, setRecordFailures] = useState<JobRecordFailures | null>(null);
   const [recordHealth, setRecordHealth] = useState<ServiceRecordHealth[]>([]);
+  // Which failure rows have their dropped-field list opened. A title attribute is
+  // hover-only: no tap, no keyboard, nothing for a screen reader.
+  const [openFailureRows, setOpenFailureRows] = useState<Record<string, boolean>>({});
   
   
   const [pagination, setPagination] = useState<PaginationData>({
@@ -650,12 +653,33 @@ export default function CronJobsPage() {
                               still a row that says the record was lost. */}
                           {failure.droppedKeys.length > 0 ? (
                             // Capped at three: six keys were one line at 1440 and
-                            // four at 900. The full list is on the row's title.
-                            <span className="font-mono break-words" title={failure.droppedKeys.join(', ')}>
-                              {failure.droppedKeys.slice(0, 3).join(', ')}
-                              {failure.droppedKeys.length > 3
-                                ? ` and ${failure.droppedKeys.length - 3} more`
-                                : ''}
+                            // four at 900. The rest opens in place, by tap or by
+                            // keyboard, rather than living in a title attribute.
+                            <span className="font-mono break-words">
+                              {(openFailureRows[`${failure.jobId ?? 'none'}-${failure.at}-${index}`]
+                                ? failure.droppedKeys
+                                : failure.droppedKeys.slice(0, 3)
+                              ).join(', ')}
+                              {failure.droppedKeys.length > 3 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenFailureRows((open) => ({
+                                      ...open,
+                                      [`${failure.jobId ?? 'none'}-${failure.at}-${index}`]:
+                                        !open[`${failure.jobId ?? 'none'}-${failure.at}-${index}`],
+                                    }))
+                                  }
+                                  aria-expanded={
+                                    Boolean(openFailureRows[`${failure.jobId ?? 'none'}-${failure.at}-${index}`])
+                                  }
+                                  className="ml-2 rounded px-1 text-xs font-medium text-blue-700 underline hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                >
+                                  {openFailureRows[`${failure.jobId ?? 'none'}-${failure.at}-${index}`]
+                                    ? 'show fewer'
+                                    : `and ${failure.droppedKeys.length - 3} more`}
+                                </button>
+                              )}
                             </span>
                           ) : (
                             <span className="text-gray-500">none</span>
@@ -673,7 +697,8 @@ export default function CronJobsPage() {
                 <span className="font-medium">Records each service failed to write since it started: </span>
                 {recordHealth.map((row, index) => (
                   <React.Fragment key={row.service}>
-                    {index > 0 && <span className="text-gray-400"> \u00b7 </span>}
+                    {/* Braces: as JSX children the escape is printed literally. */}
+                    {index > 0 && <span className="text-gray-400">{' \u00b7 '}</span>}
                     {row.error ? (
                       // Not a number: a service that did not answer is set apart,
                       // because "unavailable" at the same size and colour as the

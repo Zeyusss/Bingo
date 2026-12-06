@@ -10,7 +10,7 @@
 // the failure row, a broken read shown as a broken read, and the per-process
 // counter either displayed or reported as unreadable rather than as zero.
 import React from "react";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 
 import CronJobsPage from "../../apps/admin-ui/src/app/dashboard/cron-jobs/page";
 
@@ -192,13 +192,19 @@ it("caps the dropped-key list and keeps the whole list on the row", async () => 
   render(<CronJobsPage />);
 
   const panel = await screen.findByTestId("record-failures");
-  expect(panel.textContent).toContain("redisError, startedAt, durationMs and 3 more");
+  expect(panel.textContent).toContain("redisError, startedAt, durationMs");
   expect(panel.textContent).not.toContain("error, details");
-  // Nothing is lost: the full list is on the element.
-  const capped = Array.from(panel.querySelectorAll("[title]")).find((el) =>
-    el.getAttribute("title")?.includes("dropped") === false && el.getAttribute("title")?.includes("details")
-  );
-  expect(capped?.getAttribute("title")).toBe("redisError, startedAt, durationMs, status, error, details");
+
+  // The rest is a real control, not a title attribute: a button that opens it in
+  // place, by tap or by keyboard.
+  const more = screen.getByRole("button", { name: /and 3 more/ });
+  expect(more.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(more);
+  expect(panel.textContent).toContain("redisError, startedAt, durationMs, status, error, details");
+  const fewer = screen.getByRole("button", { name: /show fewer/ });
+  expect(fewer.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(fewer);
+  expect(panel.textContent).not.toContain("error, details");
 });
 
 it("sets a service that did not answer apart from the counts", async () => {
@@ -229,4 +235,19 @@ it("does not render a missing job id as a job called unknown job", async () => {
   const panel = await screen.findByTestId("record-failures");
   expect(panel.textContent).not.toContain("unknown job");
   expect(panel.textContent).toContain("job id not recorded");
+});
+
+// The separator is a middle dot, not the escape for one: as JSX children the
+// escape is printed literally, so the line read "0 u00b7 product-service 3".
+it("separates the services with a real middle dot", async () => {
+  mockFetch(
+    { rows: [], readError: null },
+    { "order-service": healthy, "product-service": healthy, "seller-service": healthy }
+  );
+
+  render(<CronJobsPage />);
+
+  const line = await screen.findByTestId("record-health");
+  expect(line.textContent).toContain("\u00b7");
+  expect(line.textContent).not.toContain("u00b7");
 });
