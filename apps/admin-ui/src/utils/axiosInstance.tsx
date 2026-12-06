@@ -25,7 +25,11 @@ const axiosInstance = axios.create({
 });
 
 let isRefreshing = false;
-let refreshSubscribers: (() => void)[] = [];
+// Row 323: each parked request keeps its own resolve AND reject, the way
+// user-ui's interceptor does. A resolve alone could not settle a request whose
+// refresh had already failed.
+type RefreshWaiter = { resolve: () => void; reject: (reason: unknown) => void };
+let refreshSubscribers: RefreshWaiter[] = [];
 let rateLimitCount = 0;
 let lastRateLimitTime = 0;
 let isLoggingOut = false;
@@ -44,13 +48,25 @@ export const setLoggingOut = (value: boolean) => {
 };
 
 
-const subscribeTokenRefresh = (callback: () => void) => {
-  refreshSubscribers.push(callback);
+const subscribeTokenRefresh = (waiter: RefreshWaiter) => {
+  refreshSubscribers.push(waiter);
 };
 
 const onRefreshSuccess = () => {
-  refreshSubscribers.forEach((callback) => callback());
+  const parked = refreshSubscribers;
   refreshSubscribers = [];
+  parked.forEach((waiter) => waiter.resolve());
+};
+
+// Row 323: every request that joined the wait gets its own rejection. Clearing
+// the list without settling them left those requests on a spinner forever - the
+// lead request's error was correct and did not help, because the parked ones
+// never reached their own error path. The refresh's error is passed along for
+// the log; each waiter rejects with its own request's error instead.
+const onRefreshFailure = (refreshError: unknown) => {
+  const parked = refreshSubscribers;
+  refreshSubscribers = [];
+  parked.forEach((waiter) => waiter.reject(refreshError));
 };
 
 
@@ -123,8 +139,13 @@ axiosInstance.interceptors.response.use(
 
     if (error.response?.status === 401 && !originalRequest._retry && !isLoggingOut) {
       if (isRefreshing) {
-        return new Promise((resolve) => {
-          subscribeTokenRefresh(() => resolve(axiosInstance(originalRequest)));
+        return new Promise<void>((resolve, reject) => {
+          subscribeTokenRefresh({
+            resolve: () => resolve(axiosInstance(originalRequest)),
+            // Its own 401, so this request fails the way it would have on its
+            // own rather than waiting for a refresh that already failed.
+            reject: () => reject(error),
+          });
         });
       }
       
@@ -154,9 +175,17 @@ axiosInstance.interceptors.response.use(
           console.error('Token refresh failed:', refreshError.message);
         }
         isRefreshing = false;
-        refreshSubscribers = [];
+        // Release everyone parked behind this refresh before anything else, or
+        // they wait for a refresh that will never come.
+        onRefreshFailure(refreshError);
         handleLogout();
-        return Promise.reject(refreshError);
+        // Row 323: reject with the ORIGINAL 401, not the refresh call's failure.
+        // The refresh answers 400 when there is no refresh cookie and 403 when it
+        // is refused, so a caller that switches on the status saw a number that
+        // says nothing about the request it made - and the same signed-out admin
+        // got a different status in the storefront than in this console. The
+        // refresh failure is still logged above.
+        return Promise.reject(error);
       }
     }
     
