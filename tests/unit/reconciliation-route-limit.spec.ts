@@ -99,3 +99,34 @@ it("refuses the request once the allowance is spent, in its own words", async ()
   expect(body.message).toMatch(/Too many reconciliation clears/);
   expect(body.message).not.toMatch(/case actions|refund queue|resend requests/);
 });
+
+// The queue's own limiter, on the route that code scanning reports as
+// "authorization but not rate-limited". Nothing drove this one: the clear above
+// has its cases, the read had none, so the bucket it counts on was a claim in a
+// comment. This is the route the scanner names, and it has to be refused on its
+// own key, in its own words, once the allowance is spent.
+const queue = () => fetch(`${base}/order/admin-reconciliation-queue`);
+
+it("counts the queue read on its own bucket, keyed by the admin", async () => {
+  const res = await queue();
+
+  expect(res.status).toBe(200);
+  expect(r.incr).toHaveBeenCalled();
+  expect(r.incr.mock.calls[0][0]).toBe(
+    "ratelimit:order-admin-reconciliation-queue:user-admin-1",
+  );
+  // Its own bucket, not the case routes': paging the queue must not spend the
+  // allowance that decides anything.
+  expect(r.incr.mock.calls[0][0]).not.toContain(ADMIN_CASE_LIMIT.prefix);
+});
+
+it("refuses the queue read once its allowance is spent, in its own words", async () => {
+  r.incr.mockResolvedValue(ADMIN_CASE_LIMIT.max + 1);
+
+  const res = await queue();
+
+  expect(res.status).toBe(429);
+  const body = await res.json();
+  expect(body.message).toMatch(/Too many reconciliation queue reads/);
+  expect(body.message).not.toMatch(/case actions|refund queue|resend requests|reconciliation clears/);
+});
