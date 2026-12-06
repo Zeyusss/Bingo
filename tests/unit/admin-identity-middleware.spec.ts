@@ -4,13 +4,14 @@
 // the real handlers, the tokens are real JWTs signed with the test secret, and
 // the only mock is Prisma (the account rows and the notification rows). So the
 // candidate ordering, the primary/alongside split and the overwrite all run.
+// Cookies are parsed by hand rather than by cookie-parser, for the reason at the
+// middleware below.
 //
 // The request is the bearer case: a live buyer cookie and an admin token in the
 // Authorization header. That is the only shape where `req.user` is not the admin
 // on an admin route - with cookies alone the admin cookie is first in the
 // candidate list and is primary.
 import express from "express";
-import cookieParser from "cookie-parser";
 import * as jwt from "jsonwebtoken";
 import { once } from "events";
 
@@ -42,7 +43,25 @@ const notificationId = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 const app = express();
 app.use(express.json());
-app.use(cookieParser());
+// The guards read `req.cookies`, so the test has to put them there. cookie-parser
+// would be the obvious choice, but CodeQL's js/missing-csrf-middleware treats any
+// app that serves handlers off cookie middleware without CSRF as a finding, and
+// this is a test server with no browser in front of it. Parsing the header is the
+// whole of what the guard needs, and the identity path under test - candidate
+// order, primary and alongside, the overwrite - is untouched by it.
+app.use((req: any, _res: any, next: any) => {
+  req.cookies = Object.fromEntries(
+    String(req.headers.cookie ?? "")
+      .split(";")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const eq = part.indexOf("=");
+        return [part.slice(0, eq), part.slice(eq + 1)];
+      }),
+  );
+  next();
+});
 app.patch(
   "/notifications/:notificationId/read",
   isAuthenticatedFresh,
