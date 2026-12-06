@@ -4,8 +4,8 @@ import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { isCashOnDelivery } from "../../utils/payment-method";
-import { platformFee } from "@packages/utils/platform-fee";
+import { NET_MONEY_SELECT } from "@packages/utils/order-status";
+import { orderMoneyOf } from "@packages/utils/order-money";
 
 // The seller's payments page: the orders the platform has collected money for,
 // with the totals the page reports.
@@ -94,19 +94,13 @@ export const buildSellerPaymentsWhere = (
   return { where };
 };
 
-// The fee for one order. The rate itself lives in packages/utils/platform-fee,
-// the same module the payment intent is charged from, so this endpoint and
-// Stripe cannot disagree about it - there is one definition, not two that a test
-// has to keep in step.
-//
-// A cash-on-delivery order carries no fee: nothing is charged online for it and
-// no fee is recorded for it anywhere yet (row 15's ledger half owns that), so the
-// fee reported is what was actually taken, not what a future model might take.
-const platformFeeFor = (order: { total: number; paymentMethod?: string | null }): number =>
-  isCashOnDelivery(order.paymentMethod) ? 0 : platformFee(order.total);
-
-const sellerEarningFor = (order: { total: number; paymentMethod?: string | null }): number =>
-  order.total - platformFeeFor(order);
+// What one order is worth to the shop, asked once for every screen that shows
+// it: `packages/utils/order-money.ts` subtracts what was refunded, then takes the
+// platform's cut of what was kept, from the same rate the payment intent is
+// charged with. Before this, the summary and the rows here summed `total`, so a
+// refunded order added its full value - and the dashboard's card of the same name
+// was already net, which meant the two screens taught a new shop a definition
+// that only held until its first refund (row 407).
 
 // Money is stored as a float, so a sum of floats is rounded once at the end
 // rather than printing 21249.999999999996 as an amount.
@@ -150,34 +144,42 @@ export const getSellerPayments = async (
         where,
         select: {
           id: true,
-          total: true,
           paymentMethod: true,
           status: true,
           deliveryStatus: true,
           createdAt: true,
           user: { select: { name: true } },
+          // The row's own earning is net too: a refunded order that printed its
+          // full total beside a summary that had subtracted it would be the same
+          // disagreement in a smaller font. NET_MONEY_SELECT carries `total` with
+          // the three refund columns, so no caller can compute one without them.
+          ...NET_MONEY_SELECT,
         },
         orderBy,
         skip,
         take: limit,
       }),
-      // Every order the filter matches. Two columns is all the fee needs: it is a
-      // function of one order's total and payment method, so it cannot be folded
-      // into a single database aggregate - the sum of the per-order floors is not
-      // the floor of the sum.
+      // Every order the filter matches. It cannot be folded into a single
+      // database aggregate: the fee is a function of one order's total and payment
+      // method, and what was refunded is a function of its own refund columns, so
+      // the sum of the per-order answers is not the answer of the sum.
       prisma.orders.findMany({
         where,
-        select: { total: true, paymentMethod: true },
+        select: { paymentMethod: true, ...NET_MONEY_SELECT },
       }),
     ]);
 
+    // Every total here is net of what was given back. `totalRevenue` is the money
+    // the shop kept, not the money that passed through it: the page says so in its
+    // label, and the dashboard card with the same name is the same figure.
     let totalRevenue = 0;
     let platformFeeTotal = 0;
     let sellerEarnings = 0;
     for (const order of matching) {
-      totalRevenue += order.total;
-      platformFeeTotal += platformFeeFor(order);
-      sellerEarnings += sellerEarningFor(order);
+      const money = orderMoneyOf(order);
+      totalRevenue += money.netRevenue;
+      platformFeeTotal += money.platformFee;
+      sellerEarnings += money.sellerEarning;
     }
 
     const total = matching.length;
@@ -185,11 +187,14 @@ export const getSellerPayments = async (
 
     res.status(200).json({
       success: true,
-      payments: pageOrders.map((order) => ({
-        ...order,
-        platformFee: platformFeeFor(order),
-        sellerEarning: sellerEarningFor(order),
-      })),
+      payments: pageOrders.map((order) => {
+        const money = orderMoneyOf(order);
+        return {
+          ...order,
+          platformFee: money.platformFee,
+          sellerEarning: money.sellerEarning,
+        };
+      }),
       pagination: {
         page,
         limit,

@@ -127,6 +127,91 @@ describe("getSellerPayments summary", () => {
   });
 });
 
+describe("what the summary counts is what the shop kept (row 407)", () => {
+  // A row of data where the old arithmetic is wrong, in the shape a refund makes:
+  // three orders of 1,000 EGP, one untouched, one refunded in full, one refunded
+  // by 400. The endpoint used to sum `total` and charge the fee on it, so the
+  // page said 3,000 revenue and 2,700 earnings - and the dashboard card beside it,
+  // which sums netRevenueOf, said 1,600. The seller was reading two different
+  // answers to "what did I earn" on two screens, and the payments page was the
+  // one that was wrong.
+  const refunded = (id: string, refundedMinor: number | null, refundStatus: string | null) => ({
+    ...pageOrder(id, 1000),
+    refundedMinor,
+    refundStatus,
+    refundUnattributedAt: null,
+  });
+
+  it("subtracts refunds from revenue, from the fee and from the earnings", async () => {
+    const rows = [
+      refunded("kept", null, null),
+      refunded("refunded-in-full", 100000, "refunded"),
+      refunded("refunded-by-400", 40000, "refunded"),
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    // Old: 3000 revenue, 300 fee, 2700 earnings. New: what the shop kept.
+    expect(res.body.summary.totalRevenue).toBe(1600);
+    expect(res.body.summary.platformFeeTotal).toBe(160);
+    expect(res.body.summary.sellerEarnings).toBe(1440);
+    // The count is still every order that took money: netting a refund must not
+    // turn the list into a shorter list.
+    expect(res.body.summary.totalPayments).toBe(3);
+  });
+
+  it("prints the same net figure on the row as in the summary", async () => {
+    const rows = [
+      refunded("kept", null, null),
+      refunded("refunded-in-full", 100000, "refunded"),
+      refunded("refunded-by-400", 40000, "refunded"),
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    const byId = (id: string) => res.body.payments.find((p: any) => p.id === id);
+    expect(byId("kept").sellerEarning).toBe(900);
+    expect(byId("refunded-in-full").sellerEarning).toBe(0);
+    expect(byId("refunded-by-400").sellerEarning).toBe(540);
+    // The row's earning and the summary's total are the same quantity, so the page
+    // cannot show a row that adds up to more than the number above it.
+    const rowsSum = res.body.payments.reduce((sum: number, p: any) => sum + p.sellerEarning, 0);
+    expect(rowsSum).toBeCloseTo(res.body.summary.sellerEarnings, 10);
+  });
+
+  it("counts a refund that is only reserved at its full value, not as money returned", async () => {
+    // refundRecord writes the whole total into refundedMinor the moment a refund
+    // is committed, under a status that is not "refunded". That is a reservation
+    // a case decision is capped against, not money that has gone back, and
+    // netRevenueOf says so. The endpoint inherits that rule rather than
+    // subtracting the column, which would show a refund on an order whose money
+    // has not moved.
+    const rows = [refunded("reserved", 100000, "pending")];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.summary.totalRevenue).toBe(1000);
+    expect(res.body.summary.sellerEarnings).toBe(900);
+  });
+
+  it("asks the database for the refund columns it now depends on", async () => {
+    // A test with a mocked query proves the mapping, not the query. This one
+    // proves the one part of the query it can: the summary read selects the
+    // columns netRevenueOf reads, so a later edit that drops them fails here
+    // instead of silently reporting every refunded order at full value.
+    await call();
+
+    const summaryRead = db.orders.findMany.mock.calls.at(-1)?.[0];
+    expect(summaryRead?.select?.refundedMinor).toBe(true);
+    expect(summaryRead?.select?.refundStatus).toBe(true);
+    expect(summaryRead?.select?.refundUnattributedAt).toBe(true);
+    expect(summaryRead?.select?.total).toBe(true);
+  });
+});
+
 describe("the payments filter matches the seller order list's", () => {
   const shapes: Record<string, string>[] = [
     {},
