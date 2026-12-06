@@ -2,7 +2,7 @@
 // cron, mail and logging are fakes, so these are orchestration/shape checks,
 // not proof of Mongo matching, Stripe settlement or notification delivery.
 jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: {
-  orders: { findMany: jest.fn(), updateMany: jest.fn() },
+  orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
   users: { findMany: jest.fn() },
   notifications: { findFirst: jest.fn(), create: jest.fn() },
 } }));
@@ -30,6 +30,7 @@ describe('unresolved intent age escape (row 184)', () => {
       createdAt: new Date(Date.now() - 90 * DAY),
     }]).mockResolvedValue([]);
     db.orders.updateMany.mockResolvedValue({ count: 0 });
+    db.orders.count.mockResolvedValue(1);
     db.users.findMany.mockResolvedValue([{ id: 'admin-1' }, { id: 'admin-2' }]);
     db.notifications.findFirst.mockResolvedValue(null);
     db.notifications.create.mockResolvedValue({});
@@ -43,7 +44,7 @@ describe('unresolved intent age escape (row 184)', () => {
     }));
     expect(db.notifications.create).toHaveBeenCalledTimes(2);
     expect(db.notifications.create).toHaveBeenCalledWith({ data: expect.objectContaining({
-      receiverId: 'admin-2', redirect_link: '/dashboard/orders/stuck-order',
+      receiverId: 'admin-2', redirect_link: '/dashboard/orders',
       message: expect.stringContaining('pi_unreadable'),
     }) });
     expect(db.orders.findMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -54,4 +55,22 @@ describe('unresolved intent age escape (row 184)', () => {
       }),
     }));
   });
+  it('sends no digest when the unresolved backlog is empty', async () => {
+    db.orders.count.mockResolvedValue(0);
+    await cleanupAbandonedOrders();
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it('does not repeat a digest within 24 hours', async () => {
+    db.notifications.findFirst.mockResolvedValue({ id: 'already-told' });
+    await cleanupAbandonedOrders();
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it('leaves a failed recipient unstamped so a later run can retry', async () => {
+    db.notifications.create.mockRejectedValueOnce(new Error('write failed'));
+    await expect(cleanupAbandonedOrders()).rejects.toThrow('write failed');
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+  });
+
 });
