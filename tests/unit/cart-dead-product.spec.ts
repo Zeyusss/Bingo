@@ -17,7 +17,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { getCartItems } from "../../apps/product-service/src/controllers/cart";
+import { addToCart, getCartItems } from "../../apps/product-service/src/controllers/cart";
 import { pruneDeadCartLines, sweepOrphanedCartLines } from "../../apps/product-service/src/utils/cart-prune";
 
 const db = prisma as any;
@@ -150,5 +150,15 @@ describe("sweepOrphanedCartLines, for the carts nobody writes to", () => {
     );
     expect(db.cart_items.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["ci-2"] } } });
     expect(db.cart_items.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["ci-3"] } } });
+  });
+});
+
+describe("prune runs on writes only, after validation", () => {
+  it("does not prune a request that is about to be rejected", async () => {
+    const res = makeRes();
+    await addToCart({ user: { id: "user-1" }, body: {} } as any, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(db.cart_items.findMany).not.toHaveBeenCalled();
   });
 });

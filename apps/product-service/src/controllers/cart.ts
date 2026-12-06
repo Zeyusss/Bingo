@@ -2,8 +2,11 @@ import { Request, Response } from 'express';
 import prisma from '@packages/libs/prisma';
 import { orderedImages } from "@packages/libs/mongo/images-order";
 import { pathParam } from "@packages/middleware/params";
+import { createLogger } from '@packages/libs/logs/structured-logger';
 import { parseLineKey, resolveVariant } from "../utils/variant-key";
 import { pruneDeadCartLines } from "../utils/cart-prune";
+
+const logger = createLogger('product-service');
 
 
 export const getCartItems = async (req: Request, res: Response) => {
@@ -119,12 +122,6 @@ export const addToCart = async (req: Request, res: Response) => {
       });
     }
 
-    // Housekeeping on a write path; it must never fail the write the buyer asked
-    // for, so a failure is logged and the request continues.
-    await pruneDeadCartLines(userId).catch((error: any) => {
-      console.error('Could not prune dead cart lines:', error);
-    });
-
     if (!productId) {
       return res.status(400).json({
         success: false,
@@ -198,6 +195,14 @@ export const addToCart = async (req: Request, res: Response) => {
     } as const;
 
     const lineWhere = { userId_productId_variantKey: { userId, productId, variantKey } };
+
+    // Housekeeping on a write path, placed after this handler's own validation so
+    // a request that is about to be rejected does not pay for a cart read and a
+    // product lookup. It must never fail the write the buyer asked for, so a
+    // failure is logged and the request continues.
+    await pruneDeadCartLines(userId).catch((error: any) => {
+      logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
+    });
 
     const bumpExistingLine = () =>
       prisma.cart_items.updateMany({
@@ -298,10 +303,6 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       });
     }
 
-    await pruneDeadCartLines(userId).catch((error: any) => {
-      console.error('Could not prune dead cart lines:', error);
-    });
-
     if (!productId || req.body.quantity === undefined) {
       return res.status(400).json({
         success: false,
@@ -355,6 +356,14 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       });
     }
 
+    // Housekeeping on a write path, placed after this handler's own validation so
+    // a request that is about to be rejected does not pay for a cart read and a
+    // product lookup. It must never fail the write the buyer asked for, so a
+    // failure is logged and the request continues.
+    await pruneDeadCartLines(userId).catch((error: any) => {
+      logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
+    });
+
     await prisma.cart_items.updateMany({
       where: {
         userId,
@@ -390,10 +399,6 @@ export const removeFromCart = async (req: Request, res: Response) => {
       });
     }
 
-    await pruneDeadCartLines(userId).catch((error: any) => {
-      console.error('Could not prune dead cart lines:', error);
-    });
-
     if (!/^[0-9a-fA-F]{24}$/.test(productId)) {
       return res.status(400).json({
         success: false,
@@ -412,6 +417,14 @@ export const removeFromCart = async (req: Request, res: Response) => {
         message: 'Invalid variantKey'
       });
     }
+
+    // Housekeeping on a write path, placed after this handler's own validation so
+    // a request that is about to be rejected does not pay for a cart read and a
+    // product lookup. It must never fail the write the buyer asked for, so a
+    // failure is logged and the request continues.
+    await pruneDeadCartLines(userId).catch((error: any) => {
+      logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
+    });
 
     await prisma.cart_items.deleteMany({
       where: {

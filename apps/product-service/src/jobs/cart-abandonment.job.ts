@@ -171,7 +171,16 @@ const weeklyCleanupJob = scheduleJob('cart-weekly-cleanup', '0 3 * * 0', async (
     // their own buyer's lines (pruneDeadCartLines) and this covers everyone who
     // has not written since. Filtered out of the cart response meanwhile, so an
     // orphaned line is invisible until it goes.
-    const orphanedLinesDeleted = await sweepOrphanedCartLines();
+    // The sweep must not take the audit row with it: the cart and abandoned-cart
+    // deletes above have already happened, and a throw here would lose the record
+    // of them. Its own failure goes into the same row instead.
+    let orphanedLinesDeleted: number | null = null;
+    let orphanSweepError: string | null = null;
+    try {
+      orphanedLinesDeleted = await sweepOrphanedCartLines();
+    } catch (error: any) {
+      orphanSweepError = error?.message ?? String(error);
+    }
 
     const processingTime = Date.now() - startTime;
     
@@ -180,6 +189,7 @@ const weeklyCleanupJob = scheduleJob('cart-weekly-cleanup', '0 3 * * 0', async (
       abandonedCartsDeleted: deleteResult.count,
       cartItemsDeleted: cartItemsDeleteResult.count,
       orphanedLinesDeleted,
+      orphanSweepError,
       cutoffDate: sevenDaysAgo.toISOString(),
       processingTimeMs: processingTime
     }, true);
