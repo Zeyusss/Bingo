@@ -633,6 +633,10 @@ export const createOrder = async (
       // buyer's reservation - completeOrders converts reservedStock when
       // available stock runs short.
       //
+      // Which order of a session wins when two need the same product follows the
+      // read order of `orders`, which has no orderBy - unreachable in app data,
+      // since orders is unique on [sessionId, shopId] and a product has one shop.
+      //
       // Quantity matters as much as presence: a row for 1 unit does not pay for
       // an order of 3. commitReservation reports the product committed whenever
       // it converts its row, whatever the row's quantity, so the rest of the
@@ -652,17 +656,28 @@ export const createOrder = async (
           completableOrders.push(order);
           continue;
         }
-        const short = lines.some(
-          (item) => (remainingHeld.get(item.productId) ?? 0) < item.quantity,
+        // One product can appear on more than one line (two sizes of the same
+        // shirt are two lines with one product id), so the order's lines are
+        // totalled per product first. Comparing line by line would check each
+        // line against the same balance and pass an order that is short overall.
+        const neededByProduct = new Map<string, number>();
+        for (const item of lines) {
+          neededByProduct.set(
+            item.productId,
+            (neededByProduct.get(item.productId) ?? 0) + item.quantity,
+          );
+        }
+        const short = Array.from(neededByProduct).some(
+          ([productId, needed]) => (remainingHeld.get(productId) ?? 0) < needed,
         );
         if (short) {
           strandedOrders.push(order);
           continue;
         }
-        for (const item of lines) {
+        for (const [productId, needed] of neededByProduct) {
           remainingHeld.set(
-            item.productId,
-            (remainingHeld.get(item.productId) ?? 0) - item.quantity,
+            productId,
+            (remainingHeld.get(productId) ?? 0) - needed,
           );
         }
         completableOrders.push(order);

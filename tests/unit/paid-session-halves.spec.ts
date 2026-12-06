@@ -147,6 +147,51 @@ describe("a paid order whose units are not held any more", () => {
     expect(db.notifications.create).toHaveBeenCalledTimes(1);
   });
 
+  // Two sizes of one shirt are two lines carrying one product id, so a per-line
+  // check compares each line against the same balance and passes an order that
+  // is short overall: held 1 covers a 1+1 order and sells a unit nobody took.
+  it("does not complete an order whose two lines of one product exceed the hold", async () => {
+    const twoSizes = {
+      ...pending,
+      id: "o5",
+      items: [
+        { productId: "p1", quantity: 1 },
+        { productId: "p1", quantity: 1 },
+      ],
+    };
+    db.orders.findMany.mockResolvedValue([twoSizes]);
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p1", quantity: 1 }]);
+
+    await run();
+
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+  });
+
+  // And the balance is spent by each order's per-product total, so what one
+  // order's two lines take is gone before the next order is looked at: with 2
+  // held, the 1+1 order uses them all and the next order of one strands.
+  it("spends each order's units from the balance before the next order", async () => {
+    const twoSizes = {
+      ...pending,
+      id: "o5",
+      items: [
+        { productId: "p1", quantity: 1 },
+        { productId: "p1", quantity: 1 },
+      ],
+    };
+    const oneMore = { ...pending, id: "o6", items: [{ productId: "p1", quantity: 1 }] };
+    db.orders.findMany.mockResolvedValue([twoSizes, oneMore]);
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+
+    await run();
+
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+    const [candidates] = completeOrders.mock.calls[0];
+    expect(candidates.map((o: any) => o.id)).toEqual(["o5"]);
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+  });
+
   it("still completes a pending order beside it, and flags only the short one", async () => {
     const oneUnit = { ...pending, id: "o4", items: [{ productId: "p2", quantity: 1 }] };
     db.orders.findMany.mockResolvedValue([oneUnit, threeUnits]);
