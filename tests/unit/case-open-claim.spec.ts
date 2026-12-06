@@ -11,13 +11,22 @@
 // still wrote the flag and still created a case row. It is an updateMany now,
 // with the flag unset as its condition, and the loser answers 409 without
 // creating anything.
+// A distinct client inside the transaction, the way a real one is: with the same
+// object handed back, a claim moved outside the callback passes just as happily,
+// and claim-before-create is the whole point of this route.
+const tx = {
+  order_cases: { create: jest.fn() },
+  help_requests: { updateMany: jest.fn() },
+  case_events: { create: jest.fn() },
+};
 const prisma: any = {
   orders: { findUnique: jest.fn() },
   order_cases: { findFirst: jest.fn(), create: jest.fn() },
   help_requests: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
-  $transaction: jest.fn(async (fn: any) => fn(prisma)),
+  $transaction: jest.fn(async (fn: any) => fn(tx)),
 };
+prisma.__tx = tx;
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
 jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
@@ -74,10 +83,10 @@ beforeEach(() => {
   prisma.order_cases.findFirst.mockResolvedValue(null);
   prisma.help_requests.findFirst.mockResolvedValue({ ...helpRequest });
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
-  prisma.help_requests.updateMany.mockResolvedValue({ count: 1 });
-  prisma.order_cases.create.mockResolvedValue({ id: "case-1", unlockReason: "seller_window_elapsed" });
-  prisma.case_events.create.mockResolvedValue({ id: "event-1" });
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
+  tx.help_requests.updateMany.mockResolvedValue({ count: 1 });
+  tx.order_cases.create.mockResolvedValue({ id: "case-1", unlockReason: "seller_window_elapsed" });
+  tx.case_events.create.mockResolvedValue({ id: "event-1" });
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(tx));
 });
 
 it("opens the case and claims the request with it", async () => {
@@ -86,11 +95,18 @@ it("opens the case and claims the request with it", async () => {
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(201);
-  expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(1);
-  expect(prisma.order_cases.create).toHaveBeenCalledTimes(1);
+  // The claim and the case row both go through the transaction client.
+  expect(tx.help_requests.updateMany).toHaveBeenCalledTimes(1);
+  expect(tx.order_cases.create).toHaveBeenCalledTimes(1);
+  // And the outer client writes none of it: with any of these moved out of the
+  // callback, the line below it fails.
+  expect(prisma.help_requests.updateMany).not.toHaveBeenCalled();
+  expect(prisma.order_cases.create).not.toHaveBeenCalled();
+  expect(prisma.case_events.create).not.toHaveBeenCalled();
   // The freeze is inside the same transaction, so an open case cannot exist
   // without the order marked.
   expect(setFundsFrozen).toHaveBeenCalledTimes(1);
+  expect(setFundsFrozen).toHaveBeenCalledWith(expect.objectContaining({ tx }));
 });
 
 it("claims on caseOpenedAt alone, so an answer does not stop the buyer opening a case", async () => {
@@ -101,7 +117,7 @@ it("claims on caseOpenedAt alone, so an answer does not stop the buyer opening a
   const res = makeRes();
   await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
 
-  const where = prisma.help_requests.updateMany.mock.calls[0][0].where;
+  const where = tx.help_requests.updateMany.mock.calls[0][0].where;
   expect(JSON.stringify(where)).toContain("caseOpenedAt");
   expect(JSON.stringify(where)).not.toContain("sellerFirstReplyAt");
   expect(res.status).toHaveBeenCalledWith(201);
@@ -112,7 +128,7 @@ it("refuses the open when another open claimed the request while this one was re
   // the other open has committed the flag. This is the interleaving the
   // unconditional write could not see: it wrote the flag again and went on to
   // create a case row.
-  prisma.help_requests.updateMany.mockResolvedValue({ count: 0 });
+  tx.help_requests.updateMany.mockResolvedValue({ count: 0 });
 
   const res = makeRes();
   await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
@@ -120,8 +136,8 @@ it("refuses the open when another open claimed the request while this one was re
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
   // Nothing was created and nothing was frozen: the loser leaves no trace.
-  expect(prisma.order_cases.create).not.toHaveBeenCalled();
-  expect(prisma.case_events.create).not.toHaveBeenCalled();
+  expect(tx.order_cases.create).not.toHaveBeenCalled();
+  expect(tx.case_events.create).not.toHaveBeenCalled();
   expect(setFundsFrozen).not.toHaveBeenCalled();
 });
 
@@ -131,7 +147,7 @@ it("retries once when the seller's answer wrote the request at the same moment",
   // the case opens, which is the order the buyer's own sequence would give.
   prisma.$transaction
     .mockRejectedValueOnce(conflict())
-    .mockImplementationOnce(async (fn: any) => fn(prisma));
+    .mockImplementationOnce(async (fn: any) => fn(tx));
 
   const res = makeRes();
   await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
@@ -140,7 +156,7 @@ it("retries once when the seller's answer wrote the request at the same moment",
   expect(res.status).toHaveBeenCalledWith(201);
   expect(prisma.$transaction).toHaveBeenCalledTimes(2);
   // One case row, written by the attempt that committed.
-  expect(prisma.order_cases.create).toHaveBeenCalledTimes(1);
+  expect(tx.order_cases.create).toHaveBeenCalledTimes(1);
 });
 
 it("answers 409 when the retry conflicts too and the request is now claimed", async () => {
@@ -152,7 +168,7 @@ it("answers 409 when the retry conflicts too and the request is now claimed", as
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
-  expect(prisma.order_cases.create).not.toHaveBeenCalled();
+  expect(tx.order_cases.create).not.toHaveBeenCalled();
 });
 
 it("hands a second conflict on an unclaimed request to the error middleware", async () => {
