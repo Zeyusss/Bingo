@@ -34,6 +34,31 @@ export const sellerDeliveryWhere = (
   };
 };
 
+// The reconciliation queue's filter.
+//
+// needsReconciliationAt is written in one place - flagPaidOrdersWithoutStock,
+// when a payment lands on an order whose units were already released - and it
+// used to be read in exactly one, the single-order clear. So a stamped order was
+// findable only through the one notification that announced it, and missing that
+// notice left an order with the money taken and the stock back where nobody
+// looked.
+//
+// `{ not: null }` is deliberate, and the opposite of the unset() convention the
+// rest of this file uses: $ne: null excludes a document that never carried the
+// field, which is exactly what this queue wants - a stamp is a decision waiting,
+// an absent field is an ordinary order. Do not "fix" it into an isSet arm: that
+// lists every order in the database. It is asserted in
+// tests/unit/optional-column-filters.spec.ts, which is where the shape has to be
+// visible; a clause written inside a handler is invisible to that check.
+export const stampedOrderWhere = (): Record<string, any> => ({
+  // A plain false, for the reason the refund queue gives: isDeleted is required
+  // in the schema, so no Prisma predicate here can express "absent", and
+  // scripts/backfill-legacy-defaults.mjs is what brings a legacy row into this
+  // read.
+  isDeleted: false,
+  needsReconciliationAt: { not: null },
+});
+
 // The id arm of an admin order search.
 //
 // The admin tables print the last six characters of the order id, and an

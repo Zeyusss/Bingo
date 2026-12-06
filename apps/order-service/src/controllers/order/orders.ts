@@ -5,9 +5,10 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
+import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
-import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
+import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
@@ -143,8 +144,7 @@ const flagPaidOrdersWithoutStock = async (details: {
     (sum: number, order: any) => sum + Number(order.total ?? 0),
     0,
   );
-  const reason =
-    "Payment captured for an order whose stock is no longer held. The order was not completed; refund or re-source it.";
+  const reason = DEFAULT_RECONCILIATION_REASON;
 
   // Only the orders this run actually stamped are the buyer's to hear about:
   // one that left its status in between belongs to whatever moved it.
@@ -2910,6 +2910,70 @@ export const getAdminOrders = async (
       })),
       currentPage: page,
       totalPages,
+      total,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// A stamped order needs a person, and until this queue existed the only place
+// that said so was the one notification written when the stamp landed.
+//
+// The stamp means "a person is deciding": claimableOrderWhere refuses to complete
+// the order, and both lifecycle sweeps leave it alone, so nothing automatic moves
+// it. What it needed was somewhere a person looks, with the action beside the row
+// - the clear route already re-checks the units and completes the order, so this
+// screen reads and the existing endpoint writes.
+export const getReconciliationQueue = async (
+  req: any,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
+    const skip = (page - 1) * limit;
+
+    const where = stampedOrderWhere();
+
+    const [orders, total] = await Promise.all([
+      prisma.orders.findMany({
+        where,
+        skip,
+        take: limit,
+        // Only what a person deciding needs. The order row carries addresses,
+        // line items and payment ids this queue has no use for, and the buyer is
+        // id and name on purpose: an admin list is not the place to widen what
+        // the dashboard holds about a buyer.
+        select: {
+          id: true,
+          status: true,
+          total: true,
+          paymentMethod: true,
+          // The money, so the screen can stop offering a completion that the
+          // clear route would refuse anyway.
+          refundStatus: true,
+          refundedMinor: true,
+          needsReconciliationAt: true,
+          reconciliationReason: true,
+          createdAt: true,
+          user: { select: { id: true, name: true } },
+          shop: { select: { id: true, name: true } },
+        },
+        // Oldest stamp first: that order has been waiting longest for a decision.
+        // The id is the tiebreak, so a page boundary cannot show the same row
+        // twice when two stamps share a millisecond.
+        orderBy: [{ needsReconciliationAt: "asc" }, { id: "asc" }],
+      }),
+      prisma.orders.count({ where }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      orders,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
       total,
     });
   } catch (error) {
