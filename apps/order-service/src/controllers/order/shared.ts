@@ -329,7 +329,10 @@ export const tellBuyerAboutTheRefund = async (details: {
 // What they can honestly be told is the part that is true: the payment went
 // through, the order is being confirmed, and they will hear again either way.
 // No date, no shipping promise, and no refund promised before anyone decided
-// one - "we will email you with your options" is what the flagged path can keep.
+// one. No channel it does not have either: an admin who refunds a stamped order
+// goes through the settle paths, which write the in-app notice and send no email
+// - so the copy says "we will let you know" and names no channel, rather than the
+// "we will email you with your options" this notice used to promise.
 // Same two channels as the refund notice, so a buyer who has paid always hears
 // it the same way.
 export const tellBuyerThePaymentIsBeingConfirmed = async (details: {
