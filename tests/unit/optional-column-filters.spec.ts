@@ -11,6 +11,12 @@ import { undeliveredCardWhere } from '../../apps/order-service/src/jobs/lifecycl
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { notDeletedOptional, unset } from "../../packages/libs/mongo/unset";
 import {
+  recoveryEmailBackoffMs,
+  recoveryEmailClaimWhere,
+  recoveryEmailDueWhere,
+  recoveryEmailPage,
+} from "../../apps/order-service/src/utils/recovery-email-filters";
+import {
   giveUpWhere,
   leaseFree,
   resendableWhere,
@@ -214,4 +220,48 @@ it('card delivery clock accepts null and absent delivery status as a paired unse
   expect(undeliveredCardWhere(0).AND).toEqual([
     { OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] },
   ]);
+});
+
+describe("the recovery-email sweep's page", () => {
+  const cutoff = new Date('2026-03-05T09:00:00Z');
+
+  it('bounds the page and takes the longest-abandoned order first', () => {
+    // Unbounded, the read returned every abandoned order ever recorded and the run
+    // was one SMTP round trip long for each of them.
+    const page = recoveryEmailPage(cutoff);
+    expect(page.take).toBe(50);
+    expect(page.orderBy).toEqual({ updatedAt: 'asc' });
+    expect(page.where.status).toBe('abandoned');
+    expect(page.where.updatedAt).toEqual({ lt: cutoff });
+  });
+
+  it('keeps an order out once it has used every attempt, through both absent arms', () => {
+    const where = recoveryEmailDueWhere(cutoff);
+    expect(where.AND[0]).toEqual(unset('recoveryEmailSentAt'));
+    expect(where.AND[1].OR).toEqual(
+      expect.arrayContaining([
+        { recoveryEmailAttempts: null },
+        { recoveryEmailAttempts: { isSet: false } },
+        { recoveryEmailAttempts: { lt: 4 } },
+      ]),
+    );
+  });
+
+  it('claims the attempt on the count the run read, and only on an unsent order', () => {
+    expect(recoveryEmailClaimWhere('o1', 0)).toEqual({
+      id: 'o1',
+      AND: [unset('recoveryEmailSentAt'), unset('recoveryEmailAttempts')],
+    });
+    expect(recoveryEmailClaimWhere('o1', 2)).toEqual({
+      id: 'o1',
+      AND: [unset('recoveryEmailSentAt'), { recoveryEmailAttempts: 2 }],
+    });
+  });
+
+  it('waits longer after each failure, and never longer than the last step', () => {
+    expect(recoveryEmailBackoffMs(0)).toBe(0);
+    expect(recoveryEmailBackoffMs(1)).toBe(30 * 60 * 1000);
+    expect(recoveryEmailBackoffMs(3)).toBe(6 * 60 * 60 * 1000);
+    expect(recoveryEmailBackoffMs(99)).toBe(6 * 60 * 60 * 1000);
+  });
 });
