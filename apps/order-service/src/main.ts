@@ -24,6 +24,7 @@ import './jobs/order-notifications.job';
 import './jobs/case-sweep.job';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { assertCouponUsageIndex } from './utils/coupon-usage-index';
+import { createOrderLimiter } from './utils/create-order-limiter';
 
 const app = express();
 
@@ -36,7 +37,10 @@ app.use(
     credentials:true,
   })
 )
-app.post("/api/create-order", bodyParser.raw({type:"application/json"}), (req,res,next)=>{
+// The webhook is the only path that creates a paid order, so the limiter counts
+// the unsigned path only and never refuses a signed delivery; the comment in
+// utils/create-order-limiter.ts says why at length.
+app.post("/api/create-order", createOrderLimiter(), bodyParser.raw({type:"application/json"}), (req,res,next)=>{
   (req as any).rawBody = req.body;
   next();
 },
