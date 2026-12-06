@@ -19,8 +19,12 @@ export const getAllUsers = async (
     const showDeleted = req.query.showDeleted === "true";
     // `isDeleted: false` is an equality, so a user row written before the
     // column existed matched neither branch and was invisible in both lists.
-    // The live branch is the shared not-deleted predicate, which is $ne and
-    // matches an absent field; the deleted branch stays an equality on true.
+    // The live branch is the shared not-deleted predicate, and it is not a fix
+    // for those rows: measured, `{ isDeleted: { not: true } }` returns only
+    // rows carrying false, so it reaches rows written with the column and cannot
+    // reach a row written before it existed. The backfill is what fixes them
+    // (row 276 open, row 247 partial). The deleted branch stays an equality on
+    // true.
     const where = showDeleted ? { isDeleted: true } : { ...notDeletedRequired };
 
     const [users, totalUsers] = await Promise.all([
