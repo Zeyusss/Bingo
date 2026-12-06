@@ -13,6 +13,7 @@ import Pagination from 'apps/seller-ui/src/shared/components/pagination/Paginati
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
+import { PLATFORM_FEE_RATE, platformFee } from "@packages/utils/platform-fee";
 
 const fetchPayments = async (queryString: string) => {
   const paymentsQueryString = `${queryString}&status=Paid`;
@@ -90,14 +91,15 @@ const SellerPayments = () => {
         header: 'Seller Earning',
         cell: ({ row }: any) => {
           // Cash on delivery pays you in cash, so the whole total is yours; a
-          // card order pays the 10% the payment intent charged, computed in
-          // minor units so it matches Stripe instead of drifting on floats.
+          // card order pays the platform fee the payment intent charged, from
+          // the same shared rate the server charges it with - so this number
+          // cannot drift from what was actually taken.
           const isCashOnDelivery = /cash on delivery|cod/i.test(
             row.original.paymentMethod ?? ''
           );
           const adminFee = isCashOnDelivery
             ? 0
-            : Math.floor(row.original.total * 100 * 0.1) / 100;
+            : platformFee(row.original.total);
           const sellerShare = row.original.total - adminFee;
           return (
             <span className="text-orange-600 font-semibold">
@@ -107,14 +109,14 @@ const SellerPayments = () => {
         },
       },
       {
-        header: 'Platform Fee (10%)',
+        header: `Platform Fee (${Math.round(PLATFORM_FEE_RATE * 100)}%)`,
         cell: ({ row }: any) => {
           const isCashOnDelivery = /cash on delivery|cod/i.test(
             row.original.paymentMethod ?? ''
           );
           const adminFee = isCashOnDelivery
             ? 0
-            : Math.floor(row.original.total * 100 * 0.1) / 100;
+            : platformFee(row.original.total);
           return (
             <span className="text-gray-600 font-semibold">
               {isCashOnDelivery ? 'None (cash)' : formatEgp(adminFee)}

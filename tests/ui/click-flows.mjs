@@ -312,7 +312,19 @@ async function main() {
     await p.waitForTimeout(2000);
     const payBtn = p.getByText(/pay cash on delivery/i).first();
     await payBtn.waitFor({ timeout: 15000 });
+    // Watch the confirm call as well as the click. A refusal and a request that
+    // never left the page both end with no order, and the session id alone
+    // cannot tell them apart; the status and the body can.
+    const codResponse = p
+      .waitForResponse((r) => /confirm-cod-order/.test(r.url()), { timeout: 20000 })
+      .catch(() => null);
     await payBtn.click({ timeout: 15000 });
+    const cod = await codResponse;
+    let codWhy = "the confirm-cod-order request never left the page";
+    if (cod) {
+      const text = await cod.text().catch(() => "(no body)");
+      codWhy = `confirm-cod-order answered ${cod.status()}: ${String(text).replace(/\s+/g, " ").slice(0, 300)}`;
+    }
     // Named by its session, like the flow above: the seeded fixture order also
     // holds this product, and a time window is a guess where the session id is
     // the fact.
@@ -323,7 +335,7 @@ async function main() {
       order = await prisma.orders.findFirst({ where: { userId: data.customer.id, sessionId, paymentMethod: { not: null } }, orderBy: { createdAt: "desc" } });
       if (!order) await sleep(1000);
     }
-    expect(order, `no order for session ${sessionId} after paying from a refreshed checkout`);
+    expect(order, `no order for session ${sessionId} after paying from a refreshed checkout (${codWhy})`);
   });
 
   await flow("customer: a fresh account sees an empty cart, not an error", browser, async (p) => {

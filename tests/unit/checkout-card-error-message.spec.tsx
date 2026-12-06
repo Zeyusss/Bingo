@@ -147,6 +147,87 @@ it("keeps cash on delivery when the refusal is not about the checkout closing", 
   );
 });
 
+// The session this page was opened for is gone: expired, or evicted between
+// requests. Nothing was charged, so "Payment Failed" is a false statement about
+// money that was never taken - and it is the one line a buyer would remember.
+it("says the checkout has closed, not that the payment failed, when the session is gone", async () => {
+  getMock.mockRejectedValueOnce({
+    response: {
+      status: 404,
+      data: {
+        status: "error",
+        message: "This checkout is no longer open, so nothing has been charged. Please start again from your cart.",
+        code: "checkout_session_gone",
+      },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/no longer open, so nothing has been charged/)).toBeTruthy(),
+  );
+  expect(screen.queryByText("Payment Failed")).toBeNull();
+  // Cash on delivery cannot work on a session that does not exist either.
+  expect(screen.queryByText("Pay cash on delivery")).toBeNull();
+});
+
+// The screen is guarded on the state being non-empty, so a refusal that carries
+// the code and no message used to set null and fall straight through: no card
+// form, no closed screen, nothing to read. The server sends the sentence today,
+// and the page now has its own copy of it rather than trusting that it will.
+it("still says the checkout has closed when the refusal carried the code and no message", async () => {
+  getMock.mockRejectedValueOnce({
+    response: {
+      status: 404,
+      data: { status: "error", code: "checkout_session_gone" },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/no longer open, so nothing has been charged/)).toBeTruthy(),
+  );
+  expect(screen.queryByText("Payment Failed")).toBeNull();
+  expect(screen.queryByText("Pay cash on delivery")).toBeNull();
+});
+
+// The retry is only offered for a hold that could not be extended. If the session
+// has gone by the time it runs, the buyer gets the same sentence rather than a
+// failed payment - the retry used to turn an honest refusal into that lie.
+it("says the checkout has closed when the retry finds the session gone", async () => {
+  postMock.mockRejectedValueOnce({
+    response: {
+      status: 503,
+      data: {
+        status: "error",
+        message: "We could not hold this checkout open, so nothing has been charged. Please try again in a moment.",
+        code: "checkout_not_held",
+      },
+    },
+  });
+  getMock.mockResolvedValueOnce(sessionBody).mockRejectedValueOnce({
+    response: {
+      status: 404,
+      data: {
+        status: "error",
+        message: "This checkout is no longer open, so nothing has been charged. Please start again from your cart.",
+        code: "checkout_session_gone",
+      },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+  await waitFor(() =>
+    expect(screen.getByText(/no longer open, so nothing has been charged/)).toBeTruthy(),
+  );
+  expect(screen.queryByText("Payment Failed")).toBeNull();
+});
+
 it("falls back to its own sentence when the server gave none", async () => {
   postMock.mockRejectedValue({ response: { status: 500, data: {} } });
 
