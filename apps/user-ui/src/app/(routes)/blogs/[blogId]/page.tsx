@@ -21,6 +21,7 @@ import { format } from "date-fns";
 import Link from "next/link";
 import { MessageCircle, Facebook, Twitter, Instagram, Linkedin, Copy, Check } from "lucide-react";
 import SafeHtml from "packages/ui/components/safe-html";
+import { pluralise } from "packages/utils/pluralise";
 
 
 const BlogDetailPage = () => {
@@ -319,7 +320,10 @@ const BlogDetailPage = () => {
                   <div className="h-4 w-px bg-gray-300"></div>
                   <div className="flex items-center gap-1 text-gray-500">
                     <MessageCircle className="w-4 h-4" />
-                    <span>{commentsTotal} comments</span>
+                    {/* The total, not the page: the list is paginated (row 377),
+                        so comments.length is one page's worth. The noun still
+                        agrees with it (row 389). */}
+                    <span>{pluralise(commentsTotal, "comment")}</span>
                   </div>
                 </div>
               </div>
@@ -463,7 +467,7 @@ const BlogDetailPage = () => {
                 {/* Comments Section */}
                 <div className="mt-12 pt-8 border-t border-gray-200">
                   <h2 className="text-2xl font-bold text-gray-900 mb-6">
-                    {commentsTotal} Comments
+                    {pluralise(commentsTotal, "Comment", "Comments")}
                   </h2>
                   <div className="space-y-6">
                     {comments.map((comment) => (
