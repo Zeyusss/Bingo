@@ -28,6 +28,13 @@ export const helpPreview = (text: string): string =>
 export const HELP_NOTIFY_RETRY_AFTER_MS = 10 * 60 * 1000;
 
 /**
+ * How far back the sweep reaches: the same window the notice promises. A request
+ * whose window has closed is not a request telling the seller anything still
+ * changes, and it is what an already-open case is too.
+ */
+export const HELP_NOTIFY_WINDOW_MS = CASE_UNLOCK_HOURS * 60 * 60 * 1000;
+
+/**
  * The help requests the seller was never told about.
  *
  * On Mongo an unwritten optional field is absent, not null, so the stamp is
@@ -39,8 +46,23 @@ export const unnotifiedHelpRequestWhere = (
   now: Date,
   olderThanMs: number = HELP_NOTIFY_RETRY_AFTER_MS,
 ) => ({
-  createdAt: { lte: new Date(now.getTime() - olderThanMs) },
-  AND: [unset("sellerNotifiedAt")],
+  // A floor as well as a ceiling. The notice asks the seller to answer within
+  // CASE_UNLOCK_HOURS, and past that window the buyer can already open a case:
+  // telling the seller to answer in 48 hours then is a promise the product
+  // cannot keep, and it made an ancient row indistinguishable from a fresh
+  // failure - which is what turned a few retries into a starved queue.
+  createdAt: {
+    lte: new Date(now.getTime() - olderThanMs),
+    gte: new Date(now.getTime() - HELP_NOTIFY_WINDOW_MS),
+  },
+  AND: [
+    unset("sellerNotifiedAt"),
+    // Nobody to tell: a terminal answer, so the row stops coming back.
+    unset("sellerNotifyAbandonedAt"),
+    // A case is already open on this request, so there is nothing left for the
+    // seller to answer inside the window.
+    unset("caseOpenedAt"),
+  ],
 });
 
 /**
@@ -70,9 +92,16 @@ export const claimableHelpRequestWhere = (
   olderThanMs: number = HELP_NOTIFY_RETRY_AFTER_MS,
 ) => ({
   id,
-  createdAt: { lte: new Date(now.getTime() - olderThanMs) },
+  // The same bounds as the read that found the row, so a request that left the
+  // window since that read loses the claim instead of being notified.
+  createdAt: {
+    lte: new Date(now.getTime() - olderThanMs),
+    gte: new Date(now.getTime() - HELP_NOTIFY_WINDOW_MS),
+  },
   AND: [
     unset("sellerNotifiedAt"),
+    unset("sellerNotifyAbandonedAt"),
+    unset("caseOpenedAt"),
     { OR: [{ sellerNotifyLeaseUntil: { lt: now } }, ...unset("sellerNotifyLeaseUntil").OR] },
   ],
 });
@@ -110,7 +139,23 @@ export async function notifySellerOfHelpRequest(
     where: { id: input.shopId },
     select: { sellerId: true },
   });
-  if (!shop?.sellerId) return null;
+  if (!shop?.sellerId) {
+    // Nobody to tell, and no sweep will change that: a shop with no seller row
+    // does not grow one because the job ran again. Leaving the request unstamped
+    // put it back in the next batch, and twenty-five of them filled the batch
+    // forever - every request created after them was never notified, which is the
+    // failure this sweep exists to fix, made permanent by the sweep itself.
+    //
+    // So the no-seller answer is written down: one document update, atomic on its
+    // own, and the read above stops selecting the row. The lease is cleared in
+    // the same write, so a sweep that dies between the claim and here leaves no
+    // claim behind either.
+    await client.help_requests.update({
+      where: { id: input.helpRequestId },
+      data: { sellerNotifyAbandonedAt: new Date(), sellerNotifyLeaseUntil: null },
+    });
+    return null;
+  }
 
   return client.$transaction(async (tx: any) => {
     await tx.notifications.create({

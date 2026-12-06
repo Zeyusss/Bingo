@@ -906,6 +906,11 @@ model help_requests {
   // the stamp or released when the notification fails. The cron lock fails open,
   // so without this two overlapping sweeps both tell the seller the same thing.
   sellerNotifyLeaseUntil DateTime?
+  // Nobody to tell: the shop has no seller row, so the notice can never be sent.
+  // Written instead of the notice, so the request leaves the retry sweep's read
+  // for good. Without it twenty-five such requests held the batch forever and
+  // every request created after them was never notified.
+  sellerNotifyAbandonedAt DateTime?
   sellerFirstReplyAt DateTime?
   // When "Open a case" unlocks for this ask. Stored rather than computed on
   // read, so the buyer is shown the same moment every time instead of a time
