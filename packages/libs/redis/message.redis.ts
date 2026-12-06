@@ -67,6 +67,27 @@ export const clearUnseenCount = async (
   }
 };
 
+// Clearing only what was actually seen.
+//
+// The set holds one member per unseen message, so removing the members the
+// client rendered leaves the ones it never reached in place - which is the
+// difference between opening a thread and reading it. Deliberately not a
+// fallback to clearUnseenCount when the list is empty: a caller that sends no
+// keys has not told us what it saw, and guessing "everything" is the bug this
+// exists to stop.
+export const clearSeenMessages = async (
+  receiverType: "user" | "seller",
+  conversationId: string,
+  messageKeys: string[]
+) => {
+  if (messageKeys.length === 0) return;
+  try {
+    await redis.srem(unseenKey(receiverType, conversationId), ...messageKeys);
+  } catch (error) {
+    console.error("Failed to clear the seen messages:", error);
+  }
+};
+
 // Reads an online:* key; answers false when Redis is unreachable.
 export const isOnlineKey = async (key: string): Promise<boolean> => {
   try {

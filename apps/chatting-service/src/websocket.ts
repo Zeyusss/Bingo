@@ -10,7 +10,7 @@ import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { registerLiveSender } from "./live-events";
 import { presenceRecipientKeys } from "./presence-recipients";
 import {
-  clearUnseenCount,
+  clearSeenMessages,
   getUnseenCount,
   incrementUnseenCount,
   unseenMessageKey,
@@ -246,6 +246,12 @@ export async function createWebSocketServer(server: HttpServer) {
       }
     };
 
+    // Conversations this socket has already reported a keyless MARK_AS_SEEN
+    // for. The badge is cleared per conversation, so one line per conversation
+    // is the trace that says a client is not sending keys - the failure mode
+    // otherwise is a badge that never clears and a person who cannot say why.
+    const keylessMarkSeen = new Set<string>();
+
     ws.on("message", async (rawMessage) => {
       // A closed session must not get one more message through.
       if (!(await sessionStillValid())) {
@@ -291,10 +297,31 @@ export async function createWebSocketServer(server: HttpServer) {
           if (!conversation) return;
           if (!conversation.participantIds.includes(rawUserId)) return;
 
-          // The badge lives in Redis only, so clearing it here is the whole
+          // The badge lives in Redis only, so clearing here is the whole
           // job: the next push reads the same store every tab reads from.
+          //
+          // Only the messages the client says it rendered. The set holds one
+          // member per unseen message, and this used to delete the whole key,
+          // so loading older history cleared the badge for the newest message
+          // - which the buyer had not reached and may never have seen.
           const receiverType = isSeller ? "seller" : "user";
-          await clearUnseenCount(receiverType, data.conversationId);
+          const seenMessageKeys = Array.isArray(data.seenMessageKeys)
+            ? data.seenMessageKeys.filter(
+                (key: unknown): key is string => typeof key === "string",
+              )
+            : [];
+          if (seenMessageKeys.length === 0) {
+            // Nothing seen, nothing cleared, and no guess: leave the set alone
+            // and leave a trace instead, once per conversation on this socket.
+            if (!keylessMarkSeen.has(data.conversationId)) {
+              keylessMarkSeen.add(data.conversationId);
+              console.warn(
+                `MARK_AS_SEEN without seenMessageKeys from ${registeredUserId} for conversation ${data.conversationId}; the badge is left as it was.`,
+              );
+            }
+            return;
+          }
+          await clearSeenMessages(receiverType, data.conversationId, seenMessageKeys);
         } catch (error) {
           console.error("Failed to clear the unseen badge:", error);
         }
