@@ -10,6 +10,7 @@ jest.mock("@packages/libs/prisma", () => ({
       updateMany: jest.fn(),
     },
     $transaction: jest.fn(),
+    $runCommandRaw: jest.fn(),
   },
 }));
 
@@ -59,6 +60,10 @@ beforeEach(() => {
   // A product whose counter is there: the miss path distinguishes an absent
   // counter and a missing product from a counter that is merely short.
   db.products.findUnique.mockResolvedValue({ id: "product-1", reservedStock: 2 });
+  // No product is missing its counter unless a test says so. Absence is asked
+  // for with a raw command, because Prisma answers the schema default for an
+  // absent field and cannot filter a required field for absence.
+  db.$runCommandRaw.mockResolvedValue({ cursor: { firstBatch: [] } });
   // No rows by default: a session from before the table existed.
   db.stock_reservations.count.mockResolvedValue(0);
   db.stock_reservations.findMany.mockResolvedValue([]);
@@ -411,7 +416,13 @@ describe("releaseReservation", () => {
       { id: "row-1", productId: "product-1", quantity: 2 },
     ]);
     db.products.updateMany.mockResolvedValueOnce({ count: 0 });
-    db.products.findUnique.mockResolvedValue({ id: "product-1", reservedStock: null });
+    // The shape Prisma actually returns for a product with no reservedStock key:
+    // the schema default, present as a number. A mock returning `null` would be
+    // a shape this model cannot produce.
+    db.products.findUnique.mockResolvedValue({ id: "product-1", reservedStock: 0 });
+    db.$runCommandRaw.mockResolvedValue({
+      cursor: { firstBatch: [{ _id: { $oid: "product-1" } }] },
+    });
 
     const out = await releaseReservation({
       sessionId: "session-1",
@@ -427,6 +438,14 @@ describe("releaseReservation", () => {
     const logger = (globalThis as any).__logger;
     expect(logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("no reservedStock counter"),
+    );
+    // Asked the way the reconcile asks it: a raw find filtered on the field
+    // being absent, not a where-clause Prisma would reject for a required Int.
+    expect(db.$runCommandRaw).toHaveBeenCalledWith(
+      expect.objectContaining({
+        find: "products",
+        filter: { _id: { $oid: "product-1" }, reservedStock: null },
+      }),
     );
   });
 
