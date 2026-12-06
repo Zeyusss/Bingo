@@ -8,6 +8,10 @@ const mockToast = { error: jest.fn(), loading: jest.fn() };
 jest.mock("react-hot-toast", () => ({ toast: mockToast }));
 // The two consoles take their toast function from the app shell.
 const toasts: string[] = [];
+import {
+  clearSessionRecoveryNotice,
+  sessionRecoveryNotice,
+} from "../../apps/seller-ui/src/utils/session-recovery";
 const redirect = jest.fn();
 jest.mock("../../apps/user-ui/src/utils/redirect", () => ({ runRedirectToLogin: () => redirect() }));
 const clearSessionData = jest.fn();
@@ -52,6 +56,7 @@ beforeEach(() => {
   clearSessionData.mockClear();
   mockToast.error.mockClear();
   toasts.length = 0;
+  clearSessionRecoveryNotice();
   setSellerToast((message: string) => toasts.push(message));
   setAdminToast((message: string) => toasts.push(message));
 });
@@ -159,7 +164,15 @@ describe.each(clients)("%s", (_name, client, here, loginPath) => {
     }
     expect(post).toHaveBeenCalledTimes(6);
     expect(location.href).toBe(here);
-    expect(toasts.filter((message) => message.includes("Reload"))).toHaveLength(1);
+    if (_name === "seller-ui") {
+      // Row 308: the seller's sentence is a state, not a toast - the condition
+      // lasts until the document reloads, so it is raised into the notice the
+      // dashboard banner subscribes to and stays there.
+      expect(sessionRecoveryNotice()).toContain("Reload");
+      expect(toasts.filter((message) => message.includes("Reload"))).toHaveLength(0);
+    } else {
+      expect(toasts.filter((message) => message.includes("Reload"))).toHaveLength(1);
+    }
   });
 
   it.each([[400], [401]])("signs out when the refresh answers %s", async (status) => {
