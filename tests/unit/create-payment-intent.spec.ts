@@ -121,6 +121,9 @@ const validBody = {
 beforeEach(() => {
   jest.clearAllMocks();
   mockedRedis.get.mockResolvedValue(JSON.stringify(session));
+  // EXPIRE answers 1 for a key it renewed. A key that is gone answers 0 instead
+  // of throwing, which is what one of the cases below is about.
+  mockedRedis.expire.mockResolvedValue(1);
   // clearAllMocks keeps implementations, so the defaults are re-stated here:
   // one live order, and an order to send the buyer to.
   db.orders.count.mockResolvedValue(1);
@@ -396,6 +399,21 @@ describe("createPaymentIntent", () => {
     const { res } = await call(validBody);
 
     expect(res.status).toHaveBeenCalledWith(503);
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // EXPIRE answers 0, not an error, for a key that is already gone: the session
+  // expired between the read at the top and this call. There is no hold left to
+  // slide, so the payment must not start either.
+  it("refuses to start a payment when the session's key is already gone", async () => {
+    mockedRedis.expire.mockResolvedValueOnce(0);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_not_held" }),
+    );
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
 

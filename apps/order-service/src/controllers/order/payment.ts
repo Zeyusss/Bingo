@@ -54,7 +54,12 @@ const slideCheckoutWindow = async (
   if (remainingMs <= 0) return { ok: false, reason: "expired" };
   const seconds = Math.max(1, Math.floor(remainingMs / 1000));
   try {
-    await redis.expire(`payment-session:${sessionId}`, seconds);
+    // EXPIRE answers 0 for a key that is already gone and does not throw, so a
+    // hold that vanished between the read and here is caught by the result and
+    // not only by a Redis error: there is nothing left to slide, and the orders
+    // must not be paid for through a session that no longer exists.
+    const held = await redis.expire(`payment-session:${sessionId}`, seconds);
+    if (held === 0) return { ok: false, reason: "not-held" };
     if (session?.userId) {
       // The per-user pointer has to outlive its session, or a later checkout
       // would not find this one to release its stock.
