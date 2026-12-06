@@ -64,15 +64,18 @@ const expectRateLimited = (res: any) => {
 };
 
 describe("429 answers", () => {
-  it("product-service: header carries the wait, body carries the sentence and the code", () => {
-    const limiter = productLimiter({ windowMs: 60_000, maxRequests: 1, message: "Slow down." });
+  it("product-service: header carries the wait, body carries the sentence and the code", async () => {
+    mockRedis.incr.mockResolvedValueOnce(1).mockResolvedValueOnce(2);
+    mockRedis.pexpire.mockResolvedValue(1);
+    mockRedis.pttl.mockResolvedValue(45000);
+    const limiter = productLimiter({ name: "contract-test", windowMs: 60_000, maxRequests: 1, message: "Slow down." });
     const first = makeRes();
     const next = jest.fn();
-    limiter(makeReq() as any, first, next);
+    await limiter(makeReq() as any, first, next);
     expect(next).toHaveBeenCalled();
 
     const limited = makeRes();
-    limiter(makeReq() as any, limited, jest.fn());
+    await limiter(makeReq() as any, limited, jest.fn());
     expectRateLimited(limited);
     expect(limited.body.message).toBe("Slow down.");
   });

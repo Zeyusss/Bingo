@@ -1,3 +1,4 @@
+import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
 /**
@@ -35,6 +36,7 @@ const perIpAndRoute = (req: any) => {
  * logins from a shared IP never use the allowance up.
  */
 export const loginRateLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-login"),
   windowMs: 15 * 60 * 1000,
   max: attemptsAllowed,
   skipSuccessfulRequests: true,
@@ -56,6 +58,7 @@ export const loginRateLimiter = rateLimit({
  * everyone else behind it.
  */
 export const logoutLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-logout"),
   windowMs: 15 * 60 * 1000,
   max: 20,
   keyGenerator: perIpAndRoute,
@@ -72,6 +75,7 @@ export const logoutLimiter = rateLimit({
  * forgot-password sends an email and must stay limited. Per IP and route.
  */
 export const otpRateLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-otp"),
   windowMs: 15 * 60 * 1000,
   max: attemptsAllowed,
   keyGenerator: perIpAndRoute,
@@ -86,8 +90,30 @@ export const otpRateLimiter = rateLimit({
 /**
  * Looser limit for registration, OTP check and password reset routes when auth-service
  * is reached directly (the gateway already limits these to 5 per minute).
+ *
+ * One shared budget per address, deliberately not per route. Six routes mount
+ * this limiter (user-registration, verify-user, reset-password-user,
+ * seller-registration, verify-seller, reset-password-seller), and 60 per 15
+ * minutes is the ceiling for that address across all of them - the same window
+ * an attacker gets for guessing OTPs and resetting passwords. Keying it per
+ * route, the way the neighbours above are keyed, would have multiplied that
+ * ceiling by six the moment this limiter gained a keyGenerator: an edit that
+ * looked like consistency and was a sixfold loosening. The fixed name in the
+ * key is what says so out loud; the address alone is the identity.
+ *
+ * The gateway keys the opposite way on purpose and neither layer should be
+ * "corrected" to match the other without deciding which problem is being
+ * solved: the gateway's authLimiter is address+path at 5/min because one shared
+ * bucket there locked busy addresses out of everything, so it shapes normal
+ * traffic per route, while this one defends direct access to the service port.
+ * Production-visible ceiling is this one: 60 sensitive auth actions per address
+ * per 15 minutes across all six routes, tighter than the gateway's 75 per route.
+ * A campus or carrier NAT therefore gets 60 in total per quarter hour, which is
+ * the cost of aggregating and is the tighter reading of the two.
  */
 export const sensitiveRouteLimiter = rateLimit({
+  keyGenerator: (req: any) => `sensitive-route:${clientAddress(req)}`,
+  store: new RedisRateLimitStore("auth-sensitive"),
   windowMs: 15 * 60 * 1000,
   max: 60,
   standardHeaders: true,
@@ -104,6 +130,7 @@ export const sensitiveRouteLimiter = rateLimit({
  * account (falling back to the IP when there is no account yet) per 15 minutes.
  */
 export const changePasswordLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-change-password"),
   windowMs: 15 * 60 * 1000,
   max: 5,
   standardHeaders: true,

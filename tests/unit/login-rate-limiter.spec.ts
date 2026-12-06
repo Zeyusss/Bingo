@@ -1,3 +1,4 @@
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: require("./helpers/limiter-redis").mockRedis }));
 // The login limiter was one bucket for every login route, keyed on IP alone, and
 // successful logins counted. One shared IP (campus, office, mobile carrier NAT)
 // therefore locked everyone out, admins included, after 10 attempts.
