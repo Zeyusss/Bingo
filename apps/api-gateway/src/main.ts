@@ -1,6 +1,7 @@
 import express, { Request, Response, NextFunction } from "express";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
+import { originBackstop } from "@packages/middleware/origin-backstop";
 import cors from "cors";
 import proxy from "express-http-proxy";
 import morgan from "morgan";
@@ -100,22 +101,11 @@ app.use(
   })
 );
 
-// CSRF backstop next to the SameSite=Lax cookies: a state-changing request
-// that carries an Origin header must come from one of our own sites. API
-// clients (curl, scripts, server-to-server) send no Origin and are unaffected;
-// browsers always send one on cross-site POSTs, where a forgery dies here.
-const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const allowedOrigins = new Set(corsOrigins.map((o) => o.trim()));
-app.use((req: Request, res: Response, next: NextFunction) => {
-  const origin = req.headers.origin;
-  if (STATE_CHANGING.has(req.method) && origin && !allowedOrigins.has(origin)) {
-    return res
-      .status(403)
-      .json({ status: "error", message: "Unsupported request origin." });
-  }
-  next();
-  return;
-});
+// CSRF backstop next to the SameSite=Lax cookies; what it covers and what it
+// does not is written in packages/middleware/origin-backstop.ts. It stays
+// above every proxy mount, the Stripe webhook included, and
+// tests/unit/origin-backstop.spec.ts fails if it moves below one or is dropped.
+app.use(originBackstop(corsOrigins));
 
 app.use(morgan("dev"));
 
