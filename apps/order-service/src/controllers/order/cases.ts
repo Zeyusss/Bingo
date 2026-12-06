@@ -10,15 +10,31 @@ import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import {
   CASE_TYPES,
+  CASE_UNLOCK_HOURS,
   adminRequestDueAt,
   caseEligibility,
   caseUnlockAt,
   canTransition,
 } from "../../utils/case-rules";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
+const logger = createLogger("order-service");
+
 const isCashOrder = (order: any) => !order?.paymentIntentId;
+
+/** How a claim reads in a notification, so the seller knows what to look at. */
+const HELP_TYPE_LABELS: Record<string, string> = {
+  not_received: "the parcel never arrived",
+  damaged: "it arrived damaged",
+  not_as_described: "it is not as described",
+  other: "something else is wrong",
+};
+
+/** The buyer's own words, shortened: a notification is a glance, not the case. */
+const helpPreview = (text: string): string =>
+  text.length <= 200 ? text : `${text.slice(0, 197)}...`;
 
 
 /** The buyer's own order, or nothing. A wrong id and someone else's look the same. */
@@ -71,6 +87,45 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
         }),
       },
     });
+
+    // The seller has CASE_UNLOCK_HOURS to answer before the buyer may open a
+    // case, so they have to hear about the ask. sellerNotifiedAt is written only
+    // when the notification was actually created: the field means "the seller
+    // was told", and a failed write must not leave a row claiming a notice that
+    // never went out. Neither failure costs the buyer their request - it is
+    // already created, and it is their record of asking.
+    try {
+      const shop = await prisma.shops.findUnique({
+        where: { id: order.shopId },
+        select: { sellerId: true },
+      });
+      if (!shop?.sellerId) {
+        logger.warning(
+          `Help request ${helpRequest.id} on order ${order.id}: shop ${order.shopId} has no seller to notify.`,
+        );
+      } else {
+        await prisma.notifications.create({
+          data: {
+            title: "A buyer needs help with an order",
+            message:
+              `Order ${order.id}: ${HELP_TYPE_LABELS[String(type)] ?? "a problem was reported"}. ` +
+              `"${helpPreview(text)}" Answer within ${CASE_UNLOCK_HOURS} hours, or the buyer can open a case.`,
+            creatorId: String(userId),
+            receiverId: shop.sellerId,
+            redirect_link: "/dashboard/orders",
+          },
+        });
+        await prisma.help_requests.update({
+          where: { id: helpRequest.id },
+          data: { sellerNotifiedAt: new Date() },
+        });
+      }
+    } catch (notifyError: any) {
+      logger.warning(
+        `Could not tell the seller about help request ${helpRequest.id} on order ${order.id}: ${notifyError?.message || notifyError}`,
+      );
+    }
+
     return res.status(201).json({ helpRequest });
   } catch (error: any) {
     return next(error);
