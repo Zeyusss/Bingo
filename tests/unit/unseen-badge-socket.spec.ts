@@ -61,7 +61,7 @@ jest.mock("@packages/middleware/verify-access-token", () => ({
 
 // One thread per buyer, with the partner they are talking to.
 const THREADS: Record<string, { id: string; participantIds: string[] }> = {
-  c1: { id: "c1", participantIds: ["u1", "u2"] },
+  c1: { id: "c1", participantIds: ["u1", "u2", "s1"] },
   c2: { id: "c2", participantIds: ["u2", "u3"] },
 };
 
@@ -82,9 +82,11 @@ jest.mock("@packages/libs/prisma", () => ({
 import { createWebSocketServer } from "../../apps/chatting-service/src/websocket";
 
 const open = (port: number, token: string) =>
-  new Promise<{ ws: WebSocket }>((resolve, reject) => {
+  new Promise<{ ws: WebSocket; frames: any[] }>((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { cookie: `token=${token}` } });
-    ws.on("open", () => resolve({ ws }));
+    const frames: any[] = [];
+    ws.on("message", (raw) => frames.push(JSON.parse(raw.toString())));
+    ws.on("open", () => resolve({ ws, frames }));
     ws.on("error", reject);
   });
 
@@ -190,6 +192,115 @@ it("clears at most the capped number of keys and says it truncated", async () =>
   expect(sent[499]).toBe(keys[499]);
   expect(warn).toHaveBeenCalledTimes(1);
   expect(String(warn.mock.calls[0][0])).toContain("600");
+
+  buyer.ws.close();
+  await wait(100);
+});
+
+// Row 386: the badge clear had the send's budget, and over the limit it was
+// dropped in silence - so a reader who scrolled a long thread lost the clears
+// and then had a real message refused as "sending too fast".
+it("does not spend the send budget: a message still sends after a long scroll of clears", async () => {
+  const buyer = await open(port, "u1:user");
+  await wait(100);
+
+  // Far more clears than the 30-a-minute send allowance.
+  for (let index = 0; index < 40; index++) {
+    markSeen(buyer.ws, {
+      conversationId: "c1",
+      seenMessageKeys: ["seller:s1:2026-12-06T09:00:00.000Z"],
+    });
+  }
+  await wait(400);
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+      clientMessageId: "temp-scroll",
+    }),
+  );
+  await wait(400);
+
+  const rateLimited = buyer.frames.filter(
+    (frame) => frame.type === "ERROR" && frame.payload?.code === "rate_limited",
+  );
+  expect(rateLimited).toHaveLength(0);
+  // The send went through: the sender's own echo is the proof it was stored and
+  // announced rather than refused.
+  expect(buyer.frames.filter((frame) => frame.type === "NEW_MESSAGE")).toHaveLength(1);
+
+  buyer.ws.close();
+  await wait(100);
+});
+
+it("answers a badge clear it refuses, instead of dropping it in silence", async () => {
+  const buyer = await open(port, "u1:user");
+  await wait(100);
+
+  for (let index = 0; index < 121; index++) {
+    markSeen(buyer.ws, {
+      conversationId: "c1",
+      seenMessageKeys: ["seller:s1:2026-12-06T09:00:00.000Z"],
+    });
+  }
+  await wait(600);
+
+  const refused = buyer.frames.filter((frame) => frame.type === "SEEN_NOT_CLEARED");
+  expect(refused).toHaveLength(1);
+  expect(refused[0].payload).toMatchObject({ conversationId: "c1", code: "rate_limited" });
+  // The first 120 cleared; the 121st was answered and did not.
+  expect(messageRedis.clearSeenMessages).toHaveBeenCalledTimes(120);
+
+  buyer.ws.close();
+  await wait(100);
+});
+
+// The constant and the counter together: 120 is the clear's limit, and it is
+// not the send's. Thirty sends spend the send allowance first, so this case also
+// proves the two budgets are separate - and it is the only case that would fail
+// if SEEN_RATE_LIMIT were quietly lowered, which the earlier refusal case would
+// not catch (it never reaches a send at all).
+it("refuses the 121st clear inside a minute, after the send allowance is spent", async () => {
+  const buyer = await open(port, "u1:user");
+  await wait(100);
+
+  for (let index = 0; index < 30; index++) {
+    buyer.ws.send(
+      JSON.stringify({
+        toUserId: "s1",
+        conversationId: "c1",
+        messageBody: `message ${index}`,
+        senderType: "user",
+        clientMessageId: `temp-${index}`,
+      }),
+    );
+  }
+  await wait(400);
+
+  for (let index = 0; index < 121; index++) {
+    markSeen(buyer.ws, {
+      conversationId: "c1",
+      seenMessageKeys: ["seller:s1:2026-12-06T09:00:00.000Z"],
+    });
+  }
+  await wait(800);
+
+  // The send allowance is spent, and the clears were still served: 120 of them.
+  expect(messageRedis.clearSeenMessages).toHaveBeenCalledTimes(120);
+  const refused = buyer.frames.filter((frame) => frame.type === "SEEN_NOT_CLEARED");
+  expect(refused).toHaveLength(1);
+  expect(refused[0].payload).toMatchObject({
+    conversationId: "c1",
+    code: "rate_limited",
+    message: "The badge could not be cleared just now; it is left as it was.",
+  });
+  // And nothing about that refusal took a message off the screen.
+  expect(
+    buyer.frames.filter((frame) => frame.type === "ERROR" && frame.payload?.code === "rate_limited"),
+  ).toHaveLength(0);
 
   buyer.ws.close();
   await wait(100);

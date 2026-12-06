@@ -310,9 +310,18 @@ export async function createWebSocketServer(server: HttpServer) {
 
     let messageCount = 0;
     const RATE_LIMIT = 30;
+    // Row 386: a badge clear has its own budget. It used to spend the send
+    // slot, so scrolling a long thread could exhaust the 30-a-minute allowance
+    // and the next real message was refused as "sending too fast" - a reader
+    // punished for reading. One clear is sent per rendered batch rather than
+    // per message, so 120 a minute is far above what scrolling produces and
+    // still bounds the frame.
+    let seenCount = 0;
+    const SEEN_RATE_LIMIT = 120;
     const RATE_WINDOW_MS = 60 * 1000;
     const rateInterval = setInterval(() => {
       messageCount = 0;
+      seenCount = 0;
     }, RATE_WINDOW_MS);
 
     const isSeller = decoded.role === "seller";
@@ -425,11 +434,40 @@ export async function createWebSocketServer(server: HttpServer) {
       // answered with the send-failure frame - a stored message shown as failed
       // would send the buyer round again and store it twice.
       if (data?.type === "MARK_AS_SEEN") {
-        // It spends the same rate-limit slot a message does, as it did before
-        // the shape check moved above the counter, and over the limit it is
-        // dropped rather than answered: there is nothing on screen to correct.
-        if (messageCount >= RATE_LIMIT) return;
-        messageCount++;
+        // Row 386: its own budget, and a refusal the client can see. It used to
+        // spend the send slot and, over the limit, return in silence - so a
+        // scroller's badge clears vanished with nothing logged, and the same
+        // counter then refused their next real message. The answer is not the
+        // ERROR frame a failed send gets: that would take a stored message off
+        // the screen. It is its own frame, so the client can tell the two apart.
+        if (seenCount >= SEEN_RATE_LIMIT) {
+          reportOnce(
+            "seen-rate-limited",
+            registeredUserId,
+            typeof data.conversationId === "string" ? data.conversationId : "unknown",
+            `MARK_AS_SEEN from ${registeredUserId} refused: more than ${SEEN_RATE_LIMIT} badge clears in a minute. The badge is left as it was.`,
+          );
+          try {
+            ws.send(
+              JSON.stringify({
+                type: "SEEN_NOT_CLEARED",
+                payload: {
+                  conversationId: data.conversationId,
+                  code: "rate_limited",
+                  // What actually happens: nothing retries. The badge keeps the count it
+                  // had until the reader opens the thread again, which is what sends the
+                  // next clear. Saying "it will clear on the next read" would promise a
+                  // retry the code does not make.
+                  message: "The badge could not be cleared just now; it is left as it was.",
+                },
+              }),
+            );
+          } catch (error) {
+            console.error("Failed to tell the reader the badge was not cleared:", error);
+          }
+          return;
+        }
+        seenCount++;
         try {
           if (!data.conversationId) return;
 
