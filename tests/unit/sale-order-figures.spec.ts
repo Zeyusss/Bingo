@@ -83,7 +83,10 @@ beforeEach(() => {
 describe("the one definition", () => {
   it("is a single paid status, exported once", () => {
     expect(SALE_ORDER_STATUS).toBe("Paid");
-    expect(saleOrderWhere()).toEqual({ status: "Paid" });
+    expect(saleOrderWhere()).toEqual({ status: "Paid", isDeleted: false });
+    // The documented exception, for a figure that has to keep counting money that
+    // was taken even for an order since removed from the record.
+    expect(saleOrderWhere({ includeDeleted: true })).toEqual({ status: "Paid" });
 
     const roots = ["apps", "packages"];
     const hits: string[] = [];
@@ -119,7 +122,9 @@ describe("seller dashboard, top-selling products", () => {
 
     expect(db.order_items.findMany).toHaveBeenCalledTimes(1);
     const where = db.order_items.findMany.mock.calls[0][0].where;
-    expect(orderClauseOf(where)).toEqual({ status: "Paid" });
+    // The pair, not just the status: saleOrderWhere excludes soft-deleted orders by
+    // default, so a removed order's lines stop counting as sold units here too.
+    expect(orderClauseOf(where)).toEqual({ status: "Paid", isDeleted: false });
   });
 
   it("does not count an abandoned or cancelled line as sold", async () => {
