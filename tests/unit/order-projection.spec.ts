@@ -487,12 +487,35 @@ describe("the seller's order list", () => {
     const orders = await runSeller();
 
     expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "items", "user"].sort());
-    expect(Object.keys(orders[0].user).sort()).toEqual(["avatar", "email", "id", "name"]);
+    // The row the mock returns carries the buyer's email, as a wider query
+    // would: the response must still not, and neither may the query ask for it.
+    expect(Object.keys(orders[0].user).sort()).toEqual(["avatar", "id", "name"]);
+    expect(orders[0].user).not.toHaveProperty("email");
+    expect(db.orders.findMany.mock.calls[0][0].select.user.select).toEqual({
+      id: true,
+      name: true,
+      avatar: { select: { url: true } },
+    });
     expect(Object.keys(orders[0].user.avatar)).toEqual(["url"]);
     expect(orders[0].user.avatar.url).toBe("avatar.png");
     expect(Object.keys(orders[0].items[0]).sort()).toEqual(
       ["personalizationData", "price", "productId", "quantity", "selectedOptions"].sort(),
     );
+  });
+
+  it("does not search by the buyer's email either", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(0);
+    await getSellerOrders(
+      { seller: { id: "seller-1" }, query: { search: "z@example.com" } } as any,
+      makeRes(),
+      jest.fn(),
+    );
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    const arms = JSON.stringify(where);
+    expect(arms).not.toContain('"email"');
+    // Searching by the buyer's name still works.
+    expect(arms).toContain('"name"');
   });
 
   // The defect the reviewer found next door: the rows used to go back as they
