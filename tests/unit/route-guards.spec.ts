@@ -352,6 +352,18 @@ describe("every route carries its guard", () => {
         expect(ok("auth", "isAuthenticatedFresh is the whole check").join("")).toMatch(/auth\+fresh/);
       });
 
+      it("reads the guard names without regard to case, like the prose half", () => {
+        for (const reason of ["isauthenticated checks this", "ISADMIN checks this", "a buyer's own rows; HASUSERACCOUNT"]) {
+          const rules = rulesWith("unguarded-read", [read(reason)]);
+          expect(rules).toContain("allowance-basis");
+          expect(rules).toContain("unguarded-route");
+        }
+        // The case-insensitive match keeps the word boundary.
+        expect(
+          entryProblems({ method: "POST", path: "/p", basis: "guarded", guard: "auth+fresh", reason: "isauthenticatedfresh is the check" } as any),
+        ).toEqual([]);
+      });
+
       it("still accepts a plain public reason", () => {
         expect(entryProblems(read("the storefront's three-product rail") as any)).toEqual([]);
         expect(entryProblems(read("sign-in") as any)).toEqual([]);

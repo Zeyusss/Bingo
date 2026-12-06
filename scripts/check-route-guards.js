@@ -139,8 +139,15 @@ const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
 // forms are looser ("guarded", "requires a login", "signed in"): an entry with
 // no `guard` may not use them, because prose is the thing 288 found waiving
 // unconditionally.
+//
+// What this net covers and what it does not: the names are exact, derived from
+// GUARDS' keys, and matched without regard to case. The prose half is a short
+// list of phrases and a partial net: "behind the session", "needs auth",
+// "auth'd", "for members only", "requires a token" and "account holders only" all
+// pass it. A reason worded some other way is not caught; do not read a green run
+// as proof that no reason leans on a guard it does not name.
 const GUARD_PROSE = /\b(guarded|gated|authenticated|requires? (?:an? )?(?:login|sign-?in|session|account)|(?:logged|signed)[- ]in)\b/i;
-const guardNamesIn = (text) => Object.keys(GUARDS).filter((name) => new RegExp(`\\b${name}\\b`).test(text));
+const guardNamesIn = (text) => Object.keys(GUARDS).filter((name) => new RegExp(`\\b${name}\\b`, "i").test(text));
 const ROLE_WORDS = /\b(buyers?|customers?|sellers?|admins?|users?|shoppers?)\b/i;
 
 // What an entry may claim, checked against what its basis can prove. Returns the
