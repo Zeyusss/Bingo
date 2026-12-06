@@ -209,6 +209,53 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_user_usage;
   });
 
+  // A seller can own more than one shop, and a coupon is scoped to a seller. With
+  // both shops in one cart, each order used to take the coupon's full value up to
+  // its own eligible lines: a 20 EGP coupon over 100 of eligible items in one shop
+  // and 30 in the other wrote 20 off both, so the orders summed to 90 while the
+  // intent charged 110 - the buyer paid 20 more than the orders said, and every
+  // per-order figure taken from that total was wrong with it.
+  it("spends the coupon once across the cart, not once per shop", async () => {
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE20",
+      discount: 20,
+      discountAmount: 20,
+      discountType: "flat",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a", "product-b"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-2", perUserLimit: null, maxUses: null, usedCount: 0 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
+
+    const { res } = await call(undefined, { coupon: { code: "SAVE20" } });
+
+    expect(res.status).toHaveBeenCalledWith(201);
+
+    const totals = db.orders.create.mock.calls.map((call: any[]) => call[0].data.total);
+    // 100 - 20 in the first shop, 30 - 0 in the second.
+    expect(totals.sort((a: number, b: number) => a - b)).toEqual([30, 80]);
+    // Which is exactly the 130 subtotal less the 20 the session total subtracted.
+    expect(totals.reduce((sum: number, value: number) => sum + value, 0)).toBe(110);
+
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+    delete (db as any).coupon_user_usage;
+  });
+
   it("holds no use when the coupon takes nothing off", async () => {
     // The code resolves but its discount is 0, so the order it belongs to carries
     // no coupon code. A claim here would spend the buyer's allowance on a

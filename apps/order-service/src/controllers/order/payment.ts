@@ -1169,6 +1169,17 @@ export const createPaymentSession = async (
             }
           }
 
+          // The coupon's value is spent once across the cart. Each shop's order
+          // takes what is left of it, capped at that shop's own eligible lines,
+          // so the orders' discounts add up to exactly what the session total
+          // subtracted. Without the running remainder every shop took the full
+          // value up to its own items: a seller with two shops in one cart, a
+          // 200 coupon and 300 of eligible lines in each, wrote 200 off both
+          // orders - 400 of discount against 200 taken - so the intent charged
+          // 200 more than the orders sum to, and every per-order fee figure
+          // taken from that total was wrong with it.
+          let couponDiscountLeft = Number(validatedCoupon?.discountAmount ?? 0);
+
           for (const shopId in cartByShop) {
             const shopItems = cartByShop[shopId];
 
@@ -1189,11 +1200,14 @@ export const createPaymentSession = async (
               .reduce((sum, item) => sum + item.quantity * item.sale_price, 0);
             const shopDiscount =
               discountedTotalHere > 0
-                ? Math.min(
-                    validatedCoupon!.discountAmount || 0,
-                    discountedTotalHere,
-                  )
+                ? Math.min(couponDiscountLeft, discountedTotalHere)
                 : 0;
+            // The rest of the coupon goes to the next shop in the cart. The
+            // coupon is capped at the cart's eligible total when it is validated,
+            // so this reaches zero by the last eligible shop rather than leaving
+            // a discount the buyer never got.
+            couponDiscountLeft =
+              Math.round((couponDiscountLeft - shopDiscount) * 100) / 100;
             const orderTotal = Math.max(
               0,
               orderTotalBeforeDiscount - shopDiscount,
