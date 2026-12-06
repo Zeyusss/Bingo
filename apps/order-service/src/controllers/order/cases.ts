@@ -239,7 +239,14 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       data: { sellerFirstReplyAt: now },
     });
     if (claim.count === 0) {
-      return sendApiError(res, 409, "This request was already answered.");
+      // Two ways to lose the claim, and they are different sentences: another
+      // answer got there first, or the buyer opened a case while this one was in
+      // flight. Telling a seller "already answered" when they never answered is
+      // the kind of refusal that reads as the product being broken.
+      const after = await prisma.help_requests.findUnique({ where: { id: helpRequest.id } });
+      return after?.caseOpenedAt
+        ? sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.")
+        : sendApiError(res, 409, "This request was already answered.");
     }
 
     let written: { conversationId: string; messageId: string };
@@ -257,12 +264,29 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       });
     } catch (writeError: any) {
       // The claim is the only thing that has happened, so it is the only thing
-      // to take back: a stamp with no line would say the seller answered a buyer
-      // who was never told. Released, the request is answerable again.
-      await prisma.help_requests.updateMany({
-        where: { id: helpRequest.id, sellerFirstReplyAt: now },
-        data: { sellerFirstReplyAt: null },
-      });
+      // to take back: a stamp with no line says the seller answered a buyer who
+      // was never told. Released, the request is answerable again.
+      //
+      // Retried, and then said out loud. A release that fails silently is the
+      // worst of the three outcomes: the stamp stays, the buyer has no line, and
+      // the request can never be answered again by anyone. It is logged at error
+      // with the request and the order so a person can clear the stamp by hand.
+      let released = false;
+      for (let attempt = 0; attempt < 3 && !released; attempt += 1) {
+        try {
+          const undone = await prisma.help_requests.updateMany({
+            where: { id: helpRequest.id, sellerFirstReplyAt: now },
+            data: { sellerFirstReplyAt: null },
+          });
+          released = undone.count > 0;
+        } catch (releaseError: any) {
+          if (attempt === 2) {
+            logger.error(
+              `Help request ${helpRequest.id} on order ${helpRequest.orderId} is stamped answered but has no line and no notice: the release failed (${releaseError?.message}). Clear sellerFirstReplyAt on that request so the seller can answer it.`,
+            );
+          }
+        }
+      }
       throw writeError;
     }
 

@@ -8,6 +8,9 @@
 // person's bubble - so the line carries kind "system" and senderType "system"
 // with the seller's id, and both inboxes render it as a line.
 const prisma: any = {
+  // Both writes go through one transaction, so the mock runs the callback with
+  // itself as the client.
+  $transaction: jest.fn(async (fn: any) => fn(prisma)),
   shops: { findUnique: jest.fn() },
   help_requests: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
   orders: { findMany: jest.fn() },
@@ -18,6 +21,17 @@ const prisma: any = {
 };
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
+
+const mockLoggerError = jest.fn();
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({
+    info: jest.fn(),
+    warning: jest.fn(),
+    error: (...args: any[]) => mockLoggerError(...args),
+    success: jest.fn(),
+    debug: jest.fn(),
+  }),
+}));
 
 import {
   answerHelpRequest,
@@ -60,6 +74,7 @@ beforeEach(() => {
   prisma.conversationGroup.findFirst.mockResolvedValue({ id: "conv-1" });
   prisma.message.create.mockResolvedValue({ id: "msg-1" });
   prisma.notifications.create.mockResolvedValue({ id: "note-1" });
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
 });
 
 it("writes an accept as a system line in the pair's chat and stamps the answer", async () => {
@@ -204,4 +219,54 @@ describe("the seller limiter", () => {
     expect(block).toContain("req.seller?.id");
     expect(block).not.toContain("byUser: true");
   });
+
+// The two writes are one transaction, so a half-written answer cannot exist: a
+// line with no notice leaves the buyer reading an answer the retry writes again,
+// and a notice with no line sends them to an empty chat.
+it("writes the line and the notice in one transaction", async () => {
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  expect(prisma.message.create).toHaveBeenCalledTimes(1);
+  expect(prisma.notifications.create).toHaveBeenCalledTimes(1);
+});
+
+it("releases the stamp when the notice fails after the line, because the line is rolled back with it", async () => {
+  // The transaction is what makes this "nothing was written": message.create
+  // succeeded inside it, the notice did not, so the line is gone too.
+  prisma.notifications.create.mockRejectedValueOnce(new Error("notifications are down"));
+  prisma.$transaction.mockImplementationOnce(async (fn: any) => {
+    throw new Error("transaction rolled back");
+  });
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(prisma.help_requests.updateMany).toHaveBeenCalledTimes(2);
+  expect(prisma.help_requests.updateMany.mock.calls[1][0].data.sellerFirstReplyAt).toBeNull();
+  expect(next).toHaveBeenCalledWith(expect.any(Error));
+  expect(res.status).not.toHaveBeenCalledWith(200);
+});
+
+it("says loudly when the release itself fails, instead of leaving a silent unanswerable request", async () => {
+  prisma.message.create.mockRejectedValueOnce(new Error("mongo is down"));
+  prisma.$transaction.mockImplementationOnce(async () => {
+    throw new Error("mongo is down");
+  });
+  // The claim succeeded, so the first updateMany is the claim; every release
+  // attempt after it fails.
+  prisma.help_requests.updateMany
+    .mockResolvedValueOnce({ count: 1 })
+    .mockRejectedValue(new Error("mongo is still down"));
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  // Retried rather than given up on in one go.
+  expect(prisma.help_requests.updateMany.mock.calls.length).toBeGreaterThanOrEqual(4);
+  const logged = mockLoggerError.mock.calls.map((call) => String(call[0]));
+  expect(logged.some((line) => line.includes("the release failed") && line.includes("req-1"))).toBe(true);
+  expect(next).toHaveBeenCalledWith(expect.any(Error));
+});
 });

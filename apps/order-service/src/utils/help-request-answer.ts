@@ -92,30 +92,37 @@ export async function recordHelpAnswer(
     answer: input.answer,
   });
 
-  const message = await client.message.create({
-    data: {
-      conversationId: conversation.id,
-      // Nobody's id: a system line attributed to the seller reads to the buyer
-      // as the seller having said it. Who answered is the stamp on the request.
-      senderId: SYSTEM_SENDER_ID,
-      senderType: SYSTEM_SENDER_TYPE,
-      kind: "system",
-      content,
-      createdAt: now,
-    },
-  });
-
-  await client.notifications.create({
-    data: {
-      ...helpAnswerNotification({
-        orderId: input.helpRequest.orderId,
-        type: input.helpRequest.type,
-        answer: input.answer,
+  // Both writes or neither. Apart, a line that landed with no notice left the
+  // buyer reading an answer the seller's retry would write again, and a notice
+  // that landed with no line told the buyer to open a chat with nothing in it.
+  const message = await client.$transaction(async (tx: any) => {
+    const written = await tx.message.create({
+      data: {
         conversationId: conversation.id,
-      }),
-      creatorId: input.sellerId,
-      receiverId: input.helpRequest.userId,
-    },
+        // Nobody's id: a system line attributed to the seller reads to the buyer
+        // as the seller having said it. Who answered is the stamp on the request.
+        senderId: SYSTEM_SENDER_ID,
+        senderType: SYSTEM_SENDER_TYPE,
+        kind: "system",
+        content,
+        createdAt: now,
+      },
+    });
+
+    await tx.notifications.create({
+      data: {
+        ...helpAnswerNotification({
+          orderId: input.helpRequest.orderId,
+          type: input.helpRequest.type,
+          answer: input.answer,
+          conversationId: conversation.id,
+        }),
+        creatorId: input.sellerId,
+        receiverId: input.helpRequest.userId,
+      },
+    });
+
+    return written;
   });
 
   return { conversationId: conversation.id, messageId: message?.id ?? "" };
