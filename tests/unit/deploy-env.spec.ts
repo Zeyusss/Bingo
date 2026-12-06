@@ -18,8 +18,13 @@ it("accepts the ordinary deploy: unset SameSite, production", () => {
   expect(effective.secure).toBe(true);
 });
 
-it("accepts SameSite=none when the deploy is genuinely cross-site", () => {
-  expect(problemsOf({ NODE_ENV: "production", COOKIE_SAME_SITE: "none" })).toBe("");
+it("accepts SameSite=none when the deploy is genuinely cross-site and names its origins", () => {
+  expect(problemsOf({ NODE_ENV: "production", COOKIE_SAME_SITE: "none", CORS_ORIGINS: "https://shop.example.com" })).toBe("");
+});
+
+it("refuses SameSite=none with no CORS_ORIGINS, since the Origin check would be the only control and unconfigured", () => {
+  expect(problemsOf({ NODE_ENV: "production", COOKIE_SAME_SITE: "none" })).toContain("CORS_ORIGINS");
+  expect(problemsOf({ NODE_ENV: "production", COOKIE_SAME_SITE: "none", CORS_ORIGINS: "   " })).toContain("CORS_ORIGINS");
 });
 
 it("refuses SameSite=none on a deploy that is not Secure", () => {
@@ -51,23 +56,26 @@ it("exits 1 as a CLI when the environment is wrong, and 0 when it is right", () 
 // rather than importing it. This is the guard against the two drifting apart:
 // same inputs, same verdict.
 describe("the deploy script and the gateway's boot guard agree", () => {
-  const table: Array<{ sameSite?: string; secure?: string; nodeEnv?: string }> = [
+  const table: Array<{ sameSite?: string; secure?: string; nodeEnv?: string; corsOrigins?: string }> = [
     {},
     { sameSite: "lax" },
     { sameSite: "strict" },
     { sameSite: "none", nodeEnv: "production" },
+    { sameSite: "none", nodeEnv: "production", corsOrigins: "https://shop.example.com" },
+    { sameSite: "none", nodeEnv: "production", corsOrigins: "  " },
     { sameSite: "none", secure: "true", nodeEnv: "development" },
+    { sameSite: "none", secure: "true", nodeEnv: "development", corsOrigins: "https://shop.example.com" },
     { sameSite: "none", nodeEnv: "development" },
     { sameSite: "None", nodeEnv: "production" },
     { sameSite: "Lax", nodeEnv: "production" },
-    { sameSite: " none ", nodeEnv: "production" },
+    { sameSite: " none ", nodeEnv: "production", corsOrigins: "https://shop.example.com" },
     { sameSite: "", nodeEnv: "production" },
   ];
 
   it.each(table)("agrees on %j", (row) => {
     const secure = row.secure === "true" || row.nodeEnv === "production";
-    const guard = cookieSameSiteProblem(row.sameSite, row.secure, row.nodeEnv);
-    const script = sameSiteProblem(row.sameSite, secure);
+    const guard = cookieSameSiteProblem(row.sameSite, row.secure, row.nodeEnv, row.corsOrigins);
+    const script = sameSiteProblem(row.sameSite, secure, row.corsOrigins);
 
     expect(Boolean(script)).toBe(Boolean(guard));
     if (guard && script) expect(script).toBe(guard);
