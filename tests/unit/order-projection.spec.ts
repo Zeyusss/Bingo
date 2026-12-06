@@ -52,6 +52,7 @@ import {
   getUserOrders,
   getRecentOrders,
   getSellerOrders,
+  getAdminOrders,
 } from "../../apps/order-service/src/controllers/order";
 import {
   orderDetailSelect,
@@ -521,6 +522,76 @@ describe("the seller's order list", () => {
 
     const args = db.orders.findMany.mock.calls[0][0];
     expect(args).not.toHaveProperty("include");
+    expect(args.select).not.toHaveProperty("refundNote");
+    expect(args.select).not.toHaveProperty("needsReconciliationAt");
+  });
+});
+
+describe("the admin order search", () => {
+  const runAdminSearch = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...fullOrderRow(),
+        user: {
+          id: BUYER_ID,
+          name: "Zeyad",
+          email: "z@example.com",
+          phone: "+201068914750",
+          role: "user",
+          password: "hash",
+          tokenVersion: 3,
+          isBlocked: false,
+        },
+        shop: {
+          id: "6512a1b2c3d4e5f60718293c",
+          name: "Zeyad's shop",
+          slug: "zeyads-shop",
+          address: "1 Market St",
+          sellerId: "seller-1",
+          coverBanner: "banner.png",
+          socialLinks: [{ x: "@zeyad" }],
+        },
+      },
+    ]);
+    db.orders.count.mockResolvedValue(1);
+    await getAdminOrders({ query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  it("carries the admin line fields, a buyer name and a shop name", async () => {
+    const orders = await runAdminSearch();
+
+    expect(Object.keys(orders[0]).sort()).toEqual([...LINE_KEYS, "shop", "user"].sort());
+    expect(orders[0].user).toEqual({ id: BUYER_ID, name: "Zeyad" });
+    expect(orders[0].shop).toEqual({ id: "6512a1b2c3d4e5f60718293c", name: "Zeyad's shop" });
+  });
+
+  it("does not hand the search the buyer's email, phone, role or flags", async () => {
+    const orders = await runAdminSearch();
+
+    for (const internal of ["email", "phone", "role", "password", "tokenVersion", "isBlocked"]) {
+      expect(Object.keys(orders[0].user)).not.toContain(internal);
+    }
+  });
+
+  it("does not hand the search the shop's address, seller id or social links", async () => {
+    const orders = await runAdminSearch();
+
+    for (const internal of ["address", "sellerId", "slug", "coverBanner", "socialLinks"]) {
+      expect(Object.keys(orders[0].shop)).not.toContain(internal);
+    }
+  });
+
+  it("reads a projection for the row, the buyer and the shop", async () => {
+    await runAdminSearch();
+
+    const args = db.orders.findMany.mock.calls[0][0];
+    expect(args).not.toHaveProperty("include");
+    expect(args.select.user.select).toEqual({ id: true, name: true });
+    expect(args.select.shop.select).toEqual({ id: true, name: true });
     expect(args.select).not.toHaveProperty("refundNote");
     expect(args.select).not.toHaveProperty("needsReconciliationAt");
   });
