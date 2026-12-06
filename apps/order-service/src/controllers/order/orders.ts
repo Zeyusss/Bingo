@@ -161,7 +161,7 @@ const flagPaidOrdersWithoutStock = async (details: {
       // The order left the status it was read in between the read and here, so
       // it carries no stamp. It is still named in the notification below, so say
       // why, rather than leave a person hunting for a stamp that is not there.
-      logger.warn(
+      logger.warning(
         `Could not stamp order ${order.id} as needing reconciliation: it left ${order.status} before the flag was written. It is named in the notification but carries no stamp.`,
       );
     }

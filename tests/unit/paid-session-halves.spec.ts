@@ -24,7 +24,10 @@ const tellBuyerAboutTheRefund = jest.fn();
 class OutOfStockError extends Error {}
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
-  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  // The real logger has no `warn`: its levels are info, error, warning, success
+  // and debug. The fake keeps the same surface, so a wrong method name fails here
+  // instead of throwing in production.
+  logger: { info: jest.fn(), warning: jest.fn(), success: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: (...a: any[]) => completeOrders(...a),
   handlePaidOrderOutOfStock: (...a: any[]) => handlePaidOrderOutOfStock(...a),
   tellBuyerAboutTheRefund: (...a: any[]) => tellBuyerAboutTheRefund(...a),
@@ -280,7 +283,7 @@ describe("a paid order whose units are not held any more", () => {
 
     await run();
 
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("o3"));
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("o3"));
     expect(db.notifications.create).toHaveBeenCalledTimes(1);
   });
 
