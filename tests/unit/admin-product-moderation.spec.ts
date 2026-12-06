@@ -5,6 +5,11 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     products: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    // The audit row is written through here. Without the model the write throws,
+    // writeAuditLog swallows it (packages/libs/audit/audit-log.ts:66-68, best
+    // effort by design), and every test in this file passed whether the audit
+    // entry existed or not.
+    audit_logs: { create: jest.fn().mockResolvedValue({}) },
   },
 }));
 jest.mock("@packages/libs/validation/sanitizeHtml", () => ({ sanitizeRichHtml: (h: string) => h }));
@@ -57,6 +62,17 @@ it("lets an admin delete a product they do not own, and logs it", async () => {
   // operator isAdmin put on `req.user`, not a fallback to whoever else is signed
   // in. This is the line that would go quiet if that middleware regressed.
   expect(sendLog).toHaveBeenCalledWith(expect.objectContaining({ userId: "a1" }));
+  // The audit row is the record that survives the log pipeline, and it carries
+  // the same operator: the row a later reviewer reads must not name a2 either.
+  expect(db.audit_logs.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      actorType: "admin",
+      actorId: "a1",
+      action: "product.delete",
+      targetType: "product",
+      targetId: pid,
+    }),
+  });
 });
 
 it("lets an admin restore a deleted product", async () => {
@@ -68,6 +84,9 @@ it("lets an admin restore a deleted product", async () => {
   expect(db.products.update).toHaveBeenCalledWith({
     where: { id: pid },
     data: { isDeleted: false, deletedAt: null },
+  });
+  expect(db.audit_logs.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ actorId: "a1", action: "product.restore", targetId: pid }),
   });
 });
 
@@ -96,6 +115,9 @@ it("lets an admin update a product without a seller session", async () => {
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(sendLog).toHaveBeenCalledWith(expect.objectContaining({ message: "Admin update product" }));
+  expect(db.audit_logs.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ actorId: "a1", action: "product.update", targetId: pid }),
+  });
 });
 
 it("still refuses a seller deleting someone else's product", async () => {
