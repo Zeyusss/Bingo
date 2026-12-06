@@ -78,8 +78,8 @@ const RevenueChart: React.FC = () => {
               Revenue Trends
             </CardTitle>
             <CardDescription>
-              {REVENUE_WINDOW_LABELS[REVENUE_PERIOD]} • Total:{" "}
-              {formatEgp(totalRevenue)}
+              {REVENUE_WINDOW_LABELS[REVENUE_PERIOD]} • Total, net of
+              refunds: {formatEgp(totalRevenue)}
             </CardDescription>
           </div>
           <div className="flex items-center gap-1 text-sm text-green-600">

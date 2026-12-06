@@ -151,7 +151,17 @@ export const sellerDetailSelect = () => ({
   shop: {
     select: {
       ...SHOP_DETAIL_VIEW,
-      orders: { select: { total: true, status: true, isDeleted: true } },
+      // refundedMinor and refundStatus are read by the handler's net total and
+      // dropped by the response view, like the rest of this select.
+      orders: {
+        select: {
+          total: true,
+          status: true,
+          isDeleted: true,
+          refundedMinor: true,
+          refundStatus: true,
+        },
+      },
     },
   },
 });
@@ -164,6 +174,10 @@ const USER_DETAIL_ORDER_VIEW = {
   total: true,
   status: true,
   createdAt: true,
+  // The panel's Total Spent is net of refunds, which needs both of these; they
+  // are read by the handler and never reach the response.
+  refundedMinor: true,
+  refundStatus: true,
 } as const;
 
 export const userDetailSelect = () => ({

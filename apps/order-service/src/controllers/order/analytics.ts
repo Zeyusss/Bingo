@@ -2,6 +2,11 @@ import { NextFunction, Response } from "express";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { fetchProductLineTotals } from "../../utils/product-line-totals";
+import {
+  NET_MONEY_SELECT,
+  netRevenueOf,
+  netSaleOrderWhere,
+} from "@packages/utils/order-status";
 
 // ─── Seller abandonment analytics ────────────────────────────────────────────
 // The abandoned read below deliberately does not filter on isDeleted.
@@ -163,10 +168,12 @@ export const getAdminAbandonmentAnalytics = async (
     ]);
 
     // Revenue metrics (last 30 days)
-    const [earnedResult, lostResult] = await Promise.all([
-      prisma.orders.aggregate({
-        where: { status: 'Paid', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
-        _sum: { total: true },
+    const [earnedRows, lostResult] = await Promise.all([
+      // Net of refunds, so findMany plus reduce rather than _sum: the figure is
+      // total minus refundedMinor and _sum cannot subtract a per-row column.
+      prisma.orders.findMany({
+        where: { ...netSaleOrderWhere(), createdAt: { gte: thirtyDaysAgo } },
+        select: NET_MONEY_SELECT,
       }),
       prisma.orders.aggregate({
         where: { status: 'abandoned', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
@@ -174,7 +181,8 @@ export const getAdminAbandonmentAnalytics = async (
       }),
     ]);
 
-    const revenueEarned = earnedResult._sum.total || 0;
+    const revenueEarned = earnedRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+    // Abandoned is money that never arrived, not money given back: unchanged.
     const revenueLost = lostResult._sum.total || 0;
 
     // Recovery email effectiveness

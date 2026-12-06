@@ -12,6 +12,7 @@ import {
   sellerView,
   userView,
 } from "@packages/libs/user-view";
+import { countsAsSale, netRevenueOf } from "@packages/utils/order-status";
 
 // get all sellers
 export const getAllSellers = async (
@@ -391,10 +392,11 @@ export const getSellerDetails = async (
     let totalBuyerPurchases = 0;
     if (seller.shop && seller.shop.orders) {
       for (const order of seller.shop.orders) {
-        if (!order.isDeleted && order.status === "Paid") {
-          totalShopSales += order.total || 0;
-          totalBuyerPurchases += 1;
-        }
+        // The shared predicate, not a second spelling of it: this loop used to
+        // decide "is this a sale" on its own, which is how the two drifted.
+        if (!countsAsSale(order)) continue;
+        totalShopSales += netRevenueOf(order);
+        totalBuyerPurchases += 1;
       }
     }
 

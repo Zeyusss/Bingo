@@ -10,7 +10,7 @@ import {
 import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
-import { saleOrderWhere } from "@packages/utils/order-status";
+import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -40,11 +40,13 @@ export async function fetchRevenueData() {
             gte: m.start,
             lte: m.end,
           },
-          ...saleOrderWhere(),
+          // Money, so the net predicate: a refunded order keeps `Paid` and the
+          // chart used to count what had been handed back.
+          ...netSaleOrderWhere(),
         },
-        select: { total: true },
+        select: { total: true, refundedMinor: true, refundStatus: true },
       });
-      const total = orders.reduce((sum, o) => sum + (o.total || 0), 0);
+      const total = orders.reduce((sum, o) => sum + netRevenueOf(o), 0);
       return { x: m.label, y: total };
     })
   );
