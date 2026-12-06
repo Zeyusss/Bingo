@@ -123,7 +123,10 @@ beforeEach(() => {
   // clearAllMocks keeps implementations, so the defaults are re-stated here:
   // one live order, and an order to send the buyer to.
   db.orders.count.mockResolvedValue(1);
-  db.orders.findFirst.mockResolvedValue({ id: "order-1", status: "pending_payment" });
+  // No Paid row by default: the closed-checkout branch asks for one explicitly.
+  db.orders.findFirst.mockImplementation(async (args: any) =>
+    args?.where?.status === "Paid" ? null : { id: "order-1", status: "pending_payment" },
+  );
 });
 
 describe("createPaymentIntent", () => {

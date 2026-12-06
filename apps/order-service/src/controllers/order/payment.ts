@@ -95,9 +95,15 @@ const sendPaymentProcessing = async (res: Response, sessionId: string) => {
 // order completed, so "start again from your cart" is a dead end for exactly the
 // person the payment worked for.
 const sendCheckoutClosed = async (res: Response, sessionId: string) => {
-  const newest = await newestOrderOf(sessionId);
-  if (newest?.status === "Paid") {
-    return sendAlreadyPaid(res, sessionId, newest.id);
+  // The Paid row is asked for explicitly rather than picked as "newest": two
+  // orders created in the same transaction can share a createdAt, and this
+  // codebase has already been bitten by exactly that tie (orders.ts:243-246).
+  const paid = await prisma.orders.findFirst({
+    where: { sessionId, status: "Paid", isDeleted: false },
+    select: { id: true },
+  });
+  if (paid?.id) {
+    return sendAlreadyPaid(res, sessionId, paid.id);
   }
   return res.status(409).json({
     status: "error",
