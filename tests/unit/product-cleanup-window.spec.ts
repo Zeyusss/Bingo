@@ -21,19 +21,40 @@ const makeDeps = (stillDoomed: string[]) => {
     products: {
       findMany: jest
         .fn()
-        .mockResolvedValueOnce([{ id: "p1" }, { id: "p2" }]) // snapshot
+        .mockResolvedValueOnce([
+          { id: "p1" },
+          ...stillDoomed.filter((id) => id !== "p1").map((id) => ({ id })),
+        ]) // snapshot
         .mockResolvedValueOnce(stillDoomed.map((id) => ({ id }))), // re-read
       deleteMany: jest.fn().mockResolvedValue({ count: stillDoomed.length }),
+      // The purge never writes a product counter. Mocked so a test can say so.
+      updateMany: jest.fn(),
     },
     cart_items: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     wishlist_items: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     productReviews: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     productAnalytics: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    stock_reservations: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    stock_reservations: {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
     images: { findMany: jest.fn().mockResolvedValue([]), deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
   };
   return { db, deps: { prisma: db as any, recordJobRun: jest.fn().mockResolvedValue(undefined) } };
 };
+
+// Reservation rows answered the way Mongo answers the query: a filter on
+// `state` matches only rows that carry that state, so a row with no state is
+// invisible to a `state: "held"` filter and visible to an unfiltered one.
+const answerRows = (
+  db: any,
+  rows: Array<{ productId: string; state?: string }>,
+) =>
+  db.stock_reservations.findMany.mockImplementation(async (args: any) =>
+    rows.filter((row) =>
+      args?.where?.state === undefined ? true : row.state === args.where.state,
+    ),
+  );
 
 describe("runProductCleanup", () => {
   it("only touches products that are still doomed when it deletes", async () => {
@@ -47,11 +68,12 @@ describe("runProductCleanup", () => {
     // The rows that are not relations on the product, so nothing cascades.
     expect(db.productReviews.deleteMany).toHaveBeenCalledWith({ where: { productsId: { in: ["p2"] } } });
     expect(db.productAnalytics.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
-    // A "transferred" row is a marker that keeps the units with the session that
-    // took them; deleting it would make a session that still holds units look
-    // untracked again, so those rows survive even a hard-deleted product.
+    // Only the rows of a product that is really gone, and only the terminal
+    // ones: a released or committed row holds nothing, so removing it cannot
+    // move a counter. A "transferred" row is a marker that keeps the units with
+    // the session that took them, so it survives even a hard-deleted product.
     expect(db.stock_reservations.deleteMany).toHaveBeenCalledWith({
-      where: { productId: { in: ["p2"] }, state: { not: "transferred" } },
+      where: { productId: { in: ["p2"] }, state: { in: ["released", "committed"] } },
     });
     expect(db.products.deleteMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: ["p2"] } }) }),
@@ -59,6 +81,107 @@ describe("runProductCleanup", () => {
     expect(deps.recordJobRun).toHaveBeenCalledWith(
       "product_deletion_cleanup",
       expect.objectContaining({ status: "Success" }),
+    );
+  });
+
+  it("leaves a product a session is still holding for the next run, counter and rows intact", async () => {
+    const { db, deps } = makeDeps(["p2"]);
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p2", state: "held" }]);
+    db.products.deleteMany.mockResolvedValue({ count: 0 });
+
+    await runProductCleanup(deps as any);
+
+    // Not purged at all, so nothing of it can be removed: its held row is the
+    // only record that those units are reserved, and a restore can still bring
+    // the product back inside its window.
+    expect(db.products.deleteMany.mock.calls[0][0].where.id).toEqual({ in: [] });
+    expect(db.stock_reservations.deleteMany).not.toHaveBeenCalled();
+    // The counter those rows are counted in is never written, which is what
+    // keeps reservedStock and the held rows in step.
+    expect(db.products.updateMany).not.toHaveBeenCalled();
+    expect(deps.recordJobRun).toHaveBeenCalledWith(
+      "product_deletion_cleanup",
+      expect.objectContaining({ details: expect.objectContaining({ deferredForReservations: 1 }) }),
+    );
+  });
+
+  it("asks for every reservation row of the products it was about to purge", async () => {
+    const { db, deps } = makeDeps(["p2"]);
+
+    await runProductCleanup(deps as any);
+
+    // Every row, not only the held ones: the gate is "all of them terminal", so
+    // a row in any other state has to be seen.
+    expect(db.stock_reservations.findMany).toHaveBeenCalledWith({
+      where: { productId: { in: ["p2"] } },
+      select: { productId: true, state: true },
+    });
+  });
+
+  it("keeps a deferred product's reviews and cart rows, and deletes only the purged one's", async () => {
+    // A product held by a session is still there and a restore can bring it back
+    // inside its window, so its reviews and cart lines have to survive the run
+    // that deferred it.
+    const { db, deps } = makeDeps(["p2", "p3"]);
+    answerRows(db, [
+      { productId: "p2", state: "released" },
+      { productId: "p3", state: "held" },
+    ]);
+    db.products.deleteMany.mockResolvedValue({ count: 1 });
+
+    await runProductCleanup(deps as any);
+
+    expect(db.cart_items.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
+    expect(db.wishlist_items.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
+    expect(db.productReviews.deleteMany).toHaveBeenCalledWith({ where: { productsId: { in: ["p2"] } } });
+    expect(db.productAnalytics.deleteMany).toHaveBeenCalledWith({ where: { productId: { in: ["p2"] } } });
+    expect(db.products.deleteMany.mock.calls[0][0].where.id).toEqual({ in: ["p2"] });
+  });
+
+  it("purges a product whose reservation rows are all terminal", async () => {
+    const { db, deps } = makeDeps(["p2"]);
+    answerRows(db, [
+      { productId: "p2", state: "released" },
+      { productId: "p2", state: "transferred" },
+      { productId: "p2", state: "committed" },
+    ]);
+
+    await runProductCleanup(deps as any);
+
+    expect(db.products.deleteMany.mock.calls[0][0].where.id).toEqual({ in: ["p2"] });
+  });
+
+  it("defers a product whose row has no state at all", async () => {
+    // Mongo's notIn never matches an absent field, so a gate written the other
+    // way round would purge exactly the row nobody can account for.
+    const { db, deps } = makeDeps(["p2"]);
+    answerRows(db, [{ productId: "p2" }]);
+    db.products.deleteMany.mockResolvedValue({ count: 0 });
+
+    await runProductCleanup(deps as any);
+
+    expect(db.products.deleteMany.mock.calls[0][0].where.id).toEqual({ in: [] });
+    expect(db.productReviews.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("defers a product whose row is in a state it does not know", async () => {
+    const { db, deps } = makeDeps(["p2"]);
+    answerRows(db, [{ productId: "p2", state: "parked" }]);
+    db.products.deleteMany.mockResolvedValue({ count: 0 });
+
+    await runProductCleanup(deps as any);
+
+    expect(db.products.deleteMany.mock.calls[0][0].where.id).toEqual({ in: [] });
+    expect(db.cart_items.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("removes a purged product's terminal rows only after the product is gone", async () => {
+    const { db, deps } = makeDeps(["p2"]);
+
+    await runProductCleanup(deps as any);
+
+    expect(db.products.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(
+      db.stock_reservations.deleteMany.mock.invocationCallOrder[0],
     );
   });
 
