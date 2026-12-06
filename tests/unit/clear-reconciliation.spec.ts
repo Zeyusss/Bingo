@@ -118,7 +118,8 @@ describe("clearing a reconciliation stamp", () => {
       }),
     );
     expect(label).toBe("Credit Card");
-    expect(statuses).toEqual(["abandoned", "pending_payment"]);
+    // The clearer passes the writer's own list, so the two cannot drift.
+    expect(statuses).toEqual(["pending_payment", "abandoned"]);
     expect(options).toEqual({ claimStampedOrder: true, stockOnly: true });
     // Who cleared it, and that it was a reconciliation clear, are on the record.
     expect(db.audit_logs.create).toHaveBeenCalledWith({

@@ -8,20 +8,19 @@
 // the homepage category counts went to 500 while the unit tests passed.
 
 import prisma from "@packages/libs/prisma";
-import { notDeletedOptional } from "@packages/libs/mongo/unset";
+import { liveVerifiedSellerIs, notDeletedOptional } from "@packages/libs/mongo/unset";
 
-// For sellers `isDeleted: { not: true }` is the whole test. An earlier version also asked
+// The seller arms are the shared definition in unset.ts - verified, not
+// blocked, not deleted - so this filter and the four reads that used to spell
+// `isDeleted: false` cannot drift apart again. An earlier version also asked
 // `isSet: false`, which Prisma refuses on sellers.isDeleted because that column
-// is not optional - so every endpoint using this filter answered 500 against a
+// is not optional, so every endpoint using this filter answered 500 against a
 // real database while the unit tests, which mock Prisma, passed.
-const notDeleted = () => ({ isDeleted: { not: true } });
 
 export const visibleShopIds = async (): Promise<string[]> => {
   const sellers = await prisma.sellers.findMany({
     where: {
-      isVerified: true,
-      isBlocked: false,
-      ...notDeleted(),
+      ...liveVerifiedSellerIs,
     },
     select: { id: true },
   });

@@ -36,6 +36,6 @@ it("excludes soft-deleted shops and unverified sellers", async () => {
   await topShops({ query: {} } as any, makeRes(), jest.fn());
   expect(db.shops.findMany.mock.calls[0][0].where.AND).toEqual([
     { OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }] },
-    { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: false } } },
+    { sellers: { is: { isVerified: true, isBlocked: false, isDeleted: { not: true } } } },
   ]);
 });

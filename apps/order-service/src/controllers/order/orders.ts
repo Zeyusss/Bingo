@@ -9,6 +9,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
+import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { recordReconciliation } from "../../utils/reconciliation-queue";
@@ -811,7 +812,7 @@ export const createOrder = async (
               paymentMethod: "Credit Card",
             },
             "Credit Card",
-            ["pending_payment", "abandoned"],
+            stampedOrderStatuses(),
           );
         }
       } catch (error) {
@@ -825,7 +826,7 @@ export const createOrder = async (
             userId,
             // completeOrders rolled back, so every order of the session is
             // still in the status it was read in - pending or abandoned.
-            statuses: ["pending_payment", "abandoned"],
+            statuses: stampedOrderStatuses(),
           });
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
           return res.status(200).json({ received: true });
