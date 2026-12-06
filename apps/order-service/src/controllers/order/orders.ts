@@ -119,6 +119,69 @@ const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[
 };
 
 // create order
+// A paid order whose units were given back before the money landed.
+//
+// The sweep releases an order's stock when it abandons it, so by the time a late
+// success arrives those units are back in the pool and may already belong to
+// someone else. The payment cannot be refused - Stripe has taken it - and
+// completing the order would sell stock it no longer holds; completeOrders'
+// fallback would even take another buyer's reservation when available stock runs
+// short. So the order is left exactly where it is, marked with the reason, and a
+// person decides whether to refund or re-source. No refund is issued here: that
+// is a policy decision, and the manual-refund queue exists for it.
+const flagPaidOrdersWithoutStock = async (details: {
+  orders: Array<any>;
+  sessionId: string;
+  paymentIntentId: string;
+}) => {
+  const ids = details.orders.map((order: any) => order.id);
+  const total = details.orders.reduce(
+    (sum: number, order: any) => sum + Number(order.total ?? 0),
+    0,
+  );
+  const reason =
+    "Payment captured after the sweep released this order's stock. The order was not completed; refund or re-source it.";
+
+  for (const order of details.orders) {
+    await prisma.orders.updateMany({
+      // Still abandoned only: an order that moved on between the read and here
+      // is not this branch's to write.
+      where: { id: order.id, status: "abandoned" },
+      data: {
+        paymentIntentId: details.paymentIntentId,
+        needsReconciliationAt: new Date(),
+        reconciliationReason: reason,
+      },
+    });
+  }
+
+  logger.error(
+    `Payment ${details.paymentIntentId} succeeded for session ${details.sessionId}, but order(s) ${ids.join(", ")} were abandoned and their stock released. Nothing was completed and nothing was refunded: needs a person.`,
+  );
+
+  try {
+    const adminUser = await prisma.users.findFirst({
+      where: { role: "admin" },
+      select: { id: true },
+    });
+    if (adminUser) {
+      await prisma.notifications.create({
+        data: {
+          title: "Paid order needs reconciliation: its stock was already released",
+          message: `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed after the sweep had released the stock of order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP). Nothing was completed or refunded. Decide whether to refund or re-source.`,
+          creatorId: adminUser.id,
+          receiverId: adminUser.id,
+          redirect_link: `/dashboard/orders`,
+        },
+      });
+    }
+  } catch (notifyError) {
+    logger.error(
+      `Could not tell an admin about the released-stock payment ${details.paymentIntentId} for session ${details.sessionId}: ${(notifyError as Error)?.message}`,
+    );
+  }
+};
+
 export const createOrder = async (
   req: Request,
   res: Response,
@@ -557,9 +620,44 @@ export const createOrder = async (
         return res.status(500).json({ received: false });
       }
 
+      // Split before completing. An abandoned order was closed by the sweep,
+      // which gave its units back: it can no longer be completed from its own
+      // hold, and completing it would either sell stock that is already back in
+      // the pool or, when available stock is short, take another buyer's
+      // reservation. Such an order is flagged for a person instead. A pending
+      // order is untouched - it still holds its units and completes exactly as
+      // it always did.
+      const completableOrders: Array<any> = [];
+      const strandedOrders: Array<any> = [];
+      for (const order of orders) {
+        if (order.status !== "abandoned") {
+          completableOrders.push(order);
+          continue;
+        }
+        const heldForOrder = await prisma.stock_reservations.count({
+          where: {
+            sessionId: order.sessionId,
+            productId: {
+              in: (order.items ?? []).map((item: any) => item.productId),
+            },
+            state: "held",
+          },
+        });
+        (heldForOrder > 0 ? completableOrders : strandedOrders).push(order);
+      }
+
+      if (strandedOrders.length > 0) {
+        await flagPaidOrdersWithoutStock({
+          orders: strandedOrders,
+          sessionId,
+          paymentIntentId: paymentIntent.id,
+        });
+      }
+
       try {
+        if (completableOrders.length > 0) {
         await completeOrders(
-          orders,
+          completableOrders,
           user,
           {
             status: "Paid",
@@ -575,6 +673,7 @@ export const createOrder = async (
           "Credit Card",
           ["pending_payment", "abandoned"],
         );
+        }
       } catch (error) {
         if (error instanceof OutOfStockError) {
           // The payment is already taken and nothing was changed on our side.

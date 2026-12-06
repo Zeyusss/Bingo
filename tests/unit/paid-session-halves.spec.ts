@@ -14,6 +14,7 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
+    stock_reservations: { count: jest.fn() },
   },
 }));
 
@@ -77,7 +78,11 @@ beforeEach(() => {
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
+  db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  // By default the abandoned order still holds its units, which is the case that
+  // must keep completing exactly as it did before.
+  db.stock_reservations.count.mockResolvedValue(1);
   processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
 });
 
@@ -91,6 +96,65 @@ describe("a paid session that is half pending and half abandoned", () => {
     const [candidates, , , , statuses] = completeOrders.mock.calls[0];
     expect(candidates.map((o: any) => o.id)).toEqual(["o1", "o2"]);
     expect(statuses).toEqual(["pending_payment", "abandoned"]);
+  });
+});
+
+describe("an abandoned order whose stock the sweep already released", () => {
+  // The payment landed after the sweep closed the order and gave its units back.
+  // Completing it would sell stock it no longer holds - or, when available stock
+  // is short, take the reservation of whoever holds them now.
+  it("does not complete it, and flags it for a person instead of refunding", async () => {
+    db.orders.findMany.mockResolvedValue([abandoned]);
+    db.stock_reservations.count.mockResolvedValue(0);
+
+    const { res } = await run();
+
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(processRefund).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "o2", status: "abandoned" },
+      data: expect.objectContaining({
+        paymentIntentId: "pi_1",
+        needsReconciliationAt: expect.any(Date),
+        reconciliationReason: expect.stringContaining("stock"),
+      }),
+    });
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: expect.stringContaining("needs reconciliation"),
+        message: expect.stringContaining("o2"),
+      }),
+    });
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it("still completes a pending order beside it, and flags only the abandoned one", async () => {
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    // Pending orders are never counted; the abandoned one finds nothing held.
+    db.stock_reservations.count.mockResolvedValue(0);
+
+    await run();
+
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+    const [candidates] = completeOrders.mock.calls[0];
+    expect(candidates.map((o: any) => o.id)).toEqual(["o1"]);
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("completes an abandoned order that still holds its units", async () => {
+    db.orders.findMany.mockResolvedValue([abandoned]);
+    db.stock_reservations.count.mockResolvedValue(1);
+
+    await run();
+
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+    const [candidates] = completeOrders.mock.calls[0];
+    expect(candidates.map((o: any) => o.id)).toEqual(["o2"]);
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ needsReconciliationAt: expect.any(Date) }),
+      }),
+    );
   });
 });
 

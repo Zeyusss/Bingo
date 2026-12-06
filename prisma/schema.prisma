@@ -486,6 +486,14 @@ model orders {
   // a charge.refunded webhook and the admin clear above all write it, so a later
   // decision is capped at what is left rather than at the order total.
   refundedMinor           Int?
+  // Set when a paid order could not be completed because the units it was
+  // holding had already been given back - the sweep released them when it
+  // abandoned the order. The order stays abandoned, because it no longer holds
+  // the stock to sell, and a person decides whether to refund or re-source it.
+  // Nullable: every order that completes normally leaves both unset.
+  needsReconciliationAt DateTime?
+  reconciliationReason   String?
+
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of
   // hammering the provider every run. Nullable, so orders cancelled before this
