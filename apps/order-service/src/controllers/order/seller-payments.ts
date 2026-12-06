@@ -3,8 +3,8 @@ import prisma from "@packages/libs/prisma";
 import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
-import { orderIdSearchClause, sellerDeliveryWhere } from "../utils/order-list-filters";
-import { isCashOnDelivery } from "../utils/payment-method";
+import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
+import { isCashOnDelivery } from "../../utils/payment-method";
 import { platformFee } from "@packages/utils/platform-fee";
 
 // The seller's payments page: the orders the platform has collected money for,
