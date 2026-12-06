@@ -2666,7 +2666,17 @@ const notifyCancellation = async (
   order: { id: string; shopId: string; userId: string; total: number },
   creatorId: string,
   refund: "refunded" | "pending" | "manual" | "none",
+  // Who cancelled. A seller who is told "the buyer cancelled" when an operator
+  // did it acts on something false: they read it as the buyer changing their
+  // mind, not as the platform closing the order.
+  by: "buyer" | "operator" = "buyer",
 ) => {
+  const byOperator = by === "operator";
+  const sellerTitle = byOperator ? "Order cancelled by our team" : "Order cancelled by the buyer";
+  const sellerByLine = byOperator
+    ? "was cancelled by our team, not by the buyer."
+    : "was cancelled by the buyer.";
+  const buyerLead = byOperator ? `Our team cancelled order ${order.id}` : `Order ${order.id} was cancelled`;
   const sellerRefundLine =
     refund === "refunded"
       ? "The payment was refunded."
@@ -2685,12 +2695,12 @@ const notifyCancellation = async (
           : "Your order was cancelled";
   const buyerMessage =
     refund === "refunded"
-      ? `Order ${order.id} was cancelled and its payment was refunded. It can take a few days to appear on your statement.`
+      ? `${buyerLead} and its payment was refunded. It can take a few days to appear on your statement.`
       : refund === "pending"
-        ? `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
+        ? `${buyerLead} and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
         : refund === "manual"
-          ? `Order ${order.id} was cancelled and the stock is back. The refund did not go through automatically, so a person is settling it by hand.`
-          : `Order ${order.id} was cancelled and the stock is back. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`;
+          ? `${buyerLead} and the stock is back. The refund did not go through automatically, so a person is settling it by hand.`
+          : `${buyerLead} and the stock is back. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`;
 
 
   try {
@@ -2701,8 +2711,8 @@ const notifyCancellation = async (
     if (shop?.sellerId) {
       await prisma.notifications.create({
         data: {
-          title: "Order cancelled by the buyer",
-          message: `Order ${order.id} (${order.total} EGP) was cancelled by the buyer. ${sellerRefundLine} The stock is back on the shelf.`,
+          title: sellerTitle,
+          message: `Order ${order.id} (${order.total} EGP) ${sellerByLine} ${sellerRefundLine} The stock is back on the shelf.`,
           creatorId,
           receiverId: shop.sellerId,
           redirect_link: `/dashboard/orders`,
@@ -2817,11 +2827,11 @@ export const cancelOrder = async (
 
     // Paid orders can be cancelled, and so can cash on delivery orders that are still pending.
     const isCashOnDelivery = isCashOnDeliveryOrder(order.paymentMethod);
-    // An operator can also cancel an unpaid order that has been abandoned: there
-    // is no money to send back, so it is a cancellation and nothing else.
+    // Exactly the statuses the buyer route allows. An operator cancelling an
+    // abandoned unpaid order is not built: it would need its own statuses
+    // (abandoned, pending_payment), and it is in the deferred file.
     const canCancelStatus =
-      order.status === "Paid" ||
-      (order.status === "Pending" && (isCashOnDelivery || Boolean(opts.asAdmin)));
+      order.status === "Paid" || (order.status === "Pending" && isCashOnDelivery);
     if (!canCancelStatus) {
       return next(
         new ValidationError("Only paid or pending cash on delivery orders can be cancelled."),
@@ -2850,7 +2860,15 @@ export const cancelOrder = async (
     // Can only cancel if not yet packed
     const nonCancellableStatuses = ["Packed", "Shipped", "Out for Delivery", "Delivered"];
     if (order.deliveryStatus && nonCancellableStatuses.includes(order.deliveryStatus)) {
-      return next(new ValidationError("Order cannot be cancelled after it has been packed."));
+      // Name the state it is actually in: "after it has been packed" is wrong
+      // for an order that has already shipped or been delivered.
+      return next(
+        new ValidationError(
+          order.deliveryStatus === "Packed"
+            ? "Order cannot be cancelled after it has been packed."
+            : `Order cannot be cancelled: it is already ${order.deliveryStatus.toLowerCase()}. A refund from here is a return, and returns are not built yet.`,
+        ),
+      );
     }
 
     // Claim the cancellation first, in one transaction with the stock giving back,
@@ -3237,7 +3255,7 @@ export const cancelOrder = async (
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
-    await notifyCancellation(order, req.user.id, outcome);
+    await notifyCancellation(order, req.user.id, outcome, opts.asAdmin ? "operator" : "buyer");
 
     // The operator's action is recorded as an admin action, with the id of the
     // order and what the money did. The reason itself stays on the order: the

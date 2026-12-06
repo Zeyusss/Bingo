@@ -191,16 +191,41 @@ it("refuses an operator cancellation with no reason", async () => {
   expect(processRefund).not.toHaveBeenCalled();
 });
 
-it("cancels an unpaid order without asking the provider for a refund", async () => {
+it("refuses an abandoned unpaid card order: that capability is not built", async () => {
+  // An operator cancelling an abandoned or pending_payment order would need its
+  // own statuses. It is in the deferred file, and the route must not pretend
+  // otherwise: only the statuses the buyer route allows are allowed here.
   db.orders.findUnique.mockResolvedValue(paidOrder({ status: "Pending", paymentIntentId: null }));
 
   const res = await cancel();
 
-  expect(res.status).toBe(200);
-  expect(tx.orders.updateMany).toHaveBeenCalled();
-  // Nothing was taken, so the provider is never asked and the order settles with
-  // no refund status: a "manual" or a "pending" left on it would put an unpaid
-  // order in the queue of refunds a person has to send.
+  expect(res.status).toBe(400);
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
   expect(processRefund).not.toHaveBeenCalled();
-  expect(db.orders.update.mock.calls[0][0].data).toEqual({ refundStatus: null });
+});
+
+it("tells the seller the team cancelled, not the buyer", async () => {
+  await cancel();
+
+  const sellerNote = db.notifications.create.mock.calls
+    .map((c: any) => c[0].data)
+    .find((d: any) => d.receiverId === "seller-1");
+  expect(sellerNote.title).toBe("Order cancelled by our team");
+  expect(sellerNote.message).toContain("was cancelled by our team, not by the buyer.");
+  expect(sellerNote.message).not.toContain("cancelled by the buyer");
+});
+
+it("keeps the buyer's own wording when the buyer cancels", async () => {
+  // The buyer path is the default actor: same route body, no admin session.
+  db.orders.findUnique.mockResolvedValue(paidOrder({ userId: "admin-1" }));
+
+  const { cancelOrder } = require("../../apps/order-service/src/controllers/order");
+  const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  await cancelOrder({ user: { id: "admin-1" }, params: { orderId: oid }, body: {} }, res, jest.fn());
+
+  const sellerNote = db.notifications.create.mock.calls
+    .map((c: any) => c[0].data)
+    .find((d: any) => d.receiverId === "seller-1");
+  expect(sellerNote.title).toBe("Order cancelled by the buyer");
+  expect(sellerNote.message).toContain("was cancelled by the buyer.");
 });
