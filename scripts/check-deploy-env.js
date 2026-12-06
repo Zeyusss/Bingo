@@ -54,7 +54,7 @@ const sameSiteProblem = (sameSite, secure, corsOrigins, cookieDomain, nodeEnv, s
 // variable rather than 403ing every write it guards. The mount lands service by
 // service, and this list grows with it; the boot refusal is what cannot be
 // skipped, this is the warning that arrives before a deploy instead of during one.
-const CSRF_CHECKING_SERVICES = ["auth-service", "blog-service", "seller-service"];
+const CSRF_CHECKING_SERVICES = ["auth-service", "blog-service", "seller-service", "admin-service"];
 
 const csrfSecretProblem = (env) => {
   if ((env.REFRESH_TOKEN_SECRET ?? "").trim()) return null;

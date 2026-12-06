@@ -4,6 +4,7 @@ import React, { useEffect, useState, useMemo } from "react";
 import { clampPage } from "@packages/utils/list-page";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Search, Filter, Edit, Trash2, Eye } from "lucide-react";
 import { formatEgp } from "@/utils/format-currency";
 import { Button, Input, Modal, Modal as ConfirmModal, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
@@ -322,15 +323,15 @@ const UsersPage = () => {
       entity: any;
     }) => {
       if (isSellerRow(entity)) {
-        const response = await axios.post(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${id}/block`,
+        const response = await axiosInstance.post(
+          `/admin/api/sellers/${id}/block`,
           { isBlocked },
           { withCredentials: true }
         );
         return response.data;
       } else {
-        const response = await axios.post(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/users/${id}/block`,
+        const response = await axiosInstance.post(
+          `/admin/api/users/${id}/block`,
           { isBlocked },
           { withCredentials: true }
         );
@@ -351,14 +352,14 @@ const UsersPage = () => {
   const deleteMutation = useMutation({
     mutationFn: async (entity: any) => {
       if (isSellerRow(entity)) {
-        const response = await axios.delete(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${entity.id}`,
+        const response = await axiosInstance.delete(
+          `/admin/api/sellers/${entity.id}`,
           { withCredentials: true }
         );
         return response.data;
       } else {
-        const response = await axios.delete(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/users/${entity.id}`,
+        const response = await axiosInstance.delete(
+          `/admin/api/users/${entity.id}`,
           { withCredentials: true }
         );
         return response.data;
@@ -391,37 +392,37 @@ const UsersPage = () => {
       const isUser = entity && entity.role === "user";
       if (isSeller) {
         if (data.role === "user" && prevRole !== "user") {
-          const response = await axios.post(
-            `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${id}/demote-to-user`,
+          const response = await axiosInstance.post(
+            `/admin/api/sellers/${id}/demote-to-user`,
             {},
             { withCredentials: true }
           );
           return response.data;
         } else if (data.role === "admin" && prevRole !== "admin") {
-          const response = await axios.post(
-            `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${id}/promote-to-admin`,
+          const response = await axiosInstance.post(
+            `/admin/api/sellers/${id}/promote-to-admin`,
             {},
             { withCredentials: true }
           );
           return response.data;
         } else {
-          const response = await axios.put(
-            `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${id}`,
+          const response = await axiosInstance.put(
+            `/admin/api/sellers/${id}`,
             data,
             { withCredentials: true }
           );
           return response.data;
         }
       } else if (isUser || entity?.role === "admin") {
-        const response = await axios.put(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/users/${id}`,
+        const response = await axiosInstance.put(
+          `/admin/api/users/${id}`,
           data,
           { withCredentials: true }
         );
         return response.data;
       } else {
-        const response = await axios.put(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/users/${id}`,
+        const response = await axiosInstance.put(
+          `/admin/api/users/${id}`,
           data,
           { withCredentials: true }
         );
@@ -444,15 +445,15 @@ const UsersPage = () => {
   const restoreMutation = useMutation({
     mutationFn: async (entity: any) => {
       if (isSellerRow(entity)) {
-        const response = await axios.patch(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/sellers/${entity.id}/restore`,
+        const response = await axiosInstance.patch(
+          `/admin/api/sellers/${entity.id}/restore`,
           {},
           { withCredentials: true }
         );
         return response.data;
       } else {
-        const response = await axios.patch(
-          `${process.env.NEXT_PUBLIC_SERVER_URI}/admin/api/users/${entity.id}/restore`,
+        const response = await axiosInstance.patch(
+          `/admin/api/users/${entity.id}/restore`,
           {},
           { withCredentials: true }
         );
