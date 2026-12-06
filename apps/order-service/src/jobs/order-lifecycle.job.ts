@@ -16,6 +16,7 @@ import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-cl
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { orderTotalMinor } from '../utils/order-refund-record';
 import { buyerRefundCopy, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
+import type { RefundProviderState } from '../utils/processRefund';
 
 const logger = createLogger('order-service');
 
@@ -846,6 +847,15 @@ export type SettleRefundDeps = {
     paymentIntentId: string | null;
     total?: number;
   }) => Promise<boolean | null>;
+  // The second question, asked only when the first one says a refund is live:
+  // has the provider actually paid it out? "live" counts a refund that is still
+  // moving, which is not money the buyer has back.
+  refundStateAtProvider: (order: {
+    id?: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+    total?: number;
+  }) => Promise<RefundProviderState>;
   processRefund: (order: {
     id: string;
     paymentMethod: string | null;
@@ -969,7 +979,26 @@ export const settlePendingRefund = async (
     /* unknown: nothing is issued on a guess */
   }
 
+  // "true" answers "is a refund live", which counts one the provider is still
+  // moving. Whether the money is back is a second question, and only the second
+  // one may close the order: writing "refunded" on a pending or requires_action
+  // refund told the buyer their money was returned, took the row out of this
+  // sweep, and left nothing watching a refund that can still fail.
+  let paidOut: RefundProviderState = 'unknown';
   if (state === true) {
+    try {
+      paidOut = await deps.refundStateAtProvider({
+        id: order.id,
+        paymentMethod: order.paymentMethod,
+        paymentIntentId: order.paymentIntentId,
+        total: order.total,
+      });
+    } catch {
+      /* unknown: nothing is written on a guess */
+    }
+  }
+
+  if (state === true && paidOut === 'succeeded') {
     // The money did move; only the status write was lost.
     const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
@@ -982,6 +1011,30 @@ export const settlePendingRefund = async (
       await notifyBuyer('refunded');
     }
     return { state: 'refunded' };
+  }
+
+  if (state === true) {
+    // A refund is live at the provider but the order is not closed on it. The
+    // row keeps its "pending" status so the sweep looks again, and the hand-over
+    // below still takes it once a day has passed.
+    //
+    // "We looked and it is in flight" and "we could not look" are different
+    // facts, and only the first one says anything about the money: a single
+    // message covering both sends whoever reads it during an incident after the
+    // wrong thing.
+    if (paidOut === 'inflight') {
+      deps.logger.info(
+        `[order-lifecycle] Order ${order.id} has a refund the provider has accepted but not paid out yet (in flight); leaving refundStatus "pending".`,
+      );
+    } else if (paidOut === 'none') {
+      deps.logger.info(
+        `[order-lifecycle] Order ${order.id} had a live refund when the recovery check ran, but the provider no longer shows one; leaving refundStatus "pending" for the next sweep.`,
+      );
+    } else {
+      deps.logger.error(
+        `[order-lifecycle] Order ${order.id} has a refund live at the provider, but the provider could not say whether it has paid it out; nothing is written and refundStatus stays "pending".`,
+      );
+    }
   }
 
   // 2. Over a day with no confirmed refund: this is a person-with-keys job now.
@@ -1014,6 +1067,10 @@ export const settlePendingRefund = async (
     await notifyBuyer('manual');
     return { state: 'manual' };
   }
+
+  // A live refund is never issued again, and nothing is written for it here: the
+  // sweep looks again on its next run.
+  if (state === true) return { state: 'pending' };
 
   // 3. Nobody can say where the money is (provider unreadable, or the intent
   // carries live refunds that are not this order's). Issuing anything here is
@@ -1146,18 +1203,28 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
         refundNote: true,
         refundOwedMinor: true,
       },
+      // Oldest first. An in-flight refund now stays pending across runs, so a
+      // backlog can build, and take: 50 with no order would let the newest rows
+      // keep the oldest ones out of the sweep forever.
+      orderBy: { updatedAt: 'asc' },
       take: 50,
     });
 
     if (pendingRefunds.length === 0) return {};
 
-    const { refundAlreadyIssued, processRefund } = require('../utils/processRefund');
+    const { refundAlreadyIssued, refundStateAtProvider, processRefund } = require('../utils/processRefund');
 
     let failures = 0;
     let lastFailure = '';
     for (const order of pendingRefunds) {
       try {
-        await settlePendingRefund(order, { prisma, refundAlreadyIssued, processRefund, logger });
+        await settlePendingRefund(order, {
+          prisma,
+          refundAlreadyIssued,
+          refundStateAtProvider,
+          processRefund,
+          logger,
+        });
       } catch (orderError) {
         failures += 1;
         lastFailure = String(orderError);

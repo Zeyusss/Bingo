@@ -31,9 +31,11 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 
 const mockProcessRefund = jest.fn();
 const mockRefundAlreadyIssued = jest.fn();
+const mockRefundState = jest.fn();
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: (...a: any[]) => mockProcessRefund(...a),
   refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
+  refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -82,6 +84,8 @@ beforeEach(() => {
   db.orders.update.mockResolvedValue({});
   mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
   mockRefundAlreadyIssued.mockResolvedValue(false);
+  // What the provider holds for the order, when the refund call itself threw.
+  mockRefundState.mockResolvedValue("none");
 });
 
 describe("resolveDeliveryDispute", () => {
@@ -248,7 +252,7 @@ describe("a card order cancelled for the buyer", () => {
     // this order may already hold the money: "it did not go through" invites them
     // to pay the buyer again out of pocket.
     mockProcessRefund.mockRejectedValue(new Error("timeout"));
-    mockRefundAlreadyIssued.mockResolvedValue(null);
+    mockRefundState.mockResolvedValue("unknown");
     const { res } = await run("cancel-refund", card);
 
     expect(messageOf()).toContain("We are confirming the refund with the payment provider");
@@ -260,19 +264,39 @@ describe("a card order cancelled for the buyer", () => {
 
   it("still says the refund did not go through when the provider definitely has none", async () => {
     mockProcessRefund.mockRejectedValue(new Error("timeout"));
-    mockRefundAlreadyIssued.mockResolvedValue(false);
+    mockRefundState.mockResolvedValue("none");
     await run("cancel-refund", card);
 
     expect(messageOf()).toContain("did not go through");
     expect(messageOf()).not.toContain("could not confirm");
   });
 
-  it("records the refund when the call threw but the provider already has it", async () => {
+  it("records the refund when the call threw but the provider has paid it out", async () => {
     mockProcessRefund.mockRejectedValue(new Error("timeout"));
-    mockRefundAlreadyIssued.mockResolvedValue(true);
+    mockRefundState.mockResolvedValue("succeeded");
     await run("cancel-refund", card);
 
     expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null } });
+  });
+
+  it("does not record a refund the provider has accepted but not paid out, and says it is settling", async () => {
+    // The same conflation the sweep and the queue settle route had: a live
+    // refund that has not been paid out answered "yes, refunded" and the order
+    // was closed on it, while it can still fail at the provider. The buyer and
+    // the seller are told it is settling, not that it failed - the seller reads
+    // that and pays the buyer again out of pocket.
+    mockProcessRefund.mockRejectedValue(new Error("timeout"));
+    mockRefundState.mockResolvedValue("inflight");
+    // Both answers are set: the older question is the one that closed this row.
+    mockRefundAlreadyIssued.mockResolvedValue(true);
+
+    const { res } = await run("cancel-refund", card);
+
+    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(messageOf()).toContain("still settling");
+    expect(messageOf()).not.toContain("did not go through");
+    expect(messageOf()).not.toContain("was refunded");
+    expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
   });
 
   it("marks the refund manual, and says so, when nothing could be refunded automatically", async () => {
