@@ -554,3 +554,38 @@ export async function createWebSocketServer(server: HttpServer) {
   });
   console.log("WebSocket server ready");
 }
+
+/**
+ * Closes every chat socket on shutdown. A server close does not end an open
+ * WebSocket, so without this the drain waits out its whole budget on sockets
+ * that will never close by themselves. The close frame goes first (the client
+ * gets a normal 1001 and can reconnect to another replica), and whatever is
+ * still open a moment later is terminated so the process can exit on time.
+ */
+export const closeChatSockets = () => {
+  const open: WebSocket[] = [];
+  connectedUsers.forEach((sockets) => {
+    sockets.forEach((socket) => {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        open.push(socket);
+        try {
+          socket.close(1001, "server shutting down");
+        } catch {
+          // already closing
+        }
+      }
+    });
+  });
+  if (open.length > 0) {
+    const timer = setTimeout(() => {
+      for (const socket of open) {
+        try {
+          socket.terminate();
+        } catch {
+          // already gone
+        }
+      }
+    }, 1000);
+    timer.unref?.();
+  }
+};

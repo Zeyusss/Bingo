@@ -6,6 +6,7 @@ import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -64,3 +65,5 @@ const server = app.listen(port, () => {
   console.log(`Blog service running at http://localhost:${port}/`);
 });
 server.on("error", console.error);
+
+installGracefulShutdown({ service: "blog-service", server });

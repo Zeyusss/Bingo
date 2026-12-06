@@ -10,6 +10,7 @@ import checkInternalToken from '@packages/middleware/check-internal-token';
 import { notFoundHandler } from '@packages/middleware/not-found';
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -60,3 +61,5 @@ const server = app.listen(port, () => {
 server.on("error", (err) => {
   console.error("Server error:", err);
 });
+
+installGracefulShutdown({ service: "seller-service", server });
