@@ -163,6 +163,17 @@ const SellerPayments = () => {
         <div>
           <h1 className="text-3xl font-bold text-gray-900 font-[Poppins]">Payments Management</h1>
           <p className="text-lg text-gray-600 mt-2 font-[Work Sans]">Track your earnings and payment history</p>
+          {/* A seller paid in cash at the door looks here and does not see the
+              order: a cash sale is counted once it is confirmed collected. That
+              confirmation has more than one route - the buyer confirming
+              receipt, an admin resolving a delivery dispute as delivered, and
+              the lifecycle job 7 days after delivery - so the sentence below is
+              a summary ("usually") rather than a list. A list here would be the
+              same defect this row is about: a claim that reads as exhaustive and
+              is not. */}
+          <p className="text-sm text-gray-500 mt-1 font-[Work Sans]">
+            Card payments appear when they succeed. Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery.
+          </p>
         </div>
         <div className="flex items-center gap-6">
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
@@ -226,8 +237,10 @@ const SellerPayments = () => {
                       <span className="text-2xl">💰</span>
                     </div>
                     <div className="text-center">
-                      <p className="text-gray-600 font-semibold font-[Work Sans]">No payments found</p>
-                      <p className="text-sm text-gray-500 font-[Work Sans]">Your payment history will appear here once you receive orders</p>
+                      <p className="text-gray-600 font-semibold font-[Work Sans]">No confirmed payments yet</p>
+                      <p className="text-sm text-gray-500 font-[Work Sans]">
+                        A cash-on-delivery order appears here once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery. Card payments appear as soon as they succeed.
+                      </p>
                     </div>
                   </div>
                 </TableCell>
