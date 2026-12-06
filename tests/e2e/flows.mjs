@@ -37,15 +37,35 @@ class Jar {
     }
   }
   header() { return Object.entries(this.c).map(([k, v]) => `${k}=${v}`).join("; "); }
+  // Copy the CSRF cookies from another jar, the way a browser carries the whole
+  // set: when a flow copies a refresh cookie to model a second browser holding
+  // the same session, the token for that session travels with it.
+  adopt(other) {
+    for (const [k, v] of Object.entries(other.c)) if (/csrf/i.test(k)) this.c[k] = v;
+  }
 }
 
-const call = async (method, path, { jar, body, ip, headers = {} } = {}) => {
+// Row 297: the double-submit token a real client sends on a cookie-authenticated
+// write. It reads its own role's cookie, exactly as the UIs do.
+const CSRF_COOKIES = ["csrf_token", "seller_csrf_token", "admin_csrf_token"];
+const csrfFor = (jar) => {
+  if (!jar) return undefined;
+  for (const name of CSRF_COOKIES) if (jar.c[name]) return jar.c[name];
+  return undefined;
+};
+
+const call = async (method, path, { jar, body, ip, headers = {}, csrf = true, csrfToken } = {}) => {
+  // The header a browser client would send, from the cookie the server set. A
+  // flow can opt out (csrf: false) to prove the check refuses, or pin an old
+  // value (csrfToken) to prove rotation.
+  const token = csrf === false ? undefined : csrfToken ?? csrfFor(jar);
   const res = await fetch(GATEWAY + path, {
     method,
     headers: {
       "content-type": "application/json",
       "x-forwarded-for": ip ?? freshIp(),
       ...(jar ? { cookie: jar.header() } : {}),
+      ...(token && !["GET", "HEAD"].includes(method) ? { "x-csrf-token": token } : {}),
       ...headers,
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -390,13 +410,59 @@ await check("user login sets access and refresh cookies", async () => {
   expect(!JSON.stringify(me.json).includes("$2"), "logged-in-user returned the password hash");
 });
 
+// Row 297: the token is what makes a cookie-authenticated write prove it came
+// from our own page. Refused without it, accepted with it, and dead once the
+// session it was minted for is replaced.
+const wrongPassword = { currentPassword: "not-the-password", newPassword: "Whatever123!", confirmPassword: "Whatever123!" };
+
+await check("a cookie-authenticated write is refused without the CSRF token", async () => {
+  const r = await call("POST", "/api/change-password", { jar: userJar, csrf: false, body: wrongPassword });
+  expect(r.status === 403, `write without a token returned ${r.status}`);
+  expect(r.json?.code === "CSRF_TOKEN_MISSING", `code was ${JSON.stringify(r.json?.code)}`);
+  // The refusal hands a live session a token, so a cold tab can retry once.
+  expect(userJar.c.csrf_token, "the refusal did not set a token");
+  // ... and the same request with the token reaches the handler, which answers
+  // for the password rather than for the token.
+  const ok = await call("POST", "/api/change-password", { jar: userJar, body: wrongPassword });
+  expect(ok.status !== 403, `write with a token was still refused: ${ok.status}`);
+});
+
+await check("a refresh without the CSRF token is refused, and one with it is not", async () => {
+  // The refresh route is the one that matters most: it is what keeps a session
+  // alive, and it is the call each axios instance makes through withCsrfRetry.
+  // Pinned by behaviour so a later merge that drops the wrapper fails here rather
+  // than after fifteen minutes in production.
+  const refused = await call("POST", "/api/refresh-token", { jar: userJar, csrf: false, body: { role: "user" } });
+  expect(refused.status === 403, `refresh without a token returned ${refused.status}`);
+  expect(refused.json?.code === "CSRF_TOKEN_MISSING", `code was ${JSON.stringify(refused.json?.code)}`);
+  const allowed = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
+  expectStatus(allowed, [200, 201], "refresh with the token");
+});
+
+await check("the CSRF token rotates with the session", async () => {
+  const before = userJar.c.csrf_token;
+  const r = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
+  expectStatus(r, [200, 201], "refresh");
+  expect(userJar.c.csrf_token && userJar.c.csrf_token !== before, "the token did not rotate with the session");
+  const stale = await call("POST", "/api/change-password", { jar: userJar, csrfToken: before, body: wrongPassword });
+  expect(stale.status === 403, `the token from the previous session was accepted: ${stale.status}`);
+  const fresh = await call("POST", "/api/change-password", { jar: userJar, body: wrongPassword });
+  expect(fresh.status !== 403, `the new token was refused: ${fresh.status}`);
+});
+
 await check("refresh rotates the token and a replayed old token revokes the family", async () => {
   const oldRefresh = userJar.c.refresh_token;
+  const oldCsrf = userJar.c.csrf_token;
   const r = await call("POST", "/api/refresh-token", { jar: userJar, body: { role: "user" } });
   expectStatus(r, [200, 201], "refresh");
   expect(userJar.c.refresh_token && userJar.c.refresh_token !== oldRefresh, "refresh token was not rotated");
+  // The second browser holds the pair that existed before the refresh: the old
+  // refresh cookie and the token minted for it. Adopting after the refresh would
+  // hand it the new token and the replay would be refused for CSRF instead of
+  // being recognised as a replay - which is what the run showed.
   const second = new Jar();
   second.c.refresh_token = oldRefresh;
+  second.c.csrf_token = oldCsrf;
   const r2 = await call("POST", "/api/refresh-token", { jar: second, body: { role: "user" } });
   expect(r2.status >= 400, `replayed rotated token returned ${r2.status}`);
   // the replay revoked the whole family, so the session minted a moment ago is dead too
@@ -409,6 +475,7 @@ await check("refresh rotates the token and a replayed old token revokes the fami
 await check("refresh asked for another role does not use the user cookie", async () => {
   const j = new Jar();
   j.c.refresh_token = userJar.c.refresh_token;
+  j.adopt(userJar);
   const r = await call("POST", "/api/refresh-token", { jar: j, body: { role: "admin" } });
   expect(r.status >= 400, `got ${r.status}, an admin refresh succeeded with a user cookie`);
 });
@@ -430,10 +497,12 @@ await check("logout ends the access token too, on an account that never logged o
   expect(before.tokenVersion === null || before.tokenVersion === undefined, `a new account already has tokenVersion ${before.tokenVersion}`);
 
   const saved = userJar.c.refresh_token;
+  const savedCsrf = userJar.c.csrf_token;
   const out = await call("POST", "/api/logout-user", { jar: userJar });
   expectStatus(out, [200], "logout");
   const j = new Jar();
   j.c.refresh_token = saved;
+  j.c.csrf_token = savedCsrf;
   const r = await call("POST", "/api/refresh-token", { jar: j, body: { role: "user" } });
   expect(r.status >= 400, `refresh after logout returned ${r.status}`);
 

@@ -118,9 +118,12 @@ it('the guard sees the session the real login handler just set', async () => {
   expect(res.status).toHaveBeenCalledWith(200);
 
   // Everything the handler wrote is a name logout clears.
+  // Row 297: the csrf cookie is written beside the refresh cookie, and it is the
+  // one cookie that is readable by script.
   expect(Object.keys(jar).sort()).toEqual(
-    ['seller_access_token', 'seller_refresh_token'].sort(),
+    ['seller_access_token', 'seller_csrf_token', 'seller_refresh_token'].sort(),
   );
+  expect(jar['seller_csrf_token']).toBeTruthy();
   for (const name of Object.keys(jar)) expect(AUTH_COOKIE_NAMES).toContain(name);
 
   const { status, req } = await guardStatus(isSeller);

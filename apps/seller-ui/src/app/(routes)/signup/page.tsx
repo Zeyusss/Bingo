@@ -6,6 +6,7 @@ import Link from 'next/link';
 import React, { useRef, useState } from 'react';
 import { useForm } from "react-hook-form";
 import axios,{AxiosError} from "axios";
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
 import { countries } from 'apps/seller-ui/src/utils/countries';
 import CreateShop from 'apps/seller-ui/src/shared/modules/auth/create-shop';
 import StripeSIcon from '../../assets/svg/stripe-logo';
@@ -126,10 +127,16 @@ const resendOtp = ()=>{
 }
 const connectStripe = async ()=>{
   try {
-    const response = await axios.post(
-      `${process.env.NEXT_PUBLIC_SERVER_URL}/api/create-stripe-link`,
-      {},
-      { withCredentials: true }
+    // Row 297: outside the shared instance, so it carries the CSRF token
+    // itself and retries once when the browser had none.
+    const response = await withCsrfRetry(
+      (headers) =>
+        axios.post(
+          `${process.env.NEXT_PUBLIC_SERVER_URL}/api/create-stripe-link`,
+          {},
+          { withCredentials: true, headers },
+        ),
+      "seller",
     )
     if(response.data.url){
       window.location.href = response.data.url;

@@ -2,6 +2,26 @@
 
 Run through this before each release. Nothing here is automated by CI.
 
+## Upgrading an existing deployment
+
+Two settings have to be looked at when upgrading a deployment that predates the
+CSRF token (row 297), because both fail closed at boot:
+
+- **`COOKIE_SAME_HOST=true` on a single-host production deploy.** The boot guard now
+  refuses to start when `CORS_ORIGINS` names any origin and `COOKIE_DOMAIN` is unset,
+  because that is what a split deployment looks like. Every existing deploy sets
+  `CORS_ORIGINS`, so every existing single-host deploy needs `COOKIE_SAME_HOST=true`
+  to say the UIs and the API are on one host. A split deploy sets `COOKIE_DOMAIN`
+  instead (below). Without one of the two the service exits at startup with a message
+  naming both variables.
+- **`COOKIE_DOMAIN` on a split deploy.** `shop.example.com` calling
+  `api.example.com` is one site and does not need `COOKIE_SAME_SITE=none`, but it
+  does need `COOKIE_DOMAIN=.example.com`, or the UI cannot read the CSRF cookie and
+  every write fails while reads keep working.
+
+Nothing else about the upgrade is manual: the token is issued by the server and the
+UIs pick it up on their next read.
+
 ## 1. Environment
 
 Copy `.env.example` and fill every value that has no default. Required in production:
@@ -13,7 +33,8 @@ Copy `.env.example` and fill every value that has no default. Required in produc
 - `KAFKA_API_KEY`, `KAFKA_API_SECRET` (and `KAFKA_BROKERS` if not the default)
 - `CORS_ORIGINS`: the real UI origins, comma separated, each as scheme://host[:port] with no path, no trailing slash, no default port (`:443`, `:80`) and lower case. **Required in production for the gateway only** - it refuses to boot without it (the localhost default would break login for every user and leave the cross-site request check allowlisting nothing real). Every other service (auth, product, order, seller, blog, admin, chatting, logger) reads the same variable: unset, it keeps its localhost fallback; set, it is checked at boot and the service refuses to start on `*`, a non-URL, an entry that is not http or https, an entry with a wildcard host, or an entry with a path or a default port. A value with no usable entries (`" , ,"`) counts as unset. An empty allow list was never a usable state: the gateway passed it to `cors()`, which refuses every cross-origin read, and logger-service's admin socket skipped its Origin check when the list was empty, which left the log stream open to any site. logger-service reads the same list: it refuses a socket whose Origin header is set and not in the list, and refuses every socket when the list is empty, so set it there too or the admin log stream will not connect. Set it on all of them in production.
 - `API_GATEWAY_URL`: where the three UIs proxy `/api/*` calls (default `http://localhost:8080`). Read when the Next config loads, so set it at build time for a production build.
-- `COOKIE_SAME_SITE`: goes with `CORS_ORIGINS`. Leave it unset (SameSite=Lax) while the UIs and the API share one site. If the UIs and API are ever deployed on different sites (e.g. `shop.example.com` calling `api.example.com`), set `COOKIE_SAME_SITE=none` so the browser sends auth cookies cross-site; SameSite=None requires Secure, which production already turns on, and it also requires `CORS_ORIGINS`, because the gateway's Origin check is then the only CSRF control left. The boot guard and `scripts/check-deploy-env.js` both refuse `none` without it.
+- `COOKIE_SAME_SITE`: goes with `CORS_ORIGINS`. Leave it unset (SameSite=Lax) while the UIs and the API share one site, which includes sibling subdomains: `shop.example.com` and `api.example.com` are one site, so Lax already sends the auth cookies and `none` would only throw that protection away. Set `none` only for genuinely different sites, and note that a UI on a different registrable domain cannot read the CSRF cookie at all, so the cookie-based CSRF token does not work there - the UIs and the API have to share one registrable domain for writes to work. SameSite=None requires Secure, which production turns on, and it requires `CORS_ORIGINS`, because the gateway's Origin check is then the only CSRF control left. The boot guard and `scripts/check-deploy-env.js` both refuse `none` without `CORS_ORIGINS`, and refuse `none` without `COOKIE_DOMAIN` (below).
+- `COOKIE_DOMAIN`: the parent domain the CSRF cookie is set on, e.g. `.example.com`. Set it whenever the UIs and the API are not on the same host - `shop.example.com` calling `api.example.com` is that case, and it is one site, so it does **not** need `COOKIE_SAME_SITE=none`. A cookie is scoped to a host, not to a site: a UI on `shop.example.com` cannot read a cookie that `api.example.com` set, so without this every write on every UI fails with a CSRF error while every read keeps working. In production the boot guard refuses to start when `CORS_ORIGINS` names any origin and this is unset, because a deployment that lists UI origins has a UI on another host; set `COOKIE_SAME_HOST=true` if your UIs really are served from the API's own host. A value with a scheme or a path (`https://example.com`, `.example.com/path`) is refused, since the browser would drop the cookie. The three auth cookies stay host-only; only the CSRF cookie takes a Domain, and widening it is safe because the server only ever accepts a value equal to the HMAC of a refresh session the request itself presents.
 - `NEXT_PUBLIC_*` URLs for the apps (these are baked in at build time, so rebuild after changing them)
 
 Optional:
@@ -30,6 +51,7 @@ Optional:
 - `RATE_LIMIT_BLOG_MAX`: requests per minute per IP on blog-service's authenticated routes, one shared bucket. Default 240, deliberately above the gateway's 200 a minute on `/blogs` so the service can never be the binding control for traffic that comes through the gateway. What it actually covers is traffic that reaches blog-service directly, which needs `INTERNAL_SERVICE_TOKEN` - so it is a backstop for a bypassed or leaked gateway, not a live control. The number is chosen never to fire; if it ever does, something is reaching the service around the gateway and that is the thing to look at. One address is one bucket for all eighteen authenticated routes, so a busy office or a campus NAT shares it; 240 a minute is generous for reading your own posts, and that is the arithmetic anyone lowering it needs to redo. The key is the client address, so it depends on `TRUST_PROXY` above. Per-user would be the better key, but the limiter is deliberately the first handler on every route so it can count unauthenticated hits too - moving it after the auth guard would put it behind the thing it is meant to protect.
 
 - `ENABLE_COD`: set `false` to turn cash on delivery off.
+- `COOKIE_DOMAIN`: the parent domain the CSRF cookie is set on, e.g. `.example.com`. Set it whenever the UIs and the API are not on the same host. A cookie is scoped to a host, not to a site: a UI on `shop.example.com` cannot read a cookie that `api.example.com` set, so without this every write on every UI fails with a CSRF error while every read keeps working. The three auth cookies stay host-only; only the CSRF cookie takes a Domain, and widening it is safe because the server only ever accepts a value equal to the HMAC of a refresh session the request itself presents. If the UIs and the API are on different registrable domains a cookie cannot be shared at all, and this control cannot work - keep them on one registrable domain.
 - `COOKIE_SECURE`: cookie Secure flag. Defaults to on in production, off in development. Only override for a plain-HTTP deploy (never do that for real users).
 
 ## 1a. Network exposure

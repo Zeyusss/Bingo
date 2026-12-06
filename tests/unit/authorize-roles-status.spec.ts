@@ -111,11 +111,19 @@ describe("the admin client", () => {
     expect(branches).not.toContain("status === 403");
 
     const logoutAt = source.indexOf("handleLogout();");
-    const refreshTryAt = source.indexOf("await axios.post(");
+    const refreshTryAt = source.indexOf("axios.post(");
     const first401At = source.indexOf("status === 401");
     // The logout sits inside the 401 branch, after the refresh attempt.
     expect(first401At).toBeGreaterThan(-1);
     expect(refreshTryAt).toBeGreaterThan(first401At);
     expect(logoutAt).toBeGreaterThan(refreshTryAt);
+
+    // Row 297: the CSRF retry is the one other branch on a refusal, it sits
+    // before the 401 branch, and it must never sign an operator out - a missing
+    // token says nothing about the session.
+    const csrfRetryAt = source.indexOf("isCsrfFailure(error)");
+    expect(csrfRetryAt).toBeGreaterThan(-1);
+    expect(csrfRetryAt).toBeLessThan(first401At);
+    expect(source.slice(csrfRetryAt, first401At)).not.toContain("handleLogout");
   });
 });

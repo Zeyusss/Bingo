@@ -1,6 +1,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { shopCategories } from 'apps/seller-ui/src/utils/categories';
 import axios, { AxiosError } from 'axios';
+import { withCsrfRetry } from '@packages/libs/auth/csrf-client';
 import React from 'react';
 import { useForm } from 'react-hook-form';
 import Select from 'react-select';
@@ -29,10 +30,16 @@ const CreateShop = ({
 
   const shopCreateMutation = useMutation({
     mutationFn: async (data: FormData) => {
-      const response = await axios.post(
-        `${process.env.NEXT_PUBLIC_SERVER_URL}/api/create-shop`,
-        data,
-        { withCredentials: true }
+      // Row 297: this call is outside the shared instance, so it carries the
+      // CSRF token itself and retries once when the browser had none.
+      const response = await withCsrfRetry(
+        (headers) =>
+          axios.post(
+            `${process.env.NEXT_PUBLIC_SERVER_URL}/api/create-shop`,
+            data,
+            { withCredentials: true, headers },
+          ),
+        "seller",
       );
       return response.data;
     },
