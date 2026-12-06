@@ -161,14 +161,20 @@ it("cancels a paid order once, gives the stock back and refunds it", async () =>
 });
 
 it("records the operator, not the buyer, when the admin arrives as a bearer behind a buyer cookie", async () => {
-  // The audit row answers "who cancelled this" when a refund is disputed. With
-  // the admin arriving as a bearer behind a buyer cookie, `req.user` is the
-  // buyer, so writing `req.user.id` names the buyer and no operator at all.
+  // Two records say who acted, and both used `req.user.id`. With the admin
+  // arriving as a bearer behind a buyer cookie, `req.user` is the buyer: the
+  // audit row named the buyer and no operator at all, and the seller's notice
+  // was created by the buyer too.
   const res = await cancel({ reason: "buyer asked on WhatsApp" }, { "x-test-bearer-admin": "1" });
 
   expect(res.status).toBe(200);
   expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
   expect(db.audit_logs.create.mock.calls[0][0].data.actorId).toBe("admin-1");
+
+  const sellerNote = db.notifications.create.mock.calls
+    .map((c: any) => c[0].data)
+    .find((d: any) => d.receiverId === "seller-1");
+  expect(sellerNote.creatorId).toBe("admin-1");
 });
 
 it("refuses an order that has been packed, and writes nothing", async () => {

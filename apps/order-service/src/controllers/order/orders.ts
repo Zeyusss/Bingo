@@ -3318,9 +3318,16 @@ export const cancelOrder = async (
             ? "manual"
             : "none";
 
+    // Who is acting, for both records this handler writes: the seller's notice
+    // and the audit row below. `req.user` is the operator only when the admin
+    // identity is primary; an admin bearer behind a live buyer cookie leaves the
+    // buyer on `req.user` and the operator on `req.admin`, and both records then
+    // named the buyer - the notice its creator, the audit row its actor.
+    const actorId = req.admin?.id ?? req.user?.id;
+
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
-    await notifyCancellation(order, req.user.id, outcome, by);
+    await notifyCancellation(order, actorId, outcome, by);
 
     // The operator's action is recorded as an admin action, with the id of the
     // order and what the money did. The reason itself stays on the order: the
@@ -3335,9 +3342,10 @@ export const cancelOrder = async (
       // names no operator, which is the first thing asked when a refund is
       // disputed. (Cookies alone cannot produce this: the candidate list is fixed
       // with admin_access_token first, so a live admin cookie is always primary.)
+      // `actorId` is the same one the seller's notice was filed with.
       await writeAuditLog({
         actorType: "admin",
-        actorId: req.admin?.id ?? req.user?.id,
+        actorId,
         action: "order.cancelled_by_operator",
         targetType: "order",
         targetId: order.id,
