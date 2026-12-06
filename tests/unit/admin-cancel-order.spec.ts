@@ -60,7 +60,8 @@ const refuse = (req: any, res: any, next: any) => {
     res.status(403).json({ message: "Forbidden" });
     return;
   }
-  req.user = { id: "admin-1" };
+  req.role = "admin";
+  req.user = { id: "admin-1", role: "admin" };
   next();
 };
 jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({ __esModule: true, default: refuse }));
@@ -213,6 +214,49 @@ it("tells the seller the team cancelled, not the buyer", async () => {
   expect(sellerNote.title).toBe("Order cancelled by our team");
   expect(sellerNote.message).toContain("was cancelled by our team, not by the buyer.");
   expect(sellerNote.message).not.toContain("cancelled by the buyer");
+});
+
+it("tells the seller the team cancelled when the refund answer is lost", async () => {
+  // The rarer branch: the provider call throws and the follow-up check cannot
+  // say whether the money moved. The order stays cancelled with a pending
+  // refund, and the seller still has to hear who cancelled it.
+  processRefund.mockRejectedValue(new Error("provider timeout"));
+  refundAlreadyIssued.mockResolvedValue(null);
+
+  const res = await cancel();
+
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual(
+    expect.objectContaining({ success: true, refund: { refunded: false, pending: true } }),
+  );
+  const sellerNote = db.notifications.create.mock.calls
+    .map((c: any) => c[0].data)
+    .find((d: any) => d.receiverId === "seller-1");
+  expect(sellerNote.title).toBe("Order cancelled by our team");
+  expect(sellerNote.message).toContain("was cancelled by our team, not by the buyer.");
+  expect(sellerNote.message).not.toContain("cancelled by the buyer");
+});
+
+it("refuses to run for a caller who is not an admin, even when asked to", async () => {
+  // The route's isAdmin middleware normally guarantees this. The wrapper checks
+  // it too, where the flag is read, so a second caller cannot inherit the
+  // operator's powers just by passing the flag.
+  const { adminCancelOrder } = require("../../apps/order-service/src/controllers/order");
+  const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  await adminCancelOrder(
+    {
+      role: "user",
+      user: { id: "buyer-1", role: "user" },
+      params: { orderId: oid },
+      body: { reason: "not my call" },
+    },
+    res,
+    jest.fn(),
+  );
+
+  expect(res.status).toHaveBeenCalledWith(403);
+  expect(db.orders.findUnique).not.toHaveBeenCalled();
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
 });
 
 it("keeps the buyer's own wording when the buyer cancels", async () => {

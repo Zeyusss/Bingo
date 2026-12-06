@@ -2813,6 +2813,12 @@ export const cancelOrder = async (
       return next(new NotFoundError("Order not found."));
     }
 
+    // Who is asking, in the words the seller's notification needs. The buyer's
+    // cancellation and an operator's are one path, and the seller must not be
+    // told the buyer did it when the team did - on the happy path or on the one
+    // where the refund answer is lost.
+    const by: "operator" | "buyer" = opts.asAdmin ? "operator" : "buyer";
+
     // Only the order owner can cancel, unless an operator is doing it for them.
     if (!opts.asAdmin && order.userId !== req.user.id) {
       return res.status(403).json({ success: false, message: "Forbidden." });
@@ -3033,7 +3039,7 @@ export const cancelOrder = async (
         // order is closed. Both sides are told, and the response says what is
         // true - the order is cancelled, the refund is not confirmed yet - so
         // the buyer is not told the cancel failed when it did not.
-        await notifyCancellation(order, req.user.id, "pending");
+        await notifyCancellation(order, req.user.id, "pending", by);
         return res.status(200).json({
           success: true,
           message:
@@ -3255,7 +3261,7 @@ export const cancelOrder = async (
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
-    await notifyCancellation(order, req.user.id, outcome, opts.asAdmin ? "operator" : "buyer");
+    await notifyCancellation(order, req.user.id, outcome, by);
 
     // The operator's action is recorded as an admin action, with the id of the
     // order and what the money did. The reason itself stays on the order: the
@@ -3291,4 +3297,14 @@ export const adminCancelOrder = async (
   req: any,
   res: Response,
   next: NextFunction
-) => cancelOrder(req, res, next, { asAdmin: true });
+) => {
+  // The flag can never be reached from a request: the route names this function
+  // once and passes it here. But the invariant it relies on - that the caller is
+  // an admin - lives in the route's middleware, one file away. Checking it where
+  // the flag is read keeps the wrapper safe to reuse, and turns a convention
+  // between two files into something this function enforces itself.
+  if (req.role !== "admin" && req.user?.role !== "admin") {
+    return res.status(403).json({ success: false, message: "Forbidden." });
+  }
+  return cancelOrder(req, res, next, { asAdmin: true });
+};
