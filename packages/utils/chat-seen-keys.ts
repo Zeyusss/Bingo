@@ -37,3 +37,17 @@ export const seenMessageKeys = (
   }
   return keys;
 };
+
+// A message that lands in the thread the tab is showing. It is read the moment
+// it is drawn, so it must not be counted as unseen for the tab that drew it -
+// which is the ordinary case of a seller replying while the buyer is in the
+// thread. Anything for another thread is a real badge and is left alone.
+export const incomingMessageKeys = (
+  message: any,
+  openConversationId: string | null | undefined,
+  ownSenderType: ChatSide,
+): string[] => {
+  if (!openConversationId || !message) return [];
+  if (message.conversationId !== openConversationId) return [];
+  return seenMessageKeys([message], ownSenderType);
+};

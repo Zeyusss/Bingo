@@ -15,8 +15,10 @@ const unseenKey = (receiverType: "user" | "seller", conversationId: string) =>
   `unseen_msgs:${receiverType}_${conversationId}`;
 
 // Older code kept a plain string counter under this name. It had no TTL and
-// drifted from the socket's in-memory count, so it is retired: reads ignore it,
-// and clearing a conversation deletes it.
+// drifted from the socket's in-memory count, so it is retired: nothing writes or
+// reads it any more. It is expired from the write path below, so a key left
+// behind by the old code ages out with the set instead of sitting in Redis
+// forever.
 const legacyKey = (receiverType: "user" | "seller", conversationId: string) =>
   `unseen:${receiverType}_${conversationId}`;
 
@@ -37,6 +39,11 @@ export const incrementUnseenCount = async (
     const key = unseenKey(receiverType, conversationId);
     await redis.sadd(key, messageKey);
     await redis.expire(key, UNSEEN_TTL_SECONDS);
+    // The retired counter key is the one piece of old state with no expiry of
+    // its own, and nothing deletes it now that a read clears per message. It is
+    // expired here, from a path that already runs once per message on this
+    // conversation, so it ages out with the set and no sweep has to exist.
+    await redis.expire(legacyKey(receiverType, conversationId), UNSEEN_TTL_SECONDS);
   } catch (error) {
     console.error("Failed to increment unseen count:", error);
   }
@@ -55,30 +62,14 @@ export const getUnseenCount = async (
   }
 };
 
-// Nothing in the inbox calls this now: the badge is cleared per message, by the
-// socket, from the keys the client rendered. It stays because it is the only
-// thing that deletes the retired counter key, which has no TTL of its own, and
-// because a full reset is still a real thing to want.
-export const clearUnseenCount = async (
-  receiverType: "user" | "seller",
-  conversationId: string
-) => {
-  try {
-    await redis.del(unseenKey(receiverType, conversationId));
-    await redis.del(legacyKey(receiverType, conversationId));
-  } catch (error) {
-    console.error("Failed to clear unseen count:", error);
-  }
-};
-
 // Clearing only what was actually seen.
 //
 // The set holds one member per unseen message, so removing the members the
 // client rendered leaves the ones it never reached in place - which is the
-// difference between opening a thread and reading it. Deliberately not a
-// fallback to clearUnseenCount when the list is empty: a caller that sends no
-// keys has not told us what it saw, and guessing "everything" is the bug this
-// exists to stop.
+// difference between opening a thread and reading it. There is no whole-
+// conversation clear any more, and deliberately no fallback to one when the list
+// is empty: a caller that sends no keys has not told us what it saw, and
+// guessing "everything" is the bug this exists to stop.
 export const clearSeenMessages = async (
   receiverType: "user" | "seller",
   conversationId: string,

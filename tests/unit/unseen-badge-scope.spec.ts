@@ -7,7 +7,6 @@
 import redis from "@packages/libs/redis";
 import {
   clearSeenMessages,
-  clearUnseenCount,
   incrementUnseenCount,
 } from "@packages/libs/redis/message.redis";
 
@@ -62,11 +61,12 @@ it("writes and clears the same set for the same receiver and conversation", asyn
   expect(client.srem.mock.calls[0][0]).toBe("unseen_msgs:seller_conv-2");
 });
 
-it("still has a whole-conversation clear for an explicit read", async () => {
-  await clearUnseenCount("user", "conv-3");
+it("expires the retired counter key, so it cannot sit in Redis forever", async () => {
+  await incrementUnseenCount("user", "conv-3", "seller:s1:2026-12-06T09:00:00.000Z");
 
-  // Kept deliberately: "mark everything read" is a different action from
-  // "these messages were on screen", and this is the only function that does it.
-  expect(client.del).toHaveBeenCalledWith("unseen_msgs:user_conv-3");
-  expect(client.srem).not.toHaveBeenCalled();
+  // Nothing writes `unseen:*` any more and it never had a TTL of its own. The
+  // expiry is set from the write path of the same conversation, so a key left
+  // behind by the old code ages out with the set rather than living forever.
+  expect(client.expire).toHaveBeenCalledWith("unseen_msgs:user_conv-3", 30 * 24 * 60 * 60);
+  expect(client.expire).toHaveBeenCalledWith("unseen:user_conv-3", 30 * 24 * 60 * 60);
 });

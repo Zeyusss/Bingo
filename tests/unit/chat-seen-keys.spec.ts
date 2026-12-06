@@ -5,7 +5,11 @@
 // stays up. So the first assertion here is parity with the server's own builder
 // rather than a literal string of the client's own making.
 
-import { seenMessageKey, seenMessageKeys } from "@packages/utils/chat-seen-keys";
+import {
+  incomingMessageKeys,
+  seenMessageKey,
+  seenMessageKeys,
+} from "@packages/utils/chat-seen-keys";
 import { unseenMessageKey } from "@packages/libs/redis/message.redis";
 
 jest.mock("@packages/libs/redis", () => ({
@@ -97,4 +101,29 @@ it("keys a seller's inbox by the buyer's side", () => {
   );
 
   expect(keys).toEqual([`user:u1:${at}`]);
+});
+
+// Row 201: a message that arrives while its thread is open was drawn on screen
+// and still counted as unseen, so the sidebar showed a badge next to the bubble
+// being read. The decision below is what the NEW_MESSAGE handler asks.
+it("keys a message that arrives in the open thread, and leaves other threads alone", () => {
+  const arrived = {
+    id: "m9",
+    conversationId: "c1",
+    senderType: "seller",
+    senderId: "s1",
+    content: "still there?",
+    createdAt: at,
+  };
+
+  // The thread being read: the message is on screen, so it is read.
+  expect(incomingMessageKeys(arrived, "c1", buyer)).toEqual([`seller:s1:${at}`]);
+  // A different thread: that one is a real badge and nothing is cleared.
+  expect(incomingMessageKeys(arrived, "c2", buyer)).toEqual([]);
+  // Nothing open at all.
+  expect(incomingMessageKeys(arrived, null, buyer)).toEqual([]);
+  // The buyer's own echo is never counted against them.
+  expect(
+    incomingMessageKeys({ ...arrived, senderType: "user", senderId: "u1" }, "c1", buyer),
+  ).toEqual([]);
 });

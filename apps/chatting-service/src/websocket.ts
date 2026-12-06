@@ -17,6 +17,36 @@ import {
 } from "@packages/libs/redis/message.redis";
 import { WebSocketServer, WebSocket } from "ws";
 
+// Diagnostics for a frame that was answered without doing what it asked. Module
+// scope on purpose: a client reconnecting in a loop would otherwise log once per
+// socket per conversation, which turns the trace into the flood it exists to
+// explain. One line per user, conversation and reason per process, capped so a
+// long-lived process cannot grow this without bound.
+const reportedFrameProblems = new Set<string>();
+const REPORTED_FRAME_PROBLEMS_MAX = 1_000;
+
+const reportOnce = (
+  reason: string,
+  userId: string,
+  conversationId: string,
+  line: string,
+) => {
+  const marker = `${reason}:${userId}:${conversationId}`;
+  if (reportedFrameProblems.has(marker)) return;
+  if (reportedFrameProblems.size >= REPORTED_FRAME_PROBLEMS_MAX) {
+    reportedFrameProblems.clear();
+  }
+  reportedFrameProblems.add(marker);
+  console.warn(line);
+};
+
+// How many message keys one MARK_AS_SEEN may name. The client sends one per
+// message it rendered and a page is ten, so a real frame is tens of keys; the
+// cap is fifty pages of history. Past it the first SEEN_KEYS_MAX are cleared and
+// the rest ignored, because an authenticated client can otherwise make a shared
+// Redis do work its own tiny set cannot justify.
+const SEEN_KEYS_MAX = 500;
+
 const producer = kafka.producer();
 // A person can be connected from several tabs or devices at once.
 const connectedUsers: Map<string, Set<WebSocket>> = new Map();
@@ -246,12 +276,6 @@ export async function createWebSocketServer(server: HttpServer) {
       }
     };
 
-    // Conversations this socket has already reported a keyless MARK_AS_SEEN
-    // for. The badge is cleared per conversation, so one line per conversation
-    // is the trace that says a client is not sending keys - the failure mode
-    // otherwise is a badge that never clears and a person who cannot say why.
-    const keylessMarkSeen = new Set<string>();
-
     ws.on("message", async (rawMessage) => {
       // A closed session must not get one more message through.
       if (!(await sessionStillValid())) {
@@ -305,20 +329,30 @@ export async function createWebSocketServer(server: HttpServer) {
           // so loading older history cleared the badge for the newest message
           // - which the buyer had not reached and may never have seen.
           const receiverType = isSeller ? "seller" : "user";
-          const seenMessageKeys = Array.isArray(data.seenMessageKeys)
+          const renderedKeys = Array.isArray(data.seenMessageKeys)
             ? data.seenMessageKeys.filter(
                 (key: unknown): key is string => typeof key === "string",
               )
             : [];
+          if (renderedKeys.length > SEEN_KEYS_MAX) {
+            reportOnce(
+              "truncated",
+              registeredUserId,
+              data.conversationId,
+              `MARK_AS_SEEN from ${registeredUserId} for conversation ${data.conversationId} carried ${renderedKeys.length} keys; only the first ${SEEN_KEYS_MAX} were cleared.`,
+            );
+          }
+          const seenMessageKeys = renderedKeys.slice(0, SEEN_KEYS_MAX);
           if (seenMessageKeys.length === 0) {
             // Nothing seen, nothing cleared, and no guess: leave the set alone
-            // and leave a trace instead, once per conversation on this socket.
-            if (!keylessMarkSeen.has(data.conversationId)) {
-              keylessMarkSeen.add(data.conversationId);
-              console.warn(
-                `MARK_AS_SEEN without seenMessageKeys from ${registeredUserId} for conversation ${data.conversationId}; the badge is left as it was.`,
-              );
-            }
+            // and leave a trace instead, once per user and conversation for the
+            // whole process rather than once per socket.
+            reportOnce(
+              "keyless",
+              registeredUserId,
+              data.conversationId,
+              `MARK_AS_SEEN without seenMessageKeys from ${registeredUserId} for conversation ${data.conversationId}; the badge is left as it was.`,
+            );
             return;
           }
           await clearSeenMessages(receiverType, data.conversationId, seenMessageKeys);

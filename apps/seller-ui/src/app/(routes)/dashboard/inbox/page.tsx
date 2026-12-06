@@ -7,7 +7,10 @@ import { useWebSocket } from "apps/seller-ui/src/context/web-socket-context";
 import useSeller from "apps/seller-ui/src/hooks/useSeller";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
-import { seenMessageKeys } from "@packages/utils/chat-seen-keys";
+import {
+  incomingMessageKeys,
+  seenMessageKeys,
+} from "@packages/utils/chat-seen-keys";
 
 function formatLastSeen(lastSeenAt: string | null | undefined): string {
   if (!lastSeenAt) return "Offline";
@@ -43,11 +46,9 @@ const ChatPageInner = () => {
   // unseen set is left alone rather than cleared for the whole conversation.
   // Returns how many keys went, so a caller only records the thread as marked
   // when it actually was.
-  const markSeen = useCallback(
-    (target: string, rendered: any[]) => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return 0;
-      const keys = seenMessageKeys(rendered, "seller");
-      if (keys.length === 0) return 0;
+  const sendSeen = useCallback(
+    (target: string, keys: string[]) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return 0;
       ws.send(
         JSON.stringify({
           type: "MARK_AS_SEEN",
@@ -58,6 +59,13 @@ const ChatPageInner = () => {
       return keys.length;
     },
     [ws]
+  );
+
+  // What a thread has on screen, for the callers that hold the rendered list.
+  const markSeen = useCallback(
+    (target: string, rendered: any[]) =>
+      sendSeen(target, seenMessageKeys(rendered, "seller")),
+    [sendSeen]
   );
 
   const [chats, setChats] = useState<any[]>([]);
@@ -203,6 +211,14 @@ const ChatPageInner = () => {
             }
           );
           scrollToBottom();
+          // A message that lands in the thread being read is read. Naming it
+          // here is what stops the sidebar showing a badge next to the bubble
+          // the seller is looking at; the marking effect cannot cover it,
+          // because it runs against the cached page and this frame is not in it.
+          sendSeen(
+            newMsg.conversationId,
+            incomingMessageKeys(newMsg, conversationId, "seller")
+          );
         }
 
         setChats((prevChats) =>
@@ -214,11 +230,17 @@ const ChatPageInner = () => {
         );
       }
       if (data.type === "UNSEEN_COUNT_UPDATE") {
-        const { conversationId, count } = data.payload;
+        const { conversationId: updatedId, count } = data.payload;
         setChats((prevChats) =>
           prevChats.map((chat) =>
-            chat.conversationId === conversationId
-              ? { ...chat, unreadCount: count }
+            chat.conversationId === updatedId
+              ? {
+                  ...chat,
+                  // A count for the thread on screen is not a badge: it is the
+                  // message being read. The member is cleared above; the sidebar
+                  // has to say the same thing.
+                  unreadCount: updatedId === conversationId ? 0 : count,
+                }
               : chat
           )
         );
@@ -246,7 +268,7 @@ const ChatPageInner = () => {
     return () => {
       ws.onmessage = null;
     };
-  }, [ws, conversationId, queryClient]);
+  }, [ws, conversationId, queryClient, sendSeen]);
 
   const handleChatSelect = (chat: any) => {
     setChats((prev) =>
