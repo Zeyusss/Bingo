@@ -158,6 +158,31 @@ describe("every route carries its guard", () => {
     expect(fixtureRules("rate-limit-bypass")).toContain("unknown-middleware");
   });
 
+  it("fails on a GET that writes through prisma or redis with nothing to answer for it", () => {
+    // The origin backstop passes GET whatever the Origin, so a state-changing read
+    // needs its own check. Row 289.
+    expect(fixtureRules("state-changing-get")).toContain("state-changing-get");
+  });
+
+  it("catches a write reached through prisma.$transaction, not only a direct update", () => {
+    // The callback writes with `tx`, so a matcher that only looks for
+    // `prisma.<model>.<verb>` passes this route. The repo uses $transaction in
+    // the cancel path, so this is a shape it will meet again.
+    expect(fixtureRules("state-changing-get-transaction")).toContain("state-changing-get");
+  });
+
+  it("catches a cache write outside set/del/incr/expire", () => {
+    // hdel changes state the same way del does. The rule is a tripwire over the
+    // shapes it knows, so the shapes are listed rather than assumed.
+    expect(fixtureRules("state-changing-get-redis-hdel")).toContain("state-changing-get");
+  });
+
+  it("accepts the same write when the route carries the per-handler origin check", () => {
+    const { routes, violations } = checkRouteGuards(fixture("state-changing-get-allowed"), []);
+    expect(routes).toHaveLength(1);
+    expect(explain(violations)).toBe("");
+  });
+
   it("fails when an allowlist entry's own guard is missing from the route", () => {
     expect(fixtureRules("allowance-guard")).toContain("missing-allowance-guard");
   });

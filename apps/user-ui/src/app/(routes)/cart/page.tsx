@@ -10,6 +10,7 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import React, { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
+import PaymentMethodsPanel from "../../../shared/components/cart/PaymentMethodsPanel";
 import InterestedInCard from "./InterestedInCard";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
@@ -704,7 +705,11 @@ const CartPage = () => {
                 </div>
                 <div>
                   <h4 className="font-semibold text-gray-900 mb-2">Secure Checkout</h4>
-                  <p className="text-sm text-gray-600 leading-relaxed">Your payment information is encrypted and secure.</p>
+                  <p className="text-sm text-gray-600 leading-relaxed">
+                    Card payments are processed by Stripe over an encrypted
+                    connection. Cash on delivery orders have no payment details
+                    to send.
+                  </p>
                 </div>
               </div>
               <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-start gap-4 hover:shadow-md transition-shadow duration-200">
@@ -784,30 +789,7 @@ const CartPage = () => {
               </button>
             </div>
 
-            <div className="bg-white p-6 shadow rounded-lg text-sm">
-              <h4 className="font-semibold mb-3">Payment methods:</h4>
-
-              <Image
-                src="/assets/AddToCart/payment-methods.webp" 
-                alt="Payment methods"
-                width={320}
-                height={40}
-                className="object-contain"
-              />
-
-              <p className="text-gray-600 mt-3">
-                We accept PayPal, Visa, Mastercard, Stripe, and Apple Pay.
-              </p>
-
-              <p className="mb-2">
-                <strong>Delivery information:</strong> We gladly offer refunds
-                if requested within 14 days of purchase.
-              </p>
-              <p>
-                <strong>14 Days Money Back Guarantee:</strong> Your satisfaction
-                is guaranteed.
-              </p>
-            </div>
+            <PaymentMethodsPanel />
           </div>
         </div>
 
