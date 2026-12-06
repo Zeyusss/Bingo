@@ -592,6 +592,12 @@ await check("admin login", async () => {
   const r = await call("POST", "/api/login-admin", { jar: adminJar, body: { email: adminEmail, password: PASSWORD } });
   expectStatus(r, [200], "login-admin");
   expect(adminJar.c.admin_access_token && adminJar.c.admin_refresh_token, "admin cookies missing");
+  // Row 299: this read is what hands the admin browser its CSRF cookie, exactly as
+  // the admin UI's first page load does. Without it every admin write in this suite
+  // would arrive with a session and no token once the services check it.
+  const me = await call("GET", "/api/logged-in-admin", { jar: adminJar });
+  expectStatus(me, [200, 201], "logged-in-admin");
+  expect(adminJar.c.admin_csrf_token, "the admin CSRF cookie was not issued");
 });
 
 await check("seed: shop, product, blog", async () => {

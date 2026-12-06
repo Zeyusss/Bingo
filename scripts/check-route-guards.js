@@ -197,13 +197,27 @@ const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
 // renamed or added without one fails here rather than shipping the gap quietly.
 // The no-session routes are exempt because there is no cookie to ride yet - but
 // refresh and both logouts read the cookies with no guard, so they are not.
-// The three checks that actually verify something, by exact name.
-const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "anyCsrf"];
+// Row 299: which route files this rule reads. It grows with the mounts - one
+// file per service PR, added in the same commit that mounts that service's
+// writes - so main is green at every step and coverage only ever increases. A
+// service is not listed before it is mounted: a rule that is red for work not yet
+// done either blocks everyone else or gets an allowlist, and an allowlist of
+// services still to be done is a to-do list nobody closes once the row is marked
+// done. The last service to land leaves every cookie-reading write in the repo
+// read by this rule, with nothing exempt.
+const CSRF_SCOPED_FILES = [
+  "apps/auth-service/src/routes/auth.routes.ts",
+  "apps/blog-service/src/routes/blog.routes.ts",
+];
+
+// The checks that actually verify something, by exact name.
+const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "adminCsrf", "anyCsrf"];
 const CSRF_ISSUER = /^issueCsrfCookie\b/;
 // Which identity guard each role-scoped check needs on the route.
 const CSRF_ROLE_GUARDS = {
   userCsrf: ["user-account", "user"],
   sellerCsrf: ["seller", "seller+verified"],
+  adminCsrf: ["admin"],
 };
 // anyCsrf accepts a token for any of the browser's sessions, so it belongs only
 // where the route serves whichever session the cookie holds.
@@ -1149,7 +1163,7 @@ function checkRouteGuards(
     // nothing, so a route that carried it alone would read as covered while every
     // request through it went unchecked.
     if (
-      route.file.startsWith("apps/auth-service/") &&
+      CSRF_SCOPED_FILES.includes(route.file) &&
       ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
       !CSRF_EXEMPT.has(`${route.method} ${route.path}`)
     ) {

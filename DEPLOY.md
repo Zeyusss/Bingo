@@ -4,8 +4,8 @@ Run through this before each release. Nothing here is automated by CI.
 
 ## Upgrading an existing deployment
 
-Two settings have to be looked at when upgrading a deployment that predates the
-CSRF token (row 297), because both fail closed at boot:
+Three settings have to be looked at when upgrading a deployment that predates the
+CSRF token (rows 297 and 299), because each of them fails closed at boot:
 
 - **`COOKIE_SAME_HOST=true` on a single-host production deploy.** The boot guard now
   refuses to start when `CORS_ORIGINS` names any origin and `COOKIE_DOMAIN` is unset,
@@ -14,6 +14,13 @@ CSRF token (row 297), because both fail closed at boot:
   to say the UIs and the API are on one host. A split deploy sets `COOKIE_DOMAIN`
   instead (below). Without one of the two the service exits at startup with a message
   naming both variables.
+- **`REFRESH_TOKEN_SECRET` on every service that checks the token.** The CSRF
+  check verifies its token with an HMAC keyed from this value, so a service that
+  mounts it refuses to start without the variable, naming it, rather than serving
+  403s on every write it guards. Row 299 mounts the check on the services that
+  read the auth cookies, one service per release (blog-service first, then seller,
+  admin, order, product and chatting), so a deploy that gave the secret only to
+  auth-service gets a startup failure the moment the first of those lands.
 - **`COOKIE_DOMAIN` on a split deploy.** `shop.example.com` calling
   `api.example.com` is one site and does not need `COOKIE_SAME_SITE=none`, but it
   does need `COOKIE_DOMAIN=.example.com`, or the UI cannot read the CSRF cookie and
