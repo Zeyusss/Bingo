@@ -3,6 +3,25 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 
 // ─── Seller abandonment analytics ────────────────────────────────────────────
+// The abandoned read below deliberately does not filter on isDeleted.
+//
+// The nightly abandoned-order cleanup in
+// apps/order-service/src/jobs/order-lifecycle.job.ts soft-deletes abandoned
+// orders older than CLEANUP_AGE_DAYS, and its own comment says it does so while
+// preserving them for analytics. This read is
+// that analytics. Filtering on `isDeleted: false` here is what made the card
+// decay: after thirty days every abandoned order left the denominator while the
+// paid orders stayed, so the conversion rate climbed towards 100% and
+// revenueLost fell to zero on a shop that still had carts left behind.
+//
+// The disagreement is between one job's retention decision and this reader's
+// meaning of isDeleted, not a mistake in either on its own: the flag means "out
+// of the live collection", and for an abandonment count the history is the
+// point.
+//
+// This endpoint is display-only. Never reuse these reads for a money path:
+// `isDeleted: false` is exactly what keeps a soft-deleted order out of the
+// refund, reconciliation and totals paths, and those must keep it.
 export const getSellerAbandonmentAnalytics = async (
   req: any,
   res: Response,
@@ -18,15 +37,18 @@ export const getSellerAbandonmentAnalytics = async (
 
     const shopId = shop.id;
 
-    // Paid orders for this shop
+    // Paid orders for this shop. The not-deleted clause stays: nothing in the
+    // app soft-deletes a paid order today, so it changes no number, and on a
+    // money-side figure the flag keeps its meaning.
     const paidOrders = await prisma.orders.findMany({
       where: { shopId, status: 'Paid', isDeleted: false },
       include: { items: true },
     });
 
-    // Abandoned orders for this shop
+    // Abandoned orders for this shop, soft-deleted ones included - see the note
+    // above this handler.
     const abandonedOrders = await prisma.orders.findMany({
-      where: { shopId, status: 'abandoned', isDeleted: false },
+      where: { shopId, status: 'abandoned' },
       include: { items: true },
     });
 
