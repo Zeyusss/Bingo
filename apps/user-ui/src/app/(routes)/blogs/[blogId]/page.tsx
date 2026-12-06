@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import SellerStatusNote from "apps/user-ui/src/shared/components/seller-status-note";
 import { useParams } from "next/navigation";
 import Image from "next/image";
@@ -28,7 +28,23 @@ const BlogDetailPage = () => {
   const blogId = params.blogId as string;
 
   const { data: blog, isLoading, error, refetch } = useBlogById(blogId);
-  const { data: comments } = useBlogComments(blogId);
+  // Row 377: the comments arrive one page at a time. The first page comes with
+  // the page load, the rest behind "Load more".
+  const {
+    data: commentPages,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useBlogComments(blogId);
+  const comments = useMemo(
+    () => commentPages?.pages.flatMap((page) => page.data) ?? [],
+    [commentPages]
+  );
+  // Row 375's count, now carried by the comments endpoint rather than the post
+  // payload: the same server-side total under the same "not deleted" filter. Not
+  // the number of rows loaded so far, or the heading would read "10 Comments" on
+  // a post with three hundred until someone clicked Load more nine times.
+  const commentsTotal = commentPages?.pages[0]?.total ?? comments.length;
   const { data: recentPosts } = useRecentPosts();
 
   const sellerId = blog?.author.id;
@@ -55,9 +71,6 @@ const BlogDetailPage = () => {
   const hasLiked = myLike?.liked ?? false;
   const likesCount = myLike?.likesCount ?? blog?.likesCount ?? 0;
 
-  // Row 375: the payload carries the post's comment total, and the list it also
-  // carries is a page of comments, so its length is not the number to print.
-  const commentsTotal = blog?._count?.comments ?? comments?.length ?? 0;
 
   const handleCommentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -453,7 +466,7 @@ const BlogDetailPage = () => {
                     {commentsTotal} Comments
                   </h2>
                   <div className="space-y-6">
-                    {comments?.map((comment) => (
+                    {comments.map((comment) => (
                       <div key={comment.id} className="flex items-start space-x-4">
                         <Image
                           src={comment.user.avatar?.url || defaultAvatar}
@@ -540,6 +553,18 @@ const BlogDetailPage = () => {
                       </div>
                     ))}
                   </div>
+                  {hasNextPage && (
+                    <div className="mt-6 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => fetchNextPage()}
+                        disabled={isFetchingNextPage}
+                        className="px-5 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+                      >
+                        {isFetchingNextPage ? "Loading comments..." : "Load more comments"}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Leave a Reply Section */}
@@ -620,7 +645,7 @@ const BlogDetailPage = () => {
               <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
                 <h3 className="text-xl font-bold text-gray-900 mb-6 pb-2 border-b border-gray-100">Recent Comments</h3>
                 <div className="space-y-4">
-                  {comments?.slice(0, 3).map((comment) => (
+                  {comments.slice(0, 3).map((comment) => (
                     <div key={comment.id} className="text-sm space-y-1">
                       <div className="flex flex-col">
                         <span 
