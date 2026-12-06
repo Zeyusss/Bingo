@@ -85,12 +85,24 @@ const waitingFor = (stamp: string) => {
 // first, so the darker rows are the next ones to look at.
 const isOldest = (stamp: string) => Date.now() - new Date(stamp).getTime() >= 48 * 3_600_000;
 
-// The money, so the row does not offer a completion the clear route would refuse.
+// The money, so the row offers what the clear route will actually do with it.
 // A hand refund in the payment provider writes no status here, so the route asks
-// the provider too; the screen only knows what the order itself records.
+// the provider too; the screen only knows what the order itself records, and a
+// row that looks untouched here can still come back closed as refunded.
 const REFUND_STATES = ["pending", "manual", "manual_pending", "refunded"];
-const moneyReturned = (row: ReconciliationQueueRow) =>
-  Number(row.refundedMinor ?? 0) > 0 || REFUND_STATES.includes(String(row.refundStatus ?? ""));
+const orderTotalMinor = (total?: number | null) => Math.round(Number(total ?? 0) * 100);
+const rowMoney = (row: ReconciliationQueueRow): "none" | "full" | "partial" | "onRecord" => {
+  const total = orderTotalMinor(row.total);
+  const refunded = Number(row.refundedMinor ?? 0);
+  const status = String(row.refundStatus ?? "");
+  if (refunded > 0) {
+    if (total > 0 && refunded < total) return "partial";
+    // No total to compare against: the route refuses rather than guess.
+    return total > 0 ? "full" : "onRecord";
+  }
+  if (REFUND_STATES.includes(status)) return "onRecord";
+  return "none";
+};
 
 // The date in the row, so an admin on the phone can say "the order from
 // 2 December, e0f001" and paste the id from the copy control.
@@ -147,9 +159,11 @@ const ReconciliationQueuePage = () => {
 
   // The clear is the decision itself, so it asks for the reason the route
   // records against the order. Cancelling the prompt cancels the clear.
-  const clear = async (row: ReconciliationQueueRow) => {
+  const clear = async (row: ReconciliationQueueRow, kind: "complete" | "close" = "complete") => {
     const reason = window.prompt(
-      `Why is order ${row.id.slice(-6)} being completed?\n\nThis is recorded on the order and shown to whoever reads it next. The units are checked again before anything is completed.`
+      kind === "close"
+        ? `Why is order ${row.id.slice(-6)} being closed as refunded?\n\nThe money has already gone back, so this closes the order as Cancelled instead of completing it. The reason is recorded on the order.`
+        : `Why is order ${row.id.slice(-6)} being completed?\n\nThis is recorded on the order and shown to whoever reads it next. The units are checked again before anything is completed.`
     );
     if (reason === null) return;
     if (!reason.trim()) {
@@ -165,7 +179,12 @@ const ReconciliationQueuePage = () => {
         { reason: reason.trim() },
         { requestOptions: { quiet: true } }
       );
-      setNotice(res.data?.message || "Order completed and the reconciliation stamp cleared.");
+      setNotice(
+        res.data?.message ||
+          (kind === "close"
+            ? "The order was closed as refunded and the reconciliation stamp cleared."
+            : "Order completed and the reconciliation stamp cleared.")
+      );
       await load(page);
     } catch (err: any) {
       // The 409s are the useful answers here - units still gone, the order moved
@@ -173,7 +192,9 @@ const ReconciliationQueuePage = () => {
       // the operator sees.
       setClearError(
         err?.response?.data?.message ||
-          "The order could not be completed. Nothing was changed; reload before trying again."
+          (kind === "close"
+            ? "The order could not be closed. Nothing was changed; reload before trying again."
+            : "The order could not be completed. Nothing was changed; reload before trying again.")
       );
     } finally {
       setClearing("");
@@ -201,8 +222,9 @@ const ReconciliationQueuePage = () => {
             A payment landed on these orders after their stock had been released, so they were
             never completed and nothing automatic will touch them. Complete one when its units are
             available again. There is no refund action on this screen: if the money has to go back,
-            refund it in the payment provider, and a completion here is refused once a refund is
-            recorded - so a row whose money has gone back stays in this queue.
+            refund it in the payment provider first. A row whose money has gone back in full can be
+            closed here as Cancelled, with the refund left on its record; a refund that came back in
+            part leaves the order open, because closing it would say the buyer got all of it back.
           </p>
         </div>
         <button
@@ -265,10 +287,10 @@ const ReconciliationQueuePage = () => {
                   rows.map((row) => (
                     <tr key={row.id}>
                       <td className="px-4 py-3">
-                        {/* The 409 for a refused completion says "refund it from the
-                            order", so the order has to be one click away. The tail
-                            is what a person reads; the full id is on hover and one
-                            click away for pasting. */}
+                        {/* The order id is the way to see what happened to the money,
+                            and the 409s name the provider and the amount, so the order
+                            has to be one click away. The tail is what a person reads;
+                            the full id is on hover and one click away for pasting. */}
                         <div className="flex items-center gap-2">
                           <Link
                             href={`/order/${row.id}`}
@@ -300,9 +322,13 @@ const ReconciliationQueuePage = () => {
                       </td>
                       {/* Same treatment as the shop: one line, cut off, whole name on
                           hover. "No buyer recorded" said the same thing as "No buyer"
-                          and wrapped doing it. */}
+                          and wrapped doing it.
+                          Capped at 8rem, not 12rem: two 12rem columns took 384px of a
+                          1046px table and squeezed the reason column into five lines on
+                          the long-buyer-and-long-shop fixture, which is the realistic
+                          one. 8rem truncates the same values and the rows stay one line. */}
                       <td
-                        className="max-w-[12rem] truncate px-4 py-3"
+                        className="max-w-[8rem] truncate px-4 py-3"
                         title={row.user?.name ?? "No buyer"}
                       >
                         {row.user?.name ?? "No buyer"}
@@ -310,7 +336,7 @@ const ReconciliationQueuePage = () => {
                       {/* A long shop name cuts off with the whole of it on hover:
                           overflowing is worse, and wrapping makes the row taller. */}
                       <td
-                        className="max-w-[12rem] truncate px-4 py-3"
+                        className="max-w-[8rem] truncate px-4 py-3"
                         title={row.shop?.name ?? ""}
                       >
                         {row.shop?.name ?? "-"}
@@ -330,12 +356,29 @@ const ReconciliationQueuePage = () => {
                         {waitingFor(row.needsReconciliationAt)}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {moneyReturned(row) ? (
-                          <span
-                            className="text-xs text-gray-500"
-                            title="A refund is recorded on this order, so completing it would deliver an order the buyer has been paid back for."
+                        {rowMoney(row) === "full" ? (
+                          <button
+                            onClick={() => void clear(row, "close")}
+                            disabled={clearing === row.id}
+                            title="The money has already gone back in full, so this closes the order as Cancelled. Nothing is completed and no money is moved."
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
                           >
-                            Money refunded
+                            <AlertTriangle size={14} />
+                            {clearing === row.id ? "Closing..." : "Close as refunded"}
+                          </button>
+                        ) : rowMoney(row) === "partial" ? (
+                          <span
+                            className="whitespace-nowrap text-xs text-gray-500"
+                            title="The money came back in part, so the order is still open: closing it would say the buyer got all of it back."
+                          >
+                            Refunded in part
+                          </span>
+                        ) : rowMoney(row) === "onRecord" ? (
+                          <span
+                            className="whitespace-nowrap text-xs text-gray-500"
+                            title="A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back."
+                          >
+                            Refund on record
                           </span>
                         ) : (
                           <button

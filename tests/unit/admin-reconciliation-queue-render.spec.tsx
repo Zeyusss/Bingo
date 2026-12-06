@@ -172,16 +172,37 @@ describe("the reconciliation queue screen", () => {
     expect(shop.getAttribute("title")).toBe("The Very Long Named Cairo Bazaar And Lamp Studio");
   });
 
-  it("does not offer a completion for a row whose money has gone back", async () => {
+  it("offers a close, not a completion, for a row whose money came back in full", async () => {
     respondWith([
       row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700 }),
       row({ id: "ord_01HZX9CLEAN1" }),
     ]);
     render(<ReconciliationQueuePage />);
 
-    await waitFor(() => expect(screen.getByText("Money refunded")).toBeTruthy());
-    // One row, one action: the refunded row offers none.
+    await waitFor(() => expect(screen.getByText("Close as refunded")).toBeTruthy());
+    // The refunded row cannot be completed, so the only completion on screen is
+    // the other row's, and the refunded one's action closes it as Cancelled.
     expect(screen.getAllByRole("button", { name: /Complete order/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Close as refunded/ })).toHaveLength(1);
+  });
+
+  it("offers no close when only part of the money came back", async () => {
+    respondWith([row({ id: "ord_01HZX9PARTIAL", refundStatus: "pending", refundedMinor: 10000 })]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Refunded in part")).toBeTruthy());
+    // Neither action: a completion would deliver an order the buyer was paid for,
+    // and a close would say the whole order came back when it did not.
+    expect(screen.queryByRole("button", { name: /Close as refunded/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Complete order/ })).toBeNull();
+  });
+
+  it("offers no close for a refund whose amount the row does not record", async () => {
+    respondWith([row({ id: "ord_01HZX9NOREC", refundStatus: "refunded", refundedMinor: 0 })]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Refund on record")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Close as refunded/ })).toBeNull();
   });
 
   it("gives the buyer column the same one-line treatment, with a shorter fallback", async () => {
