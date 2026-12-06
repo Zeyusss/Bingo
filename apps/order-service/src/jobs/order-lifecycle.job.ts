@@ -146,7 +146,7 @@ export const abandonOrder = async (
       const stuck = Number((released as { stuck?: number } | undefined)?.stuck ?? 0);
       if (stuck > 0) {
         deps.logger.warning(
-          `[order-lifecycle] Order ${orderId} keeps its stock reservation: ${stuck} row(s) could not be released because reservedStock does not cover them (session ${order.sessionId ?? "none"}). The order stays pending_payment and the next sweep retries once the reserved stock reconcile has run.`,
+          `[order-lifecycle] Order ${orderId} keeps its stock reservation: ${stuck} row(s) could not be released (session ${order.sessionId ?? "none"}). The release logged why for each row, and only one of those reasons is a counter that does not cover it. The order stays pending_payment and the next sweep retries.`,
         );
         return false;
       }

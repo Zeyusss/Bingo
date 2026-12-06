@@ -178,6 +178,13 @@ describe("abandonOrder", () => {
     expect(deps.logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("keeps its stock reservation: 1 row(s) could not be released"),
     );
+    // A row can stay held for reasons other than a counter that does not cover
+    // it, so the sweep must not name that one cause: the release logs the reason
+    // for each row itself.
+    const warned = (deps.logger.warning as jest.Mock).mock.calls
+      .map((call) => String(call[0]))
+      .join("\n");
+    expect(warned).not.toMatch(/reservedStock does not cover/);
   });
 
   it("reports false instead of throwing when the claim itself fails", async () => {

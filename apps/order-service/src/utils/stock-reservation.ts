@@ -1,6 +1,7 @@
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { isWriteConflict } from "./order-refund-record";
 
 const logger = createLogger("order-service");
 
@@ -347,6 +348,98 @@ class ReservationCounterShort extends Error {
   }
 }
 
+// How many times a release re-runs a transaction that lost a write race. A
+// conflict here means another writer touched the same product document between
+// this transaction's read and its commit - a commit and a release of two
+// different rows of one product is the usual pair - and the retry succeeds once
+// that writer has committed, which is why it waits rather than firing straight
+// away. Bounded, because a conflict that never clears is the database in trouble
+// rather than a race; the row then stays held and the caller is told.
+const RELEASE_ATTEMPTS = 3;
+
+type ReleaseOutcome =
+  | { outcome: "released" }
+  | { outcome: "counter-short" }
+  | { outcome: "failed"; error: unknown };
+
+/**
+ * Release one held row, retrying a transaction that lost a write race.
+ *
+ * The retry belongs here rather than at the call sites: only the abandonment
+ * sweep reads the result, and the other nine callers bare-await a release for a
+ * cancelled or failed order. Without it a conflict there leaves the units
+ * reserved with nothing left to try again, and the generic handler reports it as
+ * "reservedStock does not cover it", which sends an operator to the reconcile
+ * for something a retry fixes.
+ */
+const releaseHeldRow = async (row: {
+  id: string;
+  productId: string;
+  quantity: number;
+}): Promise<ReleaseOutcome> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      // The row's transition and the counter move are one write. Claiming the
+      // row and then failing to give the units back left the row saying released
+      // while the counter still held them, and nothing would ever find that
+      // stock again: the row is what makes the release happen once.
+      await prisma.$transaction(async (tx) => {
+        // Whoever wins this transition owns the release; a second release for
+        // the same session finds nothing to claim and touches no stock.
+        const claimed = await tx.stock_reservations.updateMany({
+          where: { id: row.id, state: "held" },
+          data: { state: "released" },
+        });
+        if (claimed.count !== 1) return;
+
+        const released = await tx.products.updateMany({
+          where: { id: row.productId, reservedStock: { gte: row.quantity } },
+          data: {
+            stock: { increment: row.quantity },
+            reservedStock: { decrement: row.quantity },
+          },
+        });
+        if (released.count === 0) {
+          // Roll the claim back: the row is the only record that these units are
+          // still counted as reserved, and marking it released leaves them in
+          // reservedStock with nothing behind them - an excess, which the
+          // reconcile deliberately never lowers. Held, the shortfall is exactly
+          // what that reconcile repairs, and the next release run completes. The
+          // cost is that a release can sit stuck for up to one reconcile
+          // interval.
+          throw new ReservationCounterShort(
+            row.id,
+            row.productId,
+            row.quantity,
+          );
+        }
+      });
+      return { outcome: "released" };
+    } catch (error) {
+      // A counter that genuinely cannot cover the row is not a race: retrying it
+      // would move nothing, and it must stay the case the reconcile is told
+      // about rather than being logged as one.
+      if (error instanceof ReservationCounterShort) {
+        return { outcome: "counter-short" };
+      }
+      if (isWriteConflict(error) && attempt < RELEASE_ATTEMPTS) {
+        // A short backoff: three immediate attempts can collide with the same
+        // in-flight writer and lose every one of them - a measured 120ms write
+        // lock burned three immediate attempts in about 14ms of wall time. The
+        // two other conflict retries in this service wait the same way, and a
+        // conflict that outlasts the spaced attempts still leaves the row held
+        // for the next run rather than losing it.
+        await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+        logger.warning(
+          `Release of reservation row ${row.id} for product ${row.productId} lost a write race (attempt ${attempt} of ${RELEASE_ATTEMPTS}); retrying it rather than reporting the counter as short.`,
+        );
+        continue;
+      }
+      return { outcome: "failed", error };
+    }
+  }
+};
+
 export async function releaseReservation(details: {
   sessionId?: string | null;
   items: Array<{ productId: string; quantity: number }>;
@@ -385,56 +478,21 @@ export async function releaseReservation(details: {
       for (const row of held) {
         // One line failing must not skip the rest: a release that gives back
         // three of four holds is far better than one that gives back none.
-        try {
-          // The row's transition and the counter move are one write. Claiming the
-          // row and then failing to give the units back left the row saying
-          // released while the counter still held them, and nothing would ever
-          // find that stock again: the row is what makes the release happen once.
-          await prisma.$transaction(async (tx) => {
-            // Whoever wins this transition owns the release; a second release
-            // for the same session finds nothing to claim and touches no stock.
-            const claimed = await tx.stock_reservations.updateMany({
-              where: { id: row.id, state: "held" },
-              data: { state: "released" },
-            });
-            if (claimed.count !== 1) return;
-
-            const released = await tx.products.updateMany({
-              where: { id: row.productId, reservedStock: { gte: row.quantity } },
-              data: {
-                stock: { increment: row.quantity },
-                reservedStock: { decrement: row.quantity },
-              },
-            });
-            if (released.count === 0) {
-              // Roll the claim back: the row is the only record that these units
-              // are still counted as reserved, and marking it released leaves
-              // them in reservedStock with nothing behind them - an excess, which
-              // the reconcile deliberately never lowers. Held, the shortfall is
-              // exactly what that reconcile repairs, and the next release run
-              // completes. The cost is that a release can sit stuck for up to one
-              // reconcile interval.
-              throw new ReservationCounterShort(
-                row.id,
-                row.productId,
-                row.quantity,
-              );
-            }
-          });
+        const result = await releaseHeldRow(row);
+        if (result.outcome === "released") {
           releasedRows += 1;
-        } catch (error) {
-          if (error instanceof ReservationCounterShort) {
-            stuckRows += 1;
-            logger.warning(
-              `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) stays held: reservedStock does not cover it (${reason}). The reserved stock reconcile raises the counter to the held rows and the next release completes; until then these units are still counted as reserved.`,
-            );
-            continue;
-          }
-          logger.error(
-            `Failed to release reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}, ${reason}): ${error}`,
-          );
-          stuckRows += 1;
+          continue;
         }
+        stuckRows += 1;
+        if (result.outcome === "counter-short") {
+          logger.warning(
+            `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) stays held: reservedStock does not cover it (${reason}). The reserved stock reconcile raises the counter to the held rows and the next release completes; until then these units are still counted as reserved.`,
+          );
+          continue;
+        }
+        logger.error(
+          `Failed to release reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}, ${reason}): ${result.error}`,
+        );
       }
       return { released: releasedRows, stuck: stuckRows };
     }

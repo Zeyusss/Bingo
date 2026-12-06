@@ -278,7 +278,9 @@ describe("releaseReservation", () => {
       { id: "row-1", productId: "product-1", quantity: 2 },
       { id: "row-2", productId: "product-2", quantity: 1 },
     ]);
-    db.products.updateMany.mockRejectedValueOnce(new Error("write conflict"));
+    // Not a write conflict: that one is retried now, and this test is about a
+    // failure that is not going to clear on a second try.
+    db.products.updateMany.mockRejectedValueOnce(new Error("db hiccup"));
 
     await releaseReservation({
       sessionId: "session-1",
@@ -292,6 +294,79 @@ describe("releaseReservation", () => {
     // The failed row is rolled back with its claim, and the other row still goes.
     expect(db.$transaction).toHaveBeenCalledTimes(2);
     expect(db.products.updateMany).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a release that loses a write race instead of calling the counter short", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    // The counter did cover the row. Another writer touched the product between
+    // this transaction's read and its commit, which is what a conflict means, so
+    // a retry releases it and the row is not an under-cover at all.
+    const timeout = jest.spyOn(global, "setTimeout");
+    db.$transaction
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }),
+      )
+      .mockImplementationOnce(async (fn: any) => fn(tx()));
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+    // A wait before the retry: three immediate attempts can collide with the
+    // same in-flight writer and lose every one of them.
+    expect(timeout).toHaveBeenCalledWith(expect.any(Function), 20);
+    const logger = (globalThis as any).__logger;
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("lost a write race"));
+    expect(logger.warning).not.toHaveBeenCalledWith(expect.stringContaining("does not cover it"));
+  });
+
+  it("gives up after three attempts and reports the row as stuck", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    db.$transaction.mockRejectedValue(
+      Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }),
+    );
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 0, stuck: 1 });
+    expect(db.$transaction).toHaveBeenCalledTimes(3);
+    const logger = (globalThis as any).__logger;
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to release reservation row row-1"),
+    );
+    // Every attempt rolled back, so the row is still held and still counted.
+    expect(db.stock_reservations.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a counter that cannot cover the row", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    db.products.updateMany.mockResolvedValue({ count: 0 });
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 0, stuck: 1 });
+    // One attempt: this is the case the reconcile repairs, not a race.
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing the second time it is called for the same session", async () => {
