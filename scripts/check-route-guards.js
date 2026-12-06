@@ -92,7 +92,14 @@ const NON_GUARD =
 //   allowClosedAccountOrderReads  row 26: lets isAuthenticated treat a soft-deleted
 //                                 buyer as an identity on the two order reads, and
 //                                 nowhere else.
-const NON_GUARD_NAMES = new Set(["allowClosedAccountOrderReads"]);
+//   expressRateLimit              row 334: express-rate-limit's named export. It
+//                                 belongs here rather than in the regex above
+//                                 because that regex is an unanchored substring
+//                                 test: a `[Rr]ateLimit` alternative would also
+//                                 accept a name that merely contains it, such as
+//                                 `rateLimitBypass`, and pass a route that carries
+//                                 no limiter at all. An exact name cannot.
+const NON_GUARD_NAMES = new Set(["allowClosedAccountOrderReads", "expressRateLimit"]);
 
 // Routes a client may reach with no session at all, each with the reason it is
 // safe. A route here still has to answer for itself: this list is the register of
