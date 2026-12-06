@@ -173,6 +173,21 @@ describe("clearing a reconciliation stamp", () => {
     expect(completeOrders).not.toHaveBeenCalled();
   });
 
+  // The other side of the same comparison, pinned so it cannot be tightened
+  // silently: a hold larger than the need passes, because the check is
+  // held >= needed and not held === needed. What happens to that excess is the
+  // subject of the note on commitReservation.
+  it("lets a hold larger than the need through", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p1", quantity: 5 }]);
+    db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+  });
+
   // Two sizes of one shirt are two lines carrying one product id, so the lines
   // are totalled before they are compared with the hold.
   it("totals an order's lines per product before checking them", async () => {
