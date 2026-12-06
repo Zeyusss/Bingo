@@ -98,12 +98,53 @@ const slideCheckoutWindow = async (
 export const SESSION_GONE_MESSAGE =
   "This checkout is no longer open, so nothing has been charged. Please start again from your cart.";
 
-export const sendSessionGone = (res: Response) =>
-  res.status(404).json({
+//
+// A session that is gone is not the same as a checkout that never completed.
+// The session outlives the payment by minutes, so the tab that comes back from
+// the card form can find no session left while the money has already gone
+// through and the order exists. Answering that buyer with this 404 tells them
+// nothing was charged and sends them back to a cart that was emptied when the
+// order was placed - both false, and a dead end.
+//
+// The order is asked for the way the other refusals ask for it (paid, else the
+// session's first order), not by Paid alone. The session can also expire between
+// the intent succeeding and the webhook landing: the order is there, still
+// pending_payment, the money is taken, and the cart is still full - so "start
+// again from your cart" invites a second charge in that window too. Any order of
+// the session is the one to open, and the page routes to it on the same code.
+//
+// The sentence follows what the order actually says. A Paid row has had its
+// money taken; an order that is not Paid has not, whatever the code the page
+// routes on, and telling that buyer their payment went through would be the same
+// false claim about money this function exists to stop making.
+//
+// Every caller awaits it inside its own try: this reads the database where
+// nothing used to be read, and a promise returned without await would take its
+// rejection straight out of the handler's catch - the request would hang
+// instead of answering. A failed lookup has to surface as the 5xx the page
+// retries, not as a silent hang and never as a claim about the money.
+export const sendSessionGone = async (res: Response, sessionId: string) => {
+  // Required, not optional: a caller that omits it would answer the false 404
+  // without looking, which is the gap this function exists to close. Every
+  // caller already holds the session id.
+  // Asked in the same order orderToOpen asks it, so the two answers can be told
+  // apart: a Paid row is money that moved, and the first row of a session that
+  // has none is an order nobody paid for - a declined card, an abandoned form,
+  // a buyer who came back after the session ran out.
+  const paid = await paidOrderOf(sessionId);
+  if (paid?.id) {
+    return sendAlreadyPaid(res, sessionId, paid.id);
+  }
+  const pending = await firstOrderOf(sessionId);
+  if (pending?.id) {
+    return sendCheckoutGoneWithOrder(res, pending.id);
+  }
+  return res.status(404).json({
     status: "error",
     message: SESSION_GONE_MESSAGE,
     code: "checkout_session_gone",
   });
+};
 
 // One refusal for both callers. The buyer is told the checkout cannot be held
 // and that nothing was charged, instead of being left on a page whose payment
@@ -113,12 +154,13 @@ export const sendSessionGone = (res: Response) =>
 // a retry would answer 404 a moment later and - before this distinction existed -
 // the page would call that a failed payment, which is a false statement about
 // money that was never taken.
-const sendCheckoutNotHeld = (
+const sendCheckoutNotHeld = async (
   res: Response,
   reason: "expired" | "session-gone" | "not-held",
+  sessionId: string,
 ) => {
   if (reason !== "not-held") {
-    return sendSessionGone(res);
+    return await sendSessionGone(res, sessionId);
   }
   return res.status(503).json({
     status: "error",
@@ -179,6 +221,24 @@ const sendAlreadyPaid = async (
   });
 };
 
+// The session is gone and the order it left behind was never paid: a declined
+// card, an abandoned payment form, a buyer who came back after the session ran
+// out. The order is still where the buyer belongs - the page routes on the same
+// code - but nothing is said about money, because none moved.
+// Its own code, not payment_already_succeeded: the page routes both to the
+// order, and a client reading the code learns what actually happened instead of
+// being told a payment went through for an order nobody paid for.
+export const CHECKOUT_CLOSED_WITH_ORDER = "checkout_closed_with_order";
+
+const sendCheckoutGoneWithOrder = (res: Response, orderId: string) =>
+  res.status(409).json({
+    status: "error",
+    message:
+      "This checkout is closed. Your order is here - open it to see its status.",
+    code: CHECKOUT_CLOSED_WITH_ORDER,
+    details: { orderId },
+  });
+
 // The payment is on its way and cannot be started again. The order id rides
 // along so the buyer can tap through instead of being told to look around.
 const sendPaymentProcessing = async (res: Response, sessionId: string) => {
@@ -234,7 +294,7 @@ export const createPaymentIntent = async (
     const sessionKey = `payment-session:${sessionId}`;
     const sessionData = await redis.get(sessionKey);
     if (!sessionData) {
-      return sendSessionGone(res);
+      return await sendSessionGone(res, sessionId);
     }
 
     const session = JSON.parse(sessionData);
@@ -247,7 +307,7 @@ export const createPaymentIntent = async (
     // TTL the session write below carries.
     const window = await slideCheckoutWindow(sessionId, session);
     if (!window.ok) {
-      return sendCheckoutNotHeld(res, window.reason);
+      return await sendCheckoutNotHeld(res, window.reason, sessionId);
     }
 
     const validSeller = session.sellers?.find(
@@ -1329,7 +1389,7 @@ export const verifyingPaymentSession = async (
     const sessionKey = `payment-session:${sessionId}`;
     const sessionData = await redis.get(sessionKey);
     if (!sessionData) {
-      return sendSessionGone(res);
+      return await sendSessionGone(res, sessionId);
     }
 
     const session = JSON.parse(sessionData);
@@ -1349,7 +1409,7 @@ export const verifyingPaymentSession = async (
       (session as any).totalAmount === undefined ||
       (session as any).totalAmount === null
     ) {
-      return sendSessionGone(res);
+      return await sendSessionGone(res, sessionId);
     }
 
     const window = await slideCheckoutWindow(sessionId, session);
@@ -1361,7 +1421,7 @@ export const verifyingPaymentSession = async (
       if (window.reason === "expired") {
         await redis.del(sessionKey);
       }
-      return sendCheckoutNotHeld(res, window.reason);
+      return await sendCheckoutNotHeld(res, window.reason, sessionId);
     }
 
     return res.status(200).json({
