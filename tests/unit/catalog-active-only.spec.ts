@@ -56,6 +56,14 @@ it("getAllEvents only lists Active products", async () => {
   expect(whereUsed().AND).toContainEqual({ status: "Active" });
 });
 
+it("getAllEvents only lists products from shops the public can see", async () => {
+  // Row 161: the offers listing returned a blocked seller's events. Active
+  // status alone is not the storefront rule; the shop has to be visible too.
+  db.shops.findMany.mockResolvedValue([{ id: "shop-visible" }]);
+  await call(getAllEvents);
+  expect(whereUsed().shopId).toEqual({ in: ["shop-visible"] });
+});
+
 it("getFilteredProducts only lists Active products", async () => {
   await call(getFilteredProducts);
   expect(whereUsed().status).toBe("Active");
@@ -74,6 +82,15 @@ it("getTodaysDeals only lists Active products", async () => {
 it("getTrendingProducts forces Active and ignores a status query value", async () => {
   await call(getTrendingProducts, { status: "Draft,Pending" });
   expect(whereUsed().status).toBe("Active");
+});
+
+it("getTrendingProducts only lists products from shops the public can see", async () => {
+  // This case exists because the assertion above passed for the wrong reason:
+  // status Active is not the storefront rule on its own, and a blocked seller's
+  // product rode the trending rail while this file was green.
+  db.shops.findMany.mockResolvedValue([{ id: "shop-visible" }]);
+  await call(getTrendingProducts, { status: "Draft,Pending" });
+  expect(whereUsed().shopId).toEqual({ in: ["shop-visible"] });
 });
 
 it("getFilteredShops drops non-string filter values", async () => {

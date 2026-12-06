@@ -6,7 +6,7 @@ import {
   priceRangeFilter,
   stockFilterFromQuery,
 } from "./shared";
-import { visibleProductShopFilter } from "../../utils/shop-visibility";
+import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildProductSortOrder, buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
@@ -117,6 +117,10 @@ export const getAllEvents = async (
         notDeletedOptional,
         { status: "Active" },
       ],
+      // A product is public only when its shop is, the same rule the sibling
+      // listings apply; without it a blocked or unverified seller's events sat
+      // in the storefront's offers listing.
+      shopId: { in: await visibleShopIds() },
     };
 
     const [events, total, top10BySales] = await Promise.all([
