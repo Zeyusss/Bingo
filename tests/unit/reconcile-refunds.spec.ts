@@ -250,8 +250,12 @@ describe("settlePendingRefund", () => {
       .map((call: any[]) => call[0].data)
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("We could not refund this order automatically");
+    // What the buyer IS told, in full, so the copy cannot drift into something
+    // else true-sounding while the banned phrases stay absent.
+    expect(buyer.message).toBe(
+      "Order order-1 was cancelled and the stock is back. It could not be refunded automatically, so our team has been told and will review it. If you have questions, contact us.",
+    );
     expect(buyer.message).not.toMatch(/on it now|settling it by hand|you will be told|when it is done/i);
-    expect(buyer.message).toContain("our team has been told and will review it");
   });
 
   it("says the same thing whichever branch reaches the manual state", async () => {
@@ -283,7 +287,9 @@ describe("settlePendingRefund", () => {
       .map((call: any[]) => call[0].data)
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("Your refund was issued");
-    expect(buyer.message).toContain("issued to your payment method");
+    expect(buyer.message).toBe(
+      "Order order-1 was cancelled and its payment was refunded. It has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+    );
     expect(buyer.message).not.toMatch(/on its way/i);
   });
 
@@ -295,7 +301,9 @@ describe("settlePendingRefund", () => {
       .map((call: any[]) => call[0].data)
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("We are still confirming your refund");
-    expect(buyer.message).toContain("will tell you as soon as it is confirmed");
+    expect(buyer.message).toBe(
+      "Order order-1 was cancelled and the stock is back. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.",
+    );
     expect(buyer.message).not.toMatch(/on its way|provider has it/i);
   });
 

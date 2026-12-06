@@ -2650,7 +2650,7 @@ const cancelledMessage = (refund: "refunded" | "pending" | "manual" | "none"): s
     : refund === "pending"
       ? "Order cancelled and the stock is back. The refund is with the payment provider and has not settled yet; we keep checking and will tell you when it clears."
       : refund === "manual"
-      ? "Order cancelled. The refund did not go through automatically, so a person is settling it by hand."
+      ? "Order cancelled. The refund did not go through automatically; our team has been told and will review it."
       : "Order cancelled. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.";
 
 // A cancellation that stands has to reach both sides, whichever way the refund
@@ -2691,7 +2691,7 @@ const notifyCancellation = async (
       : refund === "pending"
         ? "Your refund is still being sorted out"
         : refund === "manual"
-          ? "A person is settling your refund"
+          ? "We could not refund this order automatically"
           : "Your order was cancelled";
   const buyerMessage =
     refund === "refunded"
@@ -2699,7 +2699,7 @@ const notifyCancellation = async (
       : refund === "pending"
         ? `${buyerLead} and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
         : refund === "manual"
-          ? `${buyerLead} and the stock is back. The refund did not go through automatically, so a person is settling it by hand.`
+          ? `${buyerLead} and the stock is back. It could not be refunded automatically, so our team has been told and will review it.`
           : `${buyerLead} and the stock is back. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`;
 
 

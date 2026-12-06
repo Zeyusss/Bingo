@@ -472,7 +472,7 @@ describe("cancelOrder", () => {
     expect(tx.products.updateMany).not.toHaveBeenCalled();
   });
 
-  it("tells the buyer a person is settling a card refund that did not go through", async () => {
+  it("tells the buyer a card refund that did not go through needs the team", async () => {
     processRefund.mockResolvedValue({ refunded: false, message: "the provider refused the refund" });
     const { res } = await run({
       ...baseOrder,
@@ -483,13 +483,21 @@ describe("cancelOrder", () => {
     const buyer = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
       .find((d: any) => d.receiverId === "user-1");
-    expect(buyer.title).toBe("A person is settling your refund");
-    expect(buyer.message).toContain("a person is settling it by hand");
+    // What the buyer is told, in full: the refund needs the team, and nobody
+    // claims to be on it. The settle route writes no buyer notification, so a
+    // promise that they would hear when it is done would be false.
+    expect(buyer.title).toBe("We could not refund this order automatically");
+    expect(buyer.message).toBe(
+      `Order ${oid} was cancelled and the stock is back. It could not be refunded automatically, so our team has been told and will review it.`,
+    );
+    expect(buyer.message).not.toMatch(/person is settling|on it now|you will be told/i);
     // No promise of automatic checking: the reconcile job only scans "pending",
     // so a "manual" order is never looked at again.
     expect(buyer.message).not.toMatch(/keep checking|will tell you when it clears/i);
     // The toast says the same thing as the notification.
-    expect(res.json.mock.calls[0][0].message).toContain("a person is settling it by hand");
+    expect(res.json.mock.calls[0][0].message).toBe(
+      "Order cancelled. The refund did not go through automatically; our team has been told and will review it.",
+    );
   });
 
   it("does not tell a card buyer nothing was paid when the refund needs a person", async () => {
