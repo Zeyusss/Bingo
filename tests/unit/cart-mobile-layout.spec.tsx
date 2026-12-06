@@ -62,13 +62,87 @@ import CartPage from "../../apps/user-ui/src/app/(routes)/cart/page";
 
 const render = () => renderToStaticMarkup(React.createElement(CartPage));
 
-it("keeps the table for wide screens and hides it below 640px", () => {
-  const html = render();
+// Tailwind resolves a display utility against the breakpoint that prefixes it.
+// Reading the classes out of the markup and resolving them here keeps the test
+// on what the browser will actually show at a width, instead of on the string
+// the markup happens to carry: moving the table from sm to md has to move the
+// card list with it, and this fails if only one of them moves.
+const BREAKPOINTS: Record<string, number> = { sm: 640, md: 768, lg: 1024, xl: 1280 };
 
-  // The table is the wide layout, hidden under sm; the card list is the
-  // narrow one, hidden from sm up. Both are in the markup, one shows at a time.
-  expect(html).toMatch(/<table class="[^"]*hidden sm:table/);
-  expect(html).toMatch(/<ul class="sm:hidden/);
+const displayAt = (classes: string, width: number) => {
+  const rules = classes
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => {
+      const [head, utility] = token.includes(":") ? token.split(":") : ["", token];
+      const min = head ? BREAKPOINTS[head] : 0;
+      return { min, utility, known: head === "" || min !== undefined };
+    })
+    .filter((rule) => rule.known && (rule.min === 0 || width >= rule.min))
+    .sort((a, b) => a.min - b.min);
+
+  let display = "block";
+  for (const rule of rules) {
+    if (rule.utility === "hidden") display = "none";
+    else if (rule.utility === "table") display = "table";
+    else if (rule.utility === "block") display = "block";
+    else if (rule.utility === "flex") display = "flex";
+    else if (rule.utility === "grid") display = "grid";
+  }
+  return display;
+};
+
+const classesOf = (html: string, tag: string) => {
+  const found = html.match(new RegExp(`<${tag} class="([^"]*)"`));
+  if (!found) throw new Error(`no <${tag}> in the cart markup`);
+  return found[1];
+};
+
+it("shows the table only where it fits, and the cards everywhere else", () => {
+  const html = render();
+  const table = classesOf(html, "table");
+  const cards = classesOf(html, "ul");
+
+  // 390 and 640: the cards. 768 and 1366: the table. One at a time, always.
+  expect(displayAt(table, 390)).toBe("none");
+  expect(displayAt(cards, 390)).toBe("block");
+  expect(displayAt(table, 640)).toBe("none");
+  expect(displayAt(cards, 640)).toBe("block");
+  expect(displayAt(table, 768)).toBe("table");
+  expect(displayAt(cards, 768)).toBe("none");
+  expect(displayAt(table, 1366)).toBe("table");
+  expect(displayAt(cards, 1366)).toBe("none");
+
+  for (const width of [390, 640, 768, 1366]) {
+    expect(displayAt(table, width) === "none" || displayAt(cards, width) === "none").toBe(true);
+  }
+});
+
+it("never shows the table where the product title has no room to read", () => {
+  // The table's own widths: the remove column (w-11), the three number columns
+  // (8rem, 8.5rem, 8.25rem), the product cell's px-4, and the 72px image plus
+  // the gap beside it. What is left of the page is the title's text width.
+  const FIXED_COLUMNS = 44 + 128 + 136 + 132;
+  const PAGE_PADDING = 32; // px-4 on the max-w-[1240px] container
+  const PRODUCT_CELL = 32; // px-4 on the product cell
+  const IMAGE_AND_GAP = 72 + 12;
+  const titleWidth = (width: number) =>
+    Math.min(width, 1240) - PAGE_PADDING - FIXED_COLUMNS - PRODUCT_CELL - IMAGE_AND_GAP;
+
+  const table = classesOf(render(), "table");
+
+  // 640 is the width the table used to appear at: about 50px of text (52 by this
+  // arithmetic, 50 measured in the browser against a 606px container), ten
+  // lines, a 293px row. It must not show there.
+  expect(titleWidth(640)).toBeLessThan(60);
+  for (const width of [390, 640, 767]) {
+    expect(displayAt(table, width)).toBe("none");
+  }
+  // Wherever it does show, the title gets a readable line width.
+  for (const width of [768, 1024, 1240, 1366]) {
+    expect(displayAt(table, width)).toBe("table");
+    expect(titleWidth(width)).toBeGreaterThanOrEqual(150);
+  }
 });
 
 it("shows the same unit price and line total in both layouts", () => {

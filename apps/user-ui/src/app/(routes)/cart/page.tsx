@@ -490,12 +490,15 @@ const CartPage = () => {
                       : `${cart?.length || 0} ${cart?.length === 1 ? 'item' : 'items'} in your cart`}
                 </p>
               </div>
-              {/* A five-column table cannot hold a 390px screen: the title ran
-                  into the price and the quantity and line total were pushed off
-                  it, so the numbers a buyer is meant to add up were the ones
-                  they could not see. Below 640px each line is a card; the table
-                  stays for wider screens. */}
-              <table className="w-full hidden sm:table table-fixed">
+              {/* A five-column table needs room the phone does not have: at
+                  390px the title ran into the price and the quantity and line
+                  total were pushed off the screen, so the numbers a buyer is
+                  meant to add up were the ones they could not see. The table
+                  waits for md (768px), where its fixed columns leave the title
+                  a readable width; below that each line is a card. At sm (640px)
+                  the fixed columns take 440 of 606px and leave the title 50px,
+                  which is ten lines and a 293px row. */}
+              <table className="w-full hidden md:table table-fixed">
                 {/* The product column takes the free width; the three number
                     columns keep their place and their own size. Without fixed
                     widths the table split the slack between all five columns
@@ -545,6 +548,7 @@ const CartPage = () => {
                           onClick={() => removeItem(item.id, lineKeyOf(item))}
                           className="p-2 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 transition-all duration-200"
                           title="Remove item"
+                          aria-label="Remove item"
                         >
                           <X className="w-4 h-4" />
                         </button>
@@ -605,8 +609,8 @@ const CartPage = () => {
                 </tbody>
               </table>
 
-              {/* The same lines as cards, below 640px. */}
-              <ul className="sm:hidden divide-y divide-gray-100">
+              {/* The same lines as cards, below 768px. */}
+              <ul className="md:hidden divide-y divide-gray-100">
                 {cartStillLoading && (
                   <li className="px-4 py-10 text-center text-gray-500">
                     <span
