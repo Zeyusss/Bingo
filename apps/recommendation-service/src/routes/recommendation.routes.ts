@@ -27,6 +27,7 @@ const router: Router = express.Router();
 // service actually does.
 router.get(
   "/get-recommendation-products",
+  // codeql[js/missing-csrf-middleware]
   cookieParser(),
   isAuthenticated,
   hasUserAccount,
