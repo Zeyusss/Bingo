@@ -6,6 +6,14 @@ on:
       - master
   pull_request:
 
+# A superseded run on the same ref has nothing to add, so cancel it: a PR that
+# gets four pushes in a row was holding four runners. Only on a pull request -
+# cancelling an in-flight run on the default branch would leave its state
+# unknown, so push runs keep the group but never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   actions: read
   contents: read
