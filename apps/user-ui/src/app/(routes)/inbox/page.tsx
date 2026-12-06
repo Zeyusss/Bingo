@@ -380,6 +380,10 @@ const Page = () => {
   const handleSend = async (e: any) => {
     e.preventDefault();
     if (!message.trim() || !selectedChat) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
+      return;
+    }
     setSendError(null);
     const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
@@ -426,7 +430,11 @@ const Page = () => {
   };
 
   const handleSendImage = (imageUrl: string) => {
-    if (!selectedChat || !ws || !user) return;
+    if (!selectedChat || !user) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setSendError("Chat is reconnecting. Your image was not sent. Try again when connected.");
+      return;
+    }
 
     setSendError(null);
     const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
