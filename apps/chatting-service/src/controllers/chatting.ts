@@ -16,6 +16,29 @@ import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 
+// Paging a thread by offset has no stable order. A message that arrives between
+// the page-one and page-two requests shifts the window by one, and rows written
+// in the same millisecond have no order at all between two queries, so a row can
+// land on neither page - the reader never sees it and nothing fails. The cursor
+// is the last row the reader has: the next page starts strictly older than it,
+// so nothing that arrives while they read can move the boundary.
+//
+// The pair is (createdAt, id) because createdAt alone is not unique.
+const encodeMessageCursor = (message: { id: string; createdAt: Date | string }) =>
+  `${new Date(message.createdAt).toISOString()}|${message.id}`;
+
+const decodeMessageCursor = (raw: unknown) => {
+  if (typeof raw !== "string") return null;
+  const separator = raw.lastIndexOf("|");
+  if (separator <= 0) return null;
+  const createdAt = new Date(raw.slice(0, separator));
+  const id = raw.slice(separator + 1);
+  // A cursor is opaque to the client, so a malformed one is a bad request from
+  // something other than our own page - treated as absent rather than trusted.
+  if (Number.isNaN(createdAt.getTime()) || !/^[0-9a-fA-F]{24}$/.test(id)) return null;
+  return { createdAt, id };
+};
+
 // creating new conv
 export const newConversation = async (
   req: any,
@@ -315,15 +338,39 @@ export const fetchMessages = async (
 
       isOnline = await isIdentityOnline("seller", sellerParticipant.sellerId);
     }
+    // Keyset when the client sends the cursor of the last row it has, offset only
+    // as a fallback for a client that still pages by number. The cursor clause
+    // goes inside AND, beside unset("deletedAt"), because unset is itself an OR
+    // and a top-level OR would collide with it.
+    const cursor = decodeMessageCursor(req.query.cursor);
+    const olderThanCursor = cursor
+      ? {
+          OR: [
+            { createdAt: { lt: cursor.createdAt } },
+            { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          ],
+        }
+      : null;
+
     const messages = await prisma.message.findMany({
-      where: { conversationId, AND: [unset("deletedAt")] },
-      orderBy: { createdAt: "desc" },
-      skip: (page - 1) * pageSize,
+      where: {
+        conversationId,
+        AND: [unset("deletedAt"), ...(olderThanCursor ? [olderThanCursor] : [])],
+      },
+      // id breaks the tie: two rows written in the same millisecond have no
+      // order of their own, so without it the two queries can disagree about
+      // which side of the boundary a row is on.
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...(cursor ? {} : { skip: (page - 1) * pageSize }),
       take: pageSize + 1,
     });
 
     const hasMore = messages.length > pageSize;
     if (hasMore) messages.pop();
+
+    // The last row the reader now has, for the next request to start after.
+    const nextCursor =
+      hasMore && messages.length > 0 ? encodeMessageCursor(messages[messages.length - 1]) : null;
 
     // No badge clear here. Loading a page of history used to delete the whole
     // unseen set, so scrolling back through a thread marked the newest message
@@ -341,6 +388,8 @@ export const fetchMessages = async (
       },
       currentPage: page,
       hasMore,
+      // Opaque to the client: it sends it back, it does not build one.
+      nextCursor,
     });
   } catch (error) {
     return next(error);
@@ -401,7 +450,10 @@ export const fetchSellerMessages = async (
     }
     const messages = await prisma.message.findMany({
       where: { conversationId, AND: [unset("deletedAt")] },
-      orderBy: { createdAt: "desc" },
+      // The same orderBy as the buyer read, tiebreaker included. The seller's
+      // offset paging is otherwise untouched: making it keyset means its client
+      // sending a cursor, which is its own change and its own row.
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip: (page - 1) * pageSize,
       take: pageSize + 1,
     });

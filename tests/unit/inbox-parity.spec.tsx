@@ -117,28 +117,53 @@ const client = {
   }),
 };
 
+// A page of a thread, served the way the endpoint serves it: by cursor when the
+// client sends one, by number otherwise. The cursor is `createdAt|id` of the
+// last row the reader has, and the next page starts after it - so a row that
+// arrives mid-read cannot shift the window.
+const pageOf = (
+  rows: any[],
+  url: string,
+  { prefix = [] as any[], overlap = false } = {},
+) => {
+  const cursor = /cursor=([^&]+)/.exec(url)?.[1];
+  const page = Number(/page=(\d+)/.exec(url)?.[1] ?? 1);
+  let start: number;
+  if (cursor) {
+    const decoded = decodeURIComponent(cursor);
+    const index = rows.findIndex((row) => row.id === decoded.slice(decoded.indexOf("|") + 1));
+    start = index < 0 ? 0 : index + 1;
+  } else {
+    start = (page - 1) * 10;
+  }
+  const window = rows.slice(start, start + 10);
+  const hasMore = start + 10 < rows.length;
+  const last = window[window.length - 1];
+  // Page one can carry rows the socket brought in first, and an older page can
+  // be made to repeat a row page one already carried - the two shapes a served
+  // page has that are not simply a slice.
+  const messages = !cursor && page === 1
+    ? [...prefix, ...window]
+    : overlap && start > 0
+      ? [rows[start - 1], ...window]
+      : window;
+  return {
+    messages,
+    hasMore,
+    nextCursor: hasMore && last ? `${last.createdAt}|${last.id}` : null,
+  };
+};
+
 const get = jest.fn(async (url: string) => {
   if (url.includes("get-user-conversations") || url.includes("get-seller-conversations")) {
     return { data: { conversations: conversationsFor() } };
   }
-  const page = Number(/page=(\d+)/.exec(url)?.[1] ?? 1);
   // A second thread, so a case can open one, page back on it, and open the
   // other. Two pages, the way the endpoint serves a thread of twelve.
   if (url.includes("/c2")) {
-    return {
-      data: { messages: page === 1 ? second.slice(0, 10) : second.slice(10), hasMore: page === 1 },
-    };
+    return { data: pageOf(second, url) };
   }
-  if (page === 1) return { data: { messages: [...missed, ...all.slice(0, 10)], hasMore: true } };
-  // Page two can be made to repeat a row page one already carried, which is
-  // what a page served twice - or a row a socket frame brought in first - looks
-  // like.
-  return {
-    data: {
-      messages: pageTwoOverlaps ? [all[9], ...all.slice(10)] : all.slice(10),
-      hasMore: false,
-    },
-  };
+  return { data: pageOf(all, url, { prefix: missed, overlap: pageTwoOverlaps }) };
 });
 
 const second = Array.from({ length: 12 }, (_, index) => 12 - index).map((n) => ({
@@ -721,7 +746,7 @@ describe("paging belongs to the thread, not to the page", () => {
     expect(screen.getByText("thread two 12")).toBeTruthy();
     expect(screen.queryByText("Load Previous Messages")).toBeNull();
     const urls = get.mock.calls.map(([url]: any[]) => url);
-    expect(urls).not.toContain("/chatting/api/get-messages/c2?page=2");
+    expect(urls.filter((url: string) => url.includes("/get-messages/c2?cursor="))).toEqual([]);
   });
 
   it("an older page that repeats a row already on screen draws one bubble", async () => {
@@ -823,9 +848,17 @@ describe("row 294: the buyer pager belongs to the thread, not to the page", () =
     fireEvent.click(await screen.findByText("Load Previous Messages"));
     await settle();
 
+    // The older-page request carries the cursor of the row this thread's page one
+    // ended on - its own, not the first thread's. That is the whole point of the
+    // per-thread record: a cursor taken from the other thread asks for a slice
+    // of history this thread does not have.
     const urls = get.mock.calls.map(([url]: any[]) => url);
-    expect(urls).toContain("/chatting/api/get-messages/c2?page=2");
-    expect(urls).not.toContain("/chatting/api/get-messages/c2?page=3");
+    const olderPageRequests = urls.filter((url: string) =>
+      url.includes("/get-messages/c2?cursor="),
+    );
+    expect(olderPageRequests).toHaveLength(1);
+    const cursorId = decodeURIComponent(olderPageRequests[0].split("cursor=")[1]).split("|")[1];
+    expect(cursorId).toBe(second[9].id);
     expect(screen.getByText("thread two 1")).toBeTruthy();
     expect(screen.getByText("thread two 2")).toBeTruthy();
   });
