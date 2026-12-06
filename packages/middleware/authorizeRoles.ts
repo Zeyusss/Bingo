@@ -1,12 +1,19 @@
+// Row 129: a role denial is a 403, not a 401. Every one of these guards is
+// mounted after isAuthenticated, which is what answers 401 for a request with no
+// session at all; by the time a role guard runs the caller is known and merely
+// lacks the role. Answering 401 here told the admin client the session was dead:
+// it refreshed, retried, and on a failed refresh logged a valid operator out
+// mid-task, and the server logged a permissions mistake as an authentication
+// failure.
 import { NextFunction, Response } from "express";
-import { AuthError, ForbiddenError } from "../error-handler";
+import { ForbiddenError } from "../error-handler";
 
 export const isSeller = (req: any, res: Response, next: NextFunction) => {
   // Logged in as something else first but holding a seller session too?
   // Switch to the seller identity for this route.
   if (req.role !== "seller" && req.seller) req.role = "seller";
   if (req.role !== "seller") {
-    return next(new AuthError("Access Denied ! You are not a seller."));
+    return next(new ForbiddenError("Access Denied ! You are not a seller."));
   }
   next();
 };
@@ -44,7 +51,7 @@ export const hasUserAccount = (req: any, res: Response, next: NextFunction) => {
 export const isUser = (req: any, res: Response, next: NextFunction) => {
   if (req.role !== "user" && req.user && req.user.role !== "admin") req.role = "user";
   if (req.role !== "user") {
-    return next(new AuthError("Access Denied ! You are not a user."));
+    return next(new ForbiddenError("Access Denied ! You are not a user."));
   }
   next();
 };
@@ -69,13 +76,13 @@ export const isAdmin = (req: any, res: Response, next: NextFunction) => {
     // `req.role` to "user" for a non-admin `req.user`, so an isAdmin-then-isUser
     // route would today fall through to the buyer and pass. With this line
     // `req.user` is the admin, isUser leaves the role alone, and that route
-    // refuses with an AuthError (401). No route chains them (checked across every
+    // refuses with a 403. No route chains them (checked across every
     // isAdmin registration), and refusing is the intended answer if one ever
     // does.
     req.user = req.admin;
   }
   if (req.role !== "admin") {
-    return next(new AuthError("Access Denied ! You are not an admin."));
+    return next(new ForbiddenError("Access Denied ! You are not an admin."));
   }
   next();
 };

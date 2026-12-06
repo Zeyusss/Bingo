@@ -158,9 +158,12 @@ it("does not act as the buyer: a notification addressed to the buyer is refused"
 });
 
 it("refuses the route when no admin identity is presented", async () => {
-  // The buyer cookie alone: isAdmin has no admin to switch to.
+  // The buyer cookie alone: isAdmin has no admin to switch to. The session is
+  // valid - it is a buyer's - so the answer is 403, not 401: a 401 tells the
+  // admin client the session died, and it refreshes, retries and logs the
+  // operator out mid-task (row 129).
   const res = await markRead({ cookie: `access_token=${token("buyer-1", "user")}` });
 
-  expect(res.status).toBe(401);
+  expect(res.status).toBe(403);
   expect(db.notifications.updateMany).not.toHaveBeenCalled();
 });
