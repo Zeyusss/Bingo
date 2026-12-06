@@ -240,15 +240,18 @@ export const abandonOrder = async (
 // is the starvation this rotation exists to stop. Stating the two groups makes
 // the order ours.
 const SWEEP_PAGE = 50;
-// The reconciliation stamp means "a person is deciding": nothing automatic may
+// The reconciliation stamp means "a person is deciding": nothing automatic should
 // take the order out of their hands. It was a lock on completion only, because
 // claimableOrderWhere honours it and nothing else did - so the lost-webhook sweep
 // cancelled and refunded an order an admin had just re-sourced. Both sweeps and
 // both of their claims exclude a stamped order now, which is the whole of the
-// lock: the page filters keep a stamped row out of the automatic set, and the
-// claims keep it out of it when a stamp lands between the page read and the
-// write. Through unset(), because the column is optional and an order that never
-// carried a stamp has it absent, not null.
+// sweeps' lock: the page filters keep a stamped row out of the automatic set, and
+// the claims keep it out of it when a stamp lands between the page read and the
+// write. Not the whole of the lock: the two replaced-session claims in
+// controllers/order/payment.ts still move a stamped order (row 242), and
+// cleanupAbandonedOrders below reaches one only through the intent pointer it
+// deliberately preserves. Through unset(), because the column is optional and an
+// order that never carried a stamp has it absent, not null.
 const notAwaitingReconciliation = () => unset('needsReconciliationAt');
 
 const sweepPage = async (
