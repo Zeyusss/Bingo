@@ -68,9 +68,14 @@ export const isVerifiedSeller = (
 
 // Buyer routes act on a user account. A seller token carries no user record,
 // so without this guard those routes crash with a 500 instead of a clean 403.
+// Same denial shape as isUser for the same role, so the same recovery applies: a
+// route that only needs a user account must not strand a buyer whose access
+// token expired while another app's session is still live in the shared jar.
 export const hasUserAccount = (req: any, res: Response, next: NextFunction) => {
   if (!req.user) {
-    return next(new ForbiddenError("Access Denied ! A user account is required."));
+    return next(
+      denyRole(req, "user", "Access Denied ! A user account is required."),
+    );
   }
   next();
 };

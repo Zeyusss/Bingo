@@ -89,6 +89,10 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
     const expiredRoles = new Set<Role>();
     for (const token of tokens) {
       try {
+        // No algorithm pin here, unlike the classifier below: with a string secret
+        // only HMAC verifies, so nothing else can pass today. If this ever moves to
+        // an asymmetric key, pin it here too, or every expired-token case silently
+        // degrades to the old 403.
         const payload = jwt.verify(token, secret) as TokenPayload;
         if (payload?.id && payload?.role) {
           candidates.push({ ...payload, tv: Number(payload.tv ?? 0) });

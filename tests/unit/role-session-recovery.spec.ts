@@ -23,7 +23,7 @@ import redis from '@packages/libs/redis';
 import axios from 'axios';
 import jwt from 'jsonwebtoken';
 import isAuthenticatedFresh from '@packages/middleware/isAuthenticatedFresh';
-import { isSeller, isUser, isAdmin } from '@packages/middleware/authorizeRoles';
+import { isSeller, isUser, isAdmin, hasUserAccount } from '@packages/middleware/authorizeRoles';
 import { signAccessToken } from '../../apps/auth-service/src/utils/access-token';
 import { issueRefreshToken } from '../../apps/auth-service/src/utils/refresh-tokens';
 import { refreshToken } from '../../apps/auth-service/src/controllers/auth/user-auth';
@@ -190,6 +190,25 @@ describe('a requested role whose session has expired', () => {
     const { status, body } = await guardStatus(isUser);
     expect(status).toBe(401);
     expect(body.code).toBe('ACCESS_EXPIRED');
+  });
+
+  it('answers 401 on a route that only needs a user account', async () => {
+    // hasUserAccount is the same denial for the same role, on the buyer routes
+    // that never mount isUser (/logged-in-user, addresses, change-password,
+    // profile, create-payment-intent). With an expired buyer token beside a live
+    // seller session, req.user is undefined and this used to be the same dead
+    // end the seller routes had.
+    jar.seller_access_token = signAccessToken(seller.id, 'seller', 0);
+    jar.access_token = expiredAccess(buyer.id, 'user');
+    const { status, body, req } = await guardStatus(hasUserAccount);
+    expect(req.user).toBeUndefined();
+    expect(status).toBe(401);
+    expect(body.code).toBe('ACCESS_EXPIRED');
+  });
+
+  it('still answers 403 on that route when there is no user session to recover', async () => {
+    jar.seller_access_token = signAccessToken(seller.id, 'seller', 0);
+    expect((await guardStatus(hasUserAccount)).status).toBe(403);
   });
 
   it('lets the real seller client refresh and retry the expired seller session', async () => {
