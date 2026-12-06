@@ -179,6 +179,23 @@ export class ReservationRaceError extends Error {
   }
 }
 
+/**
+ * The purge only ever deletes a product it has already marked `isDeleted`, and
+ * that mark lands before it reads the product's reservation rows. So a product
+ * that is already deleted is one whose document can go at any moment, and a
+ * hold written onto it outlives it: the order is created, the buyer pays, and
+ * the release finds no product to give the units back to, so they vanish with
+ * the order already placed.
+ *
+ * `isDeleted` is optional on products and a document written without it is not
+ * deleted, so an absent field has to match as well. On Mongo `{ not: true }`
+ * alone matches nothing when the column is absent, which is why the two arms
+ * are here - the same pair the catalogue readers use.
+ */
+const notPurged = () => ({
+  OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
+});
+
 export async function reserveCartStock(
   tx: any,
   cart: ReservationLine[],
@@ -237,7 +254,10 @@ export async function reserveCartStock(
     }
 
     const held = await tx.products.updateMany({
-      where: { id: productId, stock: { gte: toReserve } },
+      // A deleted product matches nothing here, so the line fails as short and
+      // the transaction takes the row back with it. The buyer is told the item
+      // is not available instead of paying for one the purge is removing.
+      where: { id: productId, stock: { gte: toReserve }, ...notPurged() },
       data: {
         stock: { decrement: toReserve },
         reservedStock: { increment: toReserve },
