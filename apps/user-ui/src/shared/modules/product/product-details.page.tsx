@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import React, { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import Ratings from "../../components/ratings";
 import Link from "next/link";
 import { useStore } from "apps/user-ui/src/store";
@@ -66,19 +65,9 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
     (item: any) => item.id === productDetails.id
   );
 
-  const { data: reviewsData } = useQuery({
-    queryKey: ["product-reviews", productDetails?.id],
-    queryFn: async () => {
-      const res = await axiosInstance.get(
-        `/product/api/get-reviews/${productDetails?.id}?page=1&limit=10`
-      );
-      return res.data.reviews;
-    },
-    enabled: !!productDetails?.id,
-    staleTime: 1000 * 60 * 5,
-  });
-
-  const reviewsCount = reviewsData?.length || 0;
+  // Counted by the server over the same reviews the star average is computed
+  // over; the length of the first page of reviews was neither that set nor all of it.
+  const reviewsCount: number = productDetails?.ratingsCount ?? 0;
 
   useEffect(() => {
     if (!user?.id) return;
