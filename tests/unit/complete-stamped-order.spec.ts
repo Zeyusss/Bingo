@@ -90,7 +90,7 @@ describe("completing an order that carries a reconciliation stamp", () => {
       },
       "Credit Card",
       ["abandoned", "pending_payment"],
-      { claimStampedOrder: true },
+      { claimStampedOrder: true, stockOnly: true },
     );
 
     // The claim: both statuses this action may complete from, and no stamp arm,
@@ -108,6 +108,52 @@ describe("completing an order that carries a reconciliation stamp", () => {
     expect(db.products.updateMany).toHaveBeenCalledWith({
       where: { id: "p1", stock: { gte: 3 } },
       data: { stock: { decrement: 3 }, totalSales: { increment: 3 } },
+    });
+    expect(completed.map((order: any) => order.id)).toEqual(["order-1"]);
+  });
+
+  // The admin action's response says the units came from what is available now,
+  // so that caller does not get the reservedStock fallback: it refuses instead.
+  it("refuses instead of spending another buyer's hold when the caller asked for stock only", async () => {
+    db.products.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      completeOrders(
+        [stamped],
+        buyer,
+        { status: "Paid", needsReconciliationAt: null },
+        "Credit Card",
+        ["abandoned", "pending_payment"],
+        { claimStampedOrder: true, stockOnly: true },
+      ),
+    ).rejects.toThrow(/Not enough stock for product p1/);
+
+    // One attempt, on available stock, and never the reservedStock arm.
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.products.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "p1", stock: { gte: 3 } },
+      }),
+    );
+  });
+
+  // The webhook and COD callers keep the fallback: they are completing a payment
+  // that has already happened, so a competing hold must not stop them.
+  it("still falls back to reservedStock for a caller that did not ask for stock only", async () => {
+    db.products.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+
+    const completed = await completeOrders(
+      [stamped],
+      buyer,
+      { status: "Paid" },
+      "Credit Card",
+      ["abandoned", "pending_payment"],
+      { claimStampedOrder: true },
+    );
+
+    expect(db.products.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: "p1", reservedStock: { gte: 3 } },
+      data: { reservedStock: { decrement: 3 }, totalSales: { increment: 3 } },
     });
     expect(completed.map((order: any) => order.id)).toEqual(["order-1"]);
   });

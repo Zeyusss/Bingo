@@ -91,6 +91,16 @@ export const clearReconciliation = async (
     }
 
     const lines: Array<OrderLine> = order.items ?? [];
+    // An order with no lines passes every stock check and then completes with
+    // nothing taken, which would make the response's "its stock was taken from
+    // what is available now" false. Refuse instead: there is nothing to check.
+    if (lines.length === 0) {
+      return sendApiError(
+        res,
+        409,
+        "This order has no items recorded, so there is no stock to take for it. The reconciliation stamp is still on it.",
+      );
+    }
     const held = order.sessionId
       ? await heldUnitsByProduct(order.sessionId)
       : new Map<string, number>();
@@ -114,6 +124,17 @@ export const clearReconciliation = async (
         res,
         409,
         `The units this order needs are still not there: ${describeShortfalls(short)}. Restock or re-source them, then clear it.`,
+      );
+    }
+
+    // Completion needs the buyer's id: it is what the cart cleanup and the
+    // coupon redemption are filed against. A row without one would throw out of
+    // findUnique as a 500, so it is refused here with the stamp left alone.
+    if (!order.userId) {
+      return sendApiError(
+        res,
+        409,
+        "This order has no buyer recorded, so it cannot be completed here. The reconciliation stamp is still on it.",
       );
     }
 
@@ -155,7 +176,9 @@ export const clearReconciliation = async (
         // A stamped order is abandoned or still pending_payment, and both are
         // this action's to complete.
         ["abandoned", "pending_payment"],
-        { claimStampedOrder: true },
+        // Stock only: the response tells the admin the units came from what is
+        // available now, so this caller does not get the reservedStock fallback.
+        { claimStampedOrder: true, stockOnly: true },
       );
     } catch (error) {
       if (error instanceof OutOfStockError) {

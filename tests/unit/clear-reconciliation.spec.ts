@@ -119,7 +119,7 @@ describe("clearing a reconciliation stamp", () => {
     );
     expect(label).toBe("Credit Card");
     expect(statuses).toEqual(["abandoned", "pending_payment"]);
-    expect(options).toEqual({ claimStampedOrder: true });
+    expect(options).toEqual({ claimStampedOrder: true, stockOnly: true });
     // Who cleared it, and that it was a reconciliation clear, are on the record.
     expect(db.audit_logs.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -232,6 +232,37 @@ describe("clearing a reconciliation stamp", () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(completeOrders).not.toHaveBeenCalled();
     expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  // An order with no lines passes every stock check and then completes with
+  // nothing taken, which would make the response's "its stock was taken from what
+  // is available now" false.
+  it("refuses an order that has no lines at all", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder({ items: [] }));
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("no items recorded") }),
+    );
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  // findUnique with an undefined id throws, so a row without a buyer would have
+  // come back as a 500 rather than a refusal that keeps the stamp.
+  it("refuses an order with no buyer recorded instead of throwing", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder({ userId: null }));
+
+    const { res, next } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("no buyer recorded") }),
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
   });
 
   it("requires a reason", async () => {
