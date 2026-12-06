@@ -14,7 +14,7 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
-    stock_reservations: { count: jest.fn() },
+    stock_reservations: { count: jest.fn(), findMany: jest.fn() },
   },
 }));
 
@@ -80,9 +80,10 @@ beforeEach(() => {
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   db.orders.updateMany.mockResolvedValue({ count: 1 });
-  // By default the abandoned order still holds its units, which is the case that
-  // must keep completing exactly as it did before.
+  // The session is tracked (it has reservation rows) and, by default, nothing is
+  // held: the orders in most of these cases carry no lines, so nothing is short.
   db.stock_reservations.count.mockResolvedValue(1);
+  db.stock_reservations.findMany.mockResolvedValue([]);
   processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
 });
 
@@ -99,20 +100,25 @@ describe("a paid session that is half pending and half abandoned", () => {
   });
 });
 
-describe("an abandoned order whose stock the sweep already released", () => {
-  // The payment landed after the sweep closed the order and gave its units back.
-  // Completing it would sell stock it no longer holds - or, when available stock
-  // is short, take the reservation of whoever holds them now.
-  it("does not complete it, and flags it for a person instead of refunding", async () => {
-    db.orders.findMany.mockResolvedValue([abandoned]);
-    db.stock_reservations.count.mockResolvedValue(0);
+describe("a paid order whose units are not held any more", () => {
+  // Released stock does not imply an abandoned order. A session that could not
+  // be stored leaves its orders pending_payment and releases their hold
+  // (payment.ts:955-990), and abandonOrder releases before it flips the status
+  // (order-lifecycle.job.ts:136-159). Completing either spends another buyer's
+  // reservation, because completeOrders converts reservedStock when available
+  // stock runs short.
+  const threeUnits = { ...pending, id: "o3", items: [{ productId: "p1", quantity: 3 }] };
+
+  it("does not complete a pending order whose stock was already released", async () => {
+    db.orders.findMany.mockResolvedValue([threeUnits]);
+    db.stock_reservations.findMany.mockResolvedValue([]);
 
     const { res } = await run();
 
     expect(completeOrders).not.toHaveBeenCalled();
     expect(processRefund).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "o2", status: "abandoned" },
+      where: { id: "o3", status: "pending_payment" },
       data: expect.objectContaining({
         paymentIntentId: "pi_1",
         needsReconciliationAt: expect.any(Date),
@@ -122,39 +128,110 @@ describe("an abandoned order whose stock the sweep already released", () => {
     expect(db.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         title: expect.stringContaining("needs reconciliation"),
-        message: expect.stringContaining("o2"),
+        message: expect.stringContaining("o3"),
       }),
     });
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
-  it("still completes a pending order beside it, and flags only the abandoned one", async () => {
-    db.orders.findMany.mockResolvedValue([pending, abandoned]);
-    // Pending orders are never counted; the abandoned one finds nothing held.
-    db.stock_reservations.count.mockResolvedValue(0);
+  // A row is not a quantity: commitReservation reports the product committed
+  // whenever it converts its row, so a 1-unit row pays for a 3-unit line and the
+  // other two units are never taken.
+  it("does not complete an order for 3 units when only 1 is still held", async () => {
+    db.orders.findMany.mockResolvedValue([threeUnits]);
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p1", quantity: 1 }]);
 
     await run();
 
-    expect(completeOrders).toHaveBeenCalledTimes(1);
-    const [candidates] = completeOrders.mock.calls[0];
-    expect(candidates.map((o: any) => o.id)).toEqual(["o1"]);
+    expect(completeOrders).not.toHaveBeenCalled();
     expect(db.notifications.create).toHaveBeenCalledTimes(1);
   });
 
-  it("completes an abandoned order that still holds its units", async () => {
-    db.orders.findMany.mockResolvedValue([abandoned]);
-    db.stock_reservations.count.mockResolvedValue(1);
+  it("still completes a pending order beside it, and flags only the short one", async () => {
+    const oneUnit = { ...pending, id: "o4", items: [{ productId: "p2", quantity: 1 }] };
+    db.orders.findMany.mockResolvedValue([oneUnit, threeUnits]);
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p2", quantity: 1 }]);
 
     await run();
 
     expect(completeOrders).toHaveBeenCalledTimes(1);
     const [candidates] = completeOrders.mock.calls[0];
-    expect(candidates.map((o: any) => o.id)).toEqual(["o2"]);
+    expect(candidates.map((o: any) => o.id)).toEqual(["o4"]);
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+  });
+
+  // The other half of the guard: the normal path must not be blocked.
+  it("completes an order whose units are all still held", async () => {
+    db.orders.findMany.mockResolvedValue([threeUnits]);
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p1", quantity: 3 }]);
+
+    await run();
+
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+    const [candidates] = completeOrders.mock.calls[0];
+    expect(candidates.map((o: any) => o.id)).toEqual(["o3"]);
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ needsReconciliationAt: expect.any(Date) }),
       }),
     );
+  });
+
+  // The guard must read what it says it reads. A mock that answers the same
+  // thing whatever the filter would pass with the wrong session, the wrong
+  // state or no filter at all.
+  it("asks for this session's held units, not just any row", async () => {
+    db.orders.findMany.mockResolvedValue([threeUnits]);
+
+    await run();
+
+    expect(db.stock_reservations.findMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-1", state: "held" },
+      select: { productId: true, quantity: true },
+    });
+    expect(db.stock_reservations.count).toHaveBeenCalledWith({
+      where: { sessionId: "session-1" },
+    });
+  });
+
+  // The flag must not be written before the completion attempt: the out-of-stock
+  // branch cancels and refunds every session order in those statuses, so a stamp
+  // written first would survive it and leave the order stamped
+  // needs-reconciliation and cancelled-and-refunded at once.
+  it("does not stamp a stranded order when the pending half runs out of stock", async () => {
+    const oneUnit = { ...pending, id: "o4", items: [{ productId: "p2", quantity: 1 }] };
+    db.orders.findMany.mockResolvedValue([oneUnit, threeUnits]);
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p2", quantity: 1 }]);
+    const outOfStock = new OutOfStockError("out of stock");
+    (outOfStock as any).productId = "p2";
+    completeOrders.mockRejectedValue(outOfStock);
+
+    await run();
+
+    expect(handlePaidOrderOutOfStock).toHaveBeenCalledWith(
+      expect.objectContaining({ productId: "p2", sessionId: "session-1" }),
+    );
+    expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ needsReconciliationAt: expect.any(Date) }),
+      }),
+    );
+    expect(db.notifications.create).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ title: expect.stringContaining("needs reconciliation") }),
+      }),
+    );
+  });
+
+  // A session from before the reservation table has no rows to compare against:
+  // it completes the way it always did.
+  it("completes a session with no reservation rows at all", async () => {
+    db.orders.findMany.mockResolvedValue([threeUnits]);
+    db.stock_reservations.count.mockResolvedValue(0);
+
+    await run();
+
+    expect(completeOrders).toHaveBeenCalledTimes(1);
   });
 });
 

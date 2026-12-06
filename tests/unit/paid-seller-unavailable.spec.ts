@@ -11,6 +11,8 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
+    // The succeeded handler asks what the session still holds before completing.
+    stock_reservations: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
   },
 }));
 

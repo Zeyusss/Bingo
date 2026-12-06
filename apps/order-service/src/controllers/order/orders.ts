@@ -8,7 +8,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
-import { releaseReservation } from "../../utils/stock-reservation";
+import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
@@ -140,17 +140,21 @@ const flagPaidOrdersWithoutStock = async (details: {
     0,
   );
   const reason =
-    "Payment captured after the sweep released this order's stock. The order was not completed; refund or re-source it.";
+    "Payment captured for an order whose stock is no longer held. The order was not completed; refund or re-source it.";
 
   for (const order of details.orders) {
     await prisma.orders.updateMany({
-      // Still abandoned only: an order that moved on between the read and here
-      // is not this branch's to write.
-      where: { id: order.id, status: "abandoned" },
+      // Claimed on the status it was read in, so an order that moved on between
+      // the read and here is not this branch's to write.
+      where: { id: order.id, status: order.status },
       data: {
         paymentIntentId: details.paymentIntentId,
         needsReconciliationAt: new Date(),
         reconciliationReason: reason,
+        // Without this a stranded card order shows a blank method, and whoever
+        // refunds it by hand has to open the payment intent to find out how it
+        // was paid.
+        paymentMethod: order.paymentMethod ?? "Credit Card",
       },
     });
   }
@@ -620,59 +624,69 @@ export const createOrder = async (
         return res.status(500).json({ received: false });
       }
 
-      // Split before completing. An abandoned order was closed by the sweep,
-      // which gave its units back: it can no longer be completed from its own
-      // hold, and completing it would either sell stock that is already back in
-      // the pool or, when available stock is short, take another buyer's
-      // reservation. Such an order is flagged for a person instead. A pending
-      // order is untouched - it still holds its units and completes exactly as
-      // it always did.
+      // Split before completing, and decide by the units actually held rather
+      // than by the status. Released stock does not imply an abandoned order:
+      // a session that could not be stored leaves its orders pending_payment and
+      // releases their hold (payment.ts:955-990), and abandonOrder releases
+      // before it flips the status (order-lifecycle.job.ts:136-159). Either way
+      // a pending order can be holding nothing, and completing it spends another
+      // buyer's reservation - completeOrders converts reservedStock when
+      // available stock runs short.
+      //
+      // Quantity matters as much as presence: a row for 1 unit does not pay for
+      // an order of 3. commitReservation reports the product committed whenever
+      // it converts its row, whatever the row's quantity, so the rest of the
+      // line is skipped and the order goes Paid for units never taken.
+      const heldNow = await heldUnitsByProduct(sessionId);
+      const reservationRows = await prisma.stock_reservations.count({
+        where: { sessionId },
+      });
+      const remainingHeld = new Map(heldNow);
       const completableOrders: Array<any> = [];
       const strandedOrders: Array<any> = [];
       for (const order of orders) {
-        if (order.status !== "abandoned") {
+        const lines: Array<{ productId: string; quantity: number }> = order.items ?? [];
+        // A session with no reservation rows at all predates the table: there is
+        // nothing to compare against, and it completes the way it always did.
+        if (reservationRows === 0) {
           completableOrders.push(order);
           continue;
         }
-        const heldForOrder = await prisma.stock_reservations.count({
-          where: {
-            sessionId: order.sessionId,
-            productId: {
-              in: (order.items ?? []).map((item: any) => item.productId),
-            },
-            state: "held",
-          },
-        });
-        (heldForOrder > 0 ? completableOrders : strandedOrders).push(order);
-      }
-
-      if (strandedOrders.length > 0) {
-        await flagPaidOrdersWithoutStock({
-          orders: strandedOrders,
-          sessionId,
-          paymentIntentId: paymentIntent.id,
-        });
+        const short = lines.some(
+          (item) => (remainingHeld.get(item.productId) ?? 0) < item.quantity,
+        );
+        if (short) {
+          strandedOrders.push(order);
+          continue;
+        }
+        for (const item of lines) {
+          remainingHeld.set(
+            item.productId,
+            (remainingHeld.get(item.productId) ?? 0) - item.quantity,
+          );
+        }
+        completableOrders.push(order);
       }
 
       try {
         if (completableOrders.length > 0) {
-        await completeOrders(
-          completableOrders,
-          user,
-          {
-            status: "Paid",
-            paymentIntentId: paymentIntent.id,
-            // The order never recorded how it was paid: checkout leaves the
-            // field empty and this was the first place that knew. Without it a
-            // paid card order shows a blank method in every list, and the
-            // refund path only reached Stripe by falling through its default
-            // branch. Same label the cash path writes ("Cash on Delivery"),
-            // and the one the confirmation email uses.
-            paymentMethod: "Credit Card",
-          },
-          "Credit Card",
-          ["pending_payment", "abandoned"],
-        );
+          await completeOrders(
+            completableOrders,
+            user,
+            {
+              status: "Paid",
+              paymentIntentId: paymentIntent.id,
+              // The order never recorded how it was paid: checkout leaves the
+              // field empty and this was the first place that knew. Without it
+              // a paid card order shows a blank method in every list, and the
+              // refund path only reached Stripe by falling through its default
+              // branch. Same label the cash path writes ("Cash on Delivery"),
+              // and the one the confirmation email uses.
+              paymentMethod: "Credit Card",
+            },
+            "Credit Card",
+            ["pending_payment", "abandoned"],
+          );
         }
       } catch (error) {
         if (error instanceof OutOfStockError) {
@@ -691,6 +705,20 @@ export const createOrder = async (
           return res.status(200).json({ received: true });
         }
         throw error;
+      }
+
+      // Flagged only once completion has succeeded or had nothing to do. Before
+      // that, the out-of-stock branch reads every session order in
+      // ["pending_payment", "abandoned"] and cancels and refunds them: a stamp
+      // written first would survive that, leaving an order stamped
+      // needs-reconciliation and cancelled-and-refunded at once, with a
+      // notification that says nothing was refunded.
+      if (strandedOrders.length > 0) {
+        await flagPaidOrdersWithoutStock({
+          orders: strandedOrders,
+          sessionId,
+          paymentIntentId: paymentIntent.id,
+        });
       }
 
       await redis.del(`payment-session:${sessionId}`);
