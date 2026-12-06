@@ -766,6 +766,40 @@ describe("settleManualOrderRefund", () => {
 
 // The page around the table: one name, a fetch that does not stack toasts, and a
 // wide row that does not drag the whole dashboard sideways.
+// CodeQL's "authorization but not rate-limited" rule only recognises a limiter
+// constructed in the file that registers the route. The two admin refund routes
+// carried `refundQueueAdminRateLimiter` imported from the middleware folder and
+// were flagged anyway, so the limiter is built in the routes file now. This keeps
+// it there: moving it back out re-flags both routes on every PR.
+describe("the refund routes' limiter", () => {
+  const routes = require("fs").readFileSync(
+    require("path").join(__dirname, "../../apps/order-service/src/routes/order.routes.ts"),
+    "utf8",
+  );
+
+  it("is built in the routes file, where the scanner can see it", () => {
+    expect(routes).toMatch(/const refundQueueAdminRateLimiter = rateLimit\(\{/);
+    expect(routes).toContain("express-rate-limit");
+  });
+
+  it("sits on both admin refund routes, after the role check", () => {
+    for (const path of ["/admin-refunds-needing-attention", "/admin-settle-refund/:orderId"]) {
+      const at = routes.indexOf(path);
+      expect(at).toBeGreaterThan(-1);
+      const chain = routes.slice(at, routes.indexOf(");", at));
+      expect(chain).toMatch(/isAuthenticated,[\s\S]*isAdmin,[\s\S]*refundQueueAdminRateLimiter/);
+    }
+  });
+
+  it("is not exported from the middleware folder any more", () => {
+    const middleware = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/order-service/src/middleware/rateLimiter.ts"),
+      "utf8",
+    );
+    expect(middleware).not.toMatch(/export const refundQueueAdminRateLimiter/);
+  });
+});
+
 describe("the refund queue page", () => {
   const page = require("fs").readFileSync(
     require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),

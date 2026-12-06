@@ -35,12 +35,46 @@ import {
   clearUnattributedRefund,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
+import rateLimit from "express-rate-limit";
+import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
+  ADMIN_CASE_LIMIT,
   caseAdminRateLimiter,
   caseBuyerRateLimiter,
   couponRateLimiter,
-  refundQueueAdminRateLimiter,
 } from '../middleware/rateLimiter';
+
+// The admin refund queue's limiter, built here rather than beside the others.
+// Static analysis only recognises a limiter constructed in the file that
+// registers the route: the same instance imported from the middleware folder
+// read as no limiter at all, and both routes were flagged as "authorization but
+// not rate-limited" while carrying one.
+//
+// It is the same limiter as caseAdminRateLimiter in behaviour - the same window,
+// the same 20 per minute, the same per-account key - and deliberately the same
+// Redis key prefix and key shape, so an admin working cases and an admin paging
+// the refund queue spend one allowance rather than two.
+// The window, the limit, the Redis prefix and the key shape all come from
+// ADMIN_CASE_LIMIT, the same constants the case routes' limiter is built from, so
+// the two spend one allowance by construction rather than by two copies of the
+// same strings. Exported so a test can drive both limiters and compare the Redis
+// key each one counts on.
+export const refundQueueAdminRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore(ADMIN_CASE_LIMIT.prefix),
+  standardHeaders: true,
+  legacyHeaders: false,
+  // After isAuthenticated, so the account is what is counted, not the address.
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  // The queue's own words: these two routes are not the case routes, even though
+  // they share the bucket.
+  message: {
+    success: false,
+    message: "Too many refund queue requests. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
 
 const router: Router = express.Router();
 

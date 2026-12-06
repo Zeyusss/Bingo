@@ -1,10 +1,32 @@
 import { Request, Response, NextFunction } from 'express';
-import rateLimit from 'express-rate-limit';
+import { ipKeyGenerator } from 'express-rate-limit';
 import redis from '@packages/libs/redis';
-import { RedisRateLimitStore } from '@packages/libs/redis/rate-limit-store';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 
 const logger = createLogger('order-service');
+
+/**
+ * What the admin case routes and the admin refund queue share: one Redis prefix,
+ * one window, one limit, and one key shape. The two limiters are built in
+ * different styles - one through `createRateLimiter`, one through
+ * `express-rate-limit` directly in the routes file so static analysis can see it
+ * - so without this the "shared bucket" is two copies of the same strings, and
+ * editing one copy splits the allowance with the suite still green.
+ */
+export const ADMIN_CASE_LIMIT = {
+  /** The Redis prefix both limiters count under. */
+  prefix: 'order-case-admin',
+  windowMs: 60 * 1000,
+  max: 20,
+  /**
+   * The key both count on: the signed-in account, after isAuthenticated. The IP
+   * fallback goes through express-rate-limit's own ipKeyGenerator, which is what
+   * keeps a v6 address from counting as several: a raw `req.ip` there is the same
+   * client under every address in its /56.
+   */
+  key: (req: any) =>
+    `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
+};
 
 interface RateLimitOptions {
   windowMs: number;
@@ -20,6 +42,8 @@ interface RateLimitOptions {
    * bucket by changing network. Requires the route to sit behind isAuthenticated.
    */
   byUser?: boolean;
+  /** Override the key the bucket counts on. Used to share one with another limiter. */
+  keyGenerator?: (req: any) => string;
 }
 
 /**
@@ -39,15 +63,20 @@ export const createRateLimiter = (options: RateLimitOptions) => {
     message = 'Too many requests, please try again later.',
     name = 'default',
     byUser = false,
+    keyGenerator,
   } = options;
 
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
       const clientId = req.ip || req.socket.remoteAddress || 'unknown';
       const userId = byUser ? (req as any).user?.id : undefined;
-      const key = userId
-        ? `ratelimit:order-${name}:user-${userId}`
-        : `ratelimit:order-${name}:${clientId}`;
+      // A shared keyGenerator wins: that is how two limiters built differently
+      // end up counting on the same Redis key.
+      const key = keyGenerator
+        ? `ratelimit:order-${name}:${keyGenerator(req)}`
+        : userId
+          ? `ratelimit:order-${name}:user-${userId}`
+          : `ratelimit:order-${name}:${clientId}`;
 
       const count = await redis.incr(key);
       if (count === 1) {
@@ -116,35 +145,22 @@ export const caseBuyerRateLimiter = createRateLimiter({
 
 // The admin's refund queue, as a direct express-rate-limit instance.
 //
-// It is the same limiter as caseAdminRateLimiter below - the same window, the
-// same 20 per minute, the same per-account key, and deliberately the same Redis
-// key prefix and key shape, so the two share one bucket: an admin working cases
-// and an admin paging the refund queue spend the same allowance. It is written
-// with express-rate-limit directly because static analysis only recognises that
-// shape; the hand-rolled limiter next to it reads as no limiter at all, and a
-// dismissal would hide a real one the day someone writes a route without it.
-export const refundQueueAdminRateLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 20,
-  store: new RedisRateLimitStore('order-case-admin'),
-  standardHeaders: true,
-  legacyHeaders: false,
-  // After isAuthenticated, so the account is what is counted, not the address.
-  keyGenerator: (req: any) => `user-${(req as any).user?.id ?? req.ip ?? 'unknown'}`,
-  message: {
-    success: false,
-    message: 'Too many case actions. Please wait a minute before trying again.',
-    retryAfter: 60,
-  },
-});
+// The admin refund queue's limiter lives in routes/order.routes.ts, beside the
+// routes that use it: static analysis only recognises a limiter constructed in
+// the file that registers the route, so importing it from here read as no
+// limiter at all.
 
 // The admin's case routes, including the two that move money: a decision and a
 // cash settlement each reach a payment provider, and an authenticated loop must
 // not be able to hammer them. Per admin account, because that is who is looping.
 export const caseAdminRateLimiter = createRateLimiter({
-  windowMs: 60 * 1000,
-  maxRequests: 20,
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  maxRequests: ADMIN_CASE_LIMIT.max,
   message: 'Too many case actions. Please wait a minute before trying again.',
+  // `order-case-admin` is the Redis prefix, so the name here is the rest of it.
   name: 'case-admin',
   byUser: true,
+  // The refund queue's limiter builds the same key, which is what makes the two
+  // routes share one allowance instead of one each.
+  keyGenerator: ADMIN_CASE_LIMIT.key,
 });
