@@ -143,7 +143,16 @@ router.get(
   getShopTopSellingProducts,
 );
 
-router.post("/track-visitor", isAuthenticated, trackShopVisitor);
+// The unique-visitor counter answers "how many buyers opened this shop", so it
+// takes a buyer account: a seller counting visits to a rival's shop (or its own)
+// is not a visit. The shopId stays in the body because the caller is browsing
+// any shop, not one it owns.
+router.post(
+  "/track-visitor",
+  isAuthenticated,
+  hasUserAccount,
+  trackShopVisitor,
+);
 
 // Identity Verification Routes
 router.get(

@@ -5,6 +5,7 @@ import prisma from "@packages/libs/prisma";
 import { isValidSlug } from "@packages/utils/slug";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { pathParam } from "@packages/middleware/params";
 
 // An order the shop still has to deliver: paid, or cash on delivery that is still
@@ -259,20 +260,46 @@ export const getSellerInfo = async (
           verifiedSeller,
         ],
       },
-      include: {
+      // An explicit field list rather than the whole shops row: the row also
+      // carries internal columns (isDeleted, deletedAt, updatedAt) that a
+      // storefront read has no use for. sellerId stays on purpose - user-ui's
+      // storefront compares it with the signed-in user's id to show the owner's
+      // controls and to hide the follow and review buttons on the seller's own
+      // shop, so dropping it needs a server-side ownership signal first.
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        bio: true,
+        category: true,
+        address: true,
+        opening_hours: true,
+        website: true,
+        socialLinks: true,
+        ratings: true,
+        coverBanner: true,
+        createdAt: true,
+        sellerId: true,
         avatar: true,
         reviews: {
-          include: {
+          // A shop's public page shows only the reviews an admin has not hidden.
+          // Without this filter a hidden review came back with its text, its
+          // hiddenReason and the reviewer's id on a route anyone can call; the
+          // reviews route next door already filters this way.
+          where: PUBLIC_REVIEW_WHERE,
+          // An explicit shape rather than a spread: the review row carries the
+          // moderation fields and the reviewer's id, and neither belongs in a
+          // public read.
+          select: {
+            id: true,
+            rating: true,
+            comment: true,
+            createdAt: true,
             user: {
               select: {
                 id: true,
                 name: true,
-                avatar: {
-                  select: {
-                    id: true,
-                    url: true,
-                  },
-                },
+                avatar: { select: { id: true, url: true } },
               },
             },
           },
@@ -326,7 +353,7 @@ export const getSellerInfo = async (
         })) || [],
     };
 
-    res.status(201).json({
+    res.status(200).json({
       success: true,
       shop: shopWithDefaults,
       followersCount,
