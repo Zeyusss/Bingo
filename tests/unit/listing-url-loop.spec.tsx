@@ -207,6 +207,29 @@ describe("row 287: a ceiling that has nothing new to say writes nothing", () => 
     expect(replace).toHaveBeenCalledTimes(1);
     expect(replace).toHaveBeenCalledWith("/shops?page=1");
   });
+
+  it("/shops does not replace the URL when a filter is set", async () => {
+    // `page=1` is the one shape with nothing to escape. A joined filter is the
+    // shape the guard actually has to survive: the page builds
+    // `category=Books%2CMusic`, and comparing that against a decoded string is
+    // how the guard came to miss the URL it was written for.
+    currentQuery = "category=Books%2CMusic&page=1";
+    render(<ShopsPage />);
+    await settle();
+
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("/shops does not replace the URL when a filter label needs escaping", async () => {
+    // A label with `&` in it is the case that shows why the write is encoded
+    // too: decoded, this one would put a bare `&` into the query string and the
+    // URL on screen would no longer equal what the guard compares.
+    currentQuery = "category=Home+%26+Garden&page=1";
+    render(<ShopsPage />);
+    await settle();
+
+    expect(replace).not.toHaveBeenCalled();
+  });
 });
 
 describe("row 287: a ceiling that really moves still writes once", () => {
