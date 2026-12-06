@@ -53,7 +53,7 @@ export const unresolvedIntentAgeWhere = (now: number) => ({
 // scripts/backfill-legacy-defaults.mjs, which sets the default on those rows
 // except the ones that carry deletedAt, which it skips on purpose so a deleted
 // order never comes back as live; those stay outside this clock even after it
-// runs, and nothing here reports them. They are the same rows the
+// runs, and nothing here reports them as what they are. They are the same rows the
 // unresolved-intent digest names without a marker (see reportUnresolvedIntents
 // in ./lifecycle-alerts.ts).
 export const undeliveredCardWhere = (now: number, days = 5) => ({
