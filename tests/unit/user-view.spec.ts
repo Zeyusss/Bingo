@@ -223,10 +223,18 @@ describe("pickFields", () => {
       email: "ada@example.com",
       password: "hash",
       phone_number: "+201111111111",
+      isBlocked: false,
       shop: { id: "shop1", name: "Shop", address: "1 Main St", avatar: { url: "u.png", fileId: "f9" } },
     });
 
-    expect(author).toEqual({ id: "s1", name: "Ada", shop: { avatar: { url: "u.png" } } });
+    // isBlocked rides with the byline (row 354's flag, added to this view in
+    // row 379): the page states that a blocked seller's shop is no longer active.
+    expect(author).toEqual({
+      id: "s1",
+      name: "Ada",
+      isBlocked: false,
+      shop: { avatar: { url: "u.png" } },
+    });
   });
 
   it("returns null for a missing row rather than an empty object", () => {
