@@ -50,8 +50,9 @@ function DashboardContent() {
           content: "Current pending and processing orders"
         },
         {
-          title: "System Health",
-          content: "Overall platform performance and uptime status"
+          title: "Database",
+          content:
+            "Whether the database answered the dashboard's own ping, how long that round trip took, and how long ago it was checked"
         }
       ]
     },
