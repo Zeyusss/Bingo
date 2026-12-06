@@ -1,12 +1,20 @@
 // Gives old rows the defaults that were added to the schema after they were written.
 //
-// hidden (productReviews, shopReviws) and usedCount (discount_codes) are
-// fields with a default. A row written before the default existed has the field
+// hidden (productReviews, shopReviws), usedCount (discount_codes) and isDeleted
+// (orders) are fields with a default. A row written before the default existed has the field
 // absent (or null), and Prisma does not match an absent required field in a
 // where. The public review filter now carries an isSet arm, so an absent
 // `hidden` reads as visible either way; the coupon usage counter still needs the
 // value present for its compare-and-set, and so does any read that compares the
 // field directly. This sets the default on those rows only.
+//
+// orders.isDeleted is here for one more reason: on read the connector fills the
+// schema default, so code sees false on a row that does not carry the field. The
+// admin order list ({ isDeleted: false }) cannot match such a document, and the
+// unresolved-intent digest reads it as live and names it bare. Setting false on
+// those rows makes the list and the digest agree with what the connector already
+// reports. See reportUnresolvedIntents in
+// apps/order-service/src/jobs/lifecycle-alerts.ts.
 //
 //   node scripts/backfill-legacy-defaults.mjs            # dry run
 //   node scripts/backfill-legacy-defaults.mjs --apply    # writes
@@ -27,6 +35,9 @@ const targets = [
   { collection: "productReviews", field: "hidden", value: false },
   { collection: "shopReviws", field: "hidden", value: false },
   { collection: "discount_codes", field: "usedCount", value: 0 },
+  // The filter below matches absent or null only, never true or false, so an
+  // order that already says it was deleted stays deleted.
+  { collection: "orders", field: "isDeleted", value: false },
 ];
 
 if (apply) console.log("--apply: writing. Make sure the database is backed up.");

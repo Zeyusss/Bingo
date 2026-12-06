@@ -40,10 +40,19 @@ const findActiveAdmins = async (prisma: any): Promise<{ id: string }[]> => {
 // { isDeleted: false } (controllers/order/orders.ts, getAdminOrders), so a
 // soft-deleted row is not in it, and an operator who clicks through from this
 // digest and searches the id finds nothing - which reads as "this order does
-// not exist". The marker says otherwise and says where to work it instead. A
-// row whose isDeleted is absent, written before the column existed, is left to
-// scripts/backfill-legacy-defaults.mjs, which is what brings it into those
-// reads at all.
+// not exist". The marker says otherwise, and says the id is all this digest has.
+//
+// The row the marker cannot reach: one written before orders.isDeleted existed.
+// The connector fills the schema default on read, so this select returns false
+// for a row whose field is absent or null. The marker does not fire, and the row
+// is named bare while also missing from the admin list, because
+// { isDeleted: false } cannot match a document that lacks the field. Nothing this
+// select can see tells those rows from live ones. The fix is
+// scripts/backfill-legacy-defaults.mjs, which now sets the default on exactly
+// those rows (absent or null, never true or false), so they become listable.
+// Until it is run on a database, a flag-absent order is named bare here and
+// cannot be opened from the order list. The comment on undeliveredCardWhere in
+// ./lifecycle-alert-filters.ts records the same rows.
 const SOFT_DELETED_ORDER_MARKER = '[soft-deleted: not in the order list]';
 
 export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => {
