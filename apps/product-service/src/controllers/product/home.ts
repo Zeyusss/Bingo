@@ -257,6 +257,10 @@ export const getTrendingProducts = async (
     // value is the UI availability filter, not the product status enum, so it
     // must never reach the status field.
     filterConditions.status = "Active";
+    // Same rule as every other storefront read in this service: a product is
+    // public only when its shop is. Without it a blocked, unverified or deleted
+    // seller's products sat in the trending rail on the homepage.
+    filterConditions.shopId = { in: await visibleShopIds() };
 
     const stockFilter = stockFilterFromQuery(status);
     if (stockFilter) Object.assign(filterConditions, stockFilter);

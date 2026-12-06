@@ -16,6 +16,7 @@ import {
   createErrorLoggingMiddleware,
 } from "@packages/middleware/logging.middleware";
 import checkInternalToken from "@packages/middleware/check-internal-token";
+import { notFoundHandler } from "@packages/middleware/not-found";
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
@@ -53,9 +54,7 @@ app.get("/", (_, res) => {
 
 
 // Express 5 refuses a bare "*" path; no path means every request that got this far.
-app.use((_, res) => {
-  res.status(404).json({ message: "Route not found" });
-});
+app.use(notFoundHandler);
 
 app.use(createErrorLoggingMiddleware("blog-service"));
 app.use(errorMiddleware);

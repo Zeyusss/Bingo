@@ -7,6 +7,7 @@ import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
+import { visibleShopIds } from "../../utils/shop-visibility";
 
 export const getProductReviews = async (
   req: Request,
@@ -27,8 +28,15 @@ export const getProductReviews = async (
     // A review list for a product that does not exist, or was deleted, is a
     // 404: orphaned reviews must not stay readable on a page for a product
     // that is gone.
+    // A product's reviews are public only while the product is public: a Draft
+    // product, or one in a shop the public cannot see, answers 404 here, the
+    // same answer getProductDetails gives.
     const product = await prisma.products.findFirst({
-      where: withProductNotDeleted({ id: pathParam(req, "id"), }),
+      where: withProductNotDeleted({
+        id: pathParam(req, "id"),
+        status: "Active",
+        shopId: { in: await visibleShopIds() },
+      }),
       select: { id: true },
     });
     if (!product) {

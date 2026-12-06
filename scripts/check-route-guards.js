@@ -1,0 +1,744 @@
+#!/usr/bin/env node
+// Route guard contract: every handler carries the guard its path and method
+// imply, and every route that is deliberately reachable without a session says
+// so here, once, with a reason.
+//
+// The check is static: it reads the route files the way a reviewer would and
+// compares each registration's middleware chain against the rules below. It
+// exists because the gateway forwards /admin and /order unauthenticated
+// (apps/api-gateway/src/main.ts:349-352), so the route table is the only thing
+// standing between a client and an operator's data - and a handler registered
+// without its guard looks exactly like one registered with it until someone
+// reads that line.
+//
+// It fails closed. Anything this reader cannot follow - a route file nobody
+// mounted, an app-level registration in a service main, a `router.route()`
+// chain, a path that is not a literal - is a violation rather than a line
+// quietly left out, because a checker that skips what it does not understand
+// reports "ok" on exactly the route that needed checking.
+//
+// Run it directly (`node scripts/check-route-guards.js`) or through
+// tests/unit/route-guards.spec.ts, which CI runs with `npm run test:unit`.
+//
+// Adding a route that is genuinely public: add it to ALLOWED with a reason. If
+// its reason says a guard still applies (a buyer route on the seller mount is
+// guarded by hasUserAccount), say so in its `guard` field too, and the entry
+// stops waiving anything the moment that guard is gone.
+//
+// Removing a route: delete its entry, or the "every entry matches a route" check
+// fails - an allowlist entry for a path nobody serves is a hole waiting for a
+// future route to land on it.
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const ROOT = path.resolve(__dirname, "..");
+
+// Where each route file is mounted, as the path a client calls through the
+// gateway. Mirrors apps/api-gateway/src/main.ts plus each service's own main.ts.
+const MOUNT = {
+  "apps/auth-service/src/routes/auth.routes.ts": "/api",
+  "apps/product-service/src/routes/product.routes.ts": "/product/api",
+  "apps/product-service/src/routes/cart.routes.ts": "/product/api/cart",
+  "apps/product-service/src/routes/wishlist.routes.ts": "/product/api/wishlist",
+  "apps/product-service/src/routes/abandoned-cart.routes.ts": "/product/api/abandoned-cart",
+  "apps/seller-service/src/routes/seller.routes.ts": "/seller/api",
+  "apps/order-service/src/routes/order.routes.ts": "/order/api",
+  "apps/admin-service/src/routes/admin.routes.ts": "/admin/api",
+  "apps/admin-service/src/routes/cron-jobs.routes.ts": "/admin/api/cron-jobs",
+  "apps/admin-service/src/routes/slider.routes.ts": "/admin/api/sliders",
+  "apps/chatting-service/src/routes/chat.routes.ts": "/chatting/api",
+  "apps/recommendation-service/src/routes/recommendation.routes.ts": "/recommendation/api",
+  "apps/blog-service/src/routes/blog.routes.ts": "/blogs",
+};
+
+// Registrations made on the app rather than a router. Only the order-service
+// webhook is an API endpoint; the "/" probes and the swagger mounts are not part
+// of the route contract and are left out on purpose.
+const APP_LEVEL = [{ file: "apps/order-service/src/main.ts", prefix: "/order" }];
+
+// App-level registrations that are not API routes, whatever service they are in:
+// a liveness probe, a swagger document, a "this service is up" banner. Anything
+// else registered on the app is a route and has to be declared above, because a
+// route registered on the app is not in any router and nothing else reads it.
+const NON_API_APP_PATHS = [
+  { test: /^\/$/, why: "the service's own banner, not an API route" },
+  { test: /^\/docs(-json)?$/, why: "the swagger UI and its document" },
+  { test: /^\/(gateway-)?health$/, why: "a liveness probe" },
+  { test: /^\/api$/, why: "logger-service's banner" },
+];
+
+// The identity guards. A route "carries" a guard when the name appears in its
+// middleware chain, including a `router.use(...)` registered above it in its
+// file.
+const GUARDS = {
+  isAuthenticated: "auth",
+  isAuthenticatedFresh: "auth+fresh",
+  isAdmin: "admin",
+  isSeller: "seller",
+  isVerifiedSeller: "seller+verified",
+  isUser: "user",
+  hasUserAccount: "user-account",
+};
+
+// Middleware that is not an identity guard: limiters, caches, audit rows.
+const NON_GUARD =
+  /(RateLimiter|Limiter|limit|rateLimit|cache|Cache|auditRoute|plainBodyFields|bodyParser|swaggerUi|accountAttemptGate)/;
+
+// Routes a client may reach with no session at all, each with the reason it is
+// safe. A route here still has to answer for itself: this list is the register of
+// decisions, not an exemption from review.
+//
+// `guard` is for the entries whose reason names a guard that still applies - a
+// buyer route living on the seller mount, the caller's own notifications. The
+// entry then waives only what the named guard already refuses: delete that guard
+// from the route and the entry no longer covers it.
+const ALLOWED = [
+  // Sign-up and sign-in: the caller has no session yet, by definition.
+  { method: "POST", path: "/api/user-registration", reason: "sign-up" },
+  { method: "POST", path: "/api/verify-user", reason: "sign-up OTP; no session exists until it passes" },
+  { method: "POST", path: "/api/login-user", reason: "sign-in" },
+  { method: "POST", path: "/api/seller-registration", reason: "sign-up" },
+  { method: "POST", path: "/api/verify-seller", reason: "sign-up OTP; no session exists until it passes" },
+  { method: "POST", path: "/api/login-seller", reason: "sign-in" },
+  { method: "POST", path: "/api/login-admin", reason: "sign-in" },
+  // Password recovery: proved by the OTP in the request, not by a session.
+  { method: "POST", path: "/api/forget-password-user", reason: "reset request; no session by definition" },
+  { method: "POST", path: "/api/verify-password-user", reason: "reset OTP check" },
+  { method: "POST", path: "/api/reset-password-user", reason: "reset; proved by the OTP, not a session" },
+  { method: "POST", path: "/api/forget-password-seller", reason: "reset request; no session by definition" },
+  { method: "POST", path: "/api/verify-password-seller", reason: "reset OTP check" },
+  { method: "POST", path: "/api/reset-password-seller", reason: "reset; proved by the OTP, not a session" },
+  // Session plumbing.
+  { method: "POST", path: "/api/refresh-token", reason: "mints a session from the refresh cookie and its Redis record; no access token yet" },
+  { method: "POST", path: "/api/logout-user", reason: "clears the cookies; needs no session to clear them" },
+  { method: "POST", path: "/api/logout-seller", reason: "clears the cookies; needs no session to clear them" },
+  // Storefront reads.
+  { method: "GET", path: "/blogs/", reason: "published posts" },
+  { method: "GET", path: "/blogs/:blogId", reason: "a published post; the handler filters status=Accepted" },
+  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", reason: "one-click unsubscribe from an email; the link carries a signed token" },
+  { method: "GET", path: "/seller/api/get-seller/:id", reason: "public shop page, by id or slug" },
+  { method: "GET", path: "/seller/api/get-seller-products/:id", reason: "public shop catalogue" },
+  { method: "GET", path: "/seller/api/get-seller-events/:id", reason: "public shop deals" },
+  { method: "GET", path: "/seller/api/get-reviews/:id", reason: "public shop reviews" },
+  { method: "GET", path: "/admin/api/sliders/active", reason: "the homepage sliders" },
+  // The public catalogue. These are the storefront's reads: the same rows a
+  // signed-out visitor sees on the shop pages, so they carry no guard by design
+  // and answer with published products only. Each is listed rather than waved
+  // through, because an unguarded read of private rows would look identical.
+  { method: "GET", path: "/product/api/get-categories", reason: "the catalogue's category tree" },
+  { method: "GET", path: "/product/api/get-all-products", reason: "the storefront listing; published products only" },
+  { method: "GET", path: "/product/api/get-all-events", reason: "the storefront's offers listing; Active products from shops the public can see (visibleShopIds)" },
+  { method: "GET", path: "/product/api/get-product/:slug", reason: "a public product page, by slug" },
+  { method: "GET", path: "/product/api/get-reviews/:id", reason: "a product's public reviews; the product must be Active and in a shop the public can see, and hidden reviews are filtered out" },
+  { method: "GET", path: "/product/api/get-filtered-products", reason: "the storefront listing with filters" },
+  { method: "GET", path: "/product/api/get-filtered-offers", reason: "the storefront's filtered offers" },
+  { method: "GET", path: "/product/api/get-todays-deals", reason: "the storefront's deals rail" },
+  { method: "GET", path: "/product/api/get-trending-products", reason: "the storefront's trending rail; Active products from shops the public can see (visibleShopIds)" },
+  { method: "GET", path: "/product/api/get-filtered-shops", reason: "the public shop directory" },
+  { method: "GET", path: "/product/api/search-products", reason: "public search over published products" },
+  { method: "GET", path: "/product/api/search-advanced", reason: "public search over published products" },
+  { method: "GET", path: "/product/api/search-suggestions", reason: "public type-ahead over published products" },
+  { method: "GET", path: "/product/api/search-popular", reason: "public popular searches" },
+  { method: "GET", path: "/product/api/search-filters", reason: "the public filter vocabulary" },
+  { method: "GET", path: "/product/api/price-ceiling", reason: "the public price range for the filter UI" },
+  { method: "GET", path: "/product/api/top-shops", reason: "the public top-shops rail" },
+  { method: "GET", path: "/product/api/categories-with-count", reason: "public category counts" },
+  { method: "GET", path: "/product/api/colors-with-count", reason: "public colour counts" },
+  { method: "GET", path: "/product/api/best-sellers", reason: "the public best-sellers rail" },
+  { method: "GET", path: "/product/api/brands/showcase", reason: "the public brand showcase; only shops the public can see (visibleShopIds)" },
+  { method: "GET", path: "/product/api/get-three-products", reason: "the storefront's three-product rail" },
+  { method: "GET", path: "/product/api/get-new-products", reason: "the storefront's new-arrivals rail" },
+  // Buyer routes that live on the seller mount: the actor is a customer, and
+  // each is guarded by hasUserAccount, which refuses a seller session.
+  { method: "POST", path: "/seller/api/follow-shop", guard: "user-account", reason: "a buyer follows a shop" },
+  { method: "POST", path: "/seller/api/unfollow-shop", guard: "user-account", reason: "a buyer unfollows a shop" },
+  { method: "GET", path: "/seller/api/is-following/:id", guard: "user-account", reason: "a buyer's own follow state" },
+  { method: "POST", path: "/seller/api/create-review", guard: "user-account", reason: "a buyer's shop review" },
+  { method: "DELETE", path: "/seller/api/delete-review", guard: "user-account", reason: "a buyer deleting their own review" },
+  { method: "GET", path: "/seller/api/get-user-review/:id", guard: "user-account", reason: "the caller's own review of a shop" },
+  { method: "POST", path: "/seller/api/track-visitor", guard: "auth", reason: "a buyer's visit ping; writes only the caller's own visitor row, takes no seller action" },
+  // The buyer's own notifications, served from admin-service.
+  { method: "GET", path: "/admin/api/get-user-notifications", guard: "user-account", reason: "the caller's own notifications" },
+  { method: "PATCH", path: "/admin/api/user-notifications/mark-all-read", guard: "user-account", reason: "the caller's own notifications" },
+  { method: "DELETE", path: "/admin/api/user-notifications/delete-all-read", guard: "user-account", reason: "the caller's own notifications" },
+  { method: "PATCH", path: "/admin/api/user-notifications/:id/read", guard: "user-account", reason: "the caller's own notification" },
+  { method: "DELETE", path: "/admin/api/user-notifications/:id", guard: "user-account", reason: "the caller's own notification" },
+  // Registered on the app, not a router.
+  { method: "POST", path: "/order/api/create-order", reason: "the Stripe webhook: the signature is verified in the handler and Stripe carries no session" },
+];
+
+// ---------------------------------------------------------------------------
+// Reading the route files
+// ---------------------------------------------------------------------------
+
+const METHODS = ["get", "post", "put", "patch", "delete", "all", "use"];
+
+function splitTopLevel(src) {
+  const out = [];
+  let depth = 0;
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      cur += c;
+      if (c === quote && src[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      cur += c;
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") {
+      depth++;
+      cur += c;
+      continue;
+    }
+    if (c === ")" || c === "]" || c === "}") {
+      depth--;
+      cur += c;
+      continue;
+    }
+    if (c === "," && depth === 0) {
+      out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map((s) => s.trim());
+}
+
+function matchParen(src, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === quote && src[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      continue;
+    }
+    if (c === "(") depth++;
+    else if (c === ")") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+const lineOf = (src, index) => src.slice(0, index).split("\n").length;
+
+function middlewareNames(args) {
+  return args.map((a) => a.replace(/\([\s\S]*$/, "").trim()).filter(Boolean);
+}
+
+function guardsOf(names) {
+  return names.filter((n) => GUARDS[n]).map((n) => GUARDS[n]);
+}
+
+// Which local names in this file were imported from another file, and from
+// where. Only used to tell a nested router mounted from its own route file
+// (whose routes are read there) from a router defined in this same file (whose
+// routes are read nowhere).
+function routerImportsOf(src, file, root) {
+  const imports = new Map();
+  const re = /import\s+([\s\S]*?)\s+from\s+["']([^"']+)["']/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const spec = m[2];
+    if (!spec.startsWith(".")) continue;
+    const base = path.resolve(path.dirname(file), spec);
+    const found = [base, `${base}.ts`, `${base}.tsx`, path.join(base, "index.ts")].find(
+      (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
+    );
+    if (!found) continue;
+    const target = relPath(root, found);
+    const clause = m[1].trim();
+    const named = /\{([\s\S]*)\}/.exec(clause);
+    const defaultName = clause.replace(/\{[\s\S]*\}/, "").replace(/^type\s+/, "").split(",")[0].trim();
+    if (/^[A-Za-z_$][\w$]*$/.test(defaultName)) imports.set(defaultName, target);
+    if (named) {
+      for (const part of named[1].split(",")) {
+        const local = part.trim().split(/\s+as\s+/).pop();
+        if (local && /^[A-Za-z_$][\w$]*$/.test(local)) imports.set(local, target);
+      }
+    }
+  }
+  return imports;
+}
+
+// Reads one file. Returns the routes it registers, the `router.use(...)` base
+// guards with the line they appear on, and the constructs the reader cannot
+// follow - which the caller turns into violations rather than dropping.
+function readFile(file, prefix, root = ROOT) {
+  const src = fs.readFileSync(file, "utf8");
+  const rel = path.relative(root, file).split(path.sep).join("/");
+  const rows = [];
+  const unsupported = [];
+  const routerImports = routerImportsOf(src, file, root);
+  // Routers built in this file. A mount of one of these is the quietest hole
+  // there is: the routes are registered on a name this reader does not follow,
+  // and the mount looks like an ordinary nested router.
+  const localRouters = new Set();
+  const built = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:express\s*\.\s*)?Router\s*\(/g;
+  let builtMatch;
+  while ((builtMatch = built.exec(src))) localRouters.add(builtMatch[1]);
+
+  // `router.route("/x").get(h).post(h2)` registers routes the scan below never
+  // sees, and a chain is exactly where a guard goes missing, so the file is
+  // refused instead of half-read.
+  const chain = /\.route\s*\(/g;
+  let chained;
+  while ((chained = chain.exec(src))) {
+    unsupported.push({
+      file: rel,
+      line: lineOf(src, chained.index),
+      message: "registers a route with router.route(...), which this check cannot read; register it with router.get/post/... so its guard is checked",
+    });
+  }
+
+  // `router["get"](...)` registers a route the scan below never sees, for the
+  // same reason a chain is refused: bracket access is how a registration goes
+  // missing while the file still looks read.
+  const bracket = /\b(router|app)\s*\[\s*["'`]([A-Za-z]+)["'`]\s*\]\s*\(/g;
+  let bracketed;
+  while ((bracketed = bracket.exec(src))) {
+    unsupported.push({
+      file: rel,
+      line: lineOf(src, bracketed.index),
+      message: `registers a route with ${bracketed[1]}["${bracketed[2]}"](...), which this check cannot read; register it with ${bracketed[1]}.${bracketed[2]}(...) so its guard is checked`,
+    });
+  }
+
+  const re = new RegExp(`\\b(router|app)\\.(${METHODS.join("|")})\\s*\\(`, "g");
+  let m;
+  while ((m = re.exec(src))) {
+    const open = m.index + m[0].length - 1;
+    const close = matchParen(src, open);
+    if (close < 0) {
+      unsupported.push({ file: rel, line: lineOf(src, m.index), message: `${m[2]}() is not closed on a line this reader can follow` });
+      continue;
+    }
+    const args = splitTopLevel(src.slice(open + 1, close - 1));
+    if (args.length === 0) continue;
+    const pathLit = /^["'`]([^"'`]*)["'`]$/.exec(args[0]);
+    if (!pathLit) {
+      if (m[2] === "use") {
+        const only = args.length === 1 ? args[0].trim() : "";
+        if (/^[A-Za-z_$][\w$]*$/.test(only)) {
+          const importedFrom = routerImports.get(only);
+          // `router.use(XRouter)` mounts a router at "/". When XRouter comes
+          // from a route file MOUNT names, that file carries its routes; when it
+          // is built in this one, nothing reads them.
+          if (localRouters.has(only)) {
+            unsupported.push({
+              file: rel,
+              line: lineOf(src, m.index),
+              message: `${only} is a router built in this file and mounted with no path; this check only follows router. and app., so the routes on it are read by nothing - register them on router itself`,
+            });
+            continue;
+          }
+          if (importedFrom !== undefined && MOUNT[importedFrom] !== undefined) continue;
+        }
+        // `router.use(middleware)` with no path: the file's base guard, which
+        // applies to the routes registered after it and to nothing above it.
+        rows.push({ base: true, guards: guardsOf(middlewareNames(args)), line: lineOf(src, m.index) });
+        continue;
+      }
+      // A route whose path is a variable is a route nobody can read here.
+      unsupported.push({
+        file: rel,
+        line: lineOf(src, m.index),
+        message: `${m[2]}(...) is registered with a path that is not a string literal, so its mount and guard cannot be checked`,
+      });
+      continue;
+    }
+    // A nested router mount is only readable when its routes live in a file
+    // MOUNT names. Keying that on the variable's name was not enough: a router
+    // called probeInner escaped the /Router$/ test and its routes were read by
+    // nothing, twice over - once at this mount and once at the scan above,
+    // which only follows `router.` and `app.`.
+    // Scoped to route files: a service main mounts path-scoped middleware
+    // (a raw body parser for the Stripe webhook, rate limiters) and that is not
+    // a router registration. What this rule exists for is a router mount inside
+    // a route file, where the routes it carries are the ones nobody reads.
+    if (m[2] === "use" && args.length === 2) {
+      const mounted = args[1].trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(mounted)) {
+        const importedFrom = routerImports.get(mounted);
+        // A router built in this same file, mounted here. Refused whatever the
+        // file is: order-service's main is in APP_LEVEL and the gateway forwards
+        // /order unauthenticated, so a router built there and mounted on the app
+        // hides its routes exactly as one built in a route file would.
+        if (localRouters.has(mounted)) {
+          unsupported.push({
+            file: rel,
+            line: lineOf(src, m.index),
+            message: `${mounted} is a router built in this file and mounted at ${pathLit[1]}; this check only follows router. and app., so the routes on it are read by nothing - register them on router itself`,
+          });
+          continue;
+        }
+        if (importedFrom !== undefined && MOUNT[importedFrom] !== undefined) continue;
+        // In a route file, a mount that is neither local nor a MOUNT import is
+        // the same hole; in a service main it is a middleware mount and not a
+        // router registration.
+        if (MOUNT[rel] !== undefined) {
+          unsupported.push({
+            file: rel,
+            line: lineOf(src, m.index),
+            message: `${mounted} is mounted at ${pathLit[1]} but is not imported from a route file in MOUNT, so nothing reads the routes it carries; import it from its own route file or register its routes here`,
+          });
+          continue;
+        }
+      } else if (MOUNT[rel] !== undefined) {
+        // `use("/x", require("./y").default)` is a mount this reader cannot
+        // follow either; the silent continue was the same hole in another shape.
+        unsupported.push({
+          file: rel,
+          line: lineOf(src, m.index),
+          message: `use(${pathLit[1]}, ...) mounts something that is not a bare identifier, which this check cannot follow; mount an imported router or register the routes here`,
+        });
+        continue;
+      }
+    }
+    if (m[2] === "use") continue;
+    const rest = args.slice(1);
+    const mw = middlewareNames(rest.slice(0, -1));
+    rows.push({
+      method: m[2].toUpperCase(),
+      path: prefix + pathLit[1],
+      guards: guardsOf(mw),
+      otherMiddleware: mw.filter((n) => !GUARDS[n] && !NON_GUARD.test(n)),
+      handler: (rest.length ? rest[rest.length - 1] : "(none)").replace(/\s+/g, " ").slice(0, 60),
+      file: rel,
+      line: lineOf(src, m.index),
+    });
+  }
+
+  const baseUses = rows.filter((r) => r.base);
+  const routes = rows
+    .filter((r) => !r.base)
+    .map((r) => {
+      // Only the base guards registered above this route: Express runs the
+      // middleware in registration order, so a `use` placed below a route never
+      // runs for it.
+      const base = baseUses.filter((b) => b.line < r.line).flatMap((b) => b.guards);
+      const guards = [...new Set([...base, ...r.guards])];
+      return { ...r, guards, viaRouterUse: base.length > 0 && guards.length === base.length };
+    });
+
+  return { routes, unsupported };
+}
+
+const relPath = (root, file) => path.relative(root, file).split(path.sep).join("/");
+
+// Every route file on disk, so a file nobody mounted is a violation instead of a
+// file that never gets read.
+function routeFilesOnDisk(root = ROOT) {
+  const appsDir = path.join(root, "apps");
+  if (!fs.existsSync(appsDir)) return [];
+  const files = [];
+  // A subdirectory of src/routes is an ordinary refactor (routes/v2,
+  // routes/admin, routes/internal). A route file is a route file wherever it
+  // sits, so the walk goes all the way down: reading one level made a whole
+  // directory invisible, and the check reported nothing about it.
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".ts")) files.push(relPath(root, full));
+    }
+  };
+  for (const app of fs.readdirSync(appsDir)) {
+    const dir = path.join(appsDir, app, "src", "routes");
+    if (!fs.existsSync(dir)) continue;
+    walk(dir);
+  }
+  return files.sort();
+}
+
+function serviceMainsOnDisk(root = ROOT) {
+  const appsDir = path.join(root, "apps");
+  if (!fs.existsSync(appsDir)) return [];
+  return fs
+    .readdirSync(appsDir)
+    .map((app) => relPath(root, path.join(appsDir, app, "src", "main.ts")))
+    .filter((rel) => fs.existsSync(path.join(root, rel)))
+    .sort();
+}
+
+function collectRoutes(root = ROOT) {
+  const routes = [];
+  const violations = [];
+
+  for (const rel of routeFilesOnDisk(root)) {
+    const prefix = MOUNT[rel];
+    if (prefix === undefined) {
+      violations.push({
+        route: { file: rel, line: 0, method: "", path: "" },
+        rule: "unmounted-route-file",
+        message: `${rel} registers routes but has no entry in MOUNT, so none of them is checked; add it with the path the gateway serves it on`,
+      });
+      continue;
+    }
+    const read = readFile(path.join(root, rel), prefix, root);
+    routes.push(...read.routes);
+    violations.push(...read.unsupported.map((u) => ({ route: { file: u.file, line: u.line, method: "", path: "" }, rule: "unsupported-construct", message: u.message })));
+    // A file in MOUNT that yields nothing is the quiet version of a hole: the
+    // handler count drops and the check still says ok. Renaming the router
+    // variable in cart.routes.ts took the count from 267 to 262 and nothing
+    // noticed, so a mounted file with no route in it is a violation.
+    if (read.routes.length === 0 && read.unsupported.length === 0) {
+      violations.push({
+        route: { file: rel, line: 0, method: "", path: "" },
+        rule: "mounted-file-no-routes",
+        message: `${rel} is in MOUNT but this reader found no route in it; a renamed router variable hides every route in the file`,
+      });
+    }
+  }
+
+  const declared = new Map(APP_LEVEL.map((entry) => [entry.file, entry]));
+  for (const rel of serviceMainsOnDisk(root)) {
+    const entry = declared.get(rel);
+    const prefix = entry ? entry.prefix : "";
+    const read = readFile(path.join(root, rel), prefix, root);
+    violations.push(...read.unsupported.map((u) => ({ route: { file: u.file, line: u.line, method: "", path: "" }, rule: "unsupported-construct", message: u.message })));
+    for (const route of read.routes) {
+      const own = route.path.slice(prefix.length) || "/";
+      if (NON_API_APP_PATHS.some((rule) => rule.test.test(own))) continue;
+      if (entry) {
+        routes.push({ ...route, appLevel: true });
+        continue;
+      }
+      violations.push({
+        route: { ...route, appLevel: true },
+        rule: "unregistered-app-route",
+        message: `${route.method} ${route.path} is registered on the app in ${rel} and has no APP_LEVEL entry, so nothing checks its guard`,
+      });
+    }
+  }
+  return { routes, violations };
+}
+
+// ---------------------------------------------------------------------------
+// The rules
+// ---------------------------------------------------------------------------
+
+// The guard a mount implies, for every method under it.
+const MOUNT_RULES = [
+  { prefix: "/admin/api", guards: ["admin"], why: "the admin surface: an operator's data" },
+  { prefix: "/seller/api", guards: ["seller", "seller+verified"], why: "the seller surface: another shop's rows must not be reachable" },
+  { prefix: "/order/api", guards: ["auth", "auth+fresh"], why: "an order belongs to someone" },
+  { prefix: "/chatting/api", guards: ["auth", "auth+fresh"], why: "a conversation belongs to its participants" },
+  { prefix: "/recommendation/api", guards: ["auth", "auth+fresh"], why: "the recommendation is built for a signed-in buyer" },
+];
+
+// Paths whose guard is implied by what they act on, whatever the mount.
+const PATH_RULES = [
+  { test: /^\/blogs\/admin/, guards: ["admin"], why: "blog moderation" },
+  { test: /^\/blogs\/(my-blogs|upload-image)/, guards: ["seller", "seller+verified"], why: "a seller's own posts" },
+  { test: /^\/blogs\/[^/]+$/, methods: ["PUT", "DELETE"], guards: ["seller", "seller+verified"], why: "editing or deleting a post" },
+  { test: /^\/product\/api\/admin-/, guards: ["admin"], why: "product moderation" },
+  {
+    test: /^\/product\/api\/(create-product|update-product|delete-product|restore-product|upload-product-image|delete-product-image|create-discount-code|delete-discount-code|get-shop-products|get-seller-categories|get-discount-codes)/,
+    guards: ["seller", "seller+verified"],
+    why: "a seller's own catalogue",
+  },
+  { test: /^\/order\/api\/admin-/, guards: ["admin"], why: "operator order actions" },
+  { test: /^\/order\/api\/analytics\/admin-/, guards: ["admin"], why: "operator analytics" },
+  { test: /^\/order\/api\/cases\/[^/]+\/(decision|settle-refund|reopen|clear-unattributed|admin-request)$/, guards: ["admin"], why: "a case is decided by an operator" },
+  { test: /^\/order\/api\/cases$/, methods: ["GET"], guards: ["admin"], why: "the operator's case queue" },
+  // Buyer routes on the order mount: the actor must be a customer, and
+  // hasUserAccount is what refuses a seller session.
+  {
+    test: /^\/order\/api\/(get-user-orders|help-request|create-payment|verify-payment-session|confirm-cod-order|cancel-order|confirm-delivery|dispute-delivery|verify-coupon)$/,
+    guards: ["user-account"],
+    why: "the buyer's own order",
+  },
+  { test: /^\/order\/api\/cases$/, methods: ["POST"], guards: ["user-account"], why: "a buyer opens a case" },
+  { test: /^\/order\/api\/help-request\/[^/]+$/, guards: ["user-account"], why: "the buyer's own help request" },
+];
+
+function matches(entry, route) {
+  if (entry.method && entry.method !== route.method) return false;
+  if (entry.path.endsWith("*")) return route.path.startsWith(entry.path.slice(0, -1));
+  return entry.path === route.path;
+}
+
+function checkRouteGuards(root = ROOT) {
+  const { routes, violations } = collectRoutes(root);
+  const usedAllow = new Set();
+
+  for (const route of routes) {
+    const allowIndex = ALLOWED.findIndex((a) => matches(a, route));
+    if (allowIndex >= 0) usedAllow.add(allowIndex);
+    const allowance = allowIndex >= 0 ? ALLOWED[allowIndex] : null;
+
+    // An entry that names a guard only waives anything while that guard is on
+    // the route. Without this, "guarded by hasUserAccount" would keep covering
+    // the route after the guard was deleted, and a public write would pass.
+    if (allowance && allowance.guard && !route.guards.includes(allowance.guard)) {
+      violations.push({
+        rule: "missing-allowance-guard",
+        route,
+        message: `${route.method} ${route.path} is in ALLOWED as ${allowance.reason}, but it does not carry ${allowance.guard}; put the guard back or the route is public`,
+      });
+    }
+    if (allowance) continue;
+
+    // 1. Nothing on a role mount escapes its role.
+    for (const rule of MOUNT_RULES) {
+      if (!route.path.startsWith(rule.prefix + "/")) continue;
+      if (route.guards.some((g) => rule.guards.includes(g))) continue;
+      violations.push({
+        rule: "mount-guard",
+        route,
+        message: `${route.method} ${route.path} declares no ${rule.guards.join("/")} (${rule.why}); it has ${route.guards.length ? route.guards.join(", ") : "no identity guard"}`,
+      });
+    }
+
+    // 2. What the path acts on implies the role.
+    for (const rule of PATH_RULES) {
+      if (!rule.test.test(route.path)) continue;
+      if (rule.methods && !rule.methods.includes(route.method)) continue;
+      if (route.guards.some((g) => rule.guards.includes(g))) continue;
+      violations.push({
+        rule: "path-guard",
+        route,
+        message: `${route.method} ${route.path} declares no ${rule.guards.join("/")} (${rule.why}); it has ${route.guards.length ? route.guards.join(", ") : "no identity guard"}`,
+      });
+    }
+
+    // 3. No route at all is reachable without a session, unless it says why.
+    //    A read leaks as surely as a write: the storefront reads are public
+    //    because someone decided they are, not because they are GETs.
+    if (route.guards.length === 0) {
+      violations.push({
+        rule: "unguarded-route",
+        route,
+        message: `${route.method} ${route.path} has no identity guard and no ALLOWED entry saying why that is safe`,
+      });
+    }
+
+    // 4. A route must not carry middleware that is neither a guard nor a known
+    //    helper: that is where a guard gets renamed or a custom check sneaks in.
+    if (route.otherMiddleware.length > 0) {
+      violations.push({
+        rule: "unknown-middleware",
+        route,
+        message: `${route.method} ${route.path} carries ${route.otherMiddleware.join(", ")}, which is neither a known guard nor a known helper`,
+      });
+    }
+  }
+
+  // 5. Every ALLOWED entry must still describe a route that exists.
+  ALLOWED.forEach((entry, i) => {
+    if (!usedAllow.has(i)) {
+      violations.push({
+        rule: "dead-allowance",
+        route: { method: entry.method, path: entry.path, file: "ALLOWED", line: 0 },
+        message: `${entry.method} ${entry.path} is in ALLOWED but no route matches it; delete the entry`,
+      });
+    }
+  });
+
+  return { routes, violations };
+}
+
+// ---------------------------------------------------------------------------
+// The 404 contract: every service answers an unknown path with JSON, and the
+// handler that does it runs after every router and before the error middleware.
+// ---------------------------------------------------------------------------
+
+const SERVICES = [
+  "auth-service",
+  "product-service",
+  "seller-service",
+  "order-service",
+  "admin-service",
+  "chatting-service",
+  "recommendation-service",
+  "blog-service",
+];
+
+// The index of the last `app.use(<something>Router)` in a main, which is where
+// the routers finish: anything mounted before that point can never answer a
+// request the routers handle.
+function lastRouterMount(src) {
+  const re = /app\.use\s*\(([^;]*)\)\s*;/g;
+  let last = -1;
+  let m;
+  while ((m = re.exec(src))) {
+    if (/[Rr]outer\b/.test(m[1])) last = m.index;
+  }
+  return last;
+}
+
+function checkNotFoundHandlers(root = ROOT) {
+  const violations = [];
+  for (const service of SERVICES) {
+    const rel = `apps/${service}/src/main.ts`;
+    const file = path.join(root, rel);
+    if (!fs.existsSync(file)) {
+      violations.push({ file: rel, message: `${rel} is missing` });
+      continue;
+    }
+    const src = fs.readFileSync(file, "utf8");
+    const mount = src.indexOf("app.use(notFoundHandler)");
+    const errorMiddleware = src.indexOf("app.use(errorMiddleware)");
+    const routers = lastRouterMount(src);
+    if (mount < 0) {
+      violations.push({
+        file: rel,
+        message: `${service} has no JSON 404: an unknown path answers Express's HTML page`,
+      });
+      continue;
+    }
+    if (routers >= 0 && mount < routers) {
+      violations.push({
+        file: rel,
+        message: `${service} mounts notFoundHandler before its routers, so it answers 404 to every request`,
+      });
+    }
+    if (errorMiddleware >= 0 && mount > errorMiddleware) {
+      violations.push({
+        file: rel,
+        message: `${service} mounts notFoundHandler after errorMiddleware, so it never runs`,
+      });
+    }
+  }
+  return violations;
+}
+
+module.exports = {
+  collectRoutes,
+  checkRouteGuards,
+  checkNotFoundHandlers,
+  ALLOWED,
+  MOUNT,
+  APP_LEVEL,
+  MOUNT_RULES,
+  PATH_RULES,
+};
+
+if (require.main === module) {
+  const { routes, violations } = checkRouteGuards();
+  const notFound = checkNotFoundHandlers();
+  const all = [...violations.map((v) => `${v.route.file}:${v.route.line} ${v.message}`), ...notFound.map((v) => `${v.file} ${v.message}`)];
+  console.log(`route guards: ${routes.length} handlers read, ${ALLOWED.length} public entries`);
+  console.log(`not-found contract: ${SERVICES.length} services checked`);
+  if (all.length) {
+    console.error(`\n${all.length} violation(s):`);
+    for (const line of all) console.error(`  ${line}`);
+    process.exit(1);
+  }
+  console.log("ok");
+}

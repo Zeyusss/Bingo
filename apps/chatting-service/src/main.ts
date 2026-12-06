@@ -9,6 +9,7 @@ import express from "express";
 import { createWebSocketServer } from './websocket';
 import { startConsumer } from './chat-message.consumer';
 import checkInternalToken from '@packages/middleware/check-internal-token';
+import { notFoundHandler } from '@packages/middleware/not-found';
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
@@ -33,6 +34,7 @@ app.get("/", (req, res) => {
 // routes
 app.use("/api",router)
 
+app.use(notFoundHandler);
 app.use(createErrorLoggingMiddleware('chatting-service'));
 app.use(errorMiddleware)
 

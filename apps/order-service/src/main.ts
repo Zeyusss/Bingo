@@ -8,6 +8,7 @@ requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMA
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
+import { notFoundHandler } from '@packages/middleware/not-found';
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
@@ -61,6 +62,7 @@ app.use("/api",router);
 
 
 
+app.use(notFoundHandler);
 app.use(createErrorLoggingMiddleware('order-service'));
 app.use(errorMiddleware)
 

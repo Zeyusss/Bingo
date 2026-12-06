@@ -1,6 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { NextFunction, Request, Response } from "express";
-import { visibleProductShopFilter } from "../../utils/shop-visibility";
+import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
 import { resolveCategoryValues } from "@packages/libs/validation/categories";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
@@ -226,11 +226,12 @@ export const getBrandsShowcase = async (
   next: NextFunction,
 ) => {
   try {
+    // Only shops the public can see: verified seller, not blocked, not deleted.
+    // Without this a blocked seller's shop appeared as a brand on the homepage.
     const brands = await prisma.shops.findMany({
       take: 10,
-      where: {
-        OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
-      },
+      where: { id: { in: await visibleShopIds() } },
+      orderBy: { createdAt: "desc" },
       include: {
         avatar: true,
         sellers: {
