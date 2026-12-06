@@ -98,6 +98,28 @@ describe("the clear-the-previous-default write", () => {
   });
 });
 
+describe("the first address", () => {
+  it("is the default, because no other address exists to be one", async () => {
+    db.address.count.mockResolvedValue(0);
+    await addUserAddress(
+      { user: { id: "user-1" }, body: { ...body } } as any,
+      makeRes(),
+      jest.fn(),
+    );
+    expect(db.address.create.mock.calls[0][0].data.isDefault).toBe(true);
+  });
+
+  it("does not clear anything, because there is nothing to clear", async () => {
+    db.address.count.mockResolvedValue(0);
+    await addUserAddress(
+      { user: { id: "user-1" }, body: { ...body } } as any,
+      makeRes(),
+      jest.fn(),
+    );
+    expect(db.address.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe("the writer", () => {
   it("writes the field explicitly on create, so the column default is never the decision", async () => {
     await addUserAddress(

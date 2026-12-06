@@ -60,11 +60,16 @@ export const addUserAddress = async (
     if (count >= 3) {
       return next(new ValidationError("You can only have up to 3 addresses."));
     }
-    if (isDefault) {
-      // Keyed on the user, not on `isDefault: true`: a row written before the
-      // column existed carries no value, and the connector fills the schema
-      // default on read, so a filter on true could never match it. Two rows then
-      // read as the default and the cart preselected whichever came first.
+    // The first address an account saves is its default. With the column default
+    // false and every writer writing the field explicitly, an account would
+    // otherwise start with no default at all and the cart would fall back to
+    // whichever address came first - a state nobody chose.
+    const makeDefault = parseBoolean(isDefault) === true || count === 0;
+    if (makeDefault && count > 0) {
+      // Keyed on the user, not on `isDefault: true`: a row whose value is absent
+      // cannot be matched by a filter on true, and the schema default made it
+      // read as the default anyway - so two rows read as default and the cart
+      // preselected whichever came first.
       await prisma.address.updateMany({
         where: {
           userId,
@@ -85,7 +90,7 @@ export const addUserAddress = async (
         state,
         zip,
         country,
-        isDefault: !!isDefault,
+        isDefault: makeDefault,
       },
     });
     res.status(200).json({
