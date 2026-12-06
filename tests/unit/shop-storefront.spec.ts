@@ -33,7 +33,11 @@ it("getSellerInfo excludes soft-deleted shops and 404s on a miss", async () => {
   const res = makeRes();
   await getSellerInfo({ params: { id: shopId } } as any, res, next);
   const where = db.shops.findFirst.mock.calls[0][0].where;
-  expect(where.AND[1]).toEqual({
+  // Checked by membership rather than by index: the guard moved to the head of
+  // the AND list when it went through withProductNotDeleted, and an index pin
+  // would have failed on that move while still passing if the clause vanished
+  // from a different slot.
+  expect(where.AND).toContainEqual({
     OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
   });
   expect(res.status).toHaveBeenCalledWith(404);

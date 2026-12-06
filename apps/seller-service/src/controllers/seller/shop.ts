@@ -239,12 +239,12 @@ export const getSellerInfo = async (
       return res.status(400).json({ status: "error", message: "Invalid shop id or slug" });
     }
 
-    // Soft-deleted shops are hidden from the public storefront while they
-    // sit in the restore grace period. An unset isDeleted is not matched by
-    // "not: true" on Mongo, so accept both.
-    const notDeleted = {
-      OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
-    };
+    // Soft-deleted shops are hidden from the public storefront while they sit
+    // in the restore grace period. shops.isDeleted is optional, so the shared
+    // two-arm clause is the right one - `{ not: true }` alone skips every shop
+    // written before the field existed - and it goes through the helper so it
+    // lands in the AND list rather than as a top-level OR this where could
+    // later collide with.
     // A shop is public once its seller is verified. Until then the storefront
     // is not listed and not reachable: a buyer should not land on a seller
     // nobody has checked, and an empty listed shop is worse than no shop.
@@ -300,13 +300,12 @@ export const getSellerInfo = async (
     } satisfies Prisma.shopsSelect;
 
     const shop = await prisma.shops.findFirst({
-      where: {
+      where: withProductNotDeleted({
         AND: [
           isObjectId ? { id: idOrSlug } : { slug: idOrSlug },
-          notDeleted,
           verifiedSeller,
         ],
-      },
+      }),
       select: shopSelect,
     });
 
