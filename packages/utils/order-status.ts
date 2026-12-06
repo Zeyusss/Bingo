@@ -93,11 +93,16 @@ export const NET_MONEY_SELECT = {
  *
  *   - status "refunded": what was handed back is subtracted. With no amount
  *     recorded the whole order went back, so it nets to zero.
- *   - any other status, with refundedMinor at or above the total: a reservation,
- *     not money returned. The order keeps its value.
+ *   - any other status, with refundedMinor exactly the total: a reservation, not
+ *     money returned. The order keeps its value. The writer rounds with the same
+ *     expression this reads with, so equality is exact.
  *   - any other status, with refundedMinor below the total: a partial refund
  *     that has gone back under a status that is not "refunded" (a partial on a
  *     multi-order payment), so it is subtracted.
+ *   - any other status, with refundedMinor above the total: real money out, not
+ *     a reservation - the writer only goes past the total on the moneyMoved
+ *     path, where the provider has already paid. Subtracted, and the answer is
+ *     clamped at zero so a period cannot go negative.
  *   - refundUnattributedAt set with no amount: the money moved but this row
  *     cannot say how much, so it is not counted as revenue at all. Counting it
  *     at full value is the overstating direction.
@@ -116,12 +121,13 @@ export const netRevenueOf = (order: {
   if (order.refundUnattributedAt && recorded === null) return 0;
 
   if (order.refundStatus === "refunded") {
-    return recorded === null ? 0 : total - recorded / 100;
+    return recorded === null ? 0 : Math.max(0, total - recorded / 100);
   }
 
-  // A whole total sitting under a status that is not "refunded" is the
-  // reservation the writer leaves behind, not money that went back.
-  if (recorded !== null && recorded >= totalMinor) return total;
+  // Exactly the total, under a status that is not "refunded", is the
+  // reservation the writer leaves behind - not money that went back. Above the
+  // total is money out, and is subtracted below like any other refund.
+  if (recorded !== null && recorded === totalMinor) return total;
 
-  return total - Number(recorded ?? 0) / 100;
+  return Math.max(0, total - Number(recorded ?? 0) / 100);
 };

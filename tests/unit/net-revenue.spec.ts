@@ -65,6 +65,13 @@ describe("netRevenueOf", () => {
     expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual_pending" })).toBe(300);
   });
 
+  it("subtracts a refund above the total, and clamps at zero", () => {
+    // Above the total is real money out - the writer only goes past the total on
+    // the moneyMoved path, where the provider has already paid - so it is not a
+    // reservation. The answer cannot go negative.
+    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "pending" })).toBe(0);
+  });
+
   it("subtracts the same total once the refund is confirmed", () => {
     expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "refunded" })).toBe(0);
   });
