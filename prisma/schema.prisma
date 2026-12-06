@@ -872,7 +872,7 @@ model sliders {
 // ever used it must never hold an email or free text.
 model audit_logs {
   id          String   @id @default(auto()) @map("_id") @db.ObjectId
-  actorType   String // "admin" or "seller"
+  actorType   String // "admin", "seller" or "system" (a job that could not record itself, row 402)
   actorId     String?
   shopId      String?
   action      String // e.g. "product.update", "seller.block"
