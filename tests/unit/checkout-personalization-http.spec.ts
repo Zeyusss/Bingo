@@ -1,0 +1,177 @@
+// Row 314, the HTTP half. #624 put the refusal in the resolver and its tests
+// call the resolver directly with Prisma mocked, so nothing proved the refusal
+// reaches a client as a 400 through the route. This mounts the real order router
+// and the real error middleware on an express app and posts a crafted body at
+// it, the way a script would.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(async () => null), set: jest.fn(), del: jest.fn() },
+}));
+jest.mock("@packages/libs/redis/rate-limit-store", () => ({
+  RedisRateLimitStore: class {
+    init() {}
+    increment() {
+      return { totalHits: 1, resetTime: new Date() };
+    }
+    decrement() {}
+    resetKey() {}
+  },
+}));
+jest.mock("@packages/libs/prisma", () => {
+  const pass = jest.fn();
+  const model = () => ({ findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn() });
+  const prisma: any = {
+    address: model(),
+    products: model(),
+    orders: model(),
+    shops: model(),
+    users: model(),
+    help_requests: model(),
+    order_cases: model(),
+    notifications: model(),
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+  };
+  prisma.__pass = pass;
+  return { __esModule: true, default: prisma };
+});
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({
+    info: jest.fn(),
+    warning: jest.fn(),
+    error: jest.fn(),
+    success: jest.fn(),
+    debug: jest.fn(),
+  }),
+}));
+// The session under test is about the cart, not about who is asking: the auth
+// middleware is replaced by one that sets the buyer and lets the request through.
+jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({
+  __esModule: true,
+  default: (req: any, _res: any, next: any) => {
+    req.user = { id: "buyer-1" };
+    next();
+  },
+}));
+jest.mock("@packages/middleware/isAuthenticated", () => ({
+  __esModule: true,
+  default: (req: any, _res: any, next: any) => {
+    req.user = { id: "buyer-1" };
+    next();
+  },
+}));
+jest.mock("@packages/middleware/authorizeRoles", () => ({
+  __esModule: true,
+  hasUserAccount: (_req: any, _res: any, next: any) => next(),
+  isAdmin: (_req: any, _res: any, next: any) => next(),
+  isSeller: (_req: any, _res: any, next: any) => next(),
+}));
+jest.mock("@packages/middleware/closed-account-order-reads", () => ({
+  allowClosedAccountOrderReads: (_req: any, _res: any, next: any) => next(),
+}));
+jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
+  const passthrough = (_req: any, _res: any, next: any) => next();
+  return {
+    ADMIN_CASE_LIMIT: {},
+    createRateLimiter: () => passthrough,
+    couponRateLimiter: passthrough,
+    caseBuyerRateLimiter: passthrough,
+    caseAdminRateLimiter: passthrough,
+  };
+});
+
+import express from "express";
+import type { Server } from "http";
+import prisma from "@packages/libs/prisma";
+import { errorMiddleware } from "@packages/error-handler/error-middleware";
+import router from "../../apps/order-service/src/routes/order.routes";
+
+const db = prisma as any;
+
+let server: Server;
+let base: string;
+
+beforeAll(async () => {
+  const app = express();
+  app.use(express.json());
+  app.use("/api", router);
+  app.use(errorMiddleware);
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address() as any;
+  base = `http://127.0.0.1:${address.port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+const post = (path: string, body: unknown) =>
+  fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  // The buyer owns the address they name.
+  db.address.findFirst.mockResolvedValue({ id: "a".repeat(24) });
+  // The mug the seller personalises, and the buyer sent no details for it.
+  db.products.findMany.mockResolvedValue([
+    {
+      id: "product-1",
+      title: "Personalised Mug",
+      shopId: "shop-1",
+      stock: 10,
+      sale_price: 50,
+      regular_price: 80,
+      discount_codes: [],
+      sizes: [],
+      colors: [],
+      personalizationEnabled: true,
+      personalizationRequired: true,
+    },
+  ]);
+});
+
+describe("a crafted checkout request", () => {
+  it("gets a 400 through the route when a required personalization is missing", async () => {
+    const res = await post("/api/create-payment-session", {
+      cart: [{ id: "product-1", quantity: 1 }],
+      selectedAddressId: "a".repeat(24),
+    });
+
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.status).toBe("error");
+    expect(body.message).toMatch(/personalization details/);
+  });
+
+  it("gets a 400 for details that trim to nothing", async () => {
+    const res = await post("/api/create-payment-session", {
+      cart: [{ id: "product-1", quantity: 1, personalizationData: { text: "   " } }],
+      selectedAddressId: "a".repeat(24),
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).message).toMatch(/personalization details/);
+  });
+
+  it.skip("refuses the same cart at cash-on-delivery confirmation - the hole is open there, not closed", () => {
+    // Cash on delivery starts from this same session route (the cart page posts
+    // create-payment-session before the checkout page offers the cash button),
+    // so a crafted request is refused here. The confirmation step is a different
+    // story: confirmCashOnDelivery re-prices through revalidateSessionTotal,
+    // which passes skipPersonalizationCheck by design, so a session whose
+    // product had "required" switched on after the session was created still
+    // confirms as an order with nothing for the seller to make.
+    //
+    // Left as a document rather than an assertion: a passing test that the skip
+    // happens would lock the hole in and call it behaviour. Closing it is a
+    // decision - checking at confirm means a seller's change breaks a checkout
+    // already holding its stock, which is what the skip exists to avoid - and it
+    // is open with the reviewer.
+  });
+});
