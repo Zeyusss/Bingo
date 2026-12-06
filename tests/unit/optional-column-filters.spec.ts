@@ -8,7 +8,7 @@
 //
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
-import { unset } from "../../packages/libs/mongo/unset";
+import { notDeletedOptional, unset } from "../../packages/libs/mongo/unset";
 import {
   giveUpWhere,
   leaseFree,
@@ -153,5 +153,23 @@ describe("the seller order list's delivery filter", () => {
 
     expect(where).toEqual({ shopId: "s1", deliveryStatus: "Packed" });
     expect(where).not.toHaveProperty("AND");
+  });
+});
+
+// Row 195: the shared clause is the other place this shape lives, and nothing
+// asserted it. Every test above walks wheres built by the order and auth
+// filters, so the absent arm could be deleted from notDeletedOptional itself and
+// the suite stayed green - the constant is used by the catalogue readers, the
+// storefront lookup and the stock reserve, all of which would then stop matching
+// rows written before isDeleted existed.
+describe("the shared not-deleted clause", () => {
+  it("keeps both arms, so a row written before the field existed still matches", () => {
+    expect(notDeletedOptional).toEqual({
+      OR: [{ isDeleted: { not: true } }, { isDeleted: { isSet: false } }],
+    });
+  });
+
+  it("has no unpaired null arm", () => {
+    expect(bareNullArms(notDeletedOptional)).toEqual([]);
   });
 });

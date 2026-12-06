@@ -8,6 +8,7 @@ import { normalizeRoutePath } from "./normalize-path";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
+import { createRateLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
@@ -121,9 +122,49 @@ app.use(morgan("dev"));
 // the JSON parser touches the body (order-service verifies the signature with
 // bodyParser.raw on its side). Mount it here even though the rest of /order
 // is proxied below: if the webhook endpoint ever points at the gateway, the
-// signature still verifies. No rate limiter - Stripe retries must get through.
+// signature still verifies.
+//
+// The limiter below is the one that used to be missing here: this mount proxies
+// straight to /api/create-order, so the /order mount further down - and its
+// apiLimiter - never sees this path. Nothing else calls it (order-service's
+// handler rejects anything without a stripe-signature header, orders.ts:133), so
+// what is bounded is an unauthenticated flood that would otherwise cost an HMAC
+// and a proxied body per request, forever.
+//
+// This is the backstop, not the control. It counts every request on the mount,
+// per IP, and never reads a header to decide: skipping on stripe-signature here
+// would only move the hole one layer out, because any client can set that header.
+// The ceiling is far above any rate one merchant's Stripe account produces, so a
+// legitimate delivery is refused only by a flood, and a flood is still bounded.
+// The control on the unsigned path is the route's own limiter in order-service.
+//
+// The ceiling is higher than the API one because a bulk event or a backlog
+// replay delivers a burst of events at once, and a 429 here is a retry Stripe
+// schedules rather than a lost event. No path is exempt: the skip list is passed
+// per limiter and this one gets none, because a mount-stripped path cannot be
+// matched reliably and an unmetered route into the proxy is the thing this
+// closes.
+//
+// Per IP - which depends on `trust proxy` resolving the real client. The default
+// trusts private and loopback peers, so a load balancer on the private network
+// is fine; behind a public-address proxy without TRUST_PROXY set, every caller
+// shares one bucket, which turns the ceiling into a single global one - still far
+// above a real account's rate, but no longer per client. DEPLOY.md says so at the
+// TRUST_PROXY entry.
+// The health paths, exempt from the general limiters but not from the webhook
+// one: a health check never arrives on the webhook mount.
+const HEALTH_PATHS = ["/gateway-health", "/health"];
+
+const webhookLimiter = createRateLimiter(
+  "webhook",
+  60 * 1000,
+  limitFromEnv("RATE_LIMIT_WEBHOOK_MAX", 1000),
+  'Too many webhook deliveries. Stripe will retry.'
+);
+
 app.use(
   "/order/api/create-order",
+  webhookLimiter,
   proxy(process.env.ORDER_SERVICE_URL || "http://localhost:6004", {
     parseReqBody: false,
     timeout: WEBHOOK_TIMEOUT_MS,
@@ -171,59 +212,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// sliding window rate limiting
-const createRateLimiter = (name: string, windowMs: number, max: number, message: string) => {
-  return rateLimit({
-    windowMs,
-    max,
-    // One counter for all replicas; the default in-memory store would give
-    // every replica its own full limit.
-    store: new RedisRateLimitStore(name),
-    message: { 
-      error: message,
-      retryAfter: Math.ceil(windowMs / 1000),
-      type: 'rate_limit_exceeded'
-    },
-    standardHeaders: true, 
-    legacyHeaders: false, 
-    keyGenerator: (req: Request) => {
-      // ipKeyGenerator folds an IPv6 address to its /56 so a client cannot
-      // dodge the limit by rotating addresses inside its own block
-      return ipKeyGenerator(req.ip || req.socket.remoteAddress || 'anonymous');
-    },
-    handler: (req, res) => {
-      const retryAfter = Math.ceil(windowMs / 1000);
-      res.set({
-        'Retry-After': retryAfter.toString(),
-        'X-RateLimit-Limit': max.toString(),
-        'X-RateLimit-Remaining': '0',
-        'X-RateLimit-Reset': new Date(Date.now() + windowMs).toISOString()
-      });
-      res.status(429).json({
-        status: 'error',
-        message: message,
-        code: 'rate_limited',
-      });
-    },
-    skip: (req) => {
-      return req.path === '/gateway-health' || req.path === '/health';
-    }
-  });
-};
-
-
-// Defaults are the production limits; environments (CI, staging) override
-// them with RATE_LIMIT_*_MAX instead of the code masking their 429s.
-const limitFromEnv = (name: string, dflt: number) => {
-  const v = parseInt(process.env[name] || "", 10);
-  return Number.isFinite(v) && v > 0 ? v : dflt;
-};
-
 const generalLimiter = createRateLimiter(
   "general",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_GENERAL_MAX", 100),
-  'Too many requests. Please wait a moment before trying again.'
+  'Too many requests. Please wait a moment before trying again.',
+  HEALTH_PATHS
 );
 
 
@@ -232,7 +226,8 @@ const apiLimiter = createRateLimiter(
   "api",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_API_MAX", 200),
-  'API rate limit exceeded. Please reduce request frequency.'
+  'API rate limit exceeded. Please reduce request frequency.',
+  HEALTH_PATHS
 );
 
 
@@ -240,7 +235,8 @@ const dashboardLimiter = createRateLimiter(
   "dashboard",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_DASHBOARD_MAX", 500),
-  'Dashboard rate limit exceeded. Reducing polling frequency temporarily.'
+  'Dashboard rate limit exceeded. Reducing polling frequency temporarily.',
+  HEALTH_PATHS
 );
 
 
@@ -248,7 +244,8 @@ const monitoringLimiter = createRateLimiter(
   "monitoring",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_MONITORING_MAX", 1000),
-  'Monitoring rate limit exceeded. Please contact system administrator.'
+  'Monitoring rate limit exceeded. Please contact system administrator.',
+  HEALTH_PATHS
 );
 
 // Refresh sits between login and ordinary API use: it must work every 15
@@ -258,7 +255,8 @@ const refreshLimiter = createRateLimiter(
   "refresh",
   60 * 1000,
   limitFromEnv("RATE_LIMIT_REFRESH_MAX", 30),
-  'Too many session refreshes. Please wait a moment before trying again.'
+  'Too many session refreshes. Please wait a moment before trying again.',
+  HEALTH_PATHS
 );
 
 const authLimiter = rateLimit({
