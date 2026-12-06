@@ -80,6 +80,13 @@ it("marks a row another admin's action put on the list", async () => {
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
   expect(store[0].status).toBe("Read");
+
+  // The where shape itself, because the 404 cases cannot tell "the filter
+  // excluded the buyer's row" from "the filter matched nothing" - both answer
+  // 404. Pinning it in the case that answers 200 is what makes the pair
+  // evidence: the write is scoped to the admin set the list is built from.
+  const where = db.notifications.updateMany.mock.calls[0][0].where;
+  expect(where).toEqual({ id: notificationId, receiverId: { in: ["admin-1", "admin-2"] } });
 });
 
 it("answers 404, not 403, for a row that is not an admin notification", async () => {
