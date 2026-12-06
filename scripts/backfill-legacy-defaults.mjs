@@ -34,7 +34,10 @@ const prisma = new PrismaClient();
 const targets = [
   { collection: "productReviews", field: "hidden", value: false },
   { collection: "shopReviws", field: "hidden", value: false },
-  { collection: "discount_codes", field: "usedCount", value: 0 },
+  // discount_codes is handled after this loop: its value is not a constant.
+  // Writing 0 to a code that has already been redeemed hands its whole quota
+  // back, and the discount is given away on real orders - the filter cannot
+  // see that, because absent is exactly the case it matches.
   // The filter matches isDeleted absent or null only, never true or false, and
   // `also` adds deletedAt: null so a row that carries deletedAt but lacks
   // isDeleted is left alone: setting false there would put a deleted order back
@@ -57,12 +60,28 @@ const targets = [
   { collection: "sellers", field: "isBlocked", value: false },
 ];
 
+/** Up to five ids the filter matches, so a printed count can be checked against documents. */
+const sampleIds = async (collection, filter) => {
+  const res = await prisma.$runCommandRaw({
+    find: collection,
+    filter,
+    limit: 5,
+    projection: { _id: 1 },
+  });
+  return (res.cursor?.firstBatch ?? []).map((row) => String(row._id));
+};
+
 if (apply) console.log("--apply: writing. Make sure the database is backed up.");
 
 for (const { collection, field, value, also } of targets) {
   const filter = { [field]: null, ...(also ?? {}) };
   const found = await prisma.$runCommandRaw({ count: collection, query: filter });
-  console.log(`${collection}: ${found.n} rows have ${field} absent or null.`);
+  console.log(`\n${collection}.${field}`);
+  console.log(`  filter: ${JSON.stringify(filter)}`);
+  console.log(`  ${found.n} rows have ${field} absent or null.`);
+  if (found.n > 0) {
+    console.log(`  sample ids: ${(await sampleIds(collection, filter)).join(", ")}`);
+  }
   if (apply && found.n > 0) {
     const res = await prisma.$runCommandRaw({
       update: collection,
@@ -71,5 +90,51 @@ for (const { collection, field, value, also } of targets) {
     console.log(`${collection}: set ${field} to ${JSON.stringify(value)} on ${res.nModified} rows.`);
   }
 }
+// discount_codes.usedCount, one row at a time. The value written is the number
+// of orders that name the code, not 0: a code that has already been redeemed
+// keeps the usage it really had. A row whose usage is above its own maxUses is
+// held out of the apply and listed, because the two records disagree and a
+// person has to say which one is right.
+console.log("\ndiscount_codes.usedCount");
+const usedFilter = { usedCount: null };
+const usedFound = await prisma.$runCommandRaw({ count: "discount_codes", query: usedFilter });
+console.log(`  filter: ${JSON.stringify(usedFilter)}`);
+console.log(`  ${usedFound.n} rows have usedCount absent or null.`);
+
+if (usedFound.n > 0) {
+  const rows = await prisma.$runCommandRaw({
+    find: "discount_codes",
+    filter: usedFilter,
+    projection: { _id: 1, discountCode: 1, maxUses: 1 },
+  });
+  const held = [];
+  for (const row of rows.cursor?.firstBatch ?? []) {
+    const code = row.discountCode;
+    const orders = await prisma.$runCommandRaw({ count: "orders", query: { couponCode: code } });
+    const used = orders.n;
+    const maxUses = row.maxUses ?? null;
+    const overLimit = maxUses !== null && used > maxUses;
+    console.log(
+      `  ${code}: maxUses ${maxUses === null ? "unlimited" : maxUses}, orders referencing it ${used}` +
+        (overLimit ? "  HELD: usage above the limit, needs a decision" : ""),
+    );
+    if (overLimit) {
+      held.push({ id: String(row._id), code, used, maxUses });
+      continue;
+    }
+    if (apply) {
+      const res = await prisma.$runCommandRaw({
+        update: "discount_codes",
+        updates: [{ q: { _id: row._id, usedCount: null }, u: { $set: { usedCount: used } } }],
+      });
+      console.log(`    set usedCount to ${used} (${res.nModified} rows).`);
+    }
+  }
+  if (held.length > 0) {
+    console.log(`  ${held.length} rows held out of the apply:`);
+    for (const row of held) console.log(`    ${row.code} (${row.id}): used ${row.used}, maxUses ${row.maxUses}`);
+  }
+}
+
 if (!apply) console.log("Dry run. Pass --apply to write.");
 await prisma.$disconnect();
