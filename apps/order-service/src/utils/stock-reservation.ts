@@ -403,6 +403,14 @@ type ReleaseOutcome =
  * write leaves it stale otherwise, and this product would be the only one in the
  * codebase whose counter moved without its timestamp moving.
  *
+ * The asymmetry between the two fields is deliberate and worth knowing: this
+ * pipeline treats an absent counter as zero but assumes `stock` is a number, so
+ * `$add` against a missing or null stock writes null, and the product then never
+ * matches `stock: { gte }` again - unsellable rather than oversold. `stock` is
+ * required (`prisma/schema.prisma`), so that is only reachable through the same
+ * raw-write anomaly this write exists to survive, which is why the asymmetry is
+ * written down here rather than guarded.
+ *
  * The divergence from the reconcile is deliberate and stays written down: this
  * write treats an absent counter as zero and gives the units back, because it has
  * one row in hand and must finish it; the reconcile reports the same product as
