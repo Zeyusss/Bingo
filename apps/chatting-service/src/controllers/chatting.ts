@@ -89,7 +89,8 @@ export const newConversation = async (
 
     const newGroup = await prisma.conversationGroup.create({
       data: {
-        isGroup: false,
+        // No isGroup here: the schema default is already false, and writing the
+        // constant made the field look like a feature that gets set (row 318).
         creatorId: userId,
         participantIds: [userId, sellerId],
       },

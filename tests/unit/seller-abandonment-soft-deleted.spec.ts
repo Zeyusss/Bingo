@@ -1,58 +1,35 @@
-// Row 271: the seller's Cart Abandonment Insights card decayed into a 100%
-// conversion claim. Its abandoned read filtered on `isDeleted: false`, and
-// `cleanupAbandonedOrders` (order-lifecycle.job.ts) soft-deletes abandoned
-// orders after CLEANUP_AGE_DAYS - daily, at 03:00 - while its own comment says
-// it preserves them for analytics. So after thirty days every abandoned order
-// left the denominator, the paid orders stayed, and the card read "100% of
-// checkouts complete" with revenueLost at zero on a shop that still had carts
-// left behind.
+// Row 271, kept after row 296 changed the read's shape.
 //
-// The fake below is a Prisma stand-in that honours the `where` it is given, so
-// the assertion is about the query the controller builds, not about a list the
-// test hands it.
+// The behaviour pinned here is unchanged: the seller's abandonment figure counts
+// the abandoned orders the cleanup job soft-deleted, and keeps the not-deleted
+// clause on the paid side. What changed is how the controller asks for them - it
+// now sends an aggregation pipeline instead of loading orders with their items -
+// so the fake below evaluates that pipeline against seeded documents
+// (tests/unit/support/fake-order-aggregate.ts).
 jest.mock("@packages/libs/prisma", () => {
-  const rows: any[] = [];
-
-  const matches = (row: any, where: any) => {
-    if (where.shopId !== undefined && row.shopId !== where.shopId) return false;
-    if (where.status !== undefined && row.status !== where.status) return false;
-    // The clause under test: `isDeleted: false` is an equality, so it excludes
-    // a row carrying true.
-    if (where.isDeleted === false && row.isDeleted !== false) return false;
-    if (where.createdAt?.gte && row.createdAt < where.createdAt.gte) return false;
-    return true;
-  };
-
-  return {
-    __esModule: true,
-    default: {
-      __rows: rows,
-      shops: { findUnique: async () => ({ id: "shop-1", sellerId: "seller-1" }) },
-      orders: {
-        findMany: async ({ where }: any) => rows.filter((row) => matches(row, where)),
-      },
-      products: {
-        findMany: async ({ where }: any) =>
-          [{ id: "p-1", title: "Kettle" }].filter((p) => where.id.in.includes(p.id)),
-      },
-    },
-  };
+  const { fakePrisma } = require("./support/fake-order-aggregate");
+  return { __esModule: true, default: fakePrisma };
 });
 
-import prisma from "@packages/libs/prisma";
 import { getSellerAbandonmentAnalytics } from "../../apps/order-service/src/controllers/order/analytics";
+import { reset, state } from "./support/fake-order-aggregate";
 
 const DAY = 24 * 60 * 60 * 1000;
-const thirtyOneDaysAgo = new Date(Date.now() - 31 * DAY);
-const fake = prisma as any;
+const thirtyOneDaysAgo = new Date(Date.now() - 31 * DAY).toISOString();
 
-const order = (id: string, status: string, isDeleted: boolean) => ({
+const order = (id: string, status: string, isDeleted?: boolean) => ({
   id,
   shopId: "shop-1",
   status,
-  isDeleted,
+  ...(isDeleted === undefined ? {} : { isDeleted }),
   createdAt: thirtyOneDaysAgo,
-  items: [{ productId: "p-1", quantity: 1, price: 100 }],
+});
+
+const item = (orderId: string, productId: string, quantity: number, price: number) => ({
+  orderId,
+  productId,
+  quantity,
+  price,
 });
 
 const call = async () => {
@@ -65,14 +42,16 @@ const call = async () => {
 };
 
 beforeEach(() => {
-  fake.__rows.length = 0;
+  reset();
+  state.products = [{ id: "p-1", title: "Kettle" }];
 });
 
 it("counts an abandoned order the cleanup job soft-deleted", async () => {
   // The lifecycle sweep is the only writer of orders.isDeleted = true, and it
   // only touches abandoned rows - this is what the shop's history looks like a
   // month after the carts were given up on.
-  fake.__rows.push(order("paid-1", "Paid", false), order("abandoned-1", "abandoned", true));
+  state.orders = [order("paid-1", "Paid", false), order("abandoned-1", "abandoned", true)];
+  state.items = [item("paid-1", "p-1", 1, 100), item("abandoned-1", "p-1", 1, 100)];
 
   const body = await call();
 
@@ -85,7 +64,8 @@ it("counts an abandoned order the cleanup job soft-deleted", async () => {
 });
 
 it("stays under 100% conversion when both orders were soft-deleted", async () => {
-  fake.__rows.push(order("paid-1", "Paid", true), order("abandoned-1", "abandoned", true));
+  state.orders = [order("paid-1", "Paid", true), order("abandoned-1", "abandoned", true)];
+  state.items = [item("paid-1", "p-1", 1, 100), item("abandoned-1", "p-1", 1, 100)];
 
   const body = await call();
 
@@ -97,7 +77,8 @@ it("still leaves a soft-deleted paid order out of the paid read", async () => {
   // Deliberate, and the reason the endpoint is display-only: `isDeleted: false`
   // on a money figure is what keeps a removed order out of it. Nothing in the
   // app soft-deletes a paid order today, so this changes no number.
-  fake.__rows.push(order("paid-1", "Paid", true), order("abandoned-1", "abandoned", false));
+  state.orders = [order("paid-1", "Paid", true), order("abandoned-1", "abandoned", false)];
+  state.items = [item("paid-1", "p-1", 1, 100), item("abandoned-1", "p-1", 1, 100)];
 
   const body = await call();
 
@@ -107,8 +88,8 @@ it("still leaves a soft-deleted paid order out of the paid read", async () => {
 });
 
 it("ignores another shop's abandoned orders", async () => {
-  const other = { ...order("abandoned-2", "abandoned", true), shopId: "shop-2" };
-  fake.__rows.push(other);
+  state.orders = [{ ...order("abandoned-2", "abandoned", true), shopId: "shop-2" }];
+  state.items = [item("abandoned-2", "p-1", 1, 100)];
 
   const body = await call();
 

@@ -63,6 +63,8 @@ const all = Array.from({ length: 14 }, (_, index) => 14 - index).map((n) => ({
 
 const EMPTY: any[] = [];
 const store = new Map<string, any>();
+// The options each query was last rendered with, by query key.
+const queryOptions = new Map<string, any>();
 // Each query's status, because a refetch that fails is not a refetch that
 // worked: TanStack Query 5 resolves the invalidation either way and leaves the
 // old data in the cache with status "error", and the pages now read that before
@@ -191,6 +193,9 @@ jest.mock("@tanstack/react-query", () => ({
   // back data would leave those at their initial values and prove nothing.
   useQuery: (options: any) => {
     const key = JSON.stringify(options?.queryKey);
+    // Kept so a case can ask what the page told react-query to do on the
+    // browser's online event instead of assuming it.
+    queryOptions.set(key, options);
     const [, force] = React.useState(0);
     React.useEffect(() => {
       const listener = () => force((n) => n + 1);
@@ -813,6 +818,19 @@ describe("a send the socket refuses takes its bubble back", () => {
 // inside the messages queryFn - so a thread reopened from the cache kept the
 // previous thread's numbers, and a send cleared the badge for every page the
 // reader had paged back through.
+// What react-query does when the browser comes back online: it refetches every
+// active query whose options allow it. This reads the page's own option, so a
+// page that forgets to switch it off fails the cases below instead of passing on
+// the harness's assumption about what a reconnect does.
+const reconnectRefetch = async () => {
+  for (const [key, options] of queryOptions) {
+    if (!key.startsWith('["messages"')) continue;
+    if (options?.refetchOnReconnect === false) continue;
+    setData(key, await options.queryFn());
+  }
+  await settle();
+};
+
 const markedKeys = () =>
   socket.send.mock.calls
     .map(([body]: any[]) => JSON.parse(body))
@@ -928,5 +946,57 @@ describe("row 294: the buyer pager belongs to the thread, not to the page", () =
     expect(keys).toContain("seller:s1:2026-12-06T09:09:00.000Z");
     expect(keys).not.toContain("seller:s1:2026-12-06T09:03:00.000Z");
     expect(keys).not.toContain("seller:s1:2026-12-06T09:01:00.000Z");
+  });
+});
+
+// Row 301: the browser's online event is not the socket's reconnect.
+//
+// The buyer app refetched every query on the browser's reconnect. For the open
+// thread that replaces the whole cache entry with page one, so a reader who had
+// paged back lost the older rows they were reading and nothing on screen said
+// so. The thread is refreshed by the page's own reconnect path instead, which
+// asks first whether the reader is at the newest page.
+describe("row 301: a browser reconnect does not replace a thread the reader paged back through", () => {
+  it("keeps the older pages on screen and does not fetch page one again", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+
+    fireEvent.click(await screen.findByText("Load Previous Messages"));
+    await settle();
+    expect(screen.getByText("message 1")).toBeTruthy();
+    const fetchesBefore = get.mock.calls.length;
+
+    await reconnectRefetch();
+
+    // The rows the reader was reading are still there, and nothing was fetched
+    // behind their back.
+    expect(screen.getByText("message 1")).toBeTruthy();
+    expect(screen.getByText("message 14")).toBeTruthy();
+    expect(get.mock.calls.length).toBe(fetchesBefore);
+  });
+
+  it("leaves the refresh to the socket's reconnect path, which still refetches at the newest page", async () => {
+    // The browser's event is switched off for this query, so the page's own
+    // path is what has to keep working: at page one a socket reconnect refetches
+    // the thread, which is the half that must not be lost with the other half.
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    const view = render(<BuyerInbox />);
+    await settle();
+    const fetchesBefore = get.mock.calls.length;
+
+    await reconnectRefetch();
+    expect(get.mock.calls.length).toBe(fetchesBefore);
+
+    context.wsReady = false;
+    view.rerender(<BuyerInbox />);
+    await settle();
+    context.wsReady = true;
+    view.rerender(<BuyerInbox />);
+    await settle();
+
+    expect(get.mock.calls.length).toBeGreaterThan(fetchesBefore);
   });
 });
