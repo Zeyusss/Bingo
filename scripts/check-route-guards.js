@@ -85,6 +85,15 @@ const GUARDS = {
 const NON_GUARD =
   /(RateLimiter|Limiter|limit|rateLimit|cache|Cache|auditRoute|plainBodyFields|bodyParser|swaggerUi|accountAttemptGate)/;
 
+// Markers a route mounts to widen one named rule, never an identity guard: they
+// decide nothing about who the caller is, they tell a guard further down that this
+// particular route asked for something. Listed rather than folded into the regex
+// above so a reader sees every one of them by name.
+//   allowClosedAccountOrderReads  row 26: lets isAuthenticated treat a soft-deleted
+//                                 buyer as an identity on the two order reads, and
+//                                 nowhere else.
+const NON_GUARD_NAMES = new Set(["allowClosedAccountOrderReads"]);
+
 // Routes a client may reach with no session at all, each with the reason it is
 // safe. A route here still has to answer for itself: this list is the register of
 // decisions, not an exemption from review.
@@ -512,7 +521,9 @@ function readFile(file, prefix, root = ROOT) {
       method: m[2].toUpperCase(),
       path: prefix + pathLit[1],
       guards: guardsOf(mw),
-      otherMiddleware: mw.filter((n) => !GUARDS[n] && !NON_GUARD.test(n)),
+      otherMiddleware: mw.filter(
+        (n) => !GUARDS[n] && !NON_GUARD.test(n) && !NON_GUARD_NAMES.has(n),
+      ),
       handler: (rest.length ? rest[rest.length - 1] : "(none)").replace(/\s+/g, " ").slice(0, 60),
       file: rel,
       line: lineOf(src, m.index),

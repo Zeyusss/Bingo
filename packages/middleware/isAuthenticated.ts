@@ -2,6 +2,7 @@ import * as jwt from "jsonwebtoken";
 import { NextFunction, Response } from "express";
 import prisma from "../libs/prisma";
 import { ACCESS_TOKEN_COOKIE_NAMES } from "../libs/auth/cookie-options";
+import { closedAccountMayReadOrders } from "./closed-account-order-reads";
 
 type Role = "user" | "admin" | "seller";
 
@@ -197,6 +198,18 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
         return { status: 403, body: { message: "Forbidden" } };
       }
       if (account.isDeleted) {
+        // The one exception, and only where the route opted in: a closed buyer
+        // reading its own orders. See allowClosedAccountOrderReads.
+        //
+        // Above the deletedAt branch on purpose. An admin deletion stamps both
+        // fields at once, with deletedAt set to the moment of deletion - already
+        // in the past - so testing the date first would refuse every buyer this
+        // exception exists for and the feature would be dead on arrival. The
+        // residual, written down rather than left to be discovered: a row with
+        // isDeleted set and a *future* deletedAt would be admitted on the marked
+        // routes before its date. Nothing writes that pair today; if something
+        // ever does, this is the line to look at.
+        if (closedAccountMayReadOrders(req)) return { account };
         return {
           status: 401,
           body: { message: "Account has been suspended or deleted." },
