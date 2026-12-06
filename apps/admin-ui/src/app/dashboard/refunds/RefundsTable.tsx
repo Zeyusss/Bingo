@@ -109,10 +109,12 @@ const RefundsTable = ({
               )}
             </td>
             <td className="px-4 py-3 whitespace-nowrap">
-              {/* Only the orders no case owns. A "manual_pending" refund is a
-                  case decision's own state: settling it here would leave the
-                  case waiting with no ledger row. */}
-              {row.refundStatus === "manual" ? (
+              {/* The server says which rows a person can settle: a manual one,
+                  and a pending one the retry job has stopped retrying. A
+                  "manual_pending" refund is a case decision's own state, and
+                  settling it here would leave the case waiting with no ledger
+                  row. */}
+              {row.canSettle ? (
                 onSettle && (
                   <button
                     onClick={() => onSettle(row.id)}

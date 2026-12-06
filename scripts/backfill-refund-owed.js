@@ -53,7 +53,10 @@ const caseById = (id) =>
 const main = async () => {
   const rows = await prisma.orders.findMany({
     where: {
-      isDeleted: { not: true },
+      // Both arms, for the same reason the queue read needs both: Prisma on Mongo
+      // matches neither false nor not-true against an order with no isDeleted
+      // value, and an order written without the field is one this must price.
+      AND: [{ OR: [{ isDeleted: false }, { isDeleted: { isSet: false } }] }],
       refundStatus: { in: QUEUED },
       OR: [
         { refundOwedMinor: null },

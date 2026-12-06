@@ -785,6 +785,12 @@ export const createOrder = async (
             data: {
               refundStatus: "refunded",
               refundedMinor: Math.max(orderMinor, Math.round(Number(order.refundedMinor ?? 0))),
+              // The queue now prices a pending row, so a refund that lands here
+              // after it was priced would keep an amount to send on a row that
+              // owes nothing. Cleared the way the settle route and the case path
+              // clear it.
+              refundOwedMinor: null,
+              refundNote: null,
               updatedAt: new Date(),
             },
           });
@@ -2334,6 +2340,17 @@ export const REFUND_QUEUE_STATUSES = ["manual", "manual_pending"] as const;
 // retry - is 4, not 3. Kept in step with that array on purpose.
 export const REFUND_QUEUE_STUCK_ATTEMPTS = 4;
 
+// Every live order, in two arms: Prisma on Mongo matches neither `isDeleted:
+// false` nor `not: true` against an order document that has no isDeleted value,
+// and such an order exists - one inserted without the field did not come back
+// from this queue. `isSet: false` is the arm that reaches it. The cast is only
+// for the generated type, which refuses `isSet` on a field the schema calls
+// required; the e2e flow reads this queue against a real Mongo and seeds a row
+// with no isDeleted to prove both the arm and the query.
+const NOT_DELETED_ORDER = {
+  OR: [{ isDeleted: false }, { isDeleted: { isSet: false } }],
+} as any;
+
 export const getRefundsNeedingAttention = async (
   req: any,
   res: Response,
@@ -2345,10 +2362,7 @@ export const getRefundsNeedingAttention = async (
     const skip = (page - 1) * limit;
 
     const where = {
-      // not: true, not false: an order document written before isDeleted existed
-      // has no value there, and a plain false matches nothing against a missing
-      // field. Such an order that fails a refund later must still reach a person.
-      isDeleted: { not: true },
+      AND: [NOT_DELETED_ORDER],
       OR: [
         { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
         {
@@ -2392,7 +2406,17 @@ export const getRefundsNeedingAttention = async (
 
     res.status(200).json({
       success: true,
-      orders,
+      // Which rows a person can actually settle, decided here rather than in the
+      // screen: "manual" always, and "pending" once the reconciliation job has
+      // retried it past its last backoff - nothing else will ever send that one.
+      // "manual_pending" is a case's, and the case route settles it.
+      orders: orders.map((order: any) => ({
+        ...order,
+        canSettle:
+          order.refundStatus === "manual" ||
+          (order.refundStatus === "pending" &&
+            Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS),
+      })),
       currentPage: page,
       totalPages: Math.ceil(total / limit),
       total,
@@ -2425,7 +2449,14 @@ export const settleManualOrderRefund = async (
     const orderId = pathParam(req, "orderId");
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
-      select: { id: true, refundStatus: true, refundOwedMinor: true, total: true, refundedMinor: true },
+      select: {
+        id: true,
+        refundStatus: true,
+        refundOwedMinor: true,
+        total: true,
+        refundedMinor: true,
+        refundAttempts: true,
+      },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
     if (order.refundStatus === "manual_pending") {
@@ -2435,11 +2466,19 @@ export const settleManualOrderRefund = async (
         "A case owns this refund. Settle it from the case, so the case and the ledger agree."
       );
     }
-    if (order.refundStatus !== "manual") {
+    // "pending" is settleable only once the reconciliation job has stopped
+    // retrying it: REFUND_RETRY_BACKOFF_MS has four steps, so attempt 4 is the
+    // last one that gets a backoff and nothing will send it after that.
+    const stuckPending =
+      order.refundStatus === "pending" &&
+      Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS;
+    if (order.refundStatus !== "manual" && !stuckPending) {
       return sendApiError(
         res,
         409,
-        "This order has no refund waiting for a person, so there is nothing to settle."
+        order.refundStatus === "pending"
+          ? "The reconciliation job is still retrying this refund, so it is not a person's yet."
+          : "This order has no refund waiting for a person, so there is nothing to settle."
       );
     }
 
@@ -2458,7 +2497,9 @@ export const settleManualOrderRefund = async (
         // The status read above is the guard: two admins clicking at once both see
         // "manual", and only the first write finds it still there.
         const settled = await tx.orders.updateMany({
-          where: { id: orderId, refundStatus: "manual" },
+          // The status it read, so a row that moved (a live pending refund the
+          // job settled meanwhile) is left alone.
+          where: { id: orderId, refundStatus: order.refundStatus as string },
           data: {
             refundStatus: "refunded",
             // refundedMinor already carries the committed amount, written by

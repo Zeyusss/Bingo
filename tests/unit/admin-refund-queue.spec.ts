@@ -64,9 +64,13 @@ describe("getRefundsNeedingAttention", () => {
     await call();
 
     const where = db.orders.findMany.mock.calls[0][0].where;
-    // not: true, because a document written before isDeleted existed has no
-    // value there and a plain false matches nothing.
-    expect(where.isDeleted).toEqual({ not: true });
+    // Both arms: Prisma on Mongo matches neither `isDeleted: false` nor
+    // `not: true` against an order document with no isDeleted value, and an
+    // order written without the field has to reach the queue.
+    expect(where.AND).toContainEqual({
+      OR: [{ isDeleted: false }, { isDeleted: { isSet: false } }],
+    });
+    expect(where).not.toHaveProperty("isDeleted");
     expect(where.OR).toContainEqual({
       refundStatus: { in: [...REFUND_QUEUE_STATUSES] },
     });
@@ -276,6 +280,7 @@ describe("the refund queue table", () => {
     refundStatus: "manual",
     refundNote: "transfer_reversal_failed",
     refundOwedMinor: 40000,
+    canSettle: true,
     refundAttempts: 2,
     refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
     refundedMinor: 0,
@@ -331,6 +336,47 @@ describe("the refund queue table", () => {
     expect(
       renderToStaticMarkup(React.createElement(RefundsTable, { rows: [], error: "boom" }))
     ).toContain("could not be read");
+  });
+});
+
+// Which rows a person can settle is the server's answer, not the screen's: the
+// screen renders `canSettle` and the route enforces the same rule, so the two
+// cannot drift into a button the route refuses.
+describe("which queue rows a person can settle", () => {
+  const queueRow = (over: any) => ({
+    id: "o1",
+    status: "Cancelled",
+    total: 400,
+    refundedMinor: 40000,
+    ...over,
+  });
+
+  it("says yes to a hand refund, and to a pending one the job has stopped retrying", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "manual", refundAttempts: 1 }),
+      // Attempt 4 is the last one the job grants a backoff for: after it,
+      // `backoff === undefined` and the job never claims another attempt.
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS }),
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS + 2 }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([true, true, true]);
+  });
+
+  it("says no to a pending refund the job is still retrying, and to a case's row", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS - 1 }),
+      queueRow({ refundStatus: "pending" }),
+      // A case owns it: the case route is the one that may settle it, so the
+      // screen must not offer an action that would leave the case waiting.
+      queueRow({ refundStatus: "manual_pending", refundAttempts: 2 }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([false, false, false]);
   });
 });
 
@@ -462,6 +508,59 @@ describe("settleManualOrderRefund", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
+  it("settles a pending refund the job has stopped retrying, under the same key", async () => {
+    // The queue offers the action on these rows, so the route has to accept
+    // them: nothing will ever send this refund again, and leaving it here would
+    // keep a payout nobody can record on the screen forever.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    // Guarded on the state it read, which here is "pending".
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
+      id: "o1",
+      refundStatus: "pending",
+    });
+    expect(db.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        entryType: "cod_settlement",
+        amountMinor: 40000,
+        idempotencyKey: "order-hand-refund-o1-settled",
+      }),
+    });
+  });
+
+  it("refuses a pending refund the job is still retrying", async () => {
+    // Below the last attempt the job still owns it. A person settling it here
+    // would race the next retry and record a payout the job may also send.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS - 1,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toContain("still retrying");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
   it("answers 404 for an order that is not there", async () => {
     db.orders.findUnique.mockResolvedValue(null);
     const { res } = await settle();
@@ -530,6 +629,7 @@ describe("the settle action is only for the orders no case owns", () => {
     refundAttempts: 2,
     refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
     refundedMinor: 40000,
+    canSettle: true,
     user: { id: "u1", name: "Nour", email: "nour@example.com" },
     shop: { id: "s1", name: "Cairo Crafts" },
   };
@@ -544,7 +644,8 @@ describe("the settle action is only for the orders no case owns", () => {
   it("does not offer it on a case's manual_pending row, and says where it is settled", () => {
     const html = renderToStaticMarkup(
       React.createElement(RefundsTable, {
-        rows: [{ ...row, refundStatus: "manual_pending" }],
+        // The server never marks a case-owned row settleable from here.
+        rows: [{ ...row, refundStatus: "manual_pending", canSettle: false }],
         onSettle: () => {},
       })
     );
@@ -590,6 +691,7 @@ describe("the queue's remaining layout and empty-state rules", () => {
     total: 1250,
     refundOwedMinor: 125000,
     refundStatus: "manual",
+    canSettle: true,
     refundAttempts: 2,
     refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
     refundedMinor: 125000,
@@ -626,15 +728,24 @@ describe("the queue's remaining layout and empty-state rules", () => {
     // to read "Nothing left to refund" on a refund where nothing was sent.
     const html = renderToStaticMarkup(
       React.createElement(RefundsTable, {
-        rows: [{ ...row, refundStatus: "pending", refundOwedMinor: null, refundedMinor: 125000 }],
+        // A pending refund the retry job has stopped retrying: the server marks
+        // it settleable, because nothing else will ever send it.
+        rows: [
+          {
+            ...row,
+            refundStatus: "pending",
+            refundAttempts: 4,
+            refundOwedMinor: null,
+            refundedMinor: 125000,
+            canSettle: true,
+          },
+        ],
         onSettle: () => {},
       })
     );
     expect(html).toContain("No amount recorded");
     expect(html).not.toContain("Nothing left to refund");
-    // No settle action: a pending row is the job's, not a person's, until it
-    // turns manual.
-    expect(html).not.toContain("Mark settled");
+    expect(html).toContain("Mark settled");
   });
 });
 

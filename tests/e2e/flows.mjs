@@ -1039,6 +1039,19 @@ await check("the refund queue lists the refunds a person must settle, with their
     refundStatus: "pending",
     refundAttempts: 1,
   });
+  // An order document with no isDeleted field at all, which is what a row
+  // written outside Prisma looks like. Prisma on Mongo matches neither
+  // `isDeleted: false` nor `not: true` against it, so only the queue's absent
+  // arm reaches it - and a refund on such an order still has to reach a person.
+  const bare = await seedConfirmationOrder("queue-no-isdeleted", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundOwedMinor: 24000,
+  });
+  await prisma.$runCommandRaw({
+    update: "orders",
+    updates: [{ q: { _id: { $oid: bare.id } }, u: { $unset: { isDeleted: "" } } }],
+  });
 
   const r = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
   expectStatus(r, [200], "refund queue read");
@@ -1050,6 +1063,10 @@ await check("the refund queue lists the refunds a person must settle, with their
   }
   // A pending refund the job has only tried once is still in flight, not work.
   expect(!byId.has(inFlight.id), "a pending refund still being retried is in the queue");
+  // The row with no isDeleted field: reachable, or a refund on it is invisible.
+  const bareRow = byId.get(bare.id);
+  expect(bareRow, "an order with no isDeleted field is not in the queue");
+  expect(bareRow.canSettle === true, `the no-isDeleted row says canSettle=${bareRow.canSettle}`);
 
   // The reason has to be on the row: a blank line where the reason goes is worse
   // than no queue at all.
@@ -1102,6 +1119,43 @@ await check("the refund queue lists the refunds a person must settle, with their
   // Settling twice is refused rather than writing a second time.
   const twice = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
   expect(twice.status === 409, `settling the same order twice answered ${twice.status}`);
+
+  // A pending refund the job has stopped retrying is a person's to finish:
+  // attempt 4 is the last one it grants a backoff for, so nothing will ever send
+  // it again. The server says so on the row, and the route has to agree - a
+  // button the route refuses is worse than no button.
+  expect(
+    byId.get(stuck.id).canSettle === true,
+    `a stuck pending row says canSettle=${byId.get(stuck.id).canSettle}`,
+  );
+  expect(
+    byId.get(handPending.id).canSettle === false,
+    `a case's row says canSettle=${byId.get(handPending.id).canSettle}`,
+  );
+  // A pending refund the job is still retrying stays the job's: settling it by
+  // hand would race the next attempt.
+  const liveSettle = await call("POST", `/order/api/admin-settle-refund/${inFlight.id}`, { jar: adminJar });
+  expect(
+    liveSettle.status === 409 && /retrying/i.test(JSON.stringify(liveSettle.json)),
+    `settling a live pending refund answered ${liveSettle.status}: ${JSON.stringify(liveSettle.json)}`,
+  );
+  const stuckSettle = await call("POST", `/order/api/admin-settle-refund/${stuck.id}`, { jar: adminJar });
+  expectStatus(stuckSettle, [200], "settle a stuck pending refund");
+  const stuckAfter = await prisma.orders.findUnique({ where: { id: stuck.id } });
+  expect(
+    stuckAfter.refundStatus === "refunded",
+    `after settling a stuck refund the order is ${stuckAfter.refundStatus}`,
+  );
+  const stuckLedger = await prisma.ledger_entries.findFirst({
+    where: { orderId: stuck.id },
+    orderBy: { createdAt: "desc" },
+  });
+  expect(stuckLedger, "settling a stuck pending refund wrote no ledger row");
+  expect(
+    stuckLedger.entryType === "cod_settlement" &&
+      stuckLedger.amountMinor === Math.round(state.productA.regular_price * 100),
+    `the stuck refund's ledger row is ${stuckLedger.entryType} for ${stuckLedger.amountMinor}`,
+  );
 
   // The shape every order already in the queue had on the day this shipped: no
   // recorded owed amount, and refundedMinor holding the whole total as a

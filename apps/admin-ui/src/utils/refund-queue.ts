@@ -14,6 +14,11 @@ export interface RefundQueueRow {
   refundStatus?: string | null;
   refundNote?: string | null;
   refundOwedMinor?: number | null;
+  /**
+   * Whether a person can settle this row from here. The server decides: "manual"
+   * always, "pending" once the retry job has stopped, never a case's row.
+   */
+  canSettle?: boolean | null;
   refundAttempts?: number | null;
   refundLastAttemptAt?: string | null;
   refundedMinor?: number | null;
