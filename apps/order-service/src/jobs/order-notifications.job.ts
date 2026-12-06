@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
 import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
@@ -389,7 +389,7 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
 
 // Every two minutes: a buyer waiting on a confirmation should not wait longer
 // than that, and the work is a handful of reads when nothing is due.
-export const orderNotificationsJob = cron.schedule('*/2 * * * *', async () => {
+export const orderNotificationsJob = scheduleJob('order-notifications', '*/2 * * * *', async () => {
   if (!(await acquireCronLock('order-notifications', LOCK_MS))) return;
   const startedAt = new Date().toISOString();
   const started = Date.now();
