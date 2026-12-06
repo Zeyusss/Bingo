@@ -47,8 +47,8 @@ const makeRes = () => {
   return res;
 };
 
-const makeReq = (ip: string) =>
-  ({ ip, path: "/order/api/create-order", method: "POST", headers: {}, socket: { remoteAddress: ip } }) as any;
+const makeReq = (ip: string, path = "/order/api/create-order") =>
+  ({ ip, path, method: "POST", headers: {}, socket: { remoteAddress: ip } }) as any;
 
 const limiter = createRateLimiter(
   "webhook-test",
@@ -57,11 +57,11 @@ const limiter = createRateLimiter(
   "Too many webhook deliveries. Stripe will retry.",
 );
 
-const call = async (ip: string) => {
-  const req = makeReq(ip);
+const call = async (ip: string, path?: string, on: any = limiter) => {
+  const req = makeReq(ip, path);
   const res = makeRes();
   const next = jest.fn();
-  await limiter(req, res, next);
+  await on(req, res, next);
   return { res, next };
 };
 
@@ -100,4 +100,24 @@ it("folds an IPv6 address to its /56, so rotating inside a block does not dodge 
   const sameBlock = await call("2001:db8:1:2::9");
 
   expect(sameBlock.res.statusCode).toBe(429);
+});
+
+it("counts a request on a mount-stripped path instead of exempting it", async () => {
+  // Under app.use("/order/api/create-order", limiter), Express strips the mount,
+  // so POST /order/api/create-order/health arrives here as "/health". The webhook
+  // limiter is built with no skip list, so that is a counted request rather than
+  // an unmetered way into the proxy.
+  for (let i = 0; i < 3; i += 1) await call("203.0.113.7", "/health");
+  const { res } = await call("203.0.113.7", "/health");
+
+  expect(res.statusCode).toBe(429);
+});
+
+it("still exempts the health paths where a limiter is given them", async () => {
+  const general = createRateLimiter("general-test", 60 * 1000, 1, "slow down", ["/gateway-health", "/health"]);
+
+  for (let i = 0; i < 5; i += 1) {
+    const { next } = await call("203.0.113.7", "/health", general);
+    expect(next).toHaveBeenCalled();
+  }
 });
