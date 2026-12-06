@@ -70,13 +70,21 @@ const Page = () => {
       // CONNECTING throws on send, and a mark that throws is a mark that never
       // reached the server.
       if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return 0;
-      ws.send(
-        JSON.stringify({
-          type: "MARK_AS_SEEN",
-          conversationId: target,
-          seenMessageKeys: keys,
-        })
-      );
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "MARK_AS_SEEN",
+            conversationId: target,
+            seenMessageKeys: keys,
+          })
+        );
+      } catch {
+        // The socket can leave OPEN between the check above and this call - it
+        // is closing, or the page is going away - and a throw here would take
+        // down the effect or the send that asked for the mark. Nothing was
+        // cleared, which is the same state as the guard returning early.
+        return 0;
+      }
       return keys.length;
     },
     [ws]
@@ -592,17 +600,45 @@ const Page = () => {
                       {selectedChat.seller?.name}
                     </h2>
                     <p className={`text-sm flex items-center gap-1 ${
-                      selectedChat.seller?.isOnline ? "text-green-600" : "text-slate-500"
+                      !wsReady
+                        ? "text-amber-700"
+                        : selectedChat.seller?.isOnline
+                          ? "text-green-600"
+                          : "text-slate-500"
                     }`}>
                       <span className={`w-2 h-2 rounded-full ${
-                        selectedChat.seller?.isOnline ? "bg-green-500" : "bg-slate-400"
+                        !wsReady
+                          ? "bg-amber-400"
+                          : selectedChat.seller?.isOnline
+                            ? "bg-green-500"
+                            : "bg-slate-400"
                       }`} />
-                      {selectedChat.seller?.isOnline
-                        ? "Online"
-                        : formatLastSeen(selectedChat.seller?.lastSeenAt)}
+                      {/* While our own socket is down this page cannot know
+                          whether the seller is still there: the last presence
+                          frame it holds may be minutes old. "Online" right
+                          beside "Chat is reconnecting" reads as a fact the page
+                          cannot support. */}
+                      {!wsReady
+                        ? "Presence may be out of date"
+                        : selectedChat.seller?.isOnline
+                          ? "Online"
+                          : formatLastSeen(selectedChat.seller?.lastSeenAt)}
                     </p>
                   </div>
                 </div>
+
+                {/* A thread that was open while the socket was down can be
+                    missing messages the server already stored, and nothing on
+                    the page said so. The refetch above fixes it once the socket
+                    is back; this says it while it is not. */}
+                {!wsReady && (
+                  <div
+                    role="status"
+                    className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
+                  >
+                    Chat is reconnecting. Messages may be out of date until it does.
+                  </div>
+                )}
 
                 {/* Messages Container */}
                 <div

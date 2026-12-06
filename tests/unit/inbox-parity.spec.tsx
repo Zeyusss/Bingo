@@ -1,0 +1,253 @@
+/** @jest-environment jsdom */
+// Rows 114 and 204, and the visible stale state both inboxes were missing.
+//
+// The seller inbox asked the server for page 1 of a thread and threw away the
+// `hasMore` flag, so in a thread of fourteen the eleventh-oldest message could
+// not be reached at all. After a socket drop the open thread kept showing what
+// it had and never asked again, so a message stored during the gap never
+// appeared - and nothing on the page said the thread might be out of date,
+// while the header went on saying "Online" beside a reconnect banner.
+//
+// These render the real pages and assert what is on the screen and what the
+// page asked the server for. Each assertion is pinned by a mutation named in
+// the PR body; a helper test would pass with the wiring deleted.
+import React from "react";
+import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
+
+const chat = {
+  conversationId: "c1",
+  unreadCount: 0,
+  lastMessage: "previous",
+  seller: { id: "s1", name: "Seller", isOnline: true, lastSeenAt: null },
+  user: { id: "u1", name: "Buyer", isOnline: true, lastSeenAt: null },
+};
+const conversations = [chat];
+
+// Fourteen messages, newest first as the endpoint returns them: ten on page 1,
+// four on page 2. Page 1 alone is the row-114 bug.
+const all = Array.from({ length: 14 }, (_, index) => 14 - index).map((n) => ({
+  id: `m${n}`,
+  content: `message ${n}`,
+  senderType: n % 2 === 0 ? "user" : "seller",
+  senderId: n % 2 === 0 ? "u1" : "s1",
+  seen: true,
+  createdAt: `2026-12-06T09:${String(n).padStart(2, "0")}:00.000Z`,
+}));
+
+const EMPTY: any[] = [];
+const store = new Map<string, any>();
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((listener) => listener());
+const keyOf = (queryKey: any) => JSON.stringify(queryKey);
+
+const socket: any = { readyState: 3, send: jest.fn(), onmessage: null };
+const context: any = { ws: socket, wsReady: false };
+
+const client = {
+  setQueryData: jest.fn((queryKey: any, updater: any) => {
+    const key = keyOf(queryKey);
+    const previous = store.get(key) ?? [];
+    store.set(key, typeof updater === "function" ? updater(previous) : updater);
+    notify();
+  }),
+  getQueryData: jest.fn((queryKey: any) => store.get(keyOf(queryKey))),
+  invalidateQueries: jest.fn(async () => undefined),
+};
+
+const get = jest.fn(async (url: string) => {
+  if (url.includes("get-user-conversations") || url.includes("get-seller-conversations")) {
+    return { data: { conversations } };
+  }
+  const page = Number(/page=(\d+)/.exec(url)?.[1] ?? 1);
+  const slice = page === 1 ? all.slice(0, 10) : all.slice(10);
+  return { data: { messages: slice, hasMore: page === 1 } };
+});
+
+jest.mock("next/navigation", () => ({
+  useSearchParams: () => ({ get: () => "c1" }),
+  useRouter: () => ({ push: jest.fn() }),
+}));
+jest.mock("next/image", () => ({ __esModule: true, default: () => null }));
+jest.mock("@tanstack/react-query", () => ({
+  useQueryClient: () => client,
+  // A stand-in that still runs the page's queryFn, because the page's page
+  // number and hasMore flag are set from inside it. A mock that just handed
+  // back data would leave those at their initial values and prove nothing.
+  useQuery: (options: any) => {
+    const key = JSON.stringify(options?.queryKey);
+    const [, force] = React.useState(0);
+    React.useEffect(() => {
+      const listener = () => force((n) => n + 1);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    }, []);
+    React.useEffect(() => {
+      if (options?.enabled === false || !options?.queryFn) return;
+      let live = true;
+      void Promise.resolve(options.queryFn()).then((value: any) => {
+        if (!live) return;
+        store.set(key, value);
+        notify();
+      });
+      return () => {
+        live = false;
+      };
+    }, [key, options?.enabled]);
+    // One stable empty array, not a fresh one per render: the pages keep the
+    // conversation list in state behind an effect keyed on it, and a new array
+    // identity every render is an infinite loop rather than a test.
+    return { data: store.has(key) ? store.get(key) : EMPTY, isLoading: false };
+  },
+}));
+jest.mock("apps/user-ui/src/hooks/useRequiredAuth", () => ({
+  __esModule: true,
+  default: () => ({ user: { id: "u1" } }),
+}));
+jest.mock("apps/seller-ui/src/hooks/useSeller", () => ({
+  __esModule: true,
+  default: () => ({ seller: { id: "s1" } }),
+}));
+jest.mock("apps/user-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
+jest.mock("apps/seller-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: { get: (...a: any[]) => get(...(a as [string])) } }));
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: { get: (...a: any[]) => get(...(a as [string])) } }));
+jest.mock("apps/user-ui/src/utils/protected", () => ({ isProtected: {} }));
+jest.mock("apps/user-ui/src/shared/components/chats/chatinput", () => ({
+  __esModule: true,
+  default: () => <div data-testid="chat-input" />,
+}));
+jest.mock("apps/seller-ui/src/shared/components/chats/chatinput", () => ({
+  __esModule: true,
+  default: () => <div data-testid="chat-input" />,
+}));
+
+import BuyerInbox from "../../apps/user-ui/src/app/(routes)/inbox/page";
+import SellerInbox from "../../apps/seller-ui/src/app/(routes)/dashboard/inbox/page";
+
+// jsdom has no layout: the pages scroll the thread into view, which is real
+// behaviour and not what these cases are about.
+beforeAll(() => {
+  (Element.prototype as any).scrollIntoView = jest.fn();
+});
+
+const settle = async () => {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+};
+
+beforeEach(() => {
+  store.clear();
+  listeners.clear();
+  jest.clearAllMocks();
+  socket.readyState = WebSocket.CLOSED;
+  socket.send = jest.fn();
+  context.wsReady = false;
+});
+afterEach(cleanup);
+
+describe("row 114: the seller inbox can reach messages older than the first page", () => {
+  it("offers the pager and loads the older page when it is clicked", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<SellerInbox />);
+    await settle();
+
+    // Page 1 only: the ten newest are on screen and the eleventh is not.
+    expect(screen.getByText("message 14")).toBeTruthy();
+    expect(screen.queryByText("message 4")).toBeNull();
+
+    const pager = await screen.findByText("Load Previous Messages");
+    fireEvent.click(pager);
+    await settle();
+
+    expect(get).toHaveBeenCalledWith("/chatting/api/get-seller-messages/c1?page=2");
+    // The older page is on the screen, above what was already there.
+    expect(screen.getByText("message 4")).toBeTruthy();
+    expect(screen.getByText("message 1")).toBeTruthy();
+    expect(screen.getByText("message 14")).toBeTruthy();
+    // Page 2 is the last page, so the control goes away rather than offering a
+    // third fetch that would come back empty.
+    expect(screen.queryByText("Load Previous Messages")).toBeNull();
+  });
+});
+
+describe("the visible stale state, on both inboxes", () => {
+  for (const [side, Inbox] of [
+    ["buyer", BuyerInbox],
+    ["seller", SellerInbox],
+  ] as const) {
+    it(`${side} says the thread may be out of date while the socket is down, and not after`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = false;
+      const { rerender } = render(<Inbox />);
+      await settle();
+
+      expect(
+        screen.getByText("Chat is reconnecting. Messages may be out of date until it does."),
+      ).toBeTruthy();
+      // The header cannot know the other side is online while our own socket is
+      // down, so it stops claiming it.
+      expect(screen.getByText("Presence may be out of date")).toBeTruthy();
+      expect(screen.queryByText("Online")).toBeNull();
+
+      context.wsReady = true;
+      rerender(<Inbox />);
+      await settle();
+
+      expect(
+        screen.queryByText("Chat is reconnecting. Messages may be out of date until it does."),
+      ).toBeNull();
+      expect(screen.getByText("Online")).toBeTruthy();
+      expect(screen.queryByText("Presence may be out of date")).toBeNull();
+    });
+
+    it(`${side} refetches the open thread when the socket comes back after a close it saw`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      // Ready on mount: a hard load must not refetch a thread it just fetched.
+      context.wsReady = true;
+      const { rerender } = render(<Inbox />);
+      await settle();
+      expect(client.invalidateQueries).not.toHaveBeenCalledWith({
+        queryKey: ["messages", "c1"],
+      });
+
+      // The socket drops, then returns: everything sent in that window is gone.
+      context.wsReady = false;
+      rerender(<Inbox />);
+      await settle();
+      expect(client.invalidateQueries).not.toHaveBeenCalledWith({
+        queryKey: ["messages", "c1"],
+      });
+
+      context.wsReady = true;
+      rerender(<Inbox />);
+      await settle();
+
+      expect(client.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["messages", "c1"] });
+      expect(client.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["conversations"] });
+    });
+
+    it(`${side} survives a socket that throws on send`, async () => {
+      socket.readyState = WebSocket.OPEN;
+      context.wsReady = true;
+      socket.send = jest.fn(() => {
+        throw new Error("socket is connecting");
+      });
+      render(<Inbox />);
+      await settle();
+
+      // Opening the thread sends MARK_AS_SEEN. A socket that is OPEN at the
+      // check and gone at the call must not take the page down with it.
+      // The sidebar row is the other person's name: the buyer sees "Seller".
+      // Both the row and the header carry it, so the row is taken by position.
+      const row = side === "buyer" ? "Seller" : "Buyer";
+      expect(() => fireEvent.click(screen.getAllByText(row)[0])).not.toThrow();
+      await settle();
+      expect(screen.getByText("Messages")).toBeTruthy();
+    });
+  }
+});

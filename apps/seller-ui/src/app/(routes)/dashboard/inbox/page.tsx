@@ -39,7 +39,7 @@ const ChatPageInner = () => {
   const messageContainerRef = useRef<HTMLDivElement | null>(null);
   const { seller } = useSeller({ enabled: true });
   const conversationId = searchParams.get("conversationId");
-  const { ws } = useWebSocket();
+  const { ws, wsReady } = useWebSocket();
   const queryClient = useQueryClient();
 
   // The badge is cleared per message, so a MARK_AS_SEEN has to name the ones on
@@ -50,13 +50,21 @@ const ChatPageInner = () => {
   const sendSeen = useCallback(
     (target: string, keys: string[]) => {
       if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return 0;
-      ws.send(
-        JSON.stringify({
-          type: "MARK_AS_SEEN",
-          conversationId: target,
-          seenMessageKeys: keys,
-        })
-      );
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "MARK_AS_SEEN",
+            conversationId: target,
+            seenMessageKeys: keys,
+          })
+        );
+      } catch {
+        // The socket can leave OPEN between the check above and this call - it
+        // is closing, or the page is going away - and a throw here would take
+        // down the effect or the send that asked for the mark. Nothing was
+        // cleared, which is the same state as the guard returning early.
+        return 0;
+      }
       return keys.length;
     },
     [ws]
@@ -73,6 +81,8 @@ const ChatPageInner = () => {
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
 
   const { data: messages = [] } = useQuery({
@@ -82,11 +92,37 @@ const ChatPageInner = () => {
       const res = await axiosInstance.get(
         `/chatting/api/get-seller-messages/${conversationId}?page=1`
       );
+      setPage(1);
+      setHasMore(res.data.hasMore);
       return res.data.messages.reverse();
     },
     enabled: !!conversationId,
     staleTime: 2 * 60 * 1000,
   });
+
+  // Row 114: the endpoint has always answered ten at a time with a `hasMore`
+  // flag, and this page asked for page 1 and threw the flag away - so in a
+  // thread of fourteen the eleventh-oldest message could not be reached at all,
+  // and scrolling to the top loaded nothing. The buyer inbox has had this since
+  // its rebuild; this is the same shape, against the seller endpoint.
+  const loadMoreMessages = async () => {
+    if (!conversationId) return;
+    const nextPage = page + 1;
+    const res = await axiosInstance.get(
+      `/chatting/api/get-seller-messages/${conversationId}?page=${nextPage}`
+    );
+    const older = res.data.messages.reverse();
+    queryClient.setQueryData(["messages", conversationId], (old: any = []) => [
+      ...older,
+      ...old,
+    ]);
+    setPage(nextPage);
+    setHasMore(res.data.hasMore);
+    // Scrolling back is reading, but only of what came into view: the messages
+    // that just loaded are cleared and the newest ones, still below the fold,
+    // are not.
+    markSeen(conversationId, older);
+  };
   useEffect(() => {
     if (!conversationId || messages.length === 0) return;
     const timeout = setTimeout(scrollToBottom, 100);
@@ -140,6 +176,42 @@ const ChatPageInner = () => {
     if (conversations) setChats(conversations);
   }, [conversations]);
 
+  // Row 204: the socket reconnects on its own when its token expires or the
+  // service restarts, and every frame sent while it was down is gone - the
+  // thread on screen kept showing the messages it had and never asked again, so
+  // a message stored during the gap simply never appeared. The thread and the
+  // conversation list are refetched when the socket comes back. The page cannot
+  // listen for the socket's own open event: it only receives the new socket
+  // after that event fired, and wsReady is what the provider flips. Only a close
+  // this tab saw counts, so a hard load - where the socket opens after mount -
+  // does not refetch a thread it has just fetched.
+  const wasReadyRef = useRef(wsReady);
+  const sawCloseRef = useRef(false);
+  useEffect(() => {
+    const wasReady = wasReadyRef.current;
+    if (wasReady && !wsReady) sawCloseRef.current = true;
+    if (wsReady && !wasReady && sawCloseRef.current) {
+      sawCloseRef.current = false;
+      if (conversationId) {
+        // The thread has to be marked again, and only once the refetch has
+        // landed: dropping the marker before it resolves lets the next pass mark
+        // the cache as it was, whose keys are already cleared.
+        void queryClient
+          .invalidateQueries({ queryKey: ["messages", conversationId] })
+          .then(() =>
+            setMarkedAsSeenConversations((prev) => {
+              if (!prev.has(conversationId)) return prev;
+              const next = new Set(prev);
+              next.delete(conversationId);
+              return next;
+            })
+          );
+      }
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    }
+    wasReadyRef.current = wsReady;
+  }, [wsReady, conversationId, queryClient]);
+
   // Take back one of your own messages. The server hides it for both sides and
   // pushes MESSAGE_DELETED, which removes it from every open tab; it is also
   // removed here straight away so the click feels instant.
@@ -186,30 +258,31 @@ const ChatPageInner = () => {
                 newMsg.senderType === "seller" &&
                 newMsg.senderId === seller?.id;
 
+              // The stored row's id, sender and time are kept. Without them the
+              // bubble this page drew could not be deleted (the delete asks for
+              // an id), could not be told apart from the other side's messages
+              // by senderId, and lost the server's timestamp to a client clock.
+              const settled = {
+                id: newMsg.id,
+                senderId: newMsg.senderId,
+                content: newMsg.messageBody || newMsg.content || "",
+                senderType: newMsg.senderType,
+                seen: false,
+                createdAt: newMsg.createdAt || new Date().toISOString(),
+              };
+              // A frame that arrives twice - a resend after reconnect, or an
+              // echo for a row a refetch already brought in - replaces its row
+              // instead of drawing a second bubble for it.
+              const withoutSameId = (list: any[]) =>
+                newMsg.id ? list.filter((msg: any) => msg.id !== newMsg.id) : list;
+
               if (isOwnMessage) {
                 const filteredMessages = old.filter(
                   (msg: any) => !msg.isOptimistic
                 );
-                return [
-                  ...filteredMessages,
-                  {
-                    content: newMsg.messageBody || newMsg.content || "",
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
-              } else {
-                return [
-                  ...old,
-                  {
-                    content: newMsg.messageBody || newMsg.content || "",
-                    senderType: newMsg.senderType,
-                    seen: false,
-                    createdAt: newMsg.createdAt || new Date().toISOString(),
-                  },
-                ];
+                return [...withoutSameId(filteredMessages), settled];
               }
+              return [...withoutSameId(old), settled];
             }
           );
           scrollToBottom();
@@ -499,23 +572,61 @@ const ChatPageInner = () => {
                       {selectedChat.user?.name}
                     </h2>
                     <p className={`text-sm flex items-center gap-1 ${
-                      selectedChat.user?.isOnline ? "text-green-600" : "text-slate-500"
+                      !wsReady
+                        ? "text-amber-700"
+                        : selectedChat.user?.isOnline
+                          ? "text-green-600"
+                          : "text-slate-500"
                     }`}>
                       <span className={`w-2 h-2 rounded-full ${
-                        selectedChat.user?.isOnline ? "bg-green-500" : "bg-slate-400"
+                        !wsReady
+                          ? "bg-amber-400"
+                          : selectedChat.user?.isOnline
+                            ? "bg-green-500"
+                            : "bg-slate-400"
                       }`} />
-                      {selectedChat.user?.isOnline
-                        ? "Online"
-                        : formatLastSeen(selectedChat.user?.lastSeenAt)}
+                      {/* While our own socket is down this page cannot know
+                          whether the other person is still there: the last
+                          presence frame it has may be minutes old. Saying
+                          "Online" right beside "Chat is reconnecting" reads as
+                          a fact the page cannot support. */}
+                      {!wsReady
+                        ? "Presence may be out of date"
+                        : selectedChat.user?.isOnline
+                          ? "Online"
+                          : formatLastSeen(selectedChat.user?.lastSeenAt)}
                     </p>
                   </div>
                 </div>
+
+                {/* A thread that was open while the socket was down can be
+                    missing messages the server already stored, and nothing on
+                    the page said so. The refetch above fixes it once the socket
+                    is back; this says it while it is not. */}
+                {!wsReady && (
+                  <div
+                    role="status"
+                    className="px-4 py-2 text-xs bg-amber-50 text-amber-800 border-b border-amber-200"
+                  >
+                    Chat is reconnecting. Messages may be out of date until it does.
+                  </div>
+                )}
 
                 {/* Messages Container */}
                 <div
                   ref={messageContainerRef}
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
+                  {hasMore && (
+                    <div className="flex justify-center mb-4">
+                      <button
+                        onClick={loadMoreMessages}
+                        className="text-xs px-4 py-2 bg-slate-200 hover:bg-slate-300 rounded-full text-slate-700 transition-colors"
+                      >
+                        Load Previous Messages
+                      </button>
+                    </div>
+                  )}
                   {messages.map((msg: any, index: number) => (
                     <div
                       key={index}
