@@ -466,6 +466,51 @@ describe("createPaymentIntent", () => {
     );
   });
 
+  // The route used to hand over whatever was in Redis and leave every shape
+  // check to the page. The page threw on a session with no sellers or no total,
+  // a throw carries no response data, and the buyer was told their payment had
+  // failed - for a payment that was never attempted and a provider never called.
+  // A stored session the page cannot render is answered as a gone session.
+  it("answers a stored session it cannot render as a gone session", async () => {
+    mockedRedis.get.mockResolvedValueOnce(
+      JSON.stringify({ userId: "user-1", sellers: [], totalAmount: 200 }),
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_session_gone" }),
+    );
+  });
+
+  it("answers a stored session with no total as a gone session", async () => {
+    mockedRedis.get.mockResolvedValueOnce(
+      JSON.stringify({ userId: "user-1", sellers: [{ stripeAccountId: "acct_1" }] }),
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_session_gone" }),
+    );
+  });
+
   // The per-user pointer is renewed after the session's own TTL, and it used to
   // share one try with the database write below it. A pointer that threw then
   // aborted the slide after the session's TTL had already been extended: the

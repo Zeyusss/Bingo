@@ -20,6 +20,17 @@ const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLIC_KEY!);
 const CHECKOUT_GONE_FALLBACK =
     "This checkout is no longer open, so nothing has been charged. Please start again from your cart.";
 
+// What a buyer is told when the page could not even load the checkout, or the
+// payment could not be started, for a reason that is not a refusal: a 5xx, a
+// dropped connection. Nothing was charged and nothing was refused, so the honest
+// thing is to say so and offer the same request again. The server's own words in
+// this case are the error middleware's "Internal Server Error", which is not a
+// sentence for a buyer.
+const TRANSIENT_CHECKOUT_FAILURE =
+    "We could not reach the payment service just now. Nothing has been charged.";
+const TRANSIENT_CARD_FAILURE =
+    "We could not start the card payment just now, and nothing has been charged. Try again in a moment.";
+
 function CheckoutContent() {
     const [clientSecret,setClientSecret] = useState("");
     const [cartItems,setCartItems] = useState<any[]>([]);
@@ -49,6 +60,11 @@ function CheckoutContent() {
     // Failed" branch below - that says a payment was attempted and failed, which
     // is false here, and it is the one thing a buyer would remember.
     const [checkoutGone,setCheckoutGone] = useState<string | null>(null);
+    // The checkout itself could not be loaded: a 5xx or a dropped connection on
+    // the verify call. Nothing was charged and nothing was refused, so this gets
+    // its own screen with a retry that re-runs the same request - "Payment
+    // Failed" would claim a payment was attempted and failed.
+    const [verifyFailed,setVerifyFailed] = useState(false);
     const [placingOrder,setPlacingOrder] = useState(false);
     // A failed cash-on-delivery placement (a price change, a stock change) is
     // shown on the page, not instead of it, so the buyer can try again or pay
@@ -71,10 +87,18 @@ function CheckoutContent() {
             try {
                 const verifyRes = await axiosInstance.get(`/order/api/verify-payment-session?sessionId=${sessionId}`);
 
-                const {totalAmount, sellers,cart,coupon} = verifyRes.data.session;
+                const verified = verifyRes?.data?.session;
+                const {totalAmount, sellers,cart,coupon} = verified ?? {};
 
-                if(!sellers || sellers.length === 0 || totalAmount === undefined || totalAmount === null){
-                    throw new Error("Invalid payment session data.")
+                // A stored session the page cannot render is, to the buyer, the
+                // same thing as one that is gone: there is nothing to pay for and
+                // nothing was charged. It used to throw, and the throw reached the
+                // catch below with no response data, so it landed on "Payment
+                // Failed" - a statement about a payment that was never attempted
+                // and a payment provider that was never called.
+                if(!verified || !sellers || sellers.length === 0 || totalAmount === undefined || totalAmount === null){
+                    setCheckoutGone(CHECKOUT_GONE_FALLBACK);
+                    return;
                 }
                 setCartItems(cart);
                 setCoupon(coupon);
@@ -111,6 +135,18 @@ function CheckoutContent() {
                         router.push(`/order/${refusal.details.orderId}`);
                         return;
                     }
+                    // A 5xx here is not a refusal - the error middleware fills the
+                    // body with "Internal Server Error", which the amber note used
+                    // to print to the buyer verbatim - and the same page can ask
+                    // again. Our own sentence, and the retry that comes with it.
+                    // A 4xx is a refusal, code or no code, and keeps its own
+                    // message or the page's generic sentence.
+                    if (!refusal || (intentError?.response?.status ?? 0) >= 500) {
+                        setCardUnavailableReason(TRANSIENT_CARD_FAILURE);
+                        setCardNotHeld(true);
+                        setCardUnavailable(true);
+                        return;
+                    }
                     setCardUnavailableReason(refusal?.message ?? null);
                     setCheckoutClosed(refusal?.code === "checkout_closed");
                     // A hold that could not be extended is worth retrying: the
@@ -139,6 +175,15 @@ function CheckoutContent() {
                     setCardUnavailable(true);
                     return;
                 }
+                // A 5xx, or a request that never landed, is not a refusal: the
+                // error middleware answers with "Internal Server Error" and no
+                // code. Nothing was charged and the same request can be asked
+                // again, so it gets a retry instead of a screen that says the
+                // payment failed.
+                if (!refusal || (error?.response?.status ?? 0) >= 500) {
+                    setVerifyFailed(true);
+                    return;
+                }
                 setError("Something went wrong while preparing your payment.")
             } finally{
                 setLoading(false);
@@ -150,6 +195,7 @@ function CheckoutContent() {
     // Re-run the same request for the same session. The session is alive; only
     // the hold could not be slid forward, so asking again is the whole fix.
     const retryCardPayment = () => {
+        setVerifyFailed(false);
         setCardUnavailable(false);
         setCardUnavailableReason(null);
         setCardNotHeld(false);
@@ -185,6 +231,38 @@ This checkout has closed
 <button
 onClick={()=>router.push("/cart")}
 className="inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-xl shadow-md hover:bg-blue-500 hover:shadow-lg transition duration-300 ease-in-out"
+>
+Back to Cart
+</button>
+                </div>
+            </div>
+        )
+    }
+
+    if(verifyFailed){
+        return (
+            <div className="flex justify-center items-center min-h-[60vh] px-4">
+                <div className="w-full max-w-md text-center">
+                <div className="flex justify-center mb-4">
+                <XCircle className="text-amber-500 w-10 h-10"/>
+                </div>
+<h2 className="text-xl font-semibold text-gray-800 mb-2">
+We could not load this checkout
+</h2>
+<p className="text-sm text-gray-600 mb-6">
+{TRANSIENT_CHECKOUT_FAILURE} This is usually temporary, and trying again is safe.
+</p>
+<button
+type="button"
+onClick={retryCardPayment}
+className="inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-xl shadow-md hover:bg-blue-500 hover:shadow-lg transition duration-300 ease-in-out"
+>
+Try again
+</button>
+<button
+type="button"
+onClick={()=>router.push("/cart")}
+className="mt-4 block w-full text-sm font-medium text-blue-600 underline"
 >
 Back to Cart
 </button>
