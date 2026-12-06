@@ -10,7 +10,8 @@ import checkInternalToken from '@packages/middleware/check-internal-token';
 import { notFoundHandler } from '@packages/middleware/not-found';
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
-import { installGracefulShutdown } from "@packages/libs/lifecycle";
+import { installGracefulShutdown, registeredJobSpecs } from "@packages/libs/lifecycle";
+import { publishJobRegistry } from "@packages/libs/job-runs";
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -19,6 +20,12 @@ import "./jobs/shop-deletion.job";
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();
+
+// Row 392: publish the jobs this process actually registered, so the admin cron
+// dashboard lists them from the registry the code uses instead of a list someone
+// keeps by hand. The job modules above have already registered themselves by the
+// time this line runs; a job removed from the code stops being published here.
+void publishJobRegistry("seller-service", registeredJobSpecs());
 
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 

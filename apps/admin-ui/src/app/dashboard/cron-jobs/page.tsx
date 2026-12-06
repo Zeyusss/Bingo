@@ -16,9 +16,12 @@ interface CronJob {
   service: string;
   category: string;
   isActive: boolean;
+  // False when the id has run before but no running service publishes it any
+  // more: the job is shown, not hidden, so a deleted job and a broken one do not
+  // look the same (row 392).
+  registered: boolean;
   status: 'Success' | 'Failed' | 'Pending' | 'Running';
   lastRun: string | null;
-  nextRun: string;
   lastDuration: number | null;
   errorMessage?: string;
 }
@@ -371,7 +374,7 @@ export default function CronJobsPage() {
                     Last Run
                   </th>
                   <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-32">
-                    Next Run
+                    Schedule
                   </th>
                   <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-24">
                     Frequency
@@ -422,7 +425,7 @@ export default function CronJobsPage() {
                           <div className="break-words">{formatDate(job.lastRun)}</div>
                         </td>
                         <td className="px-3 py-4 text-xs text-gray-900">
-                          <div className="break-words">{formatDate(job.nextRun)}</div>
+                          <div className="break-words font-mono">{job.schedule || "unknown"}</div>
                         </td>
                         <td className="px-3 py-4 text-xs text-gray-900">
                           <div className="break-words">{job.frequency}</div>
@@ -561,7 +564,12 @@ export default function CronJobsPage() {
                 <h4 className="font-semibold text-gray-900 mb-2">Execution Info</h4>
                 <div className="space-y-2 text-sm">
                   <p><span className="font-medium">Last Run:</span> {formatDate(selectedJob.lastRun)}</p>
-                  <p><span className="font-medium">Next Run:</span> {formatDate(selectedJob.nextRun)}</p>
+                  <p>
+                    <span className="font-medium">Registered:</span>{" "}
+                    {selectedJob.registered
+                      ? "yes, published by its service"
+                      : "no - no running service publishes this job"}
+                  </p>
                   <p><span className="font-medium">Duration:</span> {formatDuration(selectedJob.lastDuration)}</p>
                   {selectedJob.errorMessage && (
                     <p><span className="font-medium text-red-600">Error:</span> {selectedJob.errorMessage}</p>
