@@ -12,6 +12,9 @@ interface AdminAbandonmentData {
     totalCheckoutsStarted: number;
     totalCompleted: number;
     totalAbandoned: number;
+    // A checkout that started and has not finished: a session with no money
+    // behind it, or cash on delivery waiting at the door (row 410).
+    totalAwaitingPayment?: number;
     conversionRate: number;
     abandonmentRate: number;
   };
@@ -130,6 +133,7 @@ export default function AbandonmentFunnel() {
     totalCheckoutsStarted: data.funnel?.totalCheckoutsStarted ?? 0,
     totalCompleted: data.funnel?.totalCompleted ?? 0,
     totalAbandoned: data.funnel?.totalAbandoned ?? 0,
+    totalAwaitingPayment: data.funnel?.totalAwaitingPayment ?? 0,
     conversionRate: data.funnel?.conversionRate ?? 0,
     abandonmentRate: data.funnel?.abandonmentRate ?? 0,
   };
@@ -157,7 +161,9 @@ export default function AbandonmentFunnel() {
             Order Funnel Analytics (Last 30 Days)
           </h2>
           <p className="text-sm text-gray-500 mt-0.5">
-            Platform-wide checkout conversion and revenue recovery insights
+            Platform-wide checkout conversion and revenue recovery insights.
+            Every rate here is over checkouts started - completed, abandoned and
+            still awaiting payment - not over the ones that already resolved.
           </p>
         </div>
         <button
@@ -170,7 +176,7 @@ export default function AbandonmentFunnel() {
       </div>
 
       {/* Funnel metrics */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
         <div className="bg-blue-50 rounded-lg p-4 border border-blue-100">
           <div className="flex items-center gap-2 mb-1">
             <ShoppingCart className="h-4 w-4 text-blue-600" />
@@ -186,7 +192,16 @@ export default function AbandonmentFunnel() {
             <span className="text-xs font-medium text-green-700">Completed</span>
           </div>
           <div className="text-2xl font-bold text-green-900">{funnel.totalCompleted.toLocaleString()}</div>
-          <div className="text-xs text-green-600 mt-1">{funnel.conversionRate}% conversion</div>
+          <div className="text-xs text-green-600 mt-1">{funnel.conversionRate}% of started checkouts</div>
+        </div>
+
+        <div className="bg-yellow-50 rounded-lg p-4 border border-yellow-100">
+          <div className="flex items-center gap-2 mb-1">
+            <ShoppingCart className="h-4 w-4 text-yellow-600" />
+            <span className="text-xs font-medium text-yellow-700">Awaiting payment</span>
+          </div>
+          <div className="text-2xl font-bold text-yellow-900">{funnel.totalAwaitingPayment.toLocaleString()}</div>
+          <div className="text-xs text-yellow-700 mt-1">Started, not paid yet</div>
         </div>
 
         <div className="bg-red-50 rounded-lg p-4 border border-red-100">
@@ -195,7 +210,7 @@ export default function AbandonmentFunnel() {
             <span className="text-xs font-medium text-red-700">Abandoned</span>
           </div>
           <div className="text-2xl font-bold text-red-900">{funnel.totalAbandoned.toLocaleString()}</div>
-          <div className="text-xs text-red-600 mt-1">{funnel.abandonmentRate}% abandonment</div>
+          <div className="text-xs text-red-600 mt-1">{funnel.abandonmentRate}% of started checkouts</div>
         </div>
 
         <div className="bg-orange-50 rounded-lg p-4 border border-orange-100">

@@ -56,13 +56,20 @@ export const MetricsOverview: React.FC = () => {
     {
       title: "Active Listings",
       value: stats?.activeListings || 0,
-      description: "In stock products",
+      // The figure counts what the storefront shows - status Active, not deleted -
+      // so the description says that rather than "in stock products", which is
+      // what it used to count (row 320).
+      description: "Live on your storefront",
       icon: <Store className="h-5 w-5" />,
     },
     {
+      // Which day, and whose: Cairo midnight to Cairo midnight, not the server's
+      // day and not the reader's. The card used to count the server's local day,
+      // so for two hours every night it was counting yesterday (row 418). The
+      // label names the clock, so a seller in another country is not misled.
       title: "Paid orders today",
       value: stats?.ordersToday || 0,
-      description: "Orders that took money",
+      description: "Paid today, Cairo midnight to midnight",
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
@@ -72,9 +79,14 @@ export const MetricsOverview: React.FC = () => {
       icon: <DollarSign className="h-5 w-5" />,
     },
     {
+      // The denominator is unique signed-in visitors, not sessions and not
+      // anonymous traffic: the visitor counter is written only for a signed-in
+      // user (row 409). The description says which population it counts, so a
+      // rate above 100% reads as what it is - the denominator missing traffic -
+      // rather than as a perfect score.
       title: "Conversion Rate",
       value: `${stats?.conversionRate || 0}%`,
-      description: "Visitor to buyer",
+      description: "Paid orders per signed-in visitor",
       icon: <TrendingUp className="h-5 w-5" />,
     },
     {
@@ -87,18 +99,41 @@ export const MetricsOverview: React.FC = () => {
     },
   ];
 
+  // A zero that comes with no reason is its own kind of lie: the seller reads
+  // their listings gone. The server says why the storefront is not showing the
+  // shop, so the card says it too, in the same words the count uses.
+  const hiddenNotice =
+    stats?.shopHiddenReason === "blocked"
+      ? "Your shop is blocked, so buyers cannot see your listings right now."
+      : stats?.shopHiddenReason === "unverified"
+        ? "Your shop is awaiting verification, so buyers cannot see your listings yet."
+        : stats?.shopHiddenReason === "deleted"
+          ? "This shop is closed, so buyers cannot see your listings."
+          : null;
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
-      {metrics.map((metric, index) => (
-        <MetricCard
-          key={index}
-          title={metric.title}
-          value={metric.value}
-          description={metric.description}
-          icon={metric.icon}
-          isLoading={isLoading}
-        />
-      ))}
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+        {metrics.map((metric, index) => (
+          <MetricCard
+            key={index}
+            title={metric.title}
+            value={metric.value}
+            description={metric.description}
+            icon={metric.icon}
+            isLoading={isLoading}
+          />
+        ))}
+      </div>
+      {!isLoading && hiddenNotice && (
+        <p
+          className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          role="status"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span>{hiddenNotice}</span>
+        </p>
+      )}
     </div>
   );
 };

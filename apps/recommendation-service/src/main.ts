@@ -3,7 +3,6 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
-import  cookieParser  from 'cookie-parser';
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from 'express';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
@@ -28,7 +27,6 @@ app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 app.use(express.json({limit:"1mb"}))
 app.use(express.urlencoded({limit:"1mb",extended:true}))
 applyExpress4Compat(app);
-app.use(cookieParser())
 
 mountHealthRoutes(app, "recommendation-service", { database: prisma });
 app.use(checkInternalToken);

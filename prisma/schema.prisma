@@ -712,8 +712,20 @@ model message {
   // conversation and kept in the database, where an admin can still see it.
   deletedAt      DateTime?
   deletedBy      String?  @db.ObjectId
+  // Row 383: the id the sending client drew for its own bubble, and the
+  // idempotency key for the send. A retry after a lost ack carries the same id
+  // and must not store a second row. The server fills one in when a client sends
+  // none, so the index never sees a missing value - a Mongo unique index treats
+  // two missing fields as the same value and would refuse the second message.
+  // scripts/backfill-message-client-ids.mjs gives existing rows theirs, and has
+  // to run before `prisma db push` builds this index.
+  clientMessageId String  @default(uuid())
 
-  @@unique([conversationId, senderId, content, createdAt])
+  // Row 383 replaced [conversationId, senderId, content, createdAt]: that key
+  // merged two different sends made in the same millisecond (one bubble
+  // vanished on reload) and did not stop a retry, which arrives with a new
+  // createdAt and was stored twice.
+  @@unique([conversationId, clientMessageId])
 
   @@index([conversationId, createdAt])
 }
@@ -756,6 +768,10 @@ model abandoned_carts {
   id          String    @id @default(auto()) @map("_id") @db.ObjectId
   userId      String    @unique @db.ObjectId
   emailSentAt DateTime?
+  // The claim a reminder sweep takes before it sends and clears after it stamps.
+  // The cron lock fails open (a Redis timeout makes acquireCronLock return true),
+  // so this is what stops a second copy of the same sweep mailing the same buyer.
+  emailLeaseUntil DateTime?
   emailCount  Int       @default(0)
   emailOptOut Boolean   @default(false)
   createdAt   DateTime  @default(now())
@@ -976,10 +992,22 @@ model order_cases {
   // is decided or closed and whose funds are still marked frozen.
   fundsFrozenAt     DateTime?
   fundsReleasedAt   DateTime?
+  // The auto-decision sweep's own record of trying this case: the attempt it
+  // claims before a decision, and when. A case that refused every run used to sit
+  // at the head of an unordered 25-row page forever, starving every case behind it.
+  sweepAttemptedAt  DateTime?
+  sweepAttempts     Int?
+  // Set when the sweep asked for a full refund and the answer cannot change by
+  // asking again (order_refund_blocked, nothing_left). The case then waits for a
+  // person instead of taking a slot on every page.
+  sweepGaveUpAt     DateTime?
+  sweepGaveUpReason String?
   updatedAt         DateTime  @updatedAt
 
   // The auto-decision sweep's query: still waiting on the seller, past the due time.
   @@index([status, adminRequestDueAt])
+  // The sweep's page order: never tried first, then oldest clock.
+  @@index([status, sweepAttemptedAt, adminRequestDueAt])
   @@index([orderId])
   @@index([shopId, status])
   // The buyer's own cases, newest first.

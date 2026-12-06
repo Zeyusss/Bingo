@@ -44,11 +44,18 @@ let isLoggingOut = false;
 
 
 const handleLogout = () => {
-  isLoggingOut = true;
-  if (window.location.pathname !== "/") {
-    requestManager.clear();
-    window.location.href = "/";
+  // Row 303: latch only when this actually ends the session in this page
+  // lifetime. The assignment below is a document load, which resets module
+  // state on its own. Setting the flag without navigating is what left the
+  // console unable to refresh: on "/" the login page is already there, so
+  // nothing reloaded, the flag survived the next sign-in, and every 401 after
+  // it was rejected without a refresh ever being attempted.
+  if (window.location.pathname === "/") {
+    return;
   }
+  isLoggingOut = true;
+  requestManager.clear();
+  window.location.href = "/";
 };
 
 export const setLoggingOut = (value: boolean) => {

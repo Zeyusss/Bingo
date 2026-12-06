@@ -9,10 +9,12 @@
 // look exactly like a clean project, so each has to be asserted rather than
 // assumed.
 
-// The services CI does not type-check yet: each has type errors today, so
-// checking them here would fail the build for a backlog rather than for the
-// change under review. Keep this list identical to UNCHECKED in ci.yml.
-const UNCHECKED = ["blog-service", "chatting-service", "logger-service"];
+// The services CI does not type-check: none. blog-service, chatting-service and
+// logger-service sat here with real errors behind them (1, 7 and 4); the errors
+// are fixed and ci.yml's skip list is gone with them, so this list is empty and
+// the gate checks every service. Keep it identical to ci.yml: a name added back
+// here is a service CI fails on and a local run would not.
+const UNCHECKED = [];
 
 // The generated client, and a model name that only exists in a client built from
 // this schema. A client generated from an older schema still has index.d.ts, so
@@ -55,11 +57,23 @@ const serviceConfigFor = (name) => `apps/${name}/tsconfig.app.json`;
  */
 const planFor = (services) => {
   const backend = services.filter((name) => !name.endsWith("-ui")).sort();
+  const uiApps = services.filter((name) => name.endsWith("-ui")).sort();
   return {
     checked: [
       ...backend
         .filter((name) => !UNCHECKED.includes(name))
         .map((name) => ({ kind: "service", name, config: serviceConfigFor(name) })),
+      // The UI apps are CI's third type-check step: each from its own
+      // tsconfig.json, which is the project `next build` uses. The service loop
+      // skips those directories, so a plan without them left the one step CI
+      // added unchecked locally - the same "local is not CI" hole one level up
+      // that this gate exists to close.
+      ...uiApps.map((name) => ({
+        kind: "ui-app",
+        name,
+        config: `apps/${name}/tsconfig.json`,
+        source: `/apps/${name}/src/`,
+      })),
       ...BROWSER_PACKAGE_PROJECTS.map((project) => ({
         kind: "browser-package",
         name: project.name,

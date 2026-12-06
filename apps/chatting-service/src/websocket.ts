@@ -24,6 +24,12 @@ import {
   unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
 import { WebSocketServer, WebSocket } from "ws";
+import {
+  DRAIN_CLOSE_CODE,
+  drainSockets,
+  isDrainable,
+  type ChatSocketMap as SocketMap,
+} from "./socket-drain";
 
 // Diagnostics for a frame that was answered without doing what it asked. Module
 // scope on purpose: a client reconnecting in a loop would otherwise log once per
@@ -64,7 +70,6 @@ const producer = kafka.producer();
 // A person can be connected from several tabs or devices at once. This map is
 // one server's own sockets, and it is deliberately the only thing this process
 // knows about who is connected: there is no cross-replica view to keep in sync.
-type SocketMap = Map<string, Set<WebSocket>>;
 const socketMaps = new Set<SocketMap>();
 const reapTimers = new Set<ReturnType<typeof setInterval>>();
 
@@ -528,50 +533,82 @@ export async function createWebSocketServer(server: HttpServer) {
 
         const createdAt = new Date().toISOString();
 
+        // Row 383: the id the client drew for its own bubble is the idempotency
+        // key, not the text and the millisecond. The key used to be
+        // [conversationId, senderId, content, createdAt], so two different
+        // sends made in the same millisecond became one row and a bubble
+        // vanished on reload, while a retry after a lost ack arrived with a new
+        // createdAt and was stored twice. The client already sent
+        // clientMessageId and the echo already carried it back; nothing used it
+        // to decide whether the row existed. A client that sends none gets a
+        // server-made one, so the index never holds a missing value.
+        const clientMessageId = rejected.clientMessageId ?? randomUUID();
+
         // The row is the source of truth. Nothing is pushed to either side
         // until it exists: the frames used to go out first and the write came
         // later, so a failed insert left the sender's bubble standing and the
         // receiver holding a message that was never stored.
         let stored: { id?: string } | undefined;
+        // Whether this send is the one that wrote the row. A duplicate - the
+        // same frame twice, or a retry after a lost ack - must not count the
+        // badge again, the way the consumer does not count a row it did not
+        // write.
+        let storedHere = false;
         try {
-          stored = await prisma.message.create({
-            data: {
-              conversationId,
-              senderId: rawUserId,
-              senderType,
-              content: messageBody,
-              createdAt: new Date(createdAt),
-            },
-          });
-        } catch (storageError) {
-          if (!isDuplicateMessage(storageError)) {
-            console.error("Failed to store chat message:", storageError);
-            rejectMessage(
-              "storage_failed",
-              "Your message could not be saved. Try again.",
-              rejected,
-            );
-            return;
-          }
-          // The unique index [conversationId, senderId, content, createdAt]
-          // answered, so the row is already there: the same sender sent the
-          // same text in the same millisecond. That is a stored message, not a
-          // failed one - the consumer reads it the same way - so the id is read
-          // back and the message is delivered.
+          // Look before inserting: an ordinary retry arrives after the row is
+          // already there, and answering it from the row keeps the unique index
+          // as the race guard rather than the everyday path.
+          stored =
+            (await prisma.message.findFirst({
+              where: { conversationId, clientMessageId },
+              select: { id: true },
+            })) ?? undefined;
+        } catch (lookupError) {
+          // A failed lookup is not a reason to refuse the send: the insert
+          // below carries the same key and the index still answers for it.
+          console.error(
+            "Could not check whether the chat message was already stored:",
+            lookupError,
+          );
+          stored = undefined;
+        }
+
+        if (!stored) {
           try {
-            stored =
-              (await prisma.message.findFirst({
-                where: {
-                  conversationId,
-                  senderId: rawUserId,
-                  senderType,
-                  content: messageBody,
-                  createdAt: new Date(createdAt),
-                },
-                select: { id: true },
-              })) ?? undefined;
-          } catch {
-            stored = undefined;
+            stored = await prisma.message.create({
+              data: {
+                conversationId,
+                senderId: rawUserId,
+                senderType,
+                content: messageBody,
+                clientMessageId,
+                createdAt: new Date(createdAt),
+              },
+            });
+            storedHere = true;
+          } catch (storageError) {
+            if (!isDuplicateMessage(storageError)) {
+              console.error("Failed to store chat message:", storageError);
+              rejectMessage(
+                "storage_failed",
+                "Your message could not be saved. Try again.",
+                rejected,
+              );
+              return;
+            }
+            // The unique index [conversationId, clientMessageId] answered, so a
+            // concurrent send of the same id wrote the row first. That is a
+            // stored message, not a failed one - the consumer reads it the same
+            // way - so the id is read back and the message is delivered.
+            try {
+              stored =
+                (await prisma.message.findFirst({
+                  where: { conversationId, clientMessageId },
+                  select: { id: true },
+                })) ?? undefined;
+            } catch {
+              stored = undefined;
+            }
           }
         }
 
@@ -584,17 +621,6 @@ export async function createWebSocketServer(server: HttpServer) {
           const senderKey =
             senderType === "user" ? `user_${rawUserId}` : `seller_${rawUserId}`;
 
-          // Count the message in Redis before anyone is told about it. The
-          // consumer sees the row already there and does not count it again, so
-          // the number the receiver is shown is the number the conversation
-          // list will show.
-          await incrementUnseenCount(
-            receiverType,
-            conversationId,
-            unseenMessageKey(senderType, rawUserId, createdAt),
-          );
-          const unseenCount = await getUnseenCount(receiverType, conversationId);
-
           const messagePayload = {
             id: stored?.id,
             conversationId,
@@ -603,33 +629,52 @@ export async function createWebSocketServer(server: HttpServer) {
             content: messageBody,
             createdAt,
           };
-          const messageEvent = JSON.stringify({
-            type: "NEW_MESSAGE",
-            payload: messagePayload,
-          });
 
-          // One frame out per event, through the bus, so it reaches whichever
-          // replica holds the receiver's sockets. This process no longer reads
-          // its own map to decide whether someone is "offline": the only facts
-          // it has are that the row is stored and that the frame was published.
-          const published = await publishFrame(socketMap, [receiverKey], messageEvent);
-          await publishFrame(
-            socketMap,
-            [receiverKey],
-            JSON.stringify({
-              type: "UNSEEN_COUNT_UPDATE",
-              payload: {
-                conversationId,
-                count: unseenCount,
-              },
-            }),
-          );
+          // Row 383: only the send that wrote the row tells the receiver. A
+          // retry arrives with a new createdAt, so announcing it again would
+          // count the badge twice and hand the receiver a second bubble for a
+          // message it already has. It still gets an echo below, because the
+          // retry is the sender asking whether its own bubble landed.
+          if (storedHere) {
+            // Count the message in Redis before anyone is told about it. The
+            // consumer sees the row already there and does not count it again,
+            // so the number the receiver is shown is the number the
+            // conversation list will show.
+            await incrementUnseenCount(
+              receiverType,
+              conversationId,
+              unseenMessageKey(senderType, rawUserId, createdAt),
+            );
+            const unseenCount = await getUnseenCount(receiverType, conversationId);
 
-          console.log(
-            `Stored message ${stored?.id ?? "(already stored)"} for ${receiverKey}; delivered ${
-              published ? "through the live bus" : "to this replica's own sockets"
-            }.`,
-          );
+            // One frame out per event, through the bus, so it reaches whichever
+            // replica holds the receiver's sockets. This process no longer
+            // reads its own map to decide whether someone is "offline": the
+            // only facts it has are that the row is stored and that the frame
+            // was published.
+            const published = await publishFrame(
+              socketMap,
+              [receiverKey],
+              JSON.stringify({ type: "NEW_MESSAGE", payload: messagePayload }),
+            );
+            await publishFrame(
+              socketMap,
+              [receiverKey],
+              JSON.stringify({
+                type: "UNSEEN_COUNT_UPDATE",
+                payload: {
+                  conversationId,
+                  count: unseenCount,
+                },
+              }),
+            );
+
+            console.log(
+              `Stored message ${stored?.id} for ${receiverKey}; delivered ${
+                published ? "through the live bus" : "to this replica's own sockets"
+              }.`,
+            );
+          }
 
           // The echo carries the id of the stored row and the id of the bubble
           // this tab drew, so the client settles exactly that bubble and keeps
@@ -639,9 +684,7 @@ export async function createWebSocketServer(server: HttpServer) {
             [senderKey],
             JSON.stringify({
               type: "NEW_MESSAGE",
-              payload: rejected.clientMessageId
-                ? { ...messagePayload, clientMessageId: rejected.clientMessageId }
-                : messagePayload,
+              payload: { ...messagePayload, clientMessageId },
             }),
           );
 
@@ -650,7 +693,9 @@ export async function createWebSocketServer(server: HttpServer) {
           // the sender their message. The consumer's insert hits the unique
           // index, skips the row and leaves the badge alone - the member is
           // already there and may already have been read.
-          if (kafkaEnabled) {
+          // A duplicate is not fanned out again: the row is already there and
+          // the consumer would only skip it.
+          if (storedHere && kafkaEnabled) {
             try {
               await producer.send({
                 topic: "chat.new_message",
@@ -663,6 +708,10 @@ export async function createWebSocketServer(server: HttpServer) {
                       senderType,
                       content: messageBody,
                       createdAt,
+                      // Row 383: the consumer inserts with this, so the row the
+                      // socket already wrote is the same key and the consumer's
+                      // insert is answered by the index instead of doubling it.
+                      clientMessageId,
                     }),
                   },
                 ],
@@ -748,21 +797,14 @@ export async function createWebSocketServer(server: HttpServer) {
  * still open a moment later is terminated so the process can exit on time.
  */
 export const closeChatSockets = () => {
-  const open: WebSocket[] = [];
   for (const timer of reapTimers) clearInterval(timer);
   reapTimers.clear();
-  for (const sockets of socketMaps) {
-    sockets.forEach((socket) => {
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        open.push(socket);
-        try {
-          socket.close(1001, "server shutting down");
-        } catch {
-          // already closing
-        }
-      }
-    });
-  }
+  // The traversal is in socket-drain.ts: a map holds one Set of sockets per user,
+  // and walking the map with forEach hands back the Set, not a socket.
+  const open = drainSockets(socketMaps, {
+    isOpen: isDrainable,
+    close: (socket) => socket.close(DRAIN_CLOSE_CODE, "server shutting down"),
+  });
   if (open.length > 0) {
     const timer = setTimeout(() => {
       for (const socket of open) {

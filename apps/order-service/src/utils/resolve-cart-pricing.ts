@@ -73,11 +73,6 @@ export async function resolveCartFromDb(
     // are still theirs, so they count as available to them: without this a
     // re-checkout of the same cart fails on stock the buyer owns.
     ownHeld?: Map<string, number>;
-    // Re-pricing a session that already exists is not placing an order: a seller
-    // who makes personalization required after the buyer started must not break
-    // a checkout that is already holding its stock. Only the calls that create
-    // an order check it.
-    skipPersonalizationCheck?: boolean;
   } = {},
 ): Promise<{ cart: ResolvedCartLine[]; subtotal: number }> {
   if (!Array.isArray(cartInput) || cartInput.length === 0) {
@@ -183,13 +178,12 @@ export async function resolveCartFromDb(
     // personalization (enabled off) gives the buyer nowhere to type, so the
     // requirement only binds when it is on.
     if (
-      !opts.skipPersonalizationCheck &&
       product.personalizationEnabled &&
       product.personalizationRequired
     ) {
       const text = (item.personalizationData as { text?: unknown } | null | undefined)?.text;
       if (typeof text !== "string" || text.trim().length === 0) {
-        throw new ValidationError(
+        throw new PersonalizationRequiredError(
           `${product.title} needs your personalization details before you can order it.`,
         );
       }
@@ -248,6 +242,12 @@ export function serializeCartForSessionCompare(cart: ResolvedCartLine[]): string
         sale_price: item.sale_price,
         shopId: item.shopId,
         selectedOptions: item.selectedOptions,
+        // personalizationData is in this comparison on purpose, and it is what
+        // makes the 409 at the confirm step escapable: the buyer adds the text on
+        // the product page, the cart stops comparing equal to the stored session,
+        // and the stale session is replaced rather than reused. Drop this field
+        // and the refusal becomes a loop - the old session is reused with the old
+        // cart and confirm refuses forever.
         personalizationData: item.personalizationData,
         // A cart stored before variants existed has no variantKey, and it has
         // to compare equal to itself on the next call: an absent key and ""
@@ -271,6 +271,35 @@ export class PriceChangedError extends Error {
         "Prices changed since checkout started. Review the cart and check out again.",
     );
     this.name = "PriceChangedError";
+  }
+}
+
+/**
+ * A line whose product requires personalization and carries none. It is a
+ * ValidationError, so the first step - creating a session - answers 400 and the
+ * buyer is told before anything is charged.
+ */
+export class PersonalizationRequiredError extends ValidationError {
+  constructor(message: string) {
+    super(message);
+    this.name = "PersonalizationRequiredError";
+  }
+}
+
+/**
+ * The same fact at the last step, where the session already exists and holds its
+ * stock. A seller who makes the field required after the buyer started must not
+ * get the order through, but the buyer cannot be sent back to a checkout that no
+ * longer exists either: this is a 409, and the buyer returns to the cart, adds
+ * the text, and checks out again.
+ */
+export class PersonalizationRequiredAtConfirmError extends Error {
+  constructor(message?: string) {
+    super(
+      message ??
+        "An item in this cart needs personalization details the seller now requires. Add them on the product page and check out again.",
+    );
+    this.name = "PersonalizationRequiredAtConfirmError";
   }
 }
 
@@ -302,11 +331,29 @@ export async function revalidateSessionTotal(
   options?: { userId?: string },
 ): Promise<void> {
   // The session already holds this stock as a reservation, so the raw
-  // available count is smaller by design; only prices are re-checked here.
-  const { cart: resolvedCart, subtotal } = await resolveCartFromDb(session.cart, {
-    skipStockCheck: true,
-    skipPersonalizationCheck: true,
-  });
+  // available count is smaller by design; only prices and the personalization
+  // rule are re-checked here.
+  //
+  // Personalization is checked here rather than skipped: the seller can make the
+  // field required between the session being created and the buyer confirming,
+  // and the last step is the one that has to stop it. The refusal is a 409, not
+  // the 400 the first step answers, because this session already exists and holds
+  // its stock: the buyer goes back to the cart, adds the text, and checks out
+  // again.
+  let resolvedCart: ResolvedCartLine[];
+  let subtotal: number;
+  try {
+    ({ cart: resolvedCart, subtotal } = await resolveCartFromDb(session.cart, {
+      skipStockCheck: true,
+    }));
+  } catch (error) {
+    if (error instanceof PersonalizationRequiredError) {
+      throw new PersonalizationRequiredAtConfirmError(
+        `${error.message} Add them on the product page and check out again.`,
+      );
+    }
+    throw error;
+  }
 
   // The discount was frozen when the session was created. A code deleted,
   // expired or used up since then must not still come off the bill, so the code
