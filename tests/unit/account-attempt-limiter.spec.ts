@@ -161,8 +161,11 @@ describe("per-account login failures", () => {
     );
     expect(inventedRefused.body.status).toBe(realRefused.body.status);
     expect(inventedRefused.body.message).toBe(realRefused.body.message);
-    expect(Number(realRefused.body.retryAfter)).toBeGreaterThan(0);
-    expect(Number(inventedRefused.body.retryAfter)).toBeGreaterThan(0);
+    // The wait lives in the Retry-After header now, not in a body field: both
+    // addresses still get the same treatment, which is what keeps the 429 from
+    // telling an attacker which addresses exist.
+    expect(Number(realRefused.retryAfter)).toBeGreaterThan(0);
+    expect(Number(inventedRefused.retryAfter)).toBeGreaterThan(0);
   });
 
   it("keeps one account's window away from another", async () => {

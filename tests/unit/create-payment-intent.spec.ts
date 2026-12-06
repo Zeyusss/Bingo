@@ -174,8 +174,15 @@ describe("createPaymentIntent", () => {
     const { res } = await call({ ...validBody, amount: 1 });
 
     expect(res.status).toHaveBeenCalledWith(400);
+    // The body carries a sentence a client can show, and a code it can act on.
+    // The status stays 400: an amount the client made up is a malformed request,
+    // not a conflict with the server's state (that is the 409 above, for a total
+    // that changed under the buyer).
     expect(res.json).toHaveBeenCalledWith({
-      error: "Payment amount does not match checkout session.",
+      status: "error",
+      message:
+        "The amount does not match this checkout's total. Reload the checkout and try again.",
+      code: "amount_mismatch",
     });
   });
 
