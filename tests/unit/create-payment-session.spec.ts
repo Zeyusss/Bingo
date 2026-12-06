@@ -366,13 +366,71 @@ describe("createPaymentSession", () => {
     // ...and the recovery email for the cart is suppressed, while the orders
     // stay pending_payment so the cron can still release their rows.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: expect.any(String), status: "pending_payment" },
+      where: {
+        sessionId: expect.any(String),
+        status: "pending_payment",
+        // Both arms of the unset, which is what keeps an ordinary order
+        // matching: present-and-null, and absent.
+        AND: [
+          { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
+        ],
+      },
       data: {
         recoveryEmailSentAt: expect.any(Date),
         updatedAt: expect.any(Date),
       },
     });
   });
+  // The stamp means the sweep already handed this order to a person, and its
+  // recovery email is that person's to send. This write must not suppress it.
+  // The fake decides the way the database would - it evaluates the compiled
+  // filter against a document - so the case fails if either arm of the unset is
+  // dropped, and an ordinary order of the same session still gets its email
+  // suppressed.
+  it("does not suppress the recovery email of an order the sweep already stamped", async () => {
+    mockedRedis.setex.mockRejectedValue(new Error("redis down"));
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-a", productId: "product-a", quantity: 1 },
+    ]);
+
+    await call();
+
+    const write = db.orders.updateMany.mock.calls
+      .map((args: any[]) => args[0])
+      .find((args: any) => args?.data?.recoveryEmailSentAt);
+    expect(write).toBeTruthy();
+
+    const matchesUnstamped = (where: any, doc: Record<string, any>) => {
+      const arms = (where?.AND ?? []).flatMap((clause: any) => clause?.OR ?? []);
+      if (arms.length === 0) return true;
+      return arms.some((arm: any) => {
+        const field = Object.keys(arm)[0];
+        const cond = arm[field];
+        if (cond === null) return field in doc && doc[field] === null;
+        if (cond?.isSet === false) return !(field in doc);
+        return false;
+      });
+    };
+
+    // The stamped order: the sweep has it, so this write leaves its email alone.
+    expect(
+      matchesUnstamped(write.where, {
+        id: "order-1",
+        status: "pending_payment",
+        needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+      }),
+    ).toBe(false);
+    // An ordinary order of the same session still matches, so the suppression
+    // this path exists for still happens.
+    expect(
+      matchesUnstamped(write.where, { id: "order-1", status: "pending_payment" }),
+    ).toBe(true);
+    // And the status is left alone on purpose: the cron only looks at
+    // pending_payment, so closing the order here would strand its units.
+    expect(write.data.status).toBeUndefined();
+  });
+
   it("retries a transient write conflict and places the order on the next try", async () => {
     const conflict: any = new Error("WriteConflict");
     conflict.code = "P2034";
@@ -442,7 +500,15 @@ describe("createPaymentSession", () => {
     // The orders stay pending_payment so the lifecycle cron can still release
     // their rows if the release above fails; only the email is suppressed.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: expect.any(String), status: "pending_payment" },
+      where: {
+        sessionId: expect.any(String),
+        status: "pending_payment",
+        // Both arms of the unset, which is what keeps an ordinary order
+        // matching: present-and-null, and absent.
+        AND: [
+          { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
+        ],
+      },
       data: {
         recoveryEmailSentAt: expect.any(Date),
         updatedAt: expect.any(Date),
@@ -469,6 +535,7 @@ describe("createPaymentSession", () => {
     // the cron picks them up and releases their rows.
     expect(db.orders.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: expect.objectContaining({ AND: expect.any(Array) }),
         data: expect.objectContaining({
           recoveryEmailSentAt: expect.any(Date),
         }),
