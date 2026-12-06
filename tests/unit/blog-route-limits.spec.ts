@@ -24,7 +24,10 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import blogRoutes from "../../apps/blog-service/src/routes/blog.routes";
-import { blogAuthenticatedRateLimiter } from "../../apps/blog-service/src/middleware/rateLimiter";
+import {
+  blogAuthenticatedRateLimiter,
+  blogPublicRateLimiter,
+} from "../../apps/blog-service/src/middleware/rateLimiter";
 
 const layers: any[] = (blogRoutes as any).stack.filter((layer: any) => layer.route);
 const routes = layers.map((layer) => ({
@@ -33,9 +36,20 @@ const routes = layers.map((layer) => ({
   handlers: layer.route.stack.map((step: any) => step.handle) as unknown[],
 }));
 
+// The public reads, by path. Two of them carry no limiter at all - that gap is a
+// filed row, not something this file can paper over - and the comments page,
+// added by row 377, carries the public limiter because it takes a page number.
+const PUBLIC_READS = ["/", "/:blogId", "/:blogId/comments"];
+
+// `/:blogId/comments` is both a public GET (row 377) and an authenticated POST,
+// so a route is identified by method and path, not by path alone.
+const isPublicRead = (route: { path: string; methods: string[] }) =>
+  route.methods.length === 1 &&
+  route.methods[0] === "get" &&
+  PUBLIC_READS.includes(route.path);
+
 it("rate-limits every authenticated blog route", () => {
-  const authenticated = routes.filter((route) => route.handlers.length > 1);
-  // Every route in the file except the two public reads.
+  const authenticated = routes.filter((route) => !isPublicRead(route));
   expect(authenticated.length).toBeGreaterThanOrEqual(18);
   for (const route of authenticated) {
     expect({ path: route.path, first: route.handlers[0] }).toEqual({
@@ -45,7 +59,15 @@ it("rate-limits every authenticated blog route", () => {
   }
 });
 
-it("leaves the public reads unlimited", () => {
+it("leaves the two original public reads unlimited", () => {
   const unguarded = routes.filter((route) => route.handlers.length === 1);
   expect(unguarded.map((route) => route.path).sort()).toEqual(["/", "/:blogId"]);
+});
+
+it("puts the comments page behind the public limiter", () => {
+  const comments = routes.find(
+    (route) => route.path === "/:blogId/comments" && route.methods.includes("get"),
+  );
+  expect(comments?.methods).toEqual(["get"]);
+  expect(comments?.handlers).toEqual([blogPublicRateLimiter, expect.any(Function)]);
 });

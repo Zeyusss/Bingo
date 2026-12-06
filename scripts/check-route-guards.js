@@ -327,6 +327,7 @@ const ALLOWED = [
   // Storefront reads.
   { method: "GET", path: "/blogs/", basis: "public-read", reason: "published posts" },
   { method: "GET", path: "/blogs/:blogId", basis: "public-read", reason: "a published post; the handler filters status=Accepted" },
+  { method: "GET", path: "/blogs/:blogId/comments", basis: "public-read", reason: "comments on a published post; the handler applies the same Accepted + not-deleted + author-not-deleted gate as the post read" },
   { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", 
     basis: "signed-link",
     proof: { file: "apps/product-service/src/routes/abandoned-cart.routes.ts", method: "get", route: "/unsubscribe-by-link", handler: "unsubscribeByLinkController", mustCall: "\\bisValidUnsubscribeToken\\s*\\(", before: "optOutOfCartEmails(", helper: { file: "packages/utils/unsubscribe-token.ts", mustCall: "\\.createHmac\\s*\\(" } },
