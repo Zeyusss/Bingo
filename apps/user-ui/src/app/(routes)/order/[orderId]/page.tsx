@@ -365,10 +365,10 @@ const page = () => {
         <div className="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">
           <p className="font-medium">{decline.line}</p>
           <p className="mt-1">
-            This order is still waiting for payment and will close on its own if
-            it isn&apos;t paid. Your items are still in your cart, so you can{" "}
+            Nothing was charged for this order. It will close on its own if it
+            isn&apos;t paid, and you can try the payment again from your{" "}
             <Link href="/cart" className="underline">
-              check out again
+              cart
             </Link>
             .
           </p>
