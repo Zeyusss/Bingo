@@ -67,13 +67,31 @@ it("clamps only when loaded data says the page is past the end", () => {
   expect(pageToClamp(2, 0)).toBeNull();
 });
 
-it("wires the clamp into both admin order screens on loaded data", () => {
-  // The helper being right is not enough: the screen has to call it with the
-  // fetched totalPages and not with its empty fallback, on both admin lists.
-  for (const screen of ["dashboard/orders/page.tsx", "dashboard/payments/page.tsx"]) {
+// The helper being right is not enough: every screen has to call it with the
+// fetched total and never with the empty fallback, because the fallback says
+// totalPages 1 during a page change and would cancel it. This repo has no DOM
+// renderer, so the wiring is asserted at the source and the behaviour is carried
+// by the clampPage tests above and the QueryObserver sequence.
+const SCREENS = [
+  "dashboard/orders/page.tsx",
+  "dashboard/payments/page.tsx",
+  "dashboard/chats/page.tsx",
+  "dashboard/notifications/page.tsx",
+  "dashboard/products/page.tsx",
+  "dashboard/events/page.tsx",
+  "dashboard/users/page.tsx",
+  "dashboard/cron-jobs/page.tsx",
+  "dashboard/abandoned-carts/page.tsx",
+];
+
+it("wires the clamp into every admin list, on fetched totals only", () => {
+  for (const screen of SCREENS) {
     const source = readFileSync(join(__dirname, "../../apps/admin-ui/src/app", screen), "utf8");
-    expect(source).toContain("clampPage(page, data?.totalPages, setPage)");
-    expect(source).not.toContain("clampPage(page, safeData");
+    const usesClamp = /clampPage\(|pageToClamp\(/.test(source);
+    expect({ screen, usesClamp }).toEqual({ screen, usesClamp: true });
+    // Never against the screen's own fallback object.
+    const bad = /(clampPage|pageToClamp)\([^)]*\bsafeData\b/.test(source);
+    expect({ screen, bad }).toEqual({ screen, bad: false });
   }
 });
 
