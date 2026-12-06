@@ -11,6 +11,7 @@ import cors from 'cors';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
+import { notFoundHandler } from '@packages/middleware/not-found';
 import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
@@ -66,6 +67,7 @@ app.use('/api/wishlist', wishlistRouter);
 app.use('/api/abandoned-cart', abandonedCartRouter); 
 
 
+app.use(notFoundHandler);
 app.use(createErrorLoggingMiddleware('product-service'));
 app.use(errorMiddleware)
 
