@@ -23,20 +23,43 @@ import { unset } from "@packages/libs/mongo/unset";
 // the order, so it is never closed as a replaced checkout.
 const LIVE_INTENT_STATUSES = new Set(["succeeded", "processing", "requires_capture"]);
 
+// The platform's cut of a card payment. One named rate instead of a literal
+// buried in the fee arithmetic, so the number that prices every card order can
+// be read and changed in one place. What is still missing is the ledger: the
+// fee is written only into the Stripe intent, so platform income can only be
+// reconstructed from Stripe, and an order does not carry the fee that was taken
+// on it (the other half of row 15).
+const PLATFORM_FEE_RATE = 0.1;
+
 // create payment intent
 // A slow address form or a 3-D Secure detour must not expire a live checkout:
-// every read slides the hold forward, up to the cap. Best effort, because a
-// Redis hiccup must not stop a buyer from paying.
+// every read slides the hold forward, up to the cap.
+//
+// A slide that fails is not best effort. The order's checkoutExpiresAt is what
+// the sweep reads, so a hold that was not moved forward is an order the sweep
+// will abandon while the buyer is still paying for it, and the money then has
+// to be given back for a purchase that should never have been taken. The
+// failure is returned rather than logged and forgotten, and the caller refuses
+// the payment instead of handing out a form.
+type CheckoutWindow =
+  | { ok: true; seconds: number }
+  | { ok: false; reason: "expired" | "not-held" };
+
 const slideCheckoutWindow = async (
   sessionId: string,
   session: any,
-): Promise<number> => {
+): Promise<CheckoutWindow> => {
   const startedAt = Date.parse(String(session?.startedAt ?? "")) || Date.now();
   const remainingMs = remainingCheckoutMs(startedAt, Date.now());
-  if (remainingMs <= 0) return 0;
+  if (remainingMs <= 0) return { ok: false, reason: "expired" };
   const seconds = Math.max(1, Math.floor(remainingMs / 1000));
   try {
-    await redis.expire(`payment-session:${sessionId}`, seconds);
+    // EXPIRE answers 0 for a key that is already gone and does not throw, so a
+    // hold that vanished between the read and here is caught by the result and
+    // not only by a Redis error: there is nothing left to slide, and the orders
+    // must not be paid for through a session that no longer exists.
+    const held = await redis.expire(`payment-session:${sessionId}`, seconds);
+    if (held === 0) return { ok: false, reason: "not-held" };
     if (session?.userId) {
       // The per-user pointer has to outlive its session, or a later checkout
       // would not find this one to release its stock.
@@ -48,18 +71,63 @@ const slideCheckoutWindow = async (
     });
   } catch (error) {
     console.error(`Could not extend checkout session ${sessionId}:`, error);
+    return { ok: false, reason: "not-held" };
   }
-  return seconds;
+  return { ok: true, seconds };
 };
 
-// The session's newest order, which is the one a buyer who is looking for their
-// checkout wants to open.
-const newestOrderOf = async (sessionId: string) =>
+// One refusal for both callers. The buyer is told the checkout cannot be held
+// and that nothing was charged, instead of being left on a page whose payment
+// would be refunded days later.
+const sendCheckoutNotHeld = (res: Response, reason: "expired" | "not-held") => {
+  if (reason === "expired") {
+    return sendApiError(
+      res,
+      404,
+      "Checkout expired. Please start checkout again.",
+    );
+  }
+  return res.status(503).json({
+    status: "error",
+    message:
+      "We could not hold this checkout open, so nothing has been charged. Please try again in a moment.",
+    code: "checkout_not_held",
+  });
+};
+
+// The order the payment actually completed. Asked for by status, not picked as
+// "newest": every order of a checkout is created in the same transaction, so
+// two of them can share a createdAt - a tie this codebase has already been
+// bitten by (orders.ts:243-246) - and "newest" then has no tiebreak at all. A
+// buyer with two orders in flight was sent to whichever row the database
+// happened to return, which can be a sibling that is still pending rather than
+// the one the money went to.
+//
+// The ordering is here for the case where more than one row is Paid: a
+// split-shop checkout marks every one of its orders Paid from the same intent,
+// so the status alone does not single out a row. (createdAt, id) makes the same
+// order come back on every read instead of whichever one the server returns
+// first.
+const paidOrderOf = async (sessionId: string) =>
+  prisma.orders.findFirst({
+    where: { sessionId, status: "Paid", isDeleted: false },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true },
+  });
+
+// Before the webhook lands, no order of the session reads Paid yet and the buyer
+// still has a checkout to be sent to. The session's first order is the one to
+// open, and the tie is broken by id so two reads of the same session never
+// disagree about which row that is.
+const firstOrderOf = async (sessionId: string) =>
   prisma.orders.findFirst({
     where: { sessionId, isDeleted: false },
-    orderBy: { createdAt: "desc" },
-    select: { id: true, status: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true },
   });
+
+const orderToOpen = async (sessionId: string) =>
+  (await paidOrderOf(sessionId)) ?? (await firstOrderOf(sessionId));
 
 // The buyer has already paid for this checkout: the payment succeeded and the
 // order is only waiting for its webhook. The 409 carries the order id so the
@@ -69,7 +137,7 @@ const sendAlreadyPaid = async (
   sessionId: string,
   orderId?: string | null
 ) => {
-  const id = orderId ?? (await newestOrderOf(sessionId))?.id;
+  const id = orderId ?? (await orderToOpen(sessionId))?.id;
   return res.status(409).json({
     status: "error",
     message: "The payment for this order has already gone through.",
@@ -81,7 +149,7 @@ const sendAlreadyPaid = async (
 // The payment is on its way and cannot be started again. The order id rides
 // along so the buyer can tap through instead of being told to look around.
 const sendPaymentProcessing = async (res: Response, sessionId: string) => {
-  const id = (await newestOrderOf(sessionId))?.id;
+  const id = (await orderToOpen(sessionId))?.id;
   return res.status(409).json({
     status: "error",
     message: "This payment is still being processed. Check your order in a moment.",
@@ -95,13 +163,9 @@ const sendPaymentProcessing = async (res: Response, sessionId: string) => {
 // order completed, so "start again from your cart" is a dead end for exactly the
 // person the payment worked for.
 const sendCheckoutClosed = async (res: Response, sessionId: string) => {
-  // The Paid row is asked for explicitly rather than picked as "newest": two
-  // orders created in the same transaction can share a createdAt, and this
-  // codebase has already been bitten by exactly that tie (orders.ts:243-246).
-  const paid = await prisma.orders.findFirst({
-    where: { sessionId, status: "Paid", isDeleted: false },
-    select: { id: true },
-  });
+  // Asked for by status rather than picked as "newest": see paidOrderOf above
+  // for the tie that makes "newest" the wrong question.
+  const paid = await paidOrderOf(sessionId);
   if (paid?.id) {
     return sendAlreadyPaid(res, sessionId, paid.id);
   }
@@ -145,13 +209,12 @@ export const createPaymentIntent = async (
       return sendApiError(res, 403, "Forbidden");
     }
 
-    // The buyer is at the payment step; keep the hold alive while they are.
-    if ((await slideCheckoutWindow(sessionId, session)) === 0) {
-      return sendApiError(
-        res,
-        404,
-        "Checkout expired. Please start checkout again.",
-      );
+    // The buyer is at the payment step; keep the hold alive while they are. The
+    // seconds it returns are the checkout's remaining window, and they are the
+    // TTL the session write below carries.
+    const window = await slideCheckoutWindow(sessionId, session);
+    if (!window.ok) {
+      return sendCheckoutNotHeld(res, window.reason);
     }
 
     const validSeller = session.sellers?.find(
@@ -255,7 +318,7 @@ export const createPaymentIntent = async (
     }
 
     const customerAmount = Math.round(expectedTotal * 100);
-    const platformFee = Math.floor(customerAmount * 0.1);
+    const platformFee = Math.floor(customerAmount * PLATFORM_FEE_RATE);
 
     // Remounts, double clicks and retries must not mint a second chargeable
     // intent for the same checkout. Reuse the intent the session already
@@ -386,8 +449,19 @@ export const createPaymentIntent = async (
     // Remember the intent on the session: retries reuse it, and the webhook
     // can tell its own delivery apart from a second intent paid for the
     // same checkout.
+    //
+    // The write carries the window's remaining seconds, not KEEPTTL. KEEPTTL
+    // leaves the key's expiry alone - and when the key is already gone it
+    // creates one with no expiry at all. This lands after the Stripe call, so
+    // the session can have expired in between, or a replaced checkout can have
+    // deleted it; either way the buyer's session then lived forever, pointing
+    // at orders the sweep was about to abandon, and a payment on it was still
+    // completed because the webhook claims abandoned orders too. XX keeps the
+    // same write from re-creating a key that is no longer there: a session that
+    // is gone stays gone instead of being resurrected by a request that started
+    // before it died.
     session.paymentIntentId = paymentIntent.id;
-    await redis.set(sessionKey, JSON.stringify(session), "KEEPTTL");
+    await redis.set(sessionKey, JSON.stringify(session), "EX", window.seconds, "XX");
 
     // Stamp the intent on the session's pending orders too: the redis session
     // expires after 10 minutes, but the cron, the recovery job and the webhook
@@ -1022,13 +1096,19 @@ export const createPaymentSession = async (
       });
     }
 
-    // Known edge, not handled here: the check-then-pay race. The intent status
-    // is read, and between that read and the claim below the buyer can pay. The
-    // order is then abandoned and its stock released while the money landed.
-    // The only cover is the webhook's replaced-session branch, which refunds a
-    // payment that arrives for a session the buyer has moved on from; there is
-    // no test that drives that sequence, and the stock has already gone back to
-    // the shelf by then.
+    // The check-then-pay race, and what covers it. The intent status is read
+    // before anything is closed, and between that read and the claim below the
+    // buyer can pay. Two things keep that from losing the money: an intent that
+    // is live - succeeded, processing, requires_capture - is never closed here
+    // (closeReplacedSession returns before it releases anything), and the claim
+    // is conditional on the order still reading pending_payment, so a webhook
+    // that landed first wins and this path leaves the order alone.
+    //
+    // Driven by create-payment-session.spec.ts: "leaves the old order pending
+    // when its intent has already been paid", "... when its intent cannot be
+    // read", "cancels every intent the replaced session could charge, once
+    // each", "keeps the old orders when one of its intents may still charge",
+    // and the stale-order sweep cases above.
     //
     // Whatever the pointer says, a buyer has one live checkout. An old
     // checkout whose window ran out (both redis keys expired, the buyer walked
@@ -1186,16 +1266,16 @@ export const verifyingPaymentSession = async (
       return sendApiError(res, 403, "Forbidden");
     }
 
-    const seconds = await slideCheckoutWindow(sessionId, session);
-    if (seconds === 0) {
-      // Past the cap: say it here, instead of letting the buyer fill in a
-      // payment form for a session that is about to be abandoned.
-      await redis.del(sessionKey);
-      return sendApiError(
-        res,
-        404,
-        "Checkout expired. Please start checkout again.",
-      );
+    const window = await slideCheckoutWindow(sessionId, session);
+    if (!window.ok) {
+      // Past the cap the session is over, so it is cleared here instead of
+      // letting the buyer fill in a payment form for it. A window that could
+      // not be held keeps its session: the failure is transient, and the same
+      // page can ask again.
+      if (window.reason === "expired") {
+        await redis.del(sessionKey);
+      }
+      return sendCheckoutNotHeld(res, window.reason);
     }
 
     return res.status(200).json({

@@ -84,8 +84,9 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
-import { createPaymentIntent } from "../../apps/order-service/src/controllers/order";
+import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
 import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
 
 const mockedRedis = redis as any;
 const db = prisma as any;
@@ -120,6 +121,9 @@ const validBody = {
 beforeEach(() => {
   jest.clearAllMocks();
   mockedRedis.get.mockResolvedValue(JSON.stringify(session));
+  // EXPIRE answers 1 for a key it renewed. A key that is gone answers 0 instead
+  // of throwing, which is what one of the cases below is about.
+  mockedRedis.expire.mockResolvedValue(1);
   // clearAllMocks keeps implementations, so the defaults are re-stated here:
   // one live order, and an order to send the buyer to.
   db.orders.count.mockResolvedValue(1);
@@ -217,6 +221,99 @@ describe("createPaymentIntent", () => {
     });
   });
 
+  // A session can hold more than one order: the cart is split per shop and every
+  // order is created in one transaction, so two of them can share a createdAt.
+  // "Newest" has no tiebreak there, and it can land on the sibling that is still
+  // pending - which is not the order the money went to.
+  it("opens the order the payment completed, not the newest sibling", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_paid" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_paid",
+      status: "succeeded",
+    });
+    db.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === "Paid"
+        ? { id: "order-paid" }
+        : { id: "order-pending-newest", status: "pending_payment" },
+    );
+
+    const { res } = await call(validBody);
+
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-paid" },
+    });
+  });
+
+  // A split-shop checkout marks every one of its orders Paid from the same
+  // intent, so "the Paid row" is not one row. Without an ordering the read
+  // returns whichever the server feels like, and the buyer is sent to a
+  // different order on two reads of the same checkout.
+  it("opens the same Paid order every time when a split checkout paid more than one", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_paid" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_paid",
+      status: "succeeded",
+    });
+    // An unordered read comes back as the second row; the ordered one as the first.
+    type OrderQuery = { where?: { status?: string }; orderBy?: unknown };
+    db.orders.findFirst.mockImplementation(async (args: OrderQuery) =>
+      args?.where?.status !== "Paid"
+        ? { id: "order-pending", status: "pending_payment" }
+        : args?.orderBy
+          ? { id: "order-paid-first" }
+          : { id: "order-paid-second" },
+    );
+
+    const { res } = await call(validBody);
+
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ details: { orderId: "order-paid-first" } }),
+    );
+    const paidRead = db.orders.findFirst.mock.calls.find(
+      ([args]: [OrderQuery]) => args?.where?.status === "Paid",
+    );
+    expect(paidRead?.[0]?.orderBy).toEqual([
+      { createdAt: "asc" },
+      { id: "asc" },
+    ]);
+  });
+
+  // The webhook has not landed yet, so nothing reads Paid. The buyer is still
+  // owed a destination, and it has to be the same one on every read rather than
+  // whichever row happens to come back first.
+  it("opens the session's first order when none of them reads Paid yet", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_inflight" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_inflight",
+      status: "processing",
+    });
+    db.orders.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.status === "Paid") return null;
+      // What a "newest first" read would have opened, versus the first order.
+      return args?.orderBy?.[0]?.createdAt === "asc"
+        ? { id: "order-first" }
+        : { id: "order-newest", status: "pending_payment" };
+    });
+
+    const { res } = await call(validBody);
+
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This payment is still being processed. Check your order in a moment.",
+      code: "payment_processing",
+      details: { orderId: "order-first" },
+    });
+  });
+
   // The live-order check is a read-then-act: the session write lands after the
   // Stripe call, so a cancellation can close the orders in between. A minted
   // intent nobody can pay for has to be taken back out of circulation.
@@ -233,11 +330,7 @@ describe("createPaymentIntent", () => {
       code: "checkout_closed",
     });
     // The dead intent is not written onto the session as the one to charge.
-    expect(mockedRedis.set).not.toHaveBeenCalledWith(
-      "payment-session:session-1",
-      expect.stringContaining("pi_1"),
-      "KEEPTTL",
-    );
+    expect(mockedRedis.set).not.toHaveBeenCalled();
   });
 
   // The common ordering: the webhook already completed the order, so nothing is
@@ -279,6 +372,69 @@ describe("createPaymentIntent", () => {
       code: "payment_already_succeeded",
       details: { orderId: "order-1" },
     });
+  });
+
+  // A hold that could not be slid forward is a hold the sweep will release, and
+  // money taken on it has to be given back later. The buyer is refused instead
+  // of being handed a payment form for an order that is already on its way out.
+  it("refuses to start a payment when the checkout window cannot be extended", async () => {
+    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo is down"));
+
+    const { res, next } = await call(validBody);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "We could not hold this checkout open, so nothing has been charged. Please try again in a moment.",
+      code: "checkout_not_held",
+    });
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses to start a payment when the window's Redis hold cannot be extended", async () => {
+    mockedRedis.expire.mockRejectedValueOnce(new Error("redis is down"));
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // EXPIRE answers 0, not an error, for a key that is already gone: the session
+  // expired between the read at the top and this call. There is no hold left to
+  // slide, so the payment must not start either.
+  it("refuses to start a payment when the session's key is already gone", async () => {
+    mockedRedis.expire.mockResolvedValueOnce(0);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_not_held" }),
+    );
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // The verify call is what puts a payment form on screen, so a session whose
+  // hold could not be extended must not get one there either.
+  it("does not show a payment form for a window that could not be held", async () => {
+    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo is down"));
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_not_held" }),
+    );
   });
 
   it("asks for a session id", async () => {
@@ -393,12 +549,34 @@ describe("createPaymentIntent", () => {
       },
       { idempotencyKey: "pi-session-1-20000" },
     );
-    // the session remembers the intent so retries and the webhook can match it
+    // the session remembers the intent so retries and the webhook can match it,
+    // and it keeps the checkout window as its expiry rather than losing it
     expect(mockedRedis.set).toHaveBeenCalledWith(
       "payment-session:session-1",
       expect.stringContaining('"paymentIntentId":"pi_1"'),
-      "KEEPTTL",
+      "EX",
+      RESERVATION_MINUTES * 60,
+      "XX",
     );
+  });
+
+  // The write lands after the Stripe call, so the key can be gone by then: it
+  // expired, or a replaced checkout deleted it. KEEPTTL on a missing key creates
+  // one with no expiry at all, which left the session alive forever, pointing at
+  // orders the sweep was about to abandon. The write carries the window's
+  // remaining seconds, and XX keeps it from re-creating a key that is gone.
+  it("writes the session back with the checkout window's TTL, and never re-creates it", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, startedAt: new Date().toISOString() }),
+    );
+
+    await call(validBody);
+
+    const [, , flag, seconds, onlyIfPresent] = mockedRedis.set.mock.calls.at(-1);
+    expect(flag).toBe("EX");
+    // A full reservation window, because the session was started just now.
+    expect(seconds).toBe(RESERVATION_MINUTES * 60);
+    expect(onlyIfPresent).toBe("XX");
   });
 
   it("reuses the session's open intent instead of minting a second one", async () => {
