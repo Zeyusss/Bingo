@@ -120,7 +120,9 @@ router.patch(
   isAdmin,
   restoreSeller,
 );
-router.get("/get-all", getAllCustomizations);
+// The customization list is admin data like every read above it; this route was
+// the one registered without the guards its neighbours carry.
+router.get("/get-all", isAuthenticated, isAdmin, getAllCustomizations);
 // Admin Notification routes
 router.get(
   "/get-all-notifications",

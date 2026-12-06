@@ -28,6 +28,7 @@ import {
 
 import { isSeller, isAdmin, isUser } from "@packages/middleware/authorizeRoles";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
+import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
 
 const router = Router();
 
@@ -60,21 +61,24 @@ router.delete("/:blogId", isAuthenticated, isSeller, deleteBlog);
 // Get all blogs with optional status filter
 router.get("/admin/all", isAuthenticated, isAdmin, getAllBlogsForAdmin);
 
+// Moderation writes change what the public reads, so they take a fresh admin
+// session like every other admin write.
+
 // Publish a pending blog post
-router.put("/admin/:blogId/publish", isAuthenticated, isAdmin, publishBlog);
+router.put("/admin/:blogId/publish", isAuthenticatedFresh, isAdmin, publishBlog);
 
 // Reject a pending blog post
-router.put("/admin/:blogId/reject", isAuthenticated, isAdmin, rejectBlog);
+router.put("/admin/:blogId/reject", isAuthenticatedFresh, isAdmin, rejectBlog);
 
 // Remove an accepted or rejected post outright (soft delete)
-router.delete("/admin/:blogId", isAuthenticated, isAdmin, deleteBlogByAdmin);
+router.delete("/admin/:blogId", isAuthenticatedFresh, isAdmin, deleteBlogByAdmin);
 
 // Remove a comment directly, without waiting for a report against it
-router.delete("/admin/comments/:commentId", isAuthenticated, isAdmin, deleteCommentByAdmin);
+router.delete("/admin/comments/:commentId", isAuthenticatedFresh, isAdmin, deleteCommentByAdmin);
 
 // Comment report management routes
 router.get("/admin/reports", isAuthenticated, isAdmin, getCommentReports);
-router.put("/admin/reports/:reportId/review", isAuthenticated, isAdmin, reviewCommentReport);
+router.put("/admin/reports/:reportId/review", isAuthenticatedFresh, isAdmin, reviewCommentReport);
 
 // Image upload route
 router.post("/upload-image", isAuthenticated, isSeller, uploadBlogImage);
