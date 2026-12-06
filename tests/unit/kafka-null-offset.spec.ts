@@ -85,6 +85,19 @@ it("commits past a message with no value instead of leaving its offset behind", 
   expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("has no value"));
 });
 
+it("commits past a payload that parses to null instead of losing the batch", async () => {
+  // JSON.parse("null") is null, not an error, so the parse-failure fallback
+  // never ran and event.action threw inside the batch: after the queue was
+  // emptied and before the commit, so the batch was lost and the same records
+  // came back on every pass.
+  await queueKafkaMessage(message("12", Buffer.from("null")));
+
+  await expect(processQueue()).resolves.toBeUndefined();
+  expect(mockConsumer.commitOffsets).toHaveBeenCalledWith([
+    { topic: TOPIC, partition: 0, offset: "13" },
+  ]);
+});
+
 it("still commits past a message that is not valid JSON", async () => {
   await queueKafkaMessage(message("9", Buffer.from("{not json")));
   await processQueue();

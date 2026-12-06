@@ -50,6 +50,21 @@ it("renders a 200 with an empty body instead of throwing", () => {
   expect(html).not.toContain("Top Abandoned Products");
 });
 
+it("renders a partial funnel instead of crashing one level down", () => {
+  const html = renderWithBody({ funnel: { totalCheckoutsStarted: 12 } });
+
+  expect(html).toContain(">12<");
+  expect(html).toContain("Checkouts Started");
+});
+
+it("shows the failure card for a 2xx that says success:false", () => {
+  const html = renderWithBody({ success: false, message: "boom" });
+
+  expect(html).toContain("Failed to load funnel data");
+  // An all-zero funnel that reads as real data is the failure mode this avoids.
+  expect(html).not.toContain("Checkouts Started");
+});
+
 it("renders a body with the funnel but no products list", () => {
   const html = renderWithBody({
     funnel: { totalCheckoutsStarted: 12, totalCompleted: 3, totalAbandoned: 9, conversionRate: 25, abandonmentRate: 75 },
