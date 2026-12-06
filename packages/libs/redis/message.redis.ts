@@ -55,6 +55,10 @@ export const getUnseenCount = async (
   }
 };
 
+// Nothing in the inbox calls this now: the badge is cleared per message, by the
+// socket, from the keys the client rendered. It stays because it is the only
+// thing that deletes the retired counter key, which has no TTL of its own, and
+// because a full reset is still a real thing to want.
 export const clearUnseenCount = async (
   receiverType: "user" | "seller",
   conversationId: string
