@@ -68,6 +68,36 @@ const explain = (violations: { route?: any; file?: string; message: string }[]) 
 const fixtureViolations = (name: string) => checkRouteGuards(fixture(name), ALLOWED, []).violations;
 const fixtureRules = (name: string) => fixtureViolations(name).map((v) => v.rule);
 
+// Row 485: the three services that carried no CSRF check on their writes. Their
+// route files are read by the checker now, so a write added there without one
+// fails here rather than shipping the gap. Removing a file from that list is the
+// way this coverage would quietly disappear, so it is asserted.
+describe("the services row 484 brought under the CSRF rule", () => {
+  const scoped = () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "../../scripts/check-route-guards.js"),
+      "utf8",
+    );
+    const block = /const CSRF_SCOPED_FILES = \[([\s\S]*?)\];/.exec(source);
+    return (block?.[1] ?? "").match(/"[^"]+"/g) ?? [];
+  };
+
+  it("reads chatting-service, order-service and product-service writes", () => {
+    const files = scoped().map((f) => f.replace(/"/g, ""));
+
+    for (const file of [
+      "apps/chatting-service/src/routes/chat.routes.ts",
+      "apps/order-service/src/routes/order.routes.ts",
+      "apps/product-service/src/routes/product.routes.ts",
+      "apps/product-service/src/routes/cart.routes.ts",
+      "apps/product-service/src/routes/wishlist.routes.ts",
+      "apps/product-service/src/routes/abandoned-cart.routes.ts",
+    ]) {
+      expect(files).toContain(file);
+    }
+  });
+});
+
 describe("route guards", () => {
   it("gives every handler the guard its path and method imply", () => {
     const { routes, violations } = checkRouteGuards();

@@ -3,7 +3,11 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.e
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET");
+// REFRESH_TOKEN_SECRET is what the CSRF check verifies with - the token is an
+// HMAC of the refresh session keyed from it - so a service without it would
+// refuse every write it guards (row 484). Missing is a boot failure, not a
+// runtime 403 nobody can explain.
+requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET");
 
 import { installGracefulShutdown, registeredJobSpecs } from "@packages/libs/lifecycle";
 import { publishJobRegistry, publicJobRecordHealth } from "@packages/libs/job-runs";

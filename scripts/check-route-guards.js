@@ -236,6 +236,12 @@ const CSRF_SCOPED_FILES = [
   "apps/blog-service/src/routes/blog.routes.ts",
   "apps/seller-service/src/routes/seller.routes.ts",
   "apps/admin-service/src/routes/admin.routes.ts",
+  "apps/chatting-service/src/routes/chat.routes.ts",
+  "apps/order-service/src/routes/order.routes.ts",
+  "apps/product-service/src/routes/product.routes.ts",
+  "apps/product-service/src/routes/cart.routes.ts",
+  "apps/product-service/src/routes/wishlist.routes.ts",
+  "apps/product-service/src/routes/abandoned-cart.routes.ts",
 ];
 
 // The checks that actually verify something, by exact name.
@@ -253,6 +259,18 @@ const CSRF_ANY_ROUTES = new Set([
   "POST /api/refresh-token",
   "POST /api/logout-user",
   "POST /api/logout-seller",
+  // Row 485: taking a chat message back is the one write both sides make - a
+  // buyer retracts what they sent, a seller the same - and `deleteMessage`
+  // (apps/chatting-service/src/controllers/chatting.ts) decides the acting
+  // identity itself: its `actingRole`/`callerId` block refuses anything that is
+  // neither, and it compares that identity to the message's senderType before
+  // writing. So this route serves whichever session the browser presented, which
+  // is the test the comment above states for anyCsrf, and the token proves
+  // same-origin intent rather than authorization. It is not a widened role check:
+  // userCsrf would refuse every seller, sellerCsrf every buyer, and
+  // requireCsrf(["user","seller"]) would accept either session's token for
+  // either actor.
+  "DELETE /chatting/api/message/:messageId",
 ]);
 const CSRF_EXEMPT = new Set(
   [...NO_SESSION_ROUTES].filter(
@@ -1210,7 +1228,11 @@ function checkRouteGuards(
     // Exact names, not a pattern: issueCsrfCookie only sets a token and checks
     // nothing, so a route that carried it alone would read as covered while every
     // request through it went unchecked.
+    // The register names files in this repo. A fixture tree copies those paths
+    // on purpose to test other rules, and its routes are not the ones the
+    // register is about, so the rule reads the real tree only.
     if (
+      root === ROOT &&
       CSRF_SCOPED_FILES.includes(route.file) &&
       ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
       !CSRF_EXEMPT.has(`${route.method} ${route.path}`)

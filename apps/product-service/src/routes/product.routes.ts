@@ -1,3 +1,4 @@
+import { requireCsrf } from "@packages/middleware/csrf";
 import express, { Router } from "express";
 import {
   getCategoriesWithCount,
@@ -58,19 +59,27 @@ import { auditRoute } from "@packages/libs/audit/audit-log";
 
 const router: Router = express.Router();
 
+// Row 485: the repo's double-submit check, scoped to the role each route
+// already guards (packages/middleware/csrf.ts, the same wrappers admin-service,
+// blog-service and seller-service build). The names are the ones
+// scripts/check-route-guards.js reads, so a write added without one fails there
+// instead of shipping the gap.
+const userCsrf = requireCsrf(["user"]);
+const sellerCsrf = requireCsrf(["seller"]);
+const adminCsrf = requireCsrf(["admin"]);
+
 router.get("/get-categories", getCategories);
 // storefront analytics events for the logged-in user
-router.post("/track-event", isAuthenticated, hasUserAccount, trackEvent);
+router.post("/track-event", isAuthenticated, hasUserAccount, userCsrf, trackEvent);
 // product reviews (authenticated users)
 // A review changes the rating the cached lists show, so it clears them too.
-router.post("/create-review", isAuthenticated, hasUserAccount, clearProductListCache, createProductReview);
-router.delete("/delete-review", isAuthenticated, hasUserAccount, clearProductListCache, deleteProductReview);
+router.post("/create-review", isAuthenticated, hasUserAccount, clearProductListCache, userCsrf, createProductReview);
+router.delete("/delete-review", isAuthenticated, hasUserAccount, clearProductListCache, userCsrf, deleteProductReview);
 router.post(
   "/create-discount-code",
   isAuthenticated,
   isVerifiedSeller,
-  auditRoute("discount.create", "discount", { bodyKey: "discount_code" }),
-  createDiscountCodes
+  auditRoute("discount.create", "discount", { bodyKey: "discount_code" }), sellerCsrf, createDiscountCodes
 );
 router.get("/get-seller-categories", isAuthenticated, isVerifiedSeller, getSellerProductCategories);
 router.get("/get-discount-codes", isAuthenticated, isVerifiedSeller, getDiscountCodes);
@@ -78,29 +87,25 @@ router.delete(
   "/delete-discount-code/:id",
   isAuthenticated,
   isVerifiedSeller,
-  auditRoute("discount.delete", "discount", { idParam: "id" }),
-  deleteDiscountCode
+  auditRoute("discount.delete", "discount", { idParam: "id" }), sellerCsrf, deleteDiscountCode
 );
 router.post(
   "/upload-product-image",
   isAuthenticated,
-  isVerifiedSeller,
-  uploadProductImage
+  isVerifiedSeller, sellerCsrf, uploadProductImage
 );
 router.delete(
   "/delete-product-image",
   isAuthenticated,
   isVerifiedSeller,
-  auditRoute("product.image_delete", "image"),
-  deleteProductImage
+  auditRoute("product.image_delete", "image"), sellerCsrf, deleteProductImage
 );
 router.post(
   "/create-product",
   isAuthenticated,
   isVerifiedSeller,
   auditRoute("product.create", "product", { bodyKey: "newProduct" }),
-  clearProductListCache,
-  createProduct
+  clearProductListCache, sellerCsrf, createProduct
 );
 router.get("/get-shop-products", isAuthenticated, isVerifiedSeller, getShopProducts);
 
@@ -109,32 +114,28 @@ router.delete(
   isAuthenticated,
   isVerifiedSeller,
   auditRoute("product.delete", "product", { idParam: "productId" }),
-  clearProductListCache,
-  deleteProduct
+  clearProductListCache, sellerCsrf, deleteProduct
 );
 router.put(
   "/update-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
   auditRoute("product.update", "product", { idParam: "productId" }),
-  clearProductListCache,
-  updateProduct
+  clearProductListCache, sellerCsrf, updateProduct
 );
 router.put(
   "/update-product-images/:productId",
   isAuthenticated,
   isVerifiedSeller,
   auditRoute("product.images_update", "product", { idParam: "productId" }),
-  clearProductListCache,
-  updateProductImages
+  clearProductListCache, sellerCsrf, updateProductImages
 );
 router.put(
   "/restore-product/:productId",
   isAuthenticated,
   isVerifiedSeller,
   auditRoute("product.restore", "product", { idParam: "productId" }),
-  clearProductListCache,
-  restoreProduct
+  clearProductListCache, sellerCsrf, restoreProduct
 );
 
 // Admin moderation routes. The seller routes above insist on a verified seller
@@ -144,22 +145,19 @@ router.delete(
   "/admin-delete-product/:productId",
   isAuthenticatedFresh,
   isAdmin,
-  clearProductListCache,
-  adminDeleteProduct
+  clearProductListCache, adminCsrf, adminDeleteProduct
 );
 router.put(
   "/admin-update-product/:productId",
   isAuthenticatedFresh,
   isAdmin,
-  clearProductListCache,
-  adminUpdateProduct
+  clearProductListCache, adminCsrf, adminUpdateProduct
 );
 router.put(
   "/admin-restore-product/:productId",
   isAuthenticatedFresh,
   isAdmin,
-  clearProductListCache,
-  adminRestoreProduct
+  clearProductListCache, adminCsrf, adminRestoreProduct
 );
 
 router.get("/get-all-products", getAllProducts);

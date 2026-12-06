@@ -2,7 +2,11 @@ import * as dotenv from 'dotenv';
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 dotenv.config();
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
+// REFRESH_TOKEN_SECRET is what the CSRF check verifies with - the token is an
+// HMAC of the refresh session keyed from it - so a service without it would
+// refuse every write it guards (row 484). Missing is a boot failure, not a
+// runtime 403 nobody can explain.
+requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import  cookieParser from 'cookie-parser';
 import express from "express";
