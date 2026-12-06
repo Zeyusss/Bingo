@@ -721,6 +721,15 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
     cancellation_reason: "abandoned",
   };
 
+  // The session is what says which intent is current: the orders keep the
+  // original one stamped until the succeeded handler writes the paying one. A
+  // test that expects a cancellation to close orders has to store the intent on
+  // the session, the way create-payment-intent does.
+  const sessionStores = (paymentIntentId: string | null) =>
+    cache.get.mockResolvedValue(
+      paymentIntentId ? JSON.stringify({ paymentIntentId }) : null,
+    );
+
   it("records a declined payment on the orders still waiting", async () => {
     db.orders.updateMany.mockResolvedValue({ count: 2 });
     const { res } = await run(intent, "payment_intent.payment_failed");
@@ -741,6 +750,7 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
   });
 
   it("cancels the orders of a canceled intent and gives their stock back", async () => {
+    sessionStores("pi_1");
     db.orders.findMany.mockResolvedValue([
       { id: "o1", items: [{ productId: "p1", quantity: 2 }] },
       { id: "o2", items: [{ productId: "p2", quantity: 1 }] },
@@ -763,11 +773,45 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
   });
 
   it("releases nothing when a repeated delivery finds the orders already closed", async () => {
+    sessionStores("pi_1");
     db.orders.findMany.mockResolvedValue([{ id: "o1", items: [{ productId: "p1", quantity: 2 }] }]);
     db.orders.updateMany.mockResolvedValue({ count: 0 });
 
     await run(intent, "payment_intent.canceled");
 
     expect(releaseReservation).not.toHaveBeenCalled();
+  });
+
+  // A session can hold a replacement: when its intent can no longer be paid,
+  // create-payment-intent mints a new one keyed on the intent it replaces. The
+  // orders keep the original intent stamped, so an event for the superseded one
+  // must not close orders the live intent is about to charge.
+  it("leaves the orders open when a newer intent has replaced the canceled one", async () => {
+    sessionStores("pi_2");
+    db.orders.findMany.mockResolvedValue([{ id: "o1", items: [{ productId: "p1", quantity: 2 }] }]);
+
+    const { res } = await run(intent, "payment_intent.canceled");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(releaseReservation).not.toHaveBeenCalled();
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("on payment pi_2"));
+    // Acknowledged and marked done: a redelivery of a superseded cancellation
+    // has nothing to redo either.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_r1", "processed", "EX", 86400);
+  });
+
+  // The sweep abandons orders whose session window ran out, so an event that
+  // arrives after the session is gone strands nothing by doing nothing.
+  it("closes nothing when the session is no longer stored", async () => {
+    sessionStores(null);
+    db.orders.findMany.mockResolvedValue([{ id: "o1", items: [{ productId: "p1", quantity: 2 }] }]);
+
+    const { res } = await run(intent, "payment_intent.canceled");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(releaseReservation).not.toHaveBeenCalled();
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("no longer stored"));
   });
 });

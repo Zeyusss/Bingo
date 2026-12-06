@@ -13,6 +13,7 @@ jest.mock("stripe", () => {
       create: jest.fn().mockResolvedValue({ id: "pi_1", client_secret: "secret_123" }),
       retrieve: jest.fn(),
       update: jest.fn(),
+      cancel: jest.fn().mockResolvedValue({ id: "pi_1", status: "canceled" }),
     };
     constructor() {
       // the controller builds one client at import time; keep it for assertions
@@ -40,7 +41,16 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    orders: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // How many orders of this session can still be paid for. Default: one, so
+      // the closed-checkout guard is not what the other cases are testing.
+      count: jest.fn().mockResolvedValue(1),
+      findFirst: jest.fn().mockResolvedValue({ id: "order-1" }),
+    },
     products: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -73,10 +83,12 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import redis from "@packages/libs/redis";
+import prisma from "@packages/libs/prisma";
 import { createPaymentIntent } from "../../apps/order-service/src/controllers/order";
 import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 
 const mockedRedis = redis as any;
+const db = prisma as any;
 
 const session = {
   userId: "user-1",
@@ -108,9 +120,167 @@ const validBody = {
 beforeEach(() => {
   jest.clearAllMocks();
   mockedRedis.get.mockResolvedValue(JSON.stringify(session));
+  // clearAllMocks keeps implementations, so the defaults are re-stated here:
+  // one live order, and an order to send the buyer to.
+  db.orders.count.mockResolvedValue(1);
+  // No Paid row by default: the closed-checkout branch asks for one explicitly.
+  db.orders.findFirst.mockImplementation(async (args: any) =>
+    args?.where?.status === "Paid" ? null : { id: "order-1", status: "pending_payment" },
+  );
 });
 
 describe("createPaymentIntent", () => {
+  // A session can outlive its orders: the cancellation closes them, the session
+  // lives on for its window, and a reload mints an intent for a checkout with
+  // nothing left to pay for. The buyer pays it and the money arrives as an admin
+  // notification instead of an order.
+  it("refuses a session whose orders are all closed", async () => {
+    db.orders.count.mockResolvedValue(0);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This checkout has closed. Please start again from your cart.",
+      code: "checkout_closed",
+    });
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // The succeeded handler completes abandoned orders too, so a sweep-abandoned
+  // order can still be paid for and must not be refused here.
+  it("still lets a checkout with an abandoned order be paid", async () => {
+    db.orders.count.mockResolvedValue(1);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    expect(db.orders.count).toHaveBeenCalledWith({
+      where: {
+        sessionId: "session-1",
+        status: { in: ["pending_payment", "abandoned"] },
+        isDeleted: false,
+      },
+    });
+  });
+
+  // A succeeded intent means the buyer has paid; the order may still read
+  // pending_payment only because the webhook has not landed. Minting a payable
+  // replacement here lets them pay twice on a page that just told them it
+  // worked, and the live-orders guard cannot catch it - the order is still
+  // pending_payment.
+  it("never replaces a succeeded intent, and sends the buyer to the order", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_paid" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_paid",
+      status: "succeeded",
+    });
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-1" },
+    });
+  });
+
+  // A payment in flight has the same shape as a succeeded one: the money is on
+  // its way, so a second intent would be a second charge.
+  it("never replaces an intent that is still processing", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_inflight" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_inflight",
+      status: "processing",
+    });
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This payment is still being processed. Check your order in a moment.",
+      code: "payment_processing",
+      // The buyer whose card is still settling is the one who wants to tap
+      // through, so the order id rides along like the already-paid refusal.
+      details: { orderId: "order-1" },
+    });
+  });
+
+  // The live-order check is a read-then-act: the session write lands after the
+  // Stripe call, so a cancellation can close the orders in between. A minted
+  // intent nobody can pay for has to be taken back out of circulation.
+  it("cancels an intent it minted after the orders closed underneath it", async () => {
+    db.orders.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This checkout has closed. Please start again from your cart.",
+      code: "checkout_closed",
+    });
+    // The dead intent is not written onto the session as the one to charge.
+    expect(mockedRedis.set).not.toHaveBeenCalledWith(
+      "payment-session:session-1",
+      expect.stringContaining("pi_1"),
+      "KEEPTTL",
+    );
+  });
+
+  // The common ordering: the webhook already completed the order, so nothing is
+  // left to pay for and the cart was cleared when it completed. Sending this
+  // buyer to "start again from your cart" is a dead end; their order is where
+  // they belong.
+  it("sends a buyer whose order already completed to the order, not the cart", async () => {
+    db.orders.count.mockResolvedValue(0);
+    db.orders.findFirst.mockResolvedValue({ id: "order-paid", status: "Paid" });
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-paid" },
+    });
+  });
+
+  // The create response is status-checked too: a lost session write makes the
+  // key replay a replacement, and Stripe can hand back an intent that has
+  // already been paid.
+  it("does not hand out a payment form for an intent that create returned as paid", async () => {
+    (globalThis as any).__stripe.paymentIntents.create.mockResolvedValueOnce({
+      id: "pi_replayed",
+      status: "succeeded",
+      client_secret: "secret_replayed",
+    });
+
+    const { res } = await call(validBody);
+
+    expect(res.send).not.toHaveBeenCalledWith({ clientSecret: "secret_replayed" });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-1" },
+    });
+  });
+
   it("asks for a session id", async () => {
     const { res } = await call({ amount: 200, sellerStripeAccountId: "acct_1" });
 
@@ -283,5 +453,52 @@ describe("createPaymentIntent", () => {
 
     expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalled();
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  // Stripe answers a repeated idempotency key with the object it already holds.
+  // Keyed only on session and amount, a replacement recomputed the dead intent's
+  // key and Stripe handed back its secret: the buyer got a payment form that
+  // could never be confirmed. The intent being replaced is what makes the key
+  // new, and it is the only thing that can, because an intent id is minted once
+  // and a session never points back at one it has left.
+  it("keys a replacement on the intent it replaces", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_canceled" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_canceled",
+      status: "canceled",
+    });
+
+    await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.anything(),
+      { idempotencyKey: "pi-session-1-20000-replacing-pi_canceled" },
+    );
+  });
+
+  // Two requests can read the session before either writes its replacement. Both
+  // compute the key from what the session stored, so both ask for the same one
+  // and Stripe creates a single intent rather than two that could both be paid.
+  it("computes the same key for a duplicate that raced the replacement", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_canceled" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_canceled",
+      status: "canceled",
+    });
+
+    await call(validBody);
+    await call(validBody);
+
+    const keys = (globalThis as any).__stripe.paymentIntents.create.mock.calls.map(
+      (c: any[]) => c[1].idempotencyKey,
+    );
+    expect(keys).toEqual([
+      "pi-session-1-20000-replacing-pi_canceled",
+      "pi-session-1-20000-replacing-pi_canceled",
+    ]);
   });
 });
