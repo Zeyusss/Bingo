@@ -307,6 +307,57 @@ describe("every route carries its guard", () => {
       });
     });
 
+    describe("a reason that leans on a guard has to say so in `guard` (row 288)", () => {
+      const read = (reason: string, extra: object = {}) => ({
+        method: "GET",
+        path: "/product/api/private-thing",
+        basis: "public-read",
+        reason,
+        ...extra,
+      });
+
+      it("does not waive an unguarded entry whose reason names a guard function", () => {
+        // The route has no guard at all. Before this rule the entry waived it on
+        // the strength of a sentence the checker never looked at.
+        const rules = rulesWith("unguarded-read", [read("a buyer's own rows; hasUserAccount refuses sellers")]);
+        expect(rules).toContain("allowance-basis");
+        expect(rules).toContain("unguarded-route");
+      });
+
+      it("does not waive an unguarded entry whose reason leans on a guard in prose", () => {
+        for (const reason of ["only for logged in buyers", "guarded upstream", "requires a login", "the caller is authenticated"]) {
+          const rules = rulesWith("unguarded-read", [read(reason)]);
+          expect(rules).toContain("allowance-basis");
+          expect(rules).toContain("unguarded-route");
+        }
+      });
+
+      it("refuses a guarded entry whose reason names a different guard than its field", () => {
+        const problems = entryProblems({
+          method: "POST",
+          path: "/p",
+          basis: "guarded",
+          guard: "auth",
+          reason: "hasUserAccount refuses a seller session",
+        } as any);
+        expect(problems.join("\n")).toMatch(/says hasUserAccount.*user-account/);
+      });
+
+      it("accepts a reason that names the guard its field carries, and does not confuse isAuthenticatedFresh with isAuthenticated", () => {
+        const ok = (guard: string, reason: string) =>
+          entryProblems({ method: "POST", path: "/p", basis: "guarded", guard, reason } as any);
+        expect(ok("user-account", "hasUserAccount refuses a seller session")).toEqual([]);
+        expect(ok("auth", "isAuthenticated is the whole check")).toEqual([]);
+        expect(ok("auth+fresh", "isAuthenticatedFresh is the whole check")).toEqual([]);
+        expect(ok("auth", "isAuthenticatedFresh is the whole check").join("")).toMatch(/auth\+fresh/);
+      });
+
+      it("still accepts a plain public reason", () => {
+        expect(entryProblems(read("the storefront's three-product rail") as any)).toEqual([]);
+        expect(entryProblems(read("sign-in") as any)).toEqual([]);
+      });
+    });
+
     it("never lets an entry cover a method its basis does not", () => {
       expect(entryProblems({ method: "DELETE", path: "/p", basis: "signed-link", reason: "r" } as any).length).toBeGreaterThan(0);
       expect(entryProblems({ method: "GET", path: "/p", basis: "no-session", reason: "r" } as any).length).toBeGreaterThan(0);

@@ -134,6 +134,13 @@ const NO_SESSION_ROUTES = new Set([
   "POST /api/logout-seller",
 ]);
 const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
+// What a reason says when it leans on a guard. The names in GUARDS are exact:
+// a reason that names one must carry that guard's value in `guard`. The prose
+// forms are looser ("guarded", "requires a login", "signed in"): an entry with
+// no `guard` may not use them, because prose is the thing 288 found waiving
+// unconditionally.
+const GUARD_PROSE = /\b(guarded|gated|authenticated|requires? (?:an? )?(?:login|sign-?in|session|account)|(?:logged|signed)[- ]in)\b/i;
+const guardNamesIn = (text) => Object.keys(GUARDS).filter((name) => new RegExp(`\\b${name}\\b`).test(text));
 const ROLE_WORDS = /\b(buyers?|customers?|sellers?|admins?|users?|shoppers?)\b/i;
 
 // What an entry may claim, checked against what its basis can prove. Returns the
@@ -156,6 +163,16 @@ function entryProblems(entry, root = ROOT) {
   if (entry.guard && !Object.values(GUARDS).includes(entry.guard)) out.push(`${where} names unknown guard ${entry.guard}`);
   if (entry.guard && SESSION_ONLY_GUARDS.includes(entry.guard) && ROLE_WORDS.test(entry.reason || "")) {
     out.push(`${where} is guarded only by ${entry.guard}, which accepts any role, but its reason names a role; say what the session proves or use a role guard`);
+  }
+  const reason = typeof entry.reason === "string" ? entry.reason : "";
+  const named = guardNamesIn(reason);
+  for (const name of named) {
+    if (GUARDS[name] !== entry.guard) {
+      out.push(`${where} says ${name} in its reason but its guard field is ${entry.guard ? JSON.stringify(entry.guard) : "empty"}, not ${GUARDS[name]}; the reason is a claim the checker does not check unless the guard field says it`);
+    }
+  }
+  if (!entry.guard && named.length === 0 && GUARD_PROSE.test(reason)) {
+    out.push(`${where} leans on a guard in prose (${JSON.stringify((GUARD_PROSE.exec(reason) || [""])[0])}) but names none in \`guard\`; name it and use basis guarded, or reword what the reason proves`);
   }
   if (entry.basis === "signed-webhook" || entry.basis === "signed-link") out.push(...proofProblems(entry, root));
   return out;
