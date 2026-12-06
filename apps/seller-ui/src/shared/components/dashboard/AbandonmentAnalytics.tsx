@@ -72,14 +72,14 @@ export default function AbandonmentAnalytics() {
             <TrendingDown className="h-5 w-5 text-orange-600" />
             Cart Abandonment Insights
           </CardTitle>
-          <p className="text-sm text-gray-600">No abandonment data yet — great news!</p>
+          <p className="text-sm text-gray-600">No abandoned carts on record yet.</p>
         </CardHeader>
         <CardContent>
           <div className="flex items-center justify-center h-32 text-gray-500">
             <div className="text-center">
               <ShoppingCart className="h-12 w-12 mx-auto mb-4 text-gray-300" />
               <p className="text-lg font-medium">No abandoned carts</p>
-              <p className="text-sm">All your customers are completing their purchases</p>
+              <p className="text-sm">A cart a buyer leaves behind shows up here with what it was worth.</p>
             </div>
           </div>
         </CardContent>
