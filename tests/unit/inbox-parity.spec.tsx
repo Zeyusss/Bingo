@@ -1192,4 +1192,43 @@ describe("row 306: paging back does not move the list under the reader", () => {
     expect(container.querySelectorAll("[data-message-id]")).toHaveLength(16);
     expect(scrollIntoView).toHaveBeenCalled();
   });
+
+  it("a send moves the reader, unlike a message arriving while they read", async () => {
+    const flushTimers = async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    };
+
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<BuyerInbox />);
+    await settle();
+    await flushTimers();
+
+    const container = giveTheThreadALayout();
+    fireEvent.scroll(container);
+    fireEvent.click(screen.getByText("Load Previous Messages"));
+    await settle();
+    await flushTimers();
+    expect(container.scrollTop).toBe(400);
+
+    const scrollIntoView = (Element.prototype as any).scrollIntoView as jest.Mock;
+    scrollIntoView.mockClear();
+
+    // The reader sends from inside the history they are reading. This one may
+    // move them: it is their own action, and the rule that stops an arriving
+    // message pulling them away is about messages they did not ask for. The
+    // comments at the two calls in the page say so; this case is what holds it.
+    fireEvent.change(screen.getByLabelText("draft"), { target: { value: "hello" } });
+    jest.useFakeTimers();
+    fireEvent.click(screen.getByText("send"));
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(80);
+    });
+    jest.useRealTimers();
+
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
 });
