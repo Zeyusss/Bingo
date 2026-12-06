@@ -48,6 +48,9 @@ export const state = {
   productQueries: [] as any[],
   // The args of every userAnalytics.update, in call order.
   analyticsWrites: [] as any[],
+  // Answer the next cache write with this error instead of applying it, so a
+  // race the handler cannot otherwise be put in can be reproduced.
+  analyticsUpdateError: null as null | Error,
 };
 
 export const reset = () => {
@@ -57,6 +60,7 @@ export const reset = () => {
   state.analytics = null;
   state.productQueries = [];
   state.analyticsWrites = [];
+  state.analyticsUpdateError = null;
 };
 
 const unsupported = (what: string): never => {
@@ -163,8 +167,14 @@ export const prismaFake = () => ({
       state.productQueries.push(args);
       let rows = state.products.filter((row) => matchesProduct(row, args.where));
 
-      if (args.orderBy?.createdAt === "desc") rows = [...rows].sort(byNewestFirst);
-      else if (args.orderBy) unsupported(`products orderBy ${JSON.stringify(args.orderBy)}`);
+      // The collection is scanned by its createdAt index, so it hands rows back
+      // newest first. A query that does not ask for an order gets that order -
+      // which is the point: an unordered read is not the order the caller passed
+      // in, and a test that assumed otherwise would pass without the fix.
+      rows = [...rows].sort(byNewestFirst);
+      if (args.orderBy && args.orderBy.createdAt !== "desc") {
+        unsupported(`products orderBy ${JSON.stringify(args.orderBy)}`);
+      }
 
       if (typeof args.take === "number") rows = rows.slice(0, args.take);
 
@@ -192,6 +202,7 @@ export const prismaFake = () => ({
     },
     update: async (args: any = {}) => {
       state.analyticsWrites.push(args);
+      if (state.analyticsUpdateError) throw state.analyticsUpdateError;
       if (!state.analytics || args.where?.userId !== state.analytics.userId) {
         throw Object.assign(new Error("Record to update not found"), { code: "P2025" });
       }
