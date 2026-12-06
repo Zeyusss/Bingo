@@ -221,7 +221,11 @@ beforeEach(() => {
   socket.send = jest.fn();
   context.wsReady = false;
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // A case that steps timers puts the real ones back even if it failed.
+  jest.useRealTimers();
+});
 
 describe("row 114: the seller inbox can reach messages older than the first page", () => {
   it("offers the pager and loads the older page when it is clicked", async () => {
@@ -500,6 +504,8 @@ describe("row 201, the other way round: the reload clears the badge on the messa
       const { missedKey } = await pagedBackWithAMissedMessage(side, Inbox);
 
       failMessagesRefetch = true;
+      // Stepped timers for the scroll window this case is about.
+      jest.useFakeTimers();
       fireEvent.click(screen.getByText("Reload to see them"));
       await settle();
 
@@ -514,13 +520,14 @@ describe("row 201, the other way round: the reload clears the badge on the messa
       expect(marks().some((frame: any) => frame.seenMessageKeys.includes(missedKey))).toBe(false);
       // And nothing was moved: a reload that brought nothing in must not scroll
       // the thread, or the reader is taken to the bottom of the page they were
-      // already looking at with the line still up. The wait is the scroll's own
-      // next frame plus its 50ms, so an assertion taken immediately would pass
-      // even if the page had asked to move.
+      // already looking at with the line still up. The frame and the 50ms behind
+      // it are stepped, not waited for, so the assertion is about what the page
+      // did rather than about how fast the machine is.
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        jest.advanceTimersByTime(80);
       });
       expect(scrolls).toHaveLength(0);
+      jest.useRealTimers();
 
       // And the way back: the retry that does land clears the line and the badge.
       failMessagesRefetch = false;
@@ -560,12 +567,16 @@ describe("row 201, the other way round: the reload clears the badge on the messa
   it("seller brings the reloaded message into view, so the reader does not have to hunt for it", async () => {
     await pagedBackWithAMissedMessage("seller", SellerInbox);
 
+    // The page scrolls on the next animation frame, then 50ms after it. Both are
+    // stepped rather than waited for: a fixed sleep is a race against a slow
+    // machine, and its failure mode is a false green.
+    jest.useFakeTimers();
     fireEvent.click(screen.getByText("Reload to see them"));
     await settle();
-    // The page scrolls on the next frame, with a 50ms delay of its own.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      jest.advanceTimersByTime(80);
     });
+    jest.useRealTimers();
 
     // The reload replaced the thread with page one, whose newest message is the
     // one the strip promised; the page takes the reader to it rather than
