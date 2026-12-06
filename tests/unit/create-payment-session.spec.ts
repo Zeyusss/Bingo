@@ -556,9 +556,32 @@ describe("createPaymentSession", () => {
     // to { AND: [{ OR: [{ needsReconciliationAt: null }, { needsReconciliationAt:
     // { isSet: false } }] }] }, so a stamped order is not matched and the claim
     // misses - which is what leaves the order alone.
+    // The fake evaluates the compiled predicate against the order instead of
+    // looking for the field's name in it. That distinction is the point: through
+    // this connector { needsReconciliationAt: null } matches only a field that is
+    // present and null, and { isSet: false } matches only an absent field, so
+    // both arms are load-bearing - and either one alone would stop this claim
+    // matching an ordinary order, which has the field absent.
+    const matchesUnstamped = (where: any, doc: Record<string, any>) => {
+      const arms = (where?.AND ?? []).flatMap((clause: any) => clause?.OR ?? []);
+      if (arms.length === 0) return true;
+      return arms.some((arm: any) => {
+        const field = Object.keys(arm)[0];
+        const cond = arm[field];
+        if (cond === null) return field in doc && doc[field] === null;
+        if (cond?.isSet === false) return !(field in doc);
+        if (cond?.not === null) return field in doc && doc[field] !== null;
+        return false;
+      });
+    };
     db.orders.updateMany.mockImplementation(async (args: any) => {
-      const guarded = JSON.stringify(args?.where?.AND ?? []).includes("needsReconciliationAt");
-      return guarded ? { count: 0 } : { count: 1 };
+      // A stamped order: the field is present, holding a date.
+      const doc = {
+        id: "stamped-order",
+        status: "pending_payment",
+        needsReconciliationAt: new Date("2026-12-06T09:00:00Z"),
+      };
+      return matchesUnstamped(args?.where, doc) ? { count: 1 } : { count: 0 };
     });
 
     await call();
@@ -572,6 +595,12 @@ describe("createPaymentSession", () => {
         }),
       }),
     );
+    // Both arms of the compiled predicate are present, and both are
+    // load-bearing: dropping either stops this claim matching an ordinary order.
+    const claimWhere = db.orders.updateMany.mock.calls[0][0].where;
+    const arms = claimWhere.AND.flatMap((clause: any) => clause.OR ?? []);
+    expect(arms).toContainEqual({ needsReconciliationAt: null });
+    expect(arms).toContainEqual({ needsReconciliationAt: { isSet: false } });
     // Nothing was released for its units, and nothing was abandoned: the sweep
     // that stamped it already gave the units back.
     expect(db.$runCommandRaw).not.toHaveBeenCalled();

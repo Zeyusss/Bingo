@@ -488,8 +488,10 @@ model orders {
   refundedMinor           Int?
   // Set when a paid order could not be completed because the units it was
   // holding had already been given back - the sweep released them when it
-  // abandoned the order. The order stays abandoned, because it no longer holds
-  // the stock to sell, and a person decides whether to refund or re-source it.
+  // abandoned the order. The stamp records that; it does not change the status
+  // the order had, so a stamped order can still read pending_payment, which is
+  // why every claim on one asks for this field's absence. A person decides
+  // whether to refund or re-source it.
   // Nullable: every order that completes normally leaves both unset.
   needsReconciliationAt DateTime?
   reconciliationReason   String?
