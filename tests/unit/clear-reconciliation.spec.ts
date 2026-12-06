@@ -90,6 +90,9 @@ const call = async (body: Record<string, any> = { reason: "Seller restocked the 
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks keeps implementations, so the provider's answer is set here for
+  // every case rather than left over from the one before it.
+  refundStateAtProvider.mockResolvedValue("none");
   db.users.findUnique.mockResolvedValue({ id: "buyer-1", name: "Buyer", email: "b@example.com" });
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
@@ -245,27 +248,89 @@ describe("clearing a reconciliation stamp", () => {
     expect(db.audit_logs.create).not.toHaveBeenCalled();
   });
 
-  it("refuses when the order records money already refunded", async () => {
+  it("closes the order as Cancelled when its record shows the whole total refunded", async () => {
     db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 30000 }));
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The close and the clear are one write, claimed on the status the order was
+    // read in: a row cannot leave the queue without stating its outcome.
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "abandoned", needsReconciliationAt: { not: null } },
+      data: expect.objectContaining({
+        status: "Cancelled",
+        needsReconciliationAt: null,
+        reconciliationClearedBy: "admin-1",
+        reconciliationClearedReason: "Seller restocked the two missing units",
+        reconciliationClearedAt: expect.any(Date),
+        refundNote: expect.stringContaining("EGP 300.00"),
+      }),
+    });
+    // Nothing was completed: the buyer has the money back.
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.audit_logs.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: "order.reconciliation_closed_refunded",
+        targetType: "order",
+        targetId: "order-1",
+        metadata: expect.objectContaining({
+          status: "Cancelled",
+          completed: false,
+          refundedMinor: 30000,
+          totalMinor: 30000,
+        }),
+      }),
+    });
+    expect(res.json.mock.calls[0][0].order).toEqual({ id: "order-1", status: "Cancelled" });
+  });
+
+  it("closes it when the provider shows a refund the order does not know about", async () => {
+    refundStateAtProvider.mockResolvedValue("succeeded");
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany.mock.calls[0][0].data.status).toBe("Cancelled");
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("refuses a partial refund and leaves the stamp where it is", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 10000 }));
 
     const { res } = await call();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0][0].message).toMatch(/already recorded/);
-    // Nothing was completed and the stamp is still on the order.
+    expect(res.json.mock.calls[0][0].message).toMatch(/came back in part/);
+    // A Cancelled status would say the buyer got the whole order back. They did
+    // not, so the row stays where a person can see it.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
     expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses while the order's money is on its way back", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder({ refundStatus: "pending" }));
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toMatch(/already in the refund path/);
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it("refuses when the provider shows a refund the order does not know about", async () => {
-    refundStateAtProvider.mockResolvedValue("succeeded");
-    db.orders.findUnique.mockResolvedValue(stampedOrder());
+  it("reports the row as moved on when the close claim matches nothing", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 30000 }));
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
 
     const { res } = await call();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0][0].message).toMatch(/provider shows a refund/);
-    expect(completeOrders).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].message).toMatch(/no longer waiting for reconciliation/);
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
   });
 
   it("completes when the provider cannot be asked and the order records nothing", async () => {
