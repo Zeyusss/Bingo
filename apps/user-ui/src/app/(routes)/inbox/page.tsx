@@ -47,7 +47,7 @@ const Page = () => {
   const [markedAsSeenConversations, setMarkedAsSeenConversations] = useState<Set<string>>(new Set());
   const conversationId = searchParams.get("conversationId");
   const webSocketContext = useWebSocket();
-  const { ws } = webSocketContext || { ws: null };
+  const { ws, wsReady } = webSocketContext || { ws: null, wsReady: false };
 
   const { data: messages = [] } = useQuery({
     queryKey: ["messages", conversationId],
@@ -225,6 +225,24 @@ const Page = () => {
       ws.onmessage = null;
     };
   }, [ws, queryClient, conversationId]);
+
+  // The socket reconnects on its own when its token expires or the service
+  // restarts, and every frame sent while it was down is gone. The thread on
+  // screen and the conversation list are refetched when it comes back, so a
+  // message stored in that window appears and a bubble that never got its echo
+  // settles instead of hanging. The page cannot listen for the socket's own
+  // open event: it only receives the new socket after that event has fired,
+  // and wsReady is what the provider flips on it.
+  const wasReadyRef = useRef(wsReady);
+  useEffect(() => {
+    if (wsReady && !wasReadyRef.current) {
+      if (conversationId) {
+        queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
+      }
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    }
+    wasReadyRef.current = wsReady;
+  }, [wsReady, conversationId, queryClient]);
 
   useEffect(() => {
     if (messages?.length > 0) scrollToBottom();

@@ -14,7 +14,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     conversationGroup: { findUnique: jest.fn() },
-    message: { create: jest.fn() },
+    message: { create: jest.fn(), findFirst: jest.fn() },
     participant: { updateMany: jest.fn(async () => ({ count: 1 })) },
   },
 }));
@@ -317,4 +317,69 @@ it("sends a stored message even when the broker cannot take it", async () => {
   expect(of(buyer.frames, "NEW_MESSAGE")).toHaveLength(1);
   expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
   expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+});
+
+it("never reports a failed badge clear as a failed send", async () => {
+  const buyer = await connect("buyer");
+  db.conversationGroup.findUnique.mockRejectedValue(new Error("mongo is down"));
+
+  buyer.ws.send(JSON.stringify({ type: "MARK_AS_SEEN", conversationId: "c1" }));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  // MARK_AS_SEEN draws no bubble, so there is nothing for the client to
+  // correct: an ERROR here would take a stored message off the screen.
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+  expect(db.message.create).not.toHaveBeenCalled();
+});
+
+it("keeps a badge clear inside the same rate limit the messages have", async () => {
+  const buyer = await connect("buyer");
+
+  for (let i = 0; i < 30; i += 1) {
+    buyer.ws.send(
+      JSON.stringify({
+        toUserId: "s1",
+        conversationId: "c1",
+        messageBody: `message ${i}`,
+        senderType: "user",
+      }),
+    );
+  }
+  await waitUntil(() => db.message.create.mock.calls.length === 30);
+  db.conversationGroup.findUnique.mockClear();
+
+  buyer.ws.send(JSON.stringify({ type: "MARK_AS_SEEN", conversationId: "c1" }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  expect(db.conversationGroup.findUnique).not.toHaveBeenCalled();
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+});
+
+it("treats a duplicate insert as stored, not as a failed send", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  // Same sender, same text, same millisecond: the unique index answers for a
+  // row that is already there.
+  db.message.create.mockRejectedValue({ code: "P2002" });
+  db.message.findFirst.mockResolvedValue({ id: "m9" });
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+      clientMessageId: "temp-3",
+    }),
+  );
+
+  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+  expect(of(buyer.frames, "NEW_MESSAGE")[0].payload).toMatchObject({
+    id: "m9",
+    content: "hello",
+    clientMessageId: "temp-3",
+  });
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
 });

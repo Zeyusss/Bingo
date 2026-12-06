@@ -63,6 +63,11 @@ const connectProducer = async () => {
 
 const MAX_MESSAGE_LENGTH = 2000;
 
+// Prisma reports the unique index as P2002; the raw Mongo error is 11000. Same
+// rule the Kafka consumer applies to a redelivery.
+const isDuplicateMessage = (error: any) =>
+  error?.code === "P2002" || error?.code === 11000;
+
 type MessageRejection = { code: string; message: string };
 
 // The shape check for an outgoing chat message. It runs once, at the edge,
@@ -258,8 +263,17 @@ export async function createWebSocketServer(server: HttpServer) {
             : undefined,
       };
 
-      try {
-        if (data?.type === "MARK_AS_SEEN") {
+      // A badge clear is not a send: it carries no message, draws no bubble and
+      // has nothing to report to the sender. Its failure is logged, never
+      // answered with the send-failure frame - a stored message shown as failed
+      // would send the buyer round again and store it twice.
+      if (data?.type === "MARK_AS_SEEN") {
+        // It spends the same rate-limit slot a message does, as it did before
+        // the shape check moved above the counter, and over the limit it is
+        // dropped rather than answered: there is nothing on screen to correct.
+        if (messageCount >= RATE_LIMIT) return;
+        messageCount++;
+        try {
           if (!data.conversationId) return;
 
           const conversation = await prisma.conversationGroup.findUnique({
@@ -272,10 +286,13 @@ export async function createWebSocketServer(server: HttpServer) {
           // job: the next push reads the same store every tab reads from.
           const receiverType = isSeller ? "seller" : "user";
           await clearUnseenCount(receiverType, data.conversationId);
-
-          return;
+        } catch (error) {
+          console.error("Failed to clear the unseen badge:", error);
         }
+        return;
+      }
 
+      try {
         // A chat message is checked once, here, before any lookup, any counter
         // and any write. The old order spent a rate-limit slot before the
         // length check and let a non-string body through to the client.
@@ -344,13 +361,35 @@ export async function createWebSocketServer(server: HttpServer) {
             },
           });
         } catch (storageError) {
-          console.error("Failed to store chat message:", storageError);
-          rejectMessage(
-            "storage_failed",
-            "Your message could not be saved. Try again.",
-            rejected,
-          );
-          return;
+          if (!isDuplicateMessage(storageError)) {
+            console.error("Failed to store chat message:", storageError);
+            rejectMessage(
+              "storage_failed",
+              "Your message could not be saved. Try again.",
+              rejected,
+            );
+            return;
+          }
+          // The unique index [conversationId, senderId, content, createdAt]
+          // answered, so the row is already there: the same sender sent the
+          // same text in the same millisecond. That is a stored message, not a
+          // failed one - the consumer reads it the same way - so the id is read
+          // back and the message is delivered.
+          try {
+            stored =
+              (await prisma.message.findFirst({
+                where: {
+                  conversationId,
+                  senderId: rawUserId,
+                  senderType,
+                  content: messageBody,
+                  createdAt: new Date(createdAt),
+                },
+                select: { id: true },
+              })) ?? undefined;
+          } catch {
+            stored = undefined;
+          }
         }
 
         // Stored. From here a failure is a missed live update, never a lost
