@@ -30,33 +30,44 @@ import { isSeller, isAdmin, isUser } from "@packages/middleware/authorizeRoles";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { blogAuthenticatedRateLimiter } from "../middleware/rateLimiter";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
+import { requireCsrf } from "@packages/middleware/csrf";
 
 const router = Router();
+
+// Row 299: the double-submit token auth-service has carried since row 297, scoped
+// to the role each route already guards. The three names are the ones
+// scripts/check-route-guards.js reads, so a route added without one fails there
+// instead of shipping the gap. Each accepts only a session of its own role, which
+// is why it sits behind that role's guard and not before it: a request with no
+// session still gets the guard's answer.
+const userCsrf = requireCsrf(["user"]);
+const sellerCsrf = requireCsrf(["seller"]);
+const adminCsrf = requireCsrf(["admin"]);
 
 // ==================== PUBLIC ROUTES ====================
 router.get("/", getAllPublishedBlogs);
 
 // ==================== AUTHENTICATED USER ROUTES ====================
-router.post("/:blogId/comments", blogAuthenticatedRateLimiter, isAuthenticated, isUser, addComment);
-router.post("/:blogId/likes", blogAuthenticatedRateLimiter, isAuthenticated, isUser, toggleLike);
+router.post("/:blogId/comments", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, addComment);
+router.post("/:blogId/likes", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, toggleLike);
 
 // New comment management routes
-router.put("/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticated, isUser, updateComment);
-router.delete("/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticated, isUser, deleteComment);
-router.post("/comments/:commentId/report", blogAuthenticatedRateLimiter, isAuthenticated, isUser, reportComment);
+router.put("/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, updateComment);
+router.delete("/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, deleteComment);
+router.post("/comments/:commentId/report", blogAuthenticatedRateLimiter, isAuthenticated, isUser, userCsrf, reportComment);
 
 // ==================== SELLER ROUTES ====================
 router.get("/my-blogs", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, getMyBlogs);
 router.get("/my-blogs/:blogId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, getMyBlogById);
 
 // Create a new blog post
-router.post("/", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, createBlog);
+router.post("/", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, createBlog);
 
 // Update a specific blog post by ID
-router.put("/:blogId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, updateBlog);
+router.put("/:blogId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, updateBlog);
 
 // Delete a specific blog post by ID
-router.delete("/:blogId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, deleteBlog);
+router.delete("/:blogId", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, deleteBlog);
 
 // ==================== ADMIN ROUTES ====================
 // Get all blogs with optional status filter
@@ -66,23 +77,23 @@ router.get("/admin/all", blogAuthenticatedRateLimiter, isAuthenticated, isAdmin,
 // session like every other admin write.
 
 // Publish a pending blog post
-router.put("/admin/:blogId/publish", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, publishBlog);
+router.put("/admin/:blogId/publish", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, adminCsrf, publishBlog);
 
 // Reject a pending blog post
-router.put("/admin/:blogId/reject", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, rejectBlog);
+router.put("/admin/:blogId/reject", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, adminCsrf, rejectBlog);
 
 // Remove an accepted or rejected post outright (soft delete)
-router.delete("/admin/:blogId", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, deleteBlogByAdmin);
+router.delete("/admin/:blogId", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, adminCsrf, deleteBlogByAdmin);
 
 // Remove a comment directly, without waiting for a report against it
-router.delete("/admin/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, deleteCommentByAdmin);
+router.delete("/admin/comments/:commentId", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, adminCsrf, deleteCommentByAdmin);
 
 // Comment report management routes
 router.get("/admin/reports", blogAuthenticatedRateLimiter, isAuthenticated, isAdmin, getCommentReports);
-router.put("/admin/reports/:reportId/review", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, reviewCommentReport);
+router.put("/admin/reports/:reportId/review", blogAuthenticatedRateLimiter, isAuthenticatedFresh, isAdmin, adminCsrf, reviewCommentReport);
 
 // Image upload route
-router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, uploadBlogImage);
+router.post("/upload-image", blogAuthenticatedRateLimiter, isAuthenticated, isSeller, sellerCsrf, uploadBlogImage);
 
 // public should be at the end i dont know why :)
 router.get("/:blogId", getBlogById);
