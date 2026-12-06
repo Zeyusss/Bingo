@@ -1774,6 +1774,11 @@ export const getOrderDetails = async (
       order.couponCode
         ? prisma.discount_codes.findUnique({
             where: { discountCode: order.couponCode },
+            // Only the three fields the order screens render. The whole row
+            // used to go out with the order, so a buyer's own order page
+            // carried the code's usedCount and maxUses (how many times it has
+            // been used and how many are allowed) and the seller's id.
+            select: { public_name: true, discountType: true, discountValue: true },
           })
         : Promise.resolve(null),
     ]);
