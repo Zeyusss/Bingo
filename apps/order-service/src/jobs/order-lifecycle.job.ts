@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
@@ -402,13 +402,13 @@ export const sweepAbandonedOrders = async () => {
   }
 };
 
-const markAbandonedJob = cron.schedule('*/15 * * * *', trackedRun('order_mark_abandoned', sweepAbandonedOrders));
+const markAbandonedJob = scheduleJob('order-mark-abandoned', '*/15 * * * *', trackedRun('order_mark_abandoned', sweepAbandonedOrders));
 
 // ─── Job 2: Send recovery emails for abandoned orders ────────────────────────
 // Runs every 30 minutes. Finds abandoned orders where no recovery email has been
 // sent yet and the order has been abandoned for at least 1 hour.
 // Fetches product details for the email template, sends the email, marks sentAt.
-const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', trackedRun('order_recovery_emails', async () => {
+const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *', trackedRun('order_recovery_emails', async () => {
   try {
     if (!(await acquireCronLock('order-recovery-emails', 25 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - RECOVERY_EMAIL_DELAY_MS);
@@ -557,7 +557,7 @@ const sendRecoveryEmailsJob = cron.schedule('*/30 * * * *', trackedRun('order_re
 const RECEIPT_REMINDER_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
 const RECEIPT_AUTO_CONFIRM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const confirmDeliveredReceiptsJob = cron.schedule('17 * * * *', trackedRun('order_confirm_delivered', async () => {
+export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered', '17 * * * *', trackedRun('order_confirm_delivered', async () => {
   try {
     if (!(await acquireCronLock('order-confirm-delivered', 50 * 60 * 1000))) return { skipped: true as const };
     const candidates = await prisma.orders.findMany({
@@ -983,7 +983,7 @@ export const settlePendingRefund = async (
   }
 };
 
-export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('order_reconcile_refunds', async () => {
+export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 * * * *', trackedRun('order_reconcile_refunds', async () => {
   try {
     if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return { skipped: true as const };
     const checkAfter = new Date(Date.now() - REFUND_CHECK_DELAY_MS);
@@ -1050,7 +1050,7 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('ord
 // ─── Job 3: Clean up old abandoned orders ────────────────────────────────────
 // Runs once daily at 3am. Soft-deletes abandoned orders older than 30 days
 // to prevent DB bloat, while preserving the data for analytics via isDeleted flag.
-const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', trackedRun('order_cleanup_abandoned', async () => {
+const cleanupAbandonedOrdersJob = scheduleJob('order-cleanup-abandoned', '0 3 * * *', trackedRun('order_cleanup_abandoned', async () => {
   try {
     if (!(await acquireCronLock('order-cleanup-abandoned', 23 * 60 * 60 * 1000))) return { skipped: true as const };
     const cutoff = new Date(Date.now() - CLEANUP_AGE_DAYS * 24 * 60 * 60 * 1000);
@@ -1088,7 +1088,7 @@ const cleanupAbandonedOrdersJob = cron.schedule('0 3 * * *', trackedRun('order_c
 // every path having to remember to.
 const RATING_REFRESH_WINDOW_MS = 60 * 60 * 1000;
 
-export const refreshStaleRatingsJob = cron.schedule('*/15 * * * *', trackedRun('order_refresh_ratings', async () => {
+export const refreshStaleRatingsJob = scheduleJob('order-refresh-ratings', '*/15 * * * *', trackedRun('order_refresh_ratings', async () => {
   try {
     if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return { skipped: true as const };
 
@@ -1231,7 +1231,7 @@ export const runCouponUsageReconcile = async ({
   return result;
 };
 
-export const reconcileCouponUsageJob = cron.schedule('23 * * * *', trackedRun('order_reconcile_coupon_usage', async () => {
+export const reconcileCouponUsageJob = scheduleJob('order-reconcile-coupon-usage', '23 * * * *', trackedRun('order_reconcile_coupon_usage', async () => {
   if (!(await acquireCronLock('order-reconcile-coupon-usage', 50 * 60 * 1000))) {
     return { skipped: true as const };
   }
@@ -1282,7 +1282,7 @@ export const runReservedStockReconcile = async ({
   return result;
 };
 
-export const reconcileReservedStockJob = cron.schedule('41 * * * *', trackedRun('order_reconcile_reserved_stock', async () => {
+export const reconcileReservedStockJob = scheduleJob('order-reconcile-reserved-stock', '41 * * * *', trackedRun('order_reconcile_reserved_stock', async () => {
   if (!(await acquireCronLock('order-reconcile-reserved-stock', 50 * 60 * 1000))) {
     return { skipped: true as const };
   }

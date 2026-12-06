@@ -2,7 +2,7 @@ import prisma from "@packages/libs/prisma";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { imagekit } from "@packages/libs/imagekit";
-import cron from "node-cron";
+import { scheduleJob } from "@packages/libs/lifecycle";
 
 export type ProductCleanupDeps = {
     prisma: any;
@@ -168,7 +168,7 @@ export const runProductCleanup = async (
     }
 };
 
-cron.schedule("0 * * * *", async () => {
+scheduleJob("product-deletion-cleanup", "0 * * * *", async () => {
     if (!(await acquireCronLock("product-deletion-cleanup", 50 * 60 * 1000))) return;
     await runProductCleanup();
 });

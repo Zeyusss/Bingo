@@ -6,8 +6,9 @@ requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import  cookieParser from 'cookie-parser';
 import express from "express";
-import { createWebSocketServer } from './websocket';
+import { createWebSocketServer, closeChatSockets } from './websocket';
 import { startConsumer } from './chat-message.consumer';
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import checkInternalToken from '@packages/middleware/check-internal-token';
 import { notFoundHandler } from '@packages/middleware/not-found';
 import { mountHealthRoutes } from "@packages/middleware/health";
@@ -58,3 +59,11 @@ startConsumer().catch((error:any)=>{
 
 
 server.on("error", console.error);
+
+// The chat sockets are not ended by a server close, so they are closed by hand
+// as soon as the listener stops accepting.
+installGracefulShutdown({
+  service: "chatting-service",
+  server,
+  closeSockets: closeChatSockets,
+});
