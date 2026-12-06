@@ -23,6 +23,7 @@ import {
   isHelpAnswer,
   isWriteConflict,
   orderRef,
+  readAnswerState,
   recordHelpAnswer,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
@@ -258,6 +259,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     // document the first one holds, and Mongo aborts it as a write conflict.
     // That is the same loss as a count of 0 and is answered the same way.
     let written: { conversationId: string; messageId: string } | null = null;
+    let writeError: any = null;
     try {
       written = await prisma.$transaction(async (tx: any) => {
         const claim = await tx.help_requests.updateMany({
@@ -281,22 +283,40 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
           conversation,
         });
       });
-    } catch (writeError: any) {
-      // A write conflict is a lost claim, not a failure: the other attempt's
-      // transaction committed the stamp this one was trying to take. Everything
-      // else is a real failure and belongs to the error middleware.
-      if (!isWriteConflict(writeError)) throw writeError;
+    } catch (error: any) {
+      // A write conflict is a lost claim, not a failure. Everything else is a
+      // real failure and belongs to the error middleware.
+      if (!isWriteConflict(error)) throw error;
+      writeError = error;
     }
 
     if (!written) {
-      // Two ways to lose the claim, and they are different sentences: another
-      // answer got there first, or the buyer opened a case while this one was in
-      // flight. Telling a seller "already answered" when they never answered is
-      // the kind of refusal that reads as the product being broken.
-      const after = await prisma.help_requests.findUnique({ where: { id: helpRequest.id } });
-      return after?.caseOpenedAt
-        ? sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.")
-        : sendApiError(res, 409, "This request was already answered.");
+      // The sentence is chosen from what the request records, not from the error.
+      // Two reasons, and both were a wrong sentence before:
+      //
+      // A write conflict aborts the loser before the winner commits, so the first
+      // read after one can still show the request unclaimed. And the label Mongo
+      // puts on a retryable failure inside a transaction is on a step-down, an
+      // interrupted operation and a dropped connection too - each of which wrote
+      // nothing at all. Telling a seller "already answered" about a request they
+      // never answered reads as the product being broken, so nothing is refused
+      // on the strength of the error alone.
+      const after = await readAnswerState(prisma, helpRequest.id);
+      if (after?.caseOpenedAt) {
+        return sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.");
+      }
+      if (after?.sellerFirstReplyAt) {
+        return sendApiError(res, 409, "This request was already answered.");
+      }
+      // Nothing is recorded, so nothing was written by anyone: this was not a
+      // lost claim. The failure stays a failure, and the seller's retry gets the
+      // truthful answer from whatever the request records by then.
+      throw (
+        writeError ??
+        new Error(
+          `Help request ${helpRequest.id} on order ${helpRequest.orderId}: the answer was neither written nor refused, and the request records no answer.`,
+        )
+      );
     }
 
     logger.info(

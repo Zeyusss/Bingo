@@ -10,7 +10,6 @@
 // The line is one string that both sides read, so it is written in the third
 // person. "You agreed" would be wrong on one side of the same row.
 import { HELP_TYPE_LABELS } from "./help-request-notify";
-import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 
 /** The senderType of a line the platform wrote. No client may send it. */
 export const SYSTEM_SENDER_TYPE = "system";
@@ -81,6 +80,33 @@ export const isWriteConflict = (error: any): boolean =>
   (Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError"));
 
 /**
+ * What the request records, read after a failure rather than assumed from it.
+ *
+ * Two reads a few milliseconds apart, because a write conflict aborts the loser
+ * before the winner commits: the first read after the conflict can still show
+ * the request unclaimed even though the answer was written. A caller that finds
+ * nothing here has proof that no answer exists, which is the only thing that
+ * makes a failure safe to report as one.
+ */
+export async function readAnswerState(
+  client: any,
+  helpRequestId: string,
+  options: { attempts?: number; delayMs?: number } = {},
+): Promise<{ sellerFirstReplyAt?: Date | null; caseOpenedAt?: Date | null } | null> {
+  const attempts = options.attempts ?? 3;
+  const delayMs = options.delayMs ?? 15;
+  let row: any = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    row = await client.help_requests.findUnique({ where: { id: helpRequestId } });
+    if (row?.sellerFirstReplyAt || row?.caseOpenedAt) return row;
+    if (attempt < attempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return row;
+}
+
+/**
  * Write the answer: one system line in the pair's conversation, the stamp that
  * says the seller answered, and the buyer's notice. The caller owns the
  * transaction and the claim (a conditional write only one answer can win), so
@@ -89,6 +115,11 @@ export const isWriteConflict = (error: any): boolean =>
  * It opens no transaction of its own. One opened here would commit the line and
  * the notice apart from the caller's claim, which is the state this function is
  * called to prevent: a stamp committed without the line that says what it means.
+ *
+ * The conversation is required, not looked up here. The lookup creates a
+ * conversation when the pair has none, so it has to run outside the caller's
+ * transaction; a fallback here would put that create back inside it for any
+ * caller that forgot to pass one.
  */
 export async function recordHelpAnswer(
   client: any,
@@ -96,24 +127,13 @@ export async function recordHelpAnswer(
     helpRequest: { id: string; orderId: string; userId: string; type: string };
     sellerId: string;
     answer: HelpAnswer;
-    now?: Date;
     /** The pair's conversation, resolved by the caller before its transaction. */
-    conversation?: { id: string };
+    conversation: { id: string };
+    now?: Date;
   },
 ): Promise<{ conversationId: string; messageId: string }> {
   const now = input.now ?? new Date();
-  // The lookup creates the conversation when the pair has none, so it stays
-  // outside the caller's transaction: an empty conversation left behind by a
-  // failed answer is harmless and the next write finds it, and holding a lock
-  // on a second document for the length of the answer buys nothing.
-  const conversation =
-    input.conversation ??
-    (
-      await findOrCreatePairConversation(client, {
-        userId: input.helpRequest.userId,
-        sellerId: input.sellerId,
-      })
-    ).conversation;
+  const { conversation } = input;
 
   const content = helpAnswerLine({
     orderId: input.helpRequest.orderId,

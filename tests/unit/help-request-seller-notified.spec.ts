@@ -12,14 +12,17 @@ jest.mock("@packages/libs/prisma", () => {
   // A distinct client, the way a real transaction gives you one.
   const tx = {
     notifications: { create: jest.fn() },
-    help_requests: { update: jest.fn() },
+    help_requests: { update: jest.fn(), updateMany: jest.fn() },
+    message: { create: jest.fn() },
   };
   const prisma: any = {
     orders: { findUnique: jest.fn() },
     order_cases: { findFirst: jest.fn() },
-    help_requests: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn() },
+    help_requests: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn() },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
+    conversationGroup: { findFirst: jest.fn() },
+    message: { create: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
@@ -41,7 +44,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { createHelpRequest } from "../../apps/order-service/src/controllers/order/cases";
+import { answerHelpRequest, createHelpRequest } from "../../apps/order-service/src/controllers/order/cases";
 
 const db = prisma as any;
 const tx = db.__tx;
@@ -90,10 +93,15 @@ beforeEach(() => {
   db.order_cases.findFirst.mockResolvedValue(null);
   db.help_requests.create.mockResolvedValue(helpRow);
   db.help_requests.update.mockResolvedValue(helpRow);
-  db.shops.findUnique.mockResolvedValue({ sellerId: "seller-1" });
+  db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-1" });
   db.notifications.create.mockResolvedValue({ id: "notification-1" });
+  db.help_requests.findUnique.mockResolvedValue(helpRow);
+  db.conversationGroup.findFirst.mockResolvedValue({ id: "conv-1" });
+  db.message.create.mockResolvedValue({ id: "msg-outer" });
   tx.notifications.create.mockResolvedValue({ id: "notification-1" });
   tx.help_requests.update.mockResolvedValue(helpRow);
+  tx.help_requests.updateMany.mockResolvedValue({ count: 1 });
+  tx.message.create.mockResolvedValue({ id: "msg-1" });
 });
 
 describe("a help request tells the seller", () => {
@@ -179,11 +187,43 @@ describe("when the seller cannot be reached", () => {
 });
 
 describe("the seller's answer", () => {
-  it.skip("stamps sellerFirstReplyAt the first time the seller answers - needs a seller answer route and a database", () => {
-    // There is no seller-facing reply route in this codebase: nothing lets a
-    // shop answer a help request, so there is no writer to stamp the field from
-    // and an end-to-end test would need the route, a real database, and a
-    // decision about where the answer lands. Recorded here so the gap is in the
-    // suite rather than in a comment nobody reads.
+  // Row 484 gave sellerFirstReplyAt its writer: the seller's answer to a help
+  // request. This file's transaction client is a different object from the outer
+  // one, so this is where "the stamp rides the answer's transaction" can be
+  // proved - moved outside, every assertion below fails.
+  const answer = async (value = "accept") => {
+    const res = makeRes();
+    const next = jest.fn();
+    await answerHelpRequest(
+      { seller: { id: "seller-1" }, params: { id: "help-1" }, body: { answer: value } } as any,
+      res,
+      next,
+    );
+    return { res, next };
+  };
+
+  it("stamps sellerFirstReplyAt in the transaction that writes the line and the notice", async () => {
+    const { res, next } = await answer();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    // The claim, and the stamp it takes.
+    expect(tx.help_requests.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.help_requests.updateMany.mock.calls[0][0].data.sellerFirstReplyAt).toBeInstanceOf(Date);
+    // The line and the notice, through the same client.
+    expect(tx.message.create).toHaveBeenCalledTimes(1);
+    expect(tx.notifications.create).toHaveBeenCalledTimes(1);
+    // And none of the three through the outer client.
+    expect(db.help_requests.updateMany).not.toHaveBeenCalled();
+    expect(db.message.create).not.toHaveBeenCalled();
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("stamps a decline too: silence is not an answer", async () => {
+    const { res } = await answer("decline");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(tx.help_requests.updateMany.mock.calls[0][0].data.sellerFirstReplyAt).toBeInstanceOf(Date);
   });
 });

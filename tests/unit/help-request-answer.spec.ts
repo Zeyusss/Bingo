@@ -146,6 +146,7 @@ it("answers someone else's request as missing, and writes nothing", async () => 
 it("does not answer a request twice: the claim is what makes one line", async () => {
   // Another click, or another tab, already took the claim.
   prisma.help_requests.updateMany.mockResolvedValue({ count: 0 });
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, sellerFirstReplyAt: new Date() });
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
@@ -205,6 +206,9 @@ const durableRequest = () => {
     else apply(data);
     return { count: 1 };
   });
+  // The route reads the request twice - to find it, and again to decide what to
+  // say after a failure - and both reads see this row.
+  prisma.help_requests.findUnique.mockImplementation(async () => ({ ...helpRequest, ...row }));
 
   prisma.$transaction.mockImplementation(async (fn: any) => {
     begin();
@@ -371,11 +375,46 @@ it("answers 409 when the claim lost a write conflict, not 500", async () => {
   prisma.$transaction.mockImplementationOnce(async () => {
     throw Object.assign(new Error("Transaction failed due to a write conflict or a deadlock."), { code: "P2034" });
   });
+  // And the winner's stamp is on the request by the time it is read.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, sellerFirstReplyAt: new Date() });
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json.mock.calls[0][0].message).toBe("This request was already answered.");
   expect(prisma.message.create).not.toHaveBeenCalled();
+});
+
+it("does not call a transient failure an answer, because nothing was written", async () => {
+  // A step-down, an interrupted operation or a dropped connection carries the
+  // same retryable label a write conflict does, and wrote nothing at all. The
+  // request still records no answer, so the seller must not be told one exists.
+  prisma.$transaction.mockImplementationOnce(async () => {
+    throw Object.assign(new Error("connection reset"), { errorLabels: ["TransientTransactionError"] });
+  });
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(res.status).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: "connection reset" }));
+  const sentences = res.json.mock.calls.map((call) => JSON.stringify(call[0]));
+  expect(sentences.some((body) => body.includes("already answered"))).toBe(false);
+});
+
+it("re-reads the request before believing a failure, because the winner commits last", async () => {
+  // The conflict aborts the loser before the winner commits, so the first read
+  // can still show nothing. Two reads, a few milliseconds apart, and the stamp
+  // the second one finds is what decides the sentence.
+  const { readAnswerState } = require("../../apps/order-service/src/utils/help-request-answer");
+  prisma.help_requests.findUnique
+    .mockResolvedValueOnce({ ...helpRequest })
+    .mockResolvedValueOnce({ ...helpRequest, sellerFirstReplyAt: new Date() });
+
+  const row = await readAnswerState(prisma, "req-1", { attempts: 3, delayMs: 1 });
+
+  expect(row.sellerFirstReplyAt).toBeInstanceOf(Date);
+  expect(prisma.help_requests.findUnique).toHaveBeenCalledTimes(2);
 });
