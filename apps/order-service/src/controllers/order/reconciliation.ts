@@ -116,6 +116,14 @@ export const clearReconciliation = async (
       products.map((product: any) => [product.id, Number(product.stock ?? 0)]),
     );
 
+    // held >= needed passes here, while the completion below converts the
+    // session's whole held row (commitReservation) and the response at the end
+    // says the units came from available stock. The two disagree about who owns
+    // a hold larger than the order needs. Unreachable today: a held row is
+    // written from the cart that becomes the order, a stranded order has held 0
+    // because the sweep released it, and a partial hold is refused here. The
+    // note on commitReservation says what would have to change, and why taking
+    // the excess there would be the wrong repair.
     const short = shortfallsAtClear(lines, held, available);
     if (short.length > 0) {
       logger.warning(

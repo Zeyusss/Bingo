@@ -281,6 +281,21 @@ export async function reserveCartStock(
  * Turn a session's held rows into sold ones, for one order only. A multi-shop
  * cart completes shop by shop, so committing the whole session would mark the
  * other shop's rows sold and its units could never be released.
+ *
+ * The row converts whole, not the order's share of it, and that disagrees with
+ * the check the reconciliation clear runs before it: shortfallsAtClear
+ * (utils/reconciliation-stock.ts) lets a line through on held >= needed, while
+ * this moves the session's entire held quantity into totalSales and the caller
+ * then reports those units as taken from available stock. No sequence reaches
+ * the difference today: a session's rows are written from the cart that becomes
+ * its orders, so a held row for a product is the whole of that order's need for
+ * it; a stranded order has held 0, because the sweep released its hold when it
+ * abandoned the order; and a partial hold is refused before this runs. It
+ * becomes reachable as soon as an order's lines can shrink after its
+ * reservation is taken, or a session can hold for a product it does not order.
+ * Whoever gets there should not make this take the excess, which would sell
+ * units no order contains: the two need one owner for the excess and the other
+ * reading that answer.
  */
 export async function commitReservation(
   tx: any,
