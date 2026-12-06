@@ -41,9 +41,14 @@ const PLATFORM_FEE_RATE = 0.1;
 // to be given back for a purchase that should never have been taken. The
 // failure is returned rather than logged and forgotten, and the caller refuses
 // the payment instead of handing out a form.
+// Three ways a hold can fail, and they are not the same failure. "expired" and
+// "session-gone" are terminal: there is nothing left to hold, so asking again
+// cannot work. "not-held" is a Redis or database error, and a retry can repair
+// it. The buyer is told something different for each, so the distinction has to
+// survive all the way to the page.
 type CheckoutWindow =
   | { ok: true; seconds: number }
-  | { ok: false; reason: "expired" | "not-held" };
+  | { ok: false; reason: "expired" | "session-gone" | "not-held" };
 
 const slideCheckoutWindow = async (
   sessionId: string,
@@ -59,7 +64,7 @@ const slideCheckoutWindow = async (
     // not only by a Redis error: there is nothing left to slide, and the orders
     // must not be paid for through a session that no longer exists.
     const held = await redis.expire(`payment-session:${sessionId}`, seconds);
-    if (held === 0) return { ok: false, reason: "not-held" };
+    if (held === 0) return { ok: false, reason: "session-gone" };
     if (session?.userId) {
       // The per-user pointer has to outlive its session, or a later checkout
       // would not find this one to release its stock.
@@ -76,16 +81,34 @@ const slideCheckoutWindow = async (
   return { ok: true, seconds };
 };
 
+// One sentence for a checkout that no longer exists, wherever it is noticed. The
+// page keys on the code, not the words, so every one of these has to carry it:
+// a missing session, one past its cap, and one that vanished mid-request are the
+// same thing to the buyer and get the same answer.
+const SESSION_GONE_MESSAGE =
+  "This checkout is no longer open, so nothing has been charged. Please start again from your cart.";
+
+const sendSessionGone = (res: Response) =>
+  res.status(404).json({
+    status: "error",
+    message: SESSION_GONE_MESSAGE,
+    code: "checkout_session_gone",
+  });
+
 // One refusal for both callers. The buyer is told the checkout cannot be held
 // and that nothing was charged, instead of being left on a page whose payment
 // would be refunded days later.
-const sendCheckoutNotHeld = (res: Response, reason: "expired" | "not-held") => {
-  if (reason === "expired") {
-    return sendApiError(
-      res,
-      404,
-      "Checkout expired. Please start checkout again.",
-    );
+//
+// Only "not-held" is worth retrying. The other two mean the session is gone, so
+// a retry would answer 404 a moment later and - before this distinction existed -
+// the page would call that a failed payment, which is a false statement about
+// money that was never taken.
+const sendCheckoutNotHeld = (
+  res: Response,
+  reason: "expired" | "session-gone" | "not-held",
+) => {
+  if (reason !== "not-held") {
+    return sendSessionGone(res);
   }
   return res.status(503).json({
     status: "error",
@@ -201,7 +224,7 @@ export const createPaymentIntent = async (
     const sessionKey = `payment-session:${sessionId}`;
     const sessionData = await redis.get(sessionKey);
     if (!sessionData) {
-      return sendApiError(res, 404, "Session not found or expired.");
+      return sendSessionGone(res);
     }
 
     const session = JSON.parse(sessionData);
@@ -1258,7 +1281,7 @@ export const verifyingPaymentSession = async (
     const sessionKey = `payment-session:${sessionId}`;
     const sessionData = await redis.get(sessionKey);
     if (!sessionData) {
-      return sendApiError(res, 404, "Session not found or expired.");
+      return sendSessionGone(res);
     }
 
     const session = JSON.parse(sessionData);

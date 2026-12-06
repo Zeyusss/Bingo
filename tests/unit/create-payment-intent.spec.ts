@@ -403,18 +403,43 @@ describe("createPaymentIntent", () => {
   });
 
   // EXPIRE answers 0, not an error, for a key that is already gone: the session
-  // expired between the read at the top and this call. There is no hold left to
-  // slide, so the payment must not start either.
-  it("refuses to start a payment when the session's key is already gone", async () => {
+  // expired or was evicted between the read at the top and this call. There is
+  // no hold left to slide and nothing left to pay for, so this is terminal: the
+  // buyer is told to start again, and the page must not offer a retry that can
+  // only end in "Payment Failed".
+  it("refuses a payment for a session that is already gone, as a start-again", async () => {
     mockedRedis.expire.mockResolvedValueOnce(0);
 
     const { res } = await call(validBody);
 
-    expect(res.status).toHaveBeenCalledWith(503);
-    expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ code: "checkout_not_held" }),
-    );
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "This checkout is no longer open, so nothing has been charged. Please start again from your cart.",
+      code: "checkout_session_gone",
+    });
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // The same for the verify call: a session that has vanished gets the same
+  // answer, not a thrown error the page would render as a failed payment.
+  it("answers the verify call the same way when the session has vanished", async () => {
+    mockedRedis.expire.mockResolvedValueOnce(0);
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_session_gone" }),
+    );
   });
 
   // The verify call is what puts a payment form on screen, so a session whose
@@ -457,6 +482,11 @@ describe("createPaymentIntent", () => {
     const { res } = await call(validBody);
 
     expect(res.status).toHaveBeenCalledWith(404);
+    // The page keys on the code, so a missing session is not just a 404: it is
+    // the same start-again answer as a session that vanished mid-request.
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_session_gone" }),
+    );
   });
 
   it("rejects a session that belongs to someone else", async () => {

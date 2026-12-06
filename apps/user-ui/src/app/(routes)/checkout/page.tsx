@@ -35,6 +35,12 @@ function CheckoutContent() {
     // Bumped by that retry: the effect below re-runs the intent call for the
     // same session.
     const [cardAttempt,setCardAttempt] = useState(0);
+    // The session is gone: it expired, or it was evicted between requests. There
+    // is nothing left to pay for and nothing was charged, so this gets its own
+    // screen with a way back to the cart. It must never reach the "Payment
+    // Failed" branch below - that says a payment was attempted and failed, which
+    // is false here, and it is the one thing a buyer would remember.
+    const [checkoutGone,setCheckoutGone] = useState<string | null>(null);
     const [placingOrder,setPlacingOrder] = useState(false);
     // A failed cash-on-delivery placement (a price change, a stock change) is
     // shown on the page, not instead of it, so the buyer can try again or pay
@@ -80,6 +86,12 @@ function CheckoutContent() {
                 } catch (intentError: any) {
                     console.error(intentError)
                     const refusal = intentError?.response?.data;
+                    // The session is gone: nothing was charged, and a retry would
+                    // only ask the same dead session again.
+                    if (refusal?.code === "checkout_session_gone") {
+                        setCheckoutGone(refusal?.message ?? null);
+                        return;
+                    }
                     // Already paid, or still settling: the order is where they
                     // can see it, and a payment form there would be a second
                     // charge or a dead end.
@@ -102,6 +114,13 @@ function CheckoutContent() {
             } catch (error: any) {
                 console.error(error)
                 const refusal = error?.response?.data;
+                // The session this page was opened for is gone. That is the
+                // server telling us there is nothing to pay for, not a payment
+                // that failed, and the buyer is sent back to their cart.
+                if (refusal?.code === "checkout_session_gone") {
+                    setCheckoutGone(refusal?.message ?? null);
+                    return;
+                }
                 // The server could not hold the checkout open. It keeps the
                 // session alive on purpose so the same page can ask again, so
                 // this is a retry and not a failed payment: "Payment Failed"
@@ -137,6 +156,30 @@ function CheckoutContent() {
         return(
             <div className="flex justify-center items-center min-h-[70vh]">
                 <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent">
+                </div>
+            </div>
+        )
+    }
+
+    if(checkoutGone){
+        return (
+            <div className="flex justify-center items-center min-h-[60vh] px-4">
+                <div className="w-full text-center">
+                <div className="flex justify-center mb-4">
+                <XCircle className="text-amber-500 w-10 h-10"/>
+                </div>
+<h2 className="text-xl font-semibold text-gray-800 mb-2">
+This checkout has closed
+</h2>
+<p className="text-sm text-gray-600 mb-6">
+{checkoutGone ?? "This checkout is no longer open, so nothing has been charged. Please start again from your cart."}
+</p>
+<button
+onClick={()=>router.push("/cart")}
+className="inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-xl shadow-md hover:bg-blue-500 hover:shadow-lg transition duration-300 ease-in-out"
+>
+Back to Cart
+</button>
                 </div>
             </div>
         )
