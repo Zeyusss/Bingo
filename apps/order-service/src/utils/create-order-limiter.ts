@@ -17,17 +17,16 @@ import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 // (orders.ts:141-148), so a bogus delivery costs an HMAC and a buffered body and
 // nothing else.
 //
-// Until the gateway's per-IP limiter on /order/api/create-order lands (#515), this
-// is the only limiter on the path, and it leaves a flood that sets any
-// stripe-signature value uncounted. That is the trade: a 429 on a Stripe retry can
-// get the endpoint disabled, and an endpoint Stripe disables takes ordering down.
-// Once #515 is in, the gateway is the volume backstop - per IP, header-blind, at a
-// ceiling far above any rate one merchant's account produces - and this stays the
-// control on the unsigned path.
+// The gateway's per-IP limiter on /order/api/create-order (#515) is the volume
+// backstop for this path: header-blind, no skip, at a ceiling far above any rate
+// one merchant's account produces. This is the control on the unsigned path -
+// anything arriving without a stripe-signature header - per address, which is
+// also what CodeQL's js/missing-rate-limiting asks for on this handler. The two
+// stack: a flood is bounded at the gateway, an unsigned flood is cut here.
 //
-// What this counts is the unsigned path - anything arriving without a
-// stripe-signature header - per address. That is also what CodeQL's
-// js/missing-rate-limiting asks for on this handler.
+// That leaves one trade, stated so nobody has to rediscover it: a flood that sets
+// any stripe-signature value is uncounted here and bounded only at the gateway.
+// It is the right trade, for the reason above.
 
 export const CREATE_ORDER_WINDOW_MS = 60 * 1000;
 
