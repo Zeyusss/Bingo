@@ -332,6 +332,25 @@ router.get(
 );
 router.get("/get-recent-orders", isAuthenticated, isAdmin, getRecentOrders);
 router.get ("/get-admin-orders",isAuthenticated,isAdmin,getAdminOrders)
+// The read side of the same surface. Same window, same 20 a minute, same
+// per-account key as the clear route above - built from ADMIN_CASE_LIMIT so the
+// two cannot drift - but its own Redis store, because an operator paging the
+// queue should not spend the allowance that clears it. A queue that throttles its
+// own action is the failure this is meant to avoid.
+const reconciliationQueueAdminRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-reconciliation-queue"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many reconciliation queue reads. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+
 // The refunds a person has to settle. Read-only: the money is moved from the
 // order itself, so the queue cannot become a second place that refunds.
 // The same per-admin limiter the case routes use: an authenticated loop must
@@ -347,34 +366,11 @@ router.get(
 // released their stock, so the stamp says "a person is deciding" and nothing
 // automatic touches them. Read-only; the action beside each row is the clear
 // route above, which re-checks the units before it completes anything.
-// The read side of the same surface: same window, same 20 a minute, same
-// per-account key as the clear route, but its own Redis store, because an
-// operator paging the queue should not spend the allowance that clears it. A
-// queue that throttles its own action is the failure this is meant to avoid.
-//
-// Built inline, and that is the fix for the scanner, not a style choice: the same
-// limiter bound to a const and passed by name was reported as "authorization but
-// not rate-limited" on this route, because the query matches the limiter value
-// used in the route chain and a reference to a const is a different node. The
-// ceiling, the window, the store and the key are the ones ADMIN_CASE_LIMIT
-// already defines, so nothing about the limiter itself changed.
 router.get(
   "/admin-reconciliation-queue",
   isAuthenticated,
   isAdmin,
-  rateLimit({
-    windowMs: ADMIN_CASE_LIMIT.windowMs,
-    max: ADMIN_CASE_LIMIT.max,
-    store: new RedisRateLimitStore("order-admin-reconciliation-queue"),
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: ADMIN_CASE_LIMIT.key,
-    message: {
-      success: false,
-      message: "Too many reconciliation queue reads. Please wait a minute before trying again.",
-      retryAfter: 60,
-    },
-  }),
+  reconciliationQueueAdminRateLimiter,
   getReconciliationQueue
 );
 // A person paid the buyer; this records it so the row leaves the queue.
