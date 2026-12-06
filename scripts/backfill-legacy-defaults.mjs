@@ -1,9 +1,9 @@
 // Gives old rows the defaults that were added to the schema after they were written.
 //
-// hidden (productReviews, shopReviws), usedCount (discount_codes) and isDeleted
-// (orders) are fields with a default. A row written before the default existed has the field
-// absent (or null), and Prisma does not match an absent required field in a
-// where. The public review filter now carries an isSet arm, so an absent
+// hidden (productReviews, shopReviws), usedCount (discount_codes), isDeleted
+// (orders, sellers, users) and sellers.isBlocked are fields with a default. A
+// row written before the default existed has the field absent (or null), and
+// Prisma does not match an absent required field in a where. The public review filter now carries an isSet arm, so an absent
 // `hidden` reads as visible either way; the coupon usage counter still needs the
 // value present for its compare-and-set, and so does any read that compares the
 // field directly. This sets the default on those rows only.
@@ -42,6 +42,19 @@ const targets = [
   // isDeleted: null against a Boolean (it throws a validation error), so this is
   // the only path that can name these rows.
   { collection: "orders", field: "isDeleted", value: false, also: { deletedAt: null } },
+  // Sellers and users carry the same required isDeleted and the same trap: the
+  // clause every read shares cannot match an absent field on this client, so a
+  // seller or user row written before the column existed is invisible to those
+  // reads. Same guard as orders for the same reason - a row that carries
+  // deletedAt but lacks isDeleted is left alone, so a deleted row never comes
+  // back as live.
+  { collection: "sellers", field: "isDeleted", value: false, also: { deletedAt: null } },
+  { collection: "users", field: "isDeleted", value: false, also: { deletedAt: null } },
+  // sellers.isBlocked is the other arm of the same visibility filter and is
+  // required too, so a seller written before it existed is dropped by
+  // shop-visibility.ts for that reason alone. No deletedAt guard here: setting
+  // isBlocked false on a soft-deleted seller changes nothing a read can see.
+  { collection: "sellers", field: "isBlocked", value: false },
 ];
 
 if (apply) console.log("--apply: writing. Make sure the database is backed up.");

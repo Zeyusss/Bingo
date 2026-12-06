@@ -6,6 +6,7 @@ import prisma from "@packages/libs/prisma";
 import { isValidSlug } from "@packages/utils/slug";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { verifiedSellerWhere } from "../../utils/shop-filters";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { pathParam } from "@packages/middleware/params";
 
@@ -248,11 +249,7 @@ export const getSellerInfo = async (
     // A shop is public once its seller is verified. Until then the storefront
     // is not listed and not reachable: a buyer should not land on a seller
     // nobody has checked, and an empty listed shop is worse than no shop.
-    const verifiedSeller = {
-      sellers: {
-        is: { isVerified: true, isBlocked: false, isDeleted: false },
-      },
-    };
+    const verifiedSeller = verifiedSellerWhere();
     // Typed against the generated Prisma select, so a field the model does not
     // have fails the typecheck instead of failing the query at runtime.
     const shopSelect = {
