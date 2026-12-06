@@ -104,7 +104,23 @@ export const blockSeller = async (
         // A blocked seller must not keep showing a verified badge: the badge
         // is the promise we made to buyers. Unblocking does not hand it back -
         // an admin approves them again through the verification review.
-        ...(seller.isBlocked ? {} : { isVerified: false }),
+        //
+        // isVerified and verificationStatus are two words for one fact, so they
+        // move together here: an Approved seller goes back to Pending, the state
+        // that says "waiting for an admin to approve again". Left at Approved,
+        // the verification stats and the status filter counted a seller who
+        // cannot sell, and after an unblock the seller's own page showed
+        // "Approved" with no badge. Any other status is left as it is: a
+        // Rejected or Pending seller was never verified, so there is nothing
+        // to move. Row 319.
+        ...(seller.isBlocked
+          ? {}
+          : {
+              isVerified: false,
+              ...(seller.verificationStatus === "Approved"
+                ? { verificationStatus: "Pending" as const }
+                : {}),
+            }),
       },
     });
     await auditAdminAction(
