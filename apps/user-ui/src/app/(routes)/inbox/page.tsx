@@ -46,6 +46,18 @@ const Page = () => {
   const router = useRouter();
   const messageContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
+  // Where the reader is in the thread, and what the list looked like when they
+  // were there. `atBottom` decides whether an arriving message may move them: a
+  // reader who paged back is reading history, and pulling them to the newest
+  // message is the same loss from the other end. The scroll record is what a
+  // prepended page is measured against - see the effect below.
+  const atBottomRef = useRef(true);
+  const threadScroll = useRef<{
+    conversationId: string | null;
+    firstId: string | null;
+    count: number;
+    scrollHeight: number;
+  }>({ conversationId: null, firstId: null, count: 0, scrollHeight: 0 });
   const queryClient = useQueryClient();
 
   const [chats, setChats] = useState<any[]>([]);
@@ -318,7 +330,9 @@ const Page = () => {
             ["messages", conversationId],
             (old: any = []) => applyEcho(old, newMsg, isOwnMessage)
           );
-          scrollToBottom();
+          // No scroll here: the effect below decides, because a message arriving
+          // is only one of the three ways this list changes, and only a reader
+          // who is already at the bottom should follow it.
           // A message that lands in the thread being read is read. Naming it
           // here is what stops the sidebar showing a badge next to the bubble
           // the buyer is looking at; the marking effect cannot cover it, because
@@ -481,9 +495,55 @@ const Page = () => {
       });
   };
 
+  // The list used to jump to the bottom on every change to `messages`, and
+  // "Load Previous Messages" changes it. The older page was prepended above the
+  // viewport and the container was scrolled to its end, so the page the reader
+  // had just asked for sat above the top of the window and the click read as a
+  // no-op until they scrolled up. Measured on the real page: the container went
+  // from 974px to 1851px while scrollTop went from 420 to 1297.
+  //
+  // Three cases now, decided by what changed rather than by the fact that
+  // something did:
+  //
+  // - a different thread, or its first page arriving: start at the newest
+  //   message, which is what opening a thread means;
+  // - a page prepended above what is on screen: hold the reader where they were
+  //   by moving scrollTop by exactly the height those rows added, so the row
+  //   they were looking at stays under their eyes;
+  // - a message appended at the end: follow it only when the reader was already
+  //   at the bottom, so paging back is not undone by an arriving message.
   useEffect(() => {
-    if (messages?.length > 0) scrollToBottom();
-  }, [messages]);
+    const rows = messages ?? [];
+    if (rows.length === 0) return;
+    const container = messageContainerRef.current;
+    const previous = threadScroll.current;
+    const firstId = rows[0]?.id ?? null;
+    const sameThread = previous.conversationId === conversationId;
+    const grew = rows.length > previous.count;
+    const prepended = sameThread && grew && firstId !== previous.firstId;
+    // A height is only useful if it was measured on this thread's list. If the
+    // first page arrived before the thread area mounted there is none, and a
+    // prepend cannot be measured against nothing - so the reader gets the
+    // behaviour a first render has: the newest message.
+    const measured = sameThread && previous.scrollHeight > 0;
+
+    if (!measured) {
+      atBottomRef.current = true;
+      scrollToBottom();
+    } else if (prepended && container) {
+      const added = container.scrollHeight - previous.scrollHeight;
+      if (added > 0) container.scrollTop = container.scrollTop + added;
+    } else if (atBottomRef.current) {
+      scrollToBottom();
+    }
+
+    threadScroll.current = {
+      conversationId: conversationId ?? null,
+      firstId,
+      count: rows.length,
+      scrollHeight: container?.scrollHeight ?? 0,
+    };
+  }, [messages, conversationId]);
 
   useEffect(() => {
     if (conversationId && chats.length > 0) {
@@ -542,8 +602,25 @@ const Page = () => {
     requestAnimationFrame(() => {
       setTimeout(() => {
         scrollAnchorRef.current?.scrollIntoView({ behavior: "smooth" });
+        // The height the list has once the newest row is in view is the height a
+        // later prepend is measured against.
+        const container = messageContainerRef.current;
+        if (container) threadScroll.current.scrollHeight = container.scrollHeight;
       }, 0);
     });
+  };
+
+  // A thread counts as "at the bottom" when the newest rows are on screen, with
+  // a message's worth of slack so a reader who nudged the wheel is not treated
+  // as having left. The scroll event is also where the height a prepend is
+  // measured against stays current: the reader is looking at this list, so this
+  // is the list a page arriving above it has to hold.
+  const handleThreadScroll = () => {
+    const container = messageContainerRef.current;
+    if (!container) return;
+    atBottomRef.current =
+      container.scrollHeight - container.scrollTop - container.clientHeight <= 80;
+    threadScroll.current.scrollHeight = container.scrollHeight;
   };
 
   const handleSend = async (e: any) => {
@@ -843,6 +920,7 @@ const Page = () => {
                 {/* Messages Container */}
                 <div
                   ref={messageContainerRef}
+                  onScroll={handleThreadScroll}
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
                   {hasMore && (
@@ -865,6 +943,7 @@ const Page = () => {
                       // Keyed by the stored id, so prepending an older page does
                       // not remount every row and reload its images.
                       key={msg.id ?? index}
+                      data-message-id={msg.id}
                       className={`flex flex-col ${
                         msg.senderType === "user"
                           ? "items-end"
