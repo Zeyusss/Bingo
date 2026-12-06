@@ -13,5 +13,5 @@
 export const pluralise = (
   count: number,
   singular: string,
-  plural: string = `${singular}s`
+  plural = `${singular}s`
 ): string => `${count} ${count === 1 ? singular : plural}`;
