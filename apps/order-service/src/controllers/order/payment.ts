@@ -25,15 +25,25 @@ const LIVE_INTENT_STATUSES = new Set(["succeeded", "processing", "requires_captu
 
 // create payment intent
 // A slow address form or a 3-D Secure detour must not expire a live checkout:
-// every read slides the hold forward, up to the cap. Best effort, because a
-// Redis hiccup must not stop a buyer from paying.
+// every read slides the hold forward, up to the cap.
+//
+// A slide that fails is not best effort. The order's checkoutExpiresAt is what
+// the sweep reads, so a hold that was not moved forward is an order the sweep
+// will abandon while the buyer is still paying for it, and the money then has
+// to be given back for a purchase that should never have been taken. The
+// failure is returned rather than logged and forgotten, and the caller refuses
+// the payment instead of handing out a form.
+type CheckoutWindow =
+  | { ok: true; seconds: number }
+  | { ok: false; reason: "expired" | "not-held" };
+
 const slideCheckoutWindow = async (
   sessionId: string,
   session: any,
-): Promise<number> => {
+): Promise<CheckoutWindow> => {
   const startedAt = Date.parse(String(session?.startedAt ?? "")) || Date.now();
   const remainingMs = remainingCheckoutMs(startedAt, Date.now());
-  if (remainingMs <= 0) return 0;
+  if (remainingMs <= 0) return { ok: false, reason: "expired" };
   const seconds = Math.max(1, Math.floor(remainingMs / 1000));
   try {
     await redis.expire(`payment-session:${sessionId}`, seconds);
@@ -48,8 +58,28 @@ const slideCheckoutWindow = async (
     });
   } catch (error) {
     console.error(`Could not extend checkout session ${sessionId}:`, error);
+    return { ok: false, reason: "not-held" };
   }
-  return seconds;
+  return { ok: true, seconds };
+};
+
+// One refusal for both callers. The buyer is told the checkout cannot be held
+// and that nothing was charged, instead of being left on a page whose payment
+// would be refunded days later.
+const sendCheckoutNotHeld = (res: Response, reason: "expired" | "not-held") => {
+  if (reason === "expired") {
+    return sendApiError(
+      res,
+      404,
+      "Checkout expired. Please start checkout again.",
+    );
+  }
+  return res.status(503).json({
+    status: "error",
+    message:
+      "We could not hold this checkout open, so nothing has been charged. Please try again in a moment.",
+    code: "checkout_not_held",
+  });
 };
 
 // The order the payment actually completed. Asked for by status, not picked as
@@ -162,13 +192,9 @@ export const createPaymentIntent = async (
     // The buyer is at the payment step; keep the hold alive while they are. The
     // seconds it returns are the checkout's remaining window, and they are the
     // TTL the session write below carries.
-    const checkoutSeconds = await slideCheckoutWindow(sessionId, session);
-    if (checkoutSeconds === 0) {
-      return sendApiError(
-        res,
-        404,
-        "Checkout expired. Please start checkout again.",
-      );
+    const window = await slideCheckoutWindow(sessionId, session);
+    if (!window.ok) {
+      return sendCheckoutNotHeld(res, window.reason);
     }
 
     const validSeller = session.sellers?.find(
@@ -415,7 +441,7 @@ export const createPaymentIntent = async (
     // is gone stays gone instead of being resurrected by a request that started
     // before it died.
     session.paymentIntentId = paymentIntent.id;
-    await redis.set(sessionKey, JSON.stringify(session), "EX", checkoutSeconds, "XX");
+    await redis.set(sessionKey, JSON.stringify(session), "EX", window.seconds, "XX");
 
     // Stamp the intent on the session's pending orders too: the redis session
     // expires after 10 minutes, but the cron, the recovery job and the webhook
@@ -1214,16 +1240,16 @@ export const verifyingPaymentSession = async (
       return sendApiError(res, 403, "Forbidden");
     }
 
-    const seconds = await slideCheckoutWindow(sessionId, session);
-    if (seconds === 0) {
-      // Past the cap: say it here, instead of letting the buyer fill in a
-      // payment form for a session that is about to be abandoned.
-      await redis.del(sessionKey);
-      return sendApiError(
-        res,
-        404,
-        "Checkout expired. Please start checkout again.",
-      );
+    const window = await slideCheckoutWindow(sessionId, session);
+    if (!window.ok) {
+      // Past the cap the session is over, so it is cleared here instead of
+      // letting the buyer fill in a payment form for it. A window that could
+      // not be held keeps its session: the failure is transient, and the same
+      // page can ask again.
+      if (window.reason === "expired") {
+        await redis.del(sessionKey);
+      }
+      return sendCheckoutNotHeld(res, window.reason);
     }
 
     return res.status(200).json({

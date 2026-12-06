@@ -84,7 +84,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
-import { createPaymentIntent } from "../../apps/order-service/src/controllers/order";
+import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
 import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
 
@@ -333,6 +333,54 @@ describe("createPaymentIntent", () => {
       code: "payment_already_succeeded",
       details: { orderId: "order-1" },
     });
+  });
+
+  // A hold that could not be slid forward is a hold the sweep will release, and
+  // money taken on it has to be given back later. The buyer is refused instead
+  // of being handed a payment form for an order that is already on its way out.
+  it("refuses to start a payment when the checkout window cannot be extended", async () => {
+    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo is down"));
+
+    const { res, next } = await call(validBody);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "We could not hold this checkout open, so nothing has been charged. Please try again in a moment.",
+      code: "checkout_not_held",
+    });
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses to start a payment when the window's Redis hold cannot be extended", async () => {
+    mockedRedis.expire.mockRejectedValueOnce(new Error("redis is down"));
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // The verify call is what puts a payment form on screen, so a session whose
+  // hold could not be extended must not get one there either.
+  it("does not show a payment form for a window that could not be held", async () => {
+    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo is down"));
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_not_held" }),
+    );
   });
 
   it("asks for a session id", async () => {
