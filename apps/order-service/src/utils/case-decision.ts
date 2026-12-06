@@ -18,6 +18,7 @@ import { buyerRefundCopy } from "./buyer-refund-copy";
 import { isCashOnDelivery } from "./payment-method";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { claimLease } from "@packages/libs/cron-lock";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
 import {
@@ -320,9 +321,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   }
 
   // One claim per case. A caller that cannot take it is told a decision is
-  // already under way rather than being allowed to start a second one.
-  const claimed = await redis.set(claimKey(input.caseId), "processing", "EX", CLAIM_TTL_SECONDS, "NX");
-  if (!claimed) {
+  // already under way rather than being allowed to start a second one. Fail
+  // closed: if Redis cannot answer, the decision does not start. The claim
+  // releases only while it is still ours, so a decision that outlived its TTL
+  // cannot clear the claim a later caller took.
+  const claim = await claimLease(claimKey(input.caseId), CLAIM_TTL_SECONDS * 1000);
+  if (!claim) {
     return {
       ok: false,
       code: 409,
@@ -331,9 +335,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     };
   }
 
-  const release = async () => {
-    await redis.del(claimKey(input.caseId));
-  };
+  const release = claim.release;
 
   const order = await prisma.orders.findUnique({ where: { id: existing.orderId } });
   if (!order) {
