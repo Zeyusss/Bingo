@@ -71,10 +71,18 @@ function CheckoutContent() {
             try {
                 const verifyRes = await axiosInstance.get(`/order/api/verify-payment-session?sessionId=${sessionId}`);
 
-                const {totalAmount, sellers,cart,coupon} = verifyRes.data.session;
+                const verified = verifyRes?.data?.session;
+                const {totalAmount, sellers,cart,coupon} = verified ?? {};
 
-                if(!sellers || sellers.length === 0 || totalAmount === undefined || totalAmount === null){
-                    throw new Error("Invalid payment session data.")
+                // A stored session the page cannot render is, to the buyer, the
+                // same thing as one that is gone: there is nothing to pay for and
+                // nothing was charged. It used to throw, and the throw reached the
+                // catch below with no response data, so it landed on "Payment
+                // Failed" - a statement about a payment that was never attempted
+                // and a payment provider that was never called.
+                if(!verified || !sellers || sellers.length === 0 || totalAmount === undefined || totalAmount === null){
+                    setCheckoutGone(CHECKOUT_GONE_FALLBACK);
+                    return;
                 }
                 setCartItems(cart);
                 setCoupon(coupon);

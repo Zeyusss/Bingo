@@ -1322,6 +1322,21 @@ export const verifyingPaymentSession = async (
       return sendApiError(res, 403, "Forbidden");
     }
 
+    // A stored session the page cannot render is answered as a session that is
+    // gone, not handed over for the client to discover. The client used to be
+    // the only validator: it threw on a session with no sellers or no total, and
+    // a throw carries no response data, so the page reported a failed payment for
+    // a payment that was never attempted and a provider that was never called.
+    // The buyer's only move is to start again, which is what this code says.
+    if (
+      !Array.isArray((session as any).sellers) ||
+      (session as any).sellers.length === 0 ||
+      (session as any).totalAmount === undefined ||
+      (session as any).totalAmount === null
+    ) {
+      return sendSessionGone(res);
+    }
+
     const window = await slideCheckoutWindow(sessionId, session);
     if (!window.ok) {
       // Past the cap the session is over, so it is cleared here instead of
