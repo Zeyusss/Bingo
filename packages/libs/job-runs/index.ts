@@ -102,6 +102,60 @@ const recordRunFailureInMongo = async (jobId: string, run: JobRun, redisMessage:
   }
 };
 
+export type JobRecordFailure = {
+  jobId: string | null;
+  at: string;
+  status: string | null;
+  // What the sanitiser refused to store. A row that says "redisError was
+  // dropped" is still a row that says the record was lost.
+  droppedKeys: string[];
+};
+
+export type JobRecordFailures = {
+  rows: JobRecordFailure[];
+  // A read that failed says so: an empty list and a broken query look the same
+  // to whoever is reading the dashboard, and only one of them is good news.
+  readError: string | null;
+};
+
+/**
+ * The runs that could not be written to Redis, read back from the store they
+ * fell back to. This is the half that makes the record visible: a row written
+ * during an outage is worth nothing if nothing ever reads it (row 402).
+ */
+export const getJobRecordFailures = async (limit = 20): Promise<JobRecordFailures> => {
+  try {
+    // Required here for the same reason the write requires it here: every
+    // service imports this module, and a top-level prisma import builds a
+    // PrismaClient in processes that have no database.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { default: prisma } = require("../prisma");
+    const rows = await prisma.audit_logs.findMany({
+      where: { action: "job.run_record_failed" },
+      orderBy: { createdAt: "desc" },
+      take: limit,
+      select: { targetId: true, createdAt: true, metadata: true },
+    });
+    return {
+      rows: (rows ?? []).map((row: any) => {
+        const metadata = (row?.metadata ?? {}) as Record<string, unknown>;
+        return {
+          jobId: row?.targetId ?? null,
+          at: row?.createdAt instanceof Date ? row.createdAt.toISOString() : String(row?.createdAt ?? ""),
+          status: typeof metadata.status === "string" ? metadata.status : null,
+          droppedKeys: Array.isArray(metadata.droppedKeys) ? (metadata.droppedKeys as string[]) : [],
+        };
+      }),
+      readError: null,
+    };
+  } catch (error) {
+    return {
+      rows: [],
+      readError: error instanceof Error ? error.message : String(error),
+    };
+  }
+};
+
 export const getLastJobRun = async (jobId: string): Promise<JobRun | null> => {
   try {
     const raw = await redis.get(lastKey(jobId));

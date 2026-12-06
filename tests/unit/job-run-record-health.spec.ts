@@ -35,6 +35,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import {
+  getJobRecordFailures,
   jobRunRecordHealth,
   recordJobRun,
   resetJobRunRecordHealth,
@@ -117,4 +118,40 @@ it("leaves both stores alone when the record is written", async () => {
     "cron:last:order_cleanup_abandoned",
     JSON.stringify({ ...run, status: "Success", error: undefined })
   );
+});
+
+// The half that makes the row worth anything: a record written during an outage
+// has to be readable afterwards, from a process that did not run the job.
+it("reads the failed records back, with the job, its status and what was dropped", async () => {
+  mockPrisma.audit_logs.findMany.mockResolvedValue([
+    {
+      targetId: "case_sweep",
+      createdAt: new Date("2026-12-06T15:05:00.000Z"),
+      metadata: { status: "Failed", durationMs: 42, droppedKeys: ["redisError", "startedAt"] },
+    },
+  ]);
+
+  const result = await getJobRecordFailures();
+
+  expect(result.readError).toBeNull();
+  expect(result.rows).toEqual([
+    {
+      jobId: "case_sweep",
+      at: "2026-12-06T15:05:00.000Z",
+      status: "Failed",
+      droppedKeys: ["redisError", "startedAt"],
+    },
+  ]);
+  expect(mockPrisma.audit_logs.findMany.mock.calls[0][0].where).toEqual({
+    action: "job.run_record_failed",
+  });
+});
+
+it("says the read failed rather than reporting an empty list as good news", async () => {
+  mockPrisma.audit_logs.findMany.mockRejectedValueOnce(new Error("mongo is down"));
+
+  const result = await getJobRecordFailures();
+
+  expect(result.rows).toEqual([]);
+  expect(result.readError).toBe("mongo is down");
 });
