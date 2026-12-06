@@ -145,20 +145,38 @@ describe("abandonOrder", () => {
     );
   });
 
-  it("still abandons the order when its stock cannot be released, and names it", async () => {
+  it("keeps the order pending when the release throws, so the sweep tries again", async () => {
+    // The contract this replaces was "abandon it anyway and log the ids": the
+    // order left pending_payment before its units were back, and nothing ever
+    // looked at it again.
     const deps = makeDeps({
       releaseReservation: jest.fn().mockRejectedValue(new Error("reservation table unavailable")),
     });
 
     const claimed = await abandonOrder("order-1", order, deps as any);
 
-    expect(claimed).toBe(true);
-    // The order is abandoned either way, and the intent still dies.
-    expect(deps.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+    expect(claimed).toBe(false);
+    expect(deps.prisma.orders.updateMany).not.toHaveBeenCalled();
+    expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
     expect(deps.logger.error).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "order-1 was abandoned but its stock reservation (session session-1) could not be released",
-      ),
+      expect.stringContaining("Could not abandon order order-1 this run"),
+    );
+  });
+
+  it("keeps the order pending when a row could not be released, and says why", async () => {
+    const deps = makeDeps({
+      releaseReservation: jest.fn().mockResolvedValue({ released: 0, stuck: 1 }),
+    });
+
+    const claimed = await abandonOrder("order-1", order, deps as any);
+
+    expect(claimed).toBe(false);
+    // Not abandoned, not cancelled: the next sweep retries it after the reserved
+    // stock reconcile has raised the counter to the held rows.
+    expect(deps.prisma.orders.updateMany).not.toHaveBeenCalled();
+    expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    expect(deps.logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("keeps its stock reservation: 1 row(s) could not be released"),
     );
   });
 
@@ -171,7 +189,9 @@ describe("abandonOrder", () => {
     expect(deps.logger.error).toHaveBeenCalledWith(
       expect.stringContaining("Could not abandon order order-1 this run"),
     );
-    expect(deps.releaseReservation).not.toHaveBeenCalled();
+    // The release runs first now, so it is attempted before the claim that
+    // fails; a release is once per row, so this cannot hand anything back twice.
+    expect(deps.releaseReservation).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing when another run already moved the order", async () => {
@@ -180,7 +200,10 @@ describe("abandonOrder", () => {
     });
 
     await expect(abandonOrder("order-1", order, deps as any)).resolves.toBe(false);
-    expect(deps.releaseReservation).not.toHaveBeenCalled();
+    // The release is attempted first and finds nothing to claim, because the run
+    // that moved the order already released its rows; the order is not touched
+    // again and its intent is left alone.
+    expect(deps.releaseReservation).toHaveBeenCalledTimes(1);
     expect(deps.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
   });
 });

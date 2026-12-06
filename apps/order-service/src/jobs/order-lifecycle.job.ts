@@ -126,30 +126,37 @@ export const abandonOrder = async (
   // order used to abort the loop, leaving every later order in this run still
   // pending_payment with its stock held until the next sweep.
   try {
-    // Only the run that actually moves the order out of pending_payment
-    // releases its reservation, so overlapping runs can never hand the same
-    // stock back twice.
+    // The stock goes back first, and the order leaves pending_payment only once
+    // it has. Marking the order abandoned first took it out of the sweep's set
+    // before the units were back: a release that failed was logged and never
+    // tried again, and the order was gone from the only query that looks for it.
+    // Releasing first is safe for overlapping runs because a release happens
+    // once per row, not once per order status.
+    if (order && order.items.length > 0) {
+      const released = await deps.releaseReservation({
+        sessionId: order.sessionId,
+        items: order.items,
+        reason: `order ${orderId} abandoned`,
+      });
+      // A row the counter could not cover stays held, and the order stays
+      // pending_payment so the next sweep tries again once the reserved stock
+      // reconcile has raised the counter to the held rows. Nothing drops it: the
+      // sweep re-selects pending_payment every run and there is no attempt limit
+      // on this path.
+      const stuck = Number((released as { stuck?: number } | undefined)?.stuck ?? 0);
+      if (stuck > 0) {
+        deps.logger.warning(
+          `[order-lifecycle] Order ${orderId} keeps its stock reservation: ${stuck} row(s) could not be released because reservedStock does not cover them (session ${order.sessionId ?? "none"}). The order stays pending_payment and the next sweep retries once the reserved stock reconcile has run.`,
+        );
+        return false;
+      }
+    }
+
     const abandoned = await deps.prisma.orders.updateMany({
       where: { id: orderId, status: 'pending_payment' },
       data: { status: 'abandoned' },
     });
     if (abandoned.count === 0) return false;
-
-    if (order && order.items.length > 0) {
-      try {
-        await deps.releaseReservation({
-          sessionId: order.sessionId,
-          items: order.items,
-          reason: `order ${orderId} abandoned`,
-        });
-      } catch (releaseError) {
-        // The order is abandoned but its stock is still held: say so with the
-        // ids needed to hand it back by hand, and carry on with the batch.
-        deps.logger.error(
-          `[order-lifecycle] Order ${orderId} was abandoned but its stock reservation (session ${order.sessionId ?? "none"}) could not be released; release it by hand: ${releaseError}`,
-        );
-      }
-    }
 
     // The coupon use this checkout held goes back with its stock. A claim whose
     // session is gone would otherwise keep the buyer's allowance spent for its

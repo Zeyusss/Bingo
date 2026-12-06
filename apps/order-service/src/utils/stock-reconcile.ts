@@ -60,6 +60,17 @@ export type StockReconcileResult = {
    * uncapped list is not something a log should carry.
    */
   excessSamples: Array<{ id: string; title: string; stored: number; held: number }>;
+  /**
+   * Rows whose commit took the units from available stock because the
+   * reservation's counter was already short. They are the phantom units behind
+   * `excessUnits`, counted here so the marker is looked at rather than only
+   * durable. Counted, never repaired: the marker says which side a drift came
+   * from, not which way the counter should move.
+   */
+  lostReservations: number;
+  lostUnits: number;
+  /** The same count for the last day, so a run shows what is new. */
+  lostReservationsLastDay: number;
   /** Held rows pointing at a product that no longer exists. Reported, never written. */
   danglingRows: number;
   danglingUnits: number;
@@ -123,6 +134,7 @@ const summaryLine = (result: StockReconcileResult, applied: boolean): string =>
   `${applied ? `${result.fixed} fixed` : `${result.wouldFix} would be fixed`}, ` +
   `${result.unwritable > 0 ? `${result.unwritable} cannot be written (no reservedStock; run scripts/backfill-product-counters.mjs), ` : ''}` +
   `${plural(result.excessProducts, 'product holds', 'products hold')} more than their rows (${plural(result.excessUnits, 'unit', 'units')}, left alone: a pre-table session holds units with no row), ` +
+  `counter conversions lost: ${result.lostReservations} (${plural(result.lostUnits, 'unit', 'units')}, ${result.lostReservationsLastDay} in the last day, taken from available stock: the row names the order and product), ` +
   `${plural(result.danglingRows, 'held row points', 'held rows point')} at a product that is gone (${plural(result.danglingUnits, 'unit', 'units')})` +
   `${result.stopped ? `, stopped: ${result.stopped}` : ''}.`;
 
@@ -187,6 +199,21 @@ export const reconcileReservedStock = async ({
     );
   }
 
+  // The rows whose commit had to take its units from available stock: the
+  // phantom units behind the excess, in the same report so the surplus has an
+  // explanation beside it. Counted, not repaired.
+  const lostSince = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const [lost, lostRecent] = await Promise.all([
+    prisma.stock_reservations.aggregate({
+      where: { reservationLostAt: { not: null } },
+      _count: { _all: true },
+      _sum: { quantity: true },
+    }),
+    prisma.stock_reservations.count({
+      where: { reservationLostAt: { gte: lostSince } },
+    }),
+  ]);
+
   const differing: Differing[] = [];
   const excessSamples: StockReconcileResult['excessSamples'] = [];
   let excessProducts = 0;
@@ -200,6 +227,9 @@ export const reconcileReservedStock = async ({
     excessProducts: 0,
     excessUnits: 0,
     excessSamples,
+    lostReservations: Number(lost?._count?._all ?? 0),
+    lostUnits: Number(lost?._sum?.quantity ?? 0),
+    lostReservationsLastDay: Number(lostRecent ?? 0),
     danglingRows,
     danglingUnits,
   };

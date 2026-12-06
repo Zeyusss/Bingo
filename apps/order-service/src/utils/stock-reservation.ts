@@ -302,6 +302,15 @@ export async function commitReservation(
     if (converted.count === 1) {
       committed.push(item.productId);
     } else {
+      // Recorded on the row before the caller completes the sale, in this same
+      // transaction: a log line is not a record, and the units this reservation
+      // failed to convert stay in reservedStock with nothing behind them. The
+      // marker is what lets that surplus be attributed to this order and
+      // product instead of being an anonymous number in a job's report.
+      await tx.stock_reservations.updateMany({
+        where: { id: row.id },
+        data: { reservationLostAt: new Date() },
+      });
       // The row is committed but the counter was already short of it, so
       // reservedStock and the rows now disagree, and the caller takes this line
       // from available stock. A lost increment or decrement lands exactly here,
@@ -322,12 +331,35 @@ export async function commitReservation(
  * whose reservation is not there (for example an order from before
  * reservations existed) are skipped and logged, never driven negative.
  */
+/**
+ * Raised inside the release transaction to roll the row's claim back.
+ *
+ * Not a failure to log and move on: it means the counter could not cover the
+ * row, and the row has to stay held so the discrepancy keeps an owner.
+ */
+class ReservationCounterShort extends Error {
+  constructor(
+    readonly rowId: string,
+    readonly productId: string,
+    readonly quantity: number,
+  ) {
+    super(`reservedStock does not cover reservation row ${rowId}`);
+  }
+}
+
 export async function releaseReservation(details: {
   sessionId?: string | null;
   items: Array<{ productId: string; quantity: number }>;
   reason: string;
-}): Promise<void> {
+}): Promise<{ released: number; stuck: number }> {
   const { sessionId, items, reason } = details;
+  // `stuck` counts rows whose counter could not cover them and which stayed
+  // held. A caller that can retry - the abandonment sweep - needs that number:
+  // the row is the record, and a release that could not happen must not look
+  // like one that did. `released` counts rows too, not the legacy aggregate
+  // lines, which have no row that can be stuck.
+  let releasedRows = 0;
+  let stuckRows = 0;
 
   if (sessionId) {
     // Any row at all, in any state, means this session is tracked by the
@@ -375,18 +407,36 @@ export async function releaseReservation(details: {
               },
             });
             if (released.count === 0) {
-              logger.warning(
-                `Reservation row ${row.id} released but product ${row.productId} had no reserved stock to give back (qty ${row.quantity}, ${reason}).`,
+              // Roll the claim back: the row is the only record that these units
+              // are still counted as reserved, and marking it released leaves
+              // them in reservedStock with nothing behind them - an excess, which
+              // the reconcile deliberately never lowers. Held, the shortfall is
+              // exactly what that reconcile repairs, and the next release run
+              // completes. The cost is that a release can sit stuck for up to one
+              // reconcile interval.
+              throw new ReservationCounterShort(
+                row.id,
+                row.productId,
+                row.quantity,
               );
             }
           });
+          releasedRows += 1;
         } catch (error) {
+          if (error instanceof ReservationCounterShort) {
+            stuckRows += 1;
+            logger.warning(
+              `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) stays held: reservedStock does not cover it (${reason}). The reserved stock reconcile raises the counter to the held rows and the next release completes; until then these units are still counted as reserved.`,
+            );
+            continue;
+          }
           logger.error(
             `Failed to release reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}, ${reason}): ${error}`,
           );
+          stuckRows += 1;
         }
       }
-      return;
+      return { released: releasedRows, stuck: stuckRows };
     }
 
     // A session created before this table existed has no rows at all. One
@@ -432,4 +482,6 @@ export async function releaseReservation(details: {
       );
     }
   }
+
+  return { released: releasedRows, stuck: stuckRows };
 }
