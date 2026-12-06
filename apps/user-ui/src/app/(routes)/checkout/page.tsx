@@ -12,6 +12,14 @@ import OrderSummary from "apps/user-ui/src/shared/components/checkout/orderSumma
 
 const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLIC_KEY!);
 
+// The sentence for a checkout that no longer exists. The server sends it with
+// the code, but the screen is guarded on the state being non-empty, so a refusal
+// that carried the code and no message would otherwise leave the buyer on a page
+// with no card form and no explanation. This is the same sentence the server
+// uses, and it is the fallback for both places the code can arrive.
+const CHECKOUT_GONE_FALLBACK =
+    "This checkout is no longer open, so nothing has been charged. Please start again from your cart.";
+
 function CheckoutContent() {
     const [clientSecret,setClientSecret] = useState("");
     const [cartItems,setCartItems] = useState<any[]>([]);
@@ -89,7 +97,7 @@ function CheckoutContent() {
                     // The session is gone: nothing was charged, and a retry would
                     // only ask the same dead session again.
                     if (refusal?.code === "checkout_session_gone") {
-                        setCheckoutGone(refusal?.message ?? null);
+                        setCheckoutGone(refusal?.message || CHECKOUT_GONE_FALLBACK);
                         return;
                     }
                     // Already paid, or still settling: the order is where they
@@ -118,7 +126,7 @@ function CheckoutContent() {
                 // server telling us there is nothing to pay for, not a payment
                 // that failed, and the buyer is sent back to their cart.
                 if (refusal?.code === "checkout_session_gone") {
-                    setCheckoutGone(refusal?.message ?? null);
+                    setCheckoutGone(refusal?.message || CHECKOUT_GONE_FALLBACK);
                     return;
                 }
                 // The server could not hold the checkout open. It keeps the
@@ -172,7 +180,7 @@ function CheckoutContent() {
 This checkout has closed
 </h2>
 <p className="text-sm text-gray-600 mb-6">
-{checkoutGone ?? "This checkout is no longer open, so nothing has been charged. Please start again from your cart."}
+{checkoutGone}
 </p>
 <button
 onClick={()=>router.push("/cart")}

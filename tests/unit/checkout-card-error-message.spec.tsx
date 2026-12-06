@@ -172,6 +172,27 @@ it("says the checkout has closed, not that the payment failed, when the session 
   expect(screen.queryByText("Pay cash on delivery")).toBeNull();
 });
 
+// The screen is guarded on the state being non-empty, so a refusal that carries
+// the code and no message used to set null and fall straight through: no card
+// form, no closed screen, nothing to read. The server sends the sentence today,
+// and the page now has its own copy of it rather than trusting that it will.
+it("still says the checkout has closed when the refusal carried the code and no message", async () => {
+  getMock.mockRejectedValueOnce({
+    response: {
+      status: 404,
+      data: { status: "error", code: "checkout_session_gone" },
+    },
+  });
+
+  render(<CheckoutPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/no longer open, so nothing has been charged/)).toBeTruthy(),
+  );
+  expect(screen.queryByText("Payment Failed")).toBeNull();
+  expect(screen.queryByText("Pay cash on delivery")).toBeNull();
+});
+
 // The retry is only offered for a hold that could not be extended. If the session
 // has gone by the time it runs, the buyer gets the same sentence rather than a
 // failed payment - the retry used to turn an honest refusal into that lie.
