@@ -9,7 +9,7 @@ import {
   useToggleLike,
   useAddComment,
   useBlogComments,
-  useBlogLikes,
+  useMyBlogLike,
   useUpdateComment,
   useDeleteComment,
   useRecentPosts,
@@ -29,7 +29,6 @@ const BlogDetailPage = () => {
 
   const { data: blog, isLoading, error, refetch } = useBlogById(blogId);
   const { data: comments } = useBlogComments(blogId);
-  const { data: likes } = useBlogLikes(blogId);
   const { data: recentPosts } = useRecentPosts();
 
   const sellerId = blog?.author.id;
@@ -50,7 +49,11 @@ const BlogDetailPage = () => {
   const { user } = useUser();
   const userId = user?.id;
 
-  const hasLiked = likes?.some((like) => like.userId === userId) || false;
+  // Row 376: the post payload counts likes and names nobody, so the reader's own
+  // state comes from its own read. A signed-out reader sends no request.
+  const { data: myLike } = useMyBlogLike(blogId, Boolean(userId));
+  const hasLiked = myLike?.liked ?? false;
+  const likesCount = myLike?.likesCount ?? blog?.likesCount ?? 0;
 
   const handleCommentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -387,7 +390,7 @@ const BlogDetailPage = () => {
                     </svg>
                     <span>{hasLiked ? "Liked" : "Like"}</span>
                     <span className="ml-2 text-sm font-normal">
-                      ({likes?.length || 0})
+                      ({likesCount})
                     </span>
                   </button>
 

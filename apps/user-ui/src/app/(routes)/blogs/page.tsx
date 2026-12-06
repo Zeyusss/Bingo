@@ -39,7 +39,7 @@ const truncate = (text: string, length: number) => {
 
 export const BlogCard = React.memo(({ blog }: { blog: Blog }) => {
   const [avatarSrc, setAvatarSrc] = useState(blog.author?.shop?.avatar?.url);
-  const likesCount = blog._count?.likes ?? blog.likes?.length ?? 0;
+  const likesCount = blog._count?.likes ?? blog.likesCount ?? 0;
   const commentsCount = blog._count?.comments ?? blog.comments?.length ?? 0;
 
   const handleShare = async () => {

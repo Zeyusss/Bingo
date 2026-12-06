@@ -23,13 +23,6 @@ interface BlogComment {
   blogId: string;
 }
 
-interface BlogLike {
-  id: string;
-  userId: string;
-  createdAt: string;
-  user: Pick<User, "id" | "name">;
-}
-
 interface BlogAuthor {
   id: string;
   name: string;
@@ -54,7 +47,9 @@ export interface Blog {
   createdAt: string;
   updatedAt: string;
   comments: BlogComment[];
-  likes: BlogLike[];
+  // The public payload counts likes and names nobody (row 376), so there is no
+  // liker list to read any more; the caller's own state comes from useMyBlogLike.
+  likesCount?: number;
   _count: {
     likes: number;
     comments: number;
@@ -283,14 +278,28 @@ export const useDeleteComment = (blogId: string) => {
   });
 };
 
-export const useBlogLikes = (blogId: string) => {
-  return useQuery<BlogLike[], Error>({
-    queryKey: ["blog", blogId, "likes"],
-    queryFn: async () => {
-      const blog = await fetchBlogById(blogId);
-      return blog.likes;
-    },
-    enabled: !!blogId,
+// Row 376: the post payload no longer carries the people who liked it, so the
+// signed-in reader asks for their own state. A signed-out reader has none and the
+// query is not sent.
+export interface BlogLikeState {
+  liked: boolean;
+  likesCount: number;
+}
+
+const fetchMyLike = async (blogId: string): Promise<BlogLikeState> => {
+  const { data } = await axiosInstance.get<{
+    success: boolean;
+    liked: boolean;
+    likesCount: number;
+  }>(`${API_BASE}/${blogId}/likes/me`);
+  return { liked: Boolean(data.liked), likesCount: data.likesCount ?? 0 };
+};
+
+export const useMyBlogLike = (blogId: string, enabled: boolean) => {
+  return useQuery<BlogLikeState, Error>({
+    queryKey: ["blog", blogId, "myLike"],
+    queryFn: () => fetchMyLike(blogId),
+    enabled: !!blogId && enabled,
   });
 };
 
