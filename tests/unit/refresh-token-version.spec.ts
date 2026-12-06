@@ -146,6 +146,19 @@ it("refuses a token from before the account's last password change, and removes 
   expect(liveKeysFor("user", account.id)).toEqual([]);
 });
 
+it("answers for a restricted account before it answers about the session generation", async () => {
+  // A stale session on a blocked account gains nothing from refreshing, and the
+  // account's real state is the more useful thing to say.
+  db.users.findUnique.mockResolvedValue({ ...account, isBlocked: true });
+  jar.refresh_token = await issueRefreshToken(account.id, "user", 2);
+
+  const { res, next } = await refresh();
+
+  expect(res.status).toHaveBeenCalledWith(401);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ restricted: true }));
+  expect(next).not.toHaveBeenCalled();
+});
+
 it("refreshes a current session, and the token it hands back refreshes again", async () => {
   jar.refresh_token = await issueRefreshToken(account.id, "user", account.tokenVersion);
 

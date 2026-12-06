@@ -411,28 +411,6 @@ export const refreshToken = async (
       return next(new AuthError("Forbidden ! User/Seller not found"));
     }
 
-    // The refresh token names the session generation it was issued in, and this is
-    // where that is checked - against the row just read, before anything is minted.
-    // It is the one check that does not depend on the order the revoke and the
-    // password write landed in: a login that compared the old password and issued
-    // its key while a password change was writing leaves a key the revoke's scan
-    // had already passed, and without this the version bump never reaches it.
-    //
-    // A token with no version at all predates this check. Nothing can mint one -
-    // the signature is required and every issue path now writes the version - so
-    // it is accepted once and replaced by a versioned token on the way out; the
-    // last one expires seven days after the deploy that shipped this.
-    const sessionVersion = (decoded as { tv?: number }).tv;
-    if (
-      typeof sessionVersion === "number" &&
-      sessionVersion !== Number((account as any).tokenVersion ?? 0)
-    ) {
-      if (matchedToken) await revokeRefreshToken(matchedToken);
-      return next(
-        new AuthError("Your session has ended. Please sign in again.", "SESSION_STALE"),
-      );
-    }
-
     // The row is the authority on demotion, never on promotion.
     //
     // It used to be read for the role unconditionally, so an account whose row
@@ -459,6 +437,33 @@ export const refreshToken = async (
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
         restricted: true,
       });
+    }
+
+    // The refresh token names the session generation it was issued in, and this is
+    // where that is checked - against the row just read, before anything is minted.
+    // It is the one check that does not depend on the order the revoke and the
+    // password write landed in: a login that compared the old password and issued
+    // its key while a password change was writing leaves a key the revoke's scan
+    // had already passed, and without this the version bump never reaches it.
+    //
+    // After the blocked/deleted branch on purpose: the account's real state is the
+    // more useful thing to tell someone about their own account, and a stale
+    // session on a restricted account would otherwise learn only that it is stale,
+    // then learn the restriction a round trip later.
+    //
+    // A token with no version at all predates this check. Nothing can mint one -
+    // the signature is required and every issue path now writes the version - so
+    // it is accepted once and replaced by a versioned token on the way out; the
+    // last one expires seven days after the deploy that shipped this.
+    const sessionVersion = (decoded as { tv?: number }).tv;
+    if (
+      typeof sessionVersion === "number" &&
+      sessionVersion !== Number((account as any).tokenVersion ?? 0)
+    ) {
+      if (matchedToken) await revokeRefreshToken(matchedToken);
+      return next(
+        new AuthError("Your session has ended. Please sign in again.", "SESSION_STALE"),
+      );
     }
 
     const newAccessToken = signAccessToken(decoded.id, effectiveRole, (account as any).tokenVersion);
