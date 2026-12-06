@@ -359,6 +359,13 @@ const RELEASE_ATTEMPTS = 3;
 
 type ReleaseOutcome =
   | { outcome: "released" }
+  // The product is gone: nothing can be given back, and the row must stop
+  // holding units that no longer exist.
+  | { outcome: "released-dangling" }
+  // The counter is absent (a product written before the field existed), so no
+  // conditional can match it. The units go back to stock; the counter stays
+  // absent, which reads as zero once the row is released.
+  | { outcome: "released-absent-counter" }
   | { outcome: "counter-short" }
   | { outcome: "failed"; error: unknown };
 
@@ -383,14 +390,14 @@ const releaseHeldRow = async (row: {
       // row and then failing to give the units back left the row saying released
       // while the counter still held them, and nothing would ever find that
       // stock again: the row is what makes the release happen once.
-      await prisma.$transaction(async (tx) => {
+      const outcome = await prisma.$transaction(async (tx) => {
         // Whoever wins this transition owns the release; a second release for
         // the same session finds nothing to claim and touches no stock.
         const claimed = await tx.stock_reservations.updateMany({
           where: { id: row.id, state: "held" },
           data: { state: "released" },
         });
-        if (claimed.count !== 1) return;
+        if (claimed.count !== 1) return "released" as const;
 
         const released = await tx.products.updateMany({
           where: { id: row.productId, reservedStock: { gte: row.quantity } },
@@ -399,7 +406,34 @@ const releaseHeldRow = async (row: {
             reservedStock: { decrement: row.quantity },
           },
         });
-        if (released.count === 0) {
+        if (released.count === 1) return "released" as const;
+
+        // Nothing was given back, and the three reasons need three answers.
+        // Telling them apart is what stops a row whose product no longer exists,
+        // or whose counter never existed, from sitting held for good: a held row
+        // is the only thing keeping its order in the abandonment sweep, so it
+        // would be retried for ever and never finish.
+        const product = await tx.products.findUnique({
+          where: { id: row.productId },
+          select: { id: true, reservedStock: true },
+        });
+        if (!product) {
+          // The claim above already marked the row released and there is no
+          // counter to move. Returning commits exactly that.
+          return "released-dangling" as const;
+        }
+        if (product.reservedStock === null || product.reservedStock === undefined) {
+          // An absent counter can never satisfy the conditional above, so this
+          // row would never be released. The units go back to stock and the
+          // counter is left absent: absent reads as zero, which is the truth
+          // once this row no longer holds anything.
+          await tx.products.updateMany({
+            where: { id: row.productId },
+            data: { stock: { increment: row.quantity } },
+          });
+          return "released-absent-counter" as const;
+        }
+        {
           // Roll the claim back: the row is the only record that these units are
           // still counted as reserved, and marking it released leaves them in
           // reservedStock with nothing behind them - an excess, which the
@@ -414,7 +448,7 @@ const releaseHeldRow = async (row: {
           );
         }
       });
-      return { outcome: "released" };
+      return { outcome } as ReleaseOutcome;
     } catch (error) {
       // A counter that genuinely cannot cover the row is not a race: retrying it
       // would move nothing, and it must stay the case the reconcile is told
@@ -481,6 +515,20 @@ export async function releaseReservation(details: {
         const result = await releaseHeldRow(row);
         if (result.outcome === "released") {
           releasedRows += 1;
+          continue;
+        }
+        if (
+          result.outcome === "released-dangling" ||
+          result.outcome === "released-absent-counter"
+        ) {
+          releasedRows += 1;
+          // Both are repairs of a data anomaly, so they are counted as released
+          // and named here: the row held nothing that could still be given back.
+          logger.warning(
+            result.outcome === "released-dangling"
+              ? `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) released with no stock write: the product no longer exists (${reason}).`
+              : `Reservation row ${row.id} for product ${row.productId} (qty ${row.quantity}) released: the product has no reservedStock counter, so the ${row.quantity} unit(s) went back to stock and the counter stays absent (${reason}).`,
+          );
           continue;
         }
         stuckRows += 1;

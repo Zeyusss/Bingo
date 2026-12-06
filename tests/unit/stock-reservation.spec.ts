@@ -3,7 +3,7 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    products: { updateMany: jest.fn() },
+    products: { updateMany: jest.fn(), findUnique: jest.fn() },
     stock_reservations: {
       count: jest.fn(),
       findMany: jest.fn(),
@@ -56,6 +56,9 @@ beforeEach(() => {
   // inside it is still visible to the assertions below.
   db.$transaction.mockImplementation(async (fn: any) => fn(tx()));
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  // A product whose counter is there: the miss path distinguishes an absent
+  // counter and a missing product from a counter that is merely short.
+  db.products.findUnique.mockResolvedValue({ id: "product-1", reservedStock: 2 });
   // No rows by default: a session from before the table existed.
   db.stock_reservations.count.mockResolvedValue(0);
   db.stock_reservations.findMany.mockResolvedValue([]);
@@ -367,6 +370,64 @@ describe("releaseReservation", () => {
     expect(out).toEqual({ released: 0, stuck: 1 });
     // One attempt: this is the case the reconcile repairs, not a race.
     expect(db.$transaction).toHaveBeenCalledTimes(1);
+    // The miss path looks the product up once to tell a short counter from a
+    // missing product or an absent one, and only then decides.
+    expect(db.products.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a row whose product is gone without writing any stock", async () => {
+    // A row whose product no longer exists holds units that cannot exist. Left
+    // held, it is the only thing keeping its order in the abandonment sweep, so
+    // the order would be retried for ever and never finish.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    db.products.updateMany.mockResolvedValue({ count: 0 });
+    db.products.findUnique.mockResolvedValue(null);
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+    // The conditional counter move was the only product write: there is nothing
+    // to give the units back to.
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    const logger = (globalThis as any).__logger;
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("released with no stock write"),
+    );
+  });
+
+  it("releases a row whose product has no counter, and puts the units back on the shelf", async () => {
+    // An absent reservedStock can never satisfy the conditional, so without this
+    // the row would stay held for ever and the reconcile would keep counting the
+    // product as unwritable.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    db.products.updateMany.mockResolvedValueOnce({ count: 0 });
+    db.products.findUnique.mockResolvedValue({ id: "product-1", reservedStock: null });
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+    expect(db.products.updateMany).toHaveBeenLastCalledWith({
+      where: { id: "product-1" },
+      data: { stock: { increment: 2 } },
+    });
+    const logger = (globalThis as any).__logger;
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("no reservedStock counter"),
+    );
   });
 
   it("does nothing the second time it is called for the same session", async () => {
