@@ -14,6 +14,7 @@
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
 import prisma from "@packages/libs/prisma";
+import { buyerRefundCopy } from "./buyer-refund-copy";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { resolveProvider } from "./payment-provider";
@@ -64,12 +65,15 @@ const tellBuyerAboutTheDecision = async (
     // "pending" is the provider accepting the refund, not the money landing: the
     // schema keeps the two apart so the buyer is not told a refund happened when
     // it is still settling. Only a settled refund says "we refunded".
-    message =
-      refundStatus === "manual_pending"
-        ? `A ${amount} EGP refund was agreed for this order. Our team settles it by hand and we will confirm when it is done.`
-        : refundStatus === "pending"
-          ? `A ${amount} EGP refund for this order has been accepted by the payment provider and is on its way. It can take a few days to appear on your statement.`
-          : `We refunded ${amount} EGP for this order. Card refunds usually arrive within 5 to 10 business days.`;
+    // The same words the cancellation and the reconcile job use, with this
+    // path's own opening clause: a case decided an amount, and no order was
+    // cancelled here. The follow-up is "none" because nothing watches a case's
+    // refund after the decision - no sweep re-checks it and nothing tells the
+    // buyer when it confirms - so the pending wording must not promise either.
+    const lead = `A refund of ${amount} EGP was agreed for this order`;
+    message = buyerRefundCopy[
+      refundStatus === "manual_pending" ? "manual" : refundStatus === "pending" ? "pending" : "refunded"
+    ]({ lead, followUp: "none" }).message;
   }
   try {
     await prisma.notifications.create({

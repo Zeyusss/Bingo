@@ -183,7 +183,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(prisma.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        message: expect.stringContaining("settles it by hand"),
+        message: expect.stringContaining("You will still be refunded; our team has been told and will review it"),
       }),
     });
   });
@@ -456,7 +456,8 @@ describe("what the buyer is told about a refund", () => {
   it("says the refund was issued when it was", async () => {
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     const notice = prisma.notifications.create.mock.calls[0][0].data;
-    expect(notice.message).toContain("We refunded 80.00 EGP");
+    expect(notice.message).toContain("A refund of 80.00 EGP was agreed for this order");
+    expect(notice.message).toContain("has been issued to your payment method");
   });
 });
 

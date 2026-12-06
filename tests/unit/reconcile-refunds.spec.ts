@@ -253,7 +253,7 @@ describe("settlePendingRefund", () => {
     // What the buyer IS told, in full, so the copy cannot drift into something
     // else true-sounding while the banned phrases stay absent.
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled and the stock is back. It could not be refunded automatically, so our team has been told and will review it. If you have questions, contact us.",
+      "Order order-1 was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.",
     );
     expect(buyer.message).not.toMatch(/on it now|settling it by hand|you will be told|when it is done/i);
   });
@@ -288,7 +288,7 @@ describe("settlePendingRefund", () => {
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("Your refund was issued");
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled and its payment was refunded. It has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+      "Order order-1 was cancelled. Its payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
     );
     expect(buyer.message).not.toMatch(/on its way/i);
   });
@@ -302,7 +302,7 @@ describe("settlePendingRefund", () => {
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("We are still confirming your refund");
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled and the stock is back. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.",
+      "Order order-1 was cancelled. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.",
     );
     expect(buyer.message).not.toMatch(/on its way|provider has it/i);
   });
@@ -357,7 +357,10 @@ describe("settlePendingRefund", () => {
         },
       },
     ]);
-    expect(titles(deps)).toEqual(["We could not refund this order automatically"]);
+    expect(titles(deps)).toEqual([
+      "Cancelled order refund needs manual settling",
+      "We could not refund this order automatically",
+    ]);
   });
 });
 

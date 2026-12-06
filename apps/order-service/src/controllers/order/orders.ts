@@ -18,6 +18,7 @@ import {
   refundRecord,
 } from "../../utils/order-refund-record";
 import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
+import { buyerRefundCopy, type BuyerRefundState } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 
 // A charge's refunds, each with its own amount and the order it names.
@@ -2050,7 +2051,7 @@ export const resolveDeliveryDispute = async (
         : // Same words the cancel path uses when it could not confirm the refund,
           // so one order reads the same way whichever path cancelled it.
           refundUnknown
-          ? `Order ${order.id} was cancelled and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
+          ? buyerRefundCopy.pending({ orderId: order.id }).message
           : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
     try {
       const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
@@ -2073,7 +2074,7 @@ export const resolveDeliveryDispute = async (
     // toast: this order's refund could not be confirmed, and we keep checking.
     return res.status(200).json({
       success: true,
-      message: refundUnknown ? cancelledMessage("pending") : title,
+      message: refundUnknown ? cancelledMessage("pending", order.id) : title,
       resolution,
       ...(refundOutcome ? { refundStatus: refundOutcome } : {}),
     });
@@ -2644,14 +2645,11 @@ export const settleManualOrderRefund = async (
 // thing as their notification: "Order cancelled successfully" on an order whose
 // refund did not go through is the sentence that stops a person watching their
 // money.
-const cancelledMessage = (refund: "refunded" | "pending" | "manual" | "none"): string =>
-  refund === "refunded"
-    ? "Order cancelled and the payment refunded."
-    : refund === "pending"
-      ? "Order cancelled and the stock is back. The refund is with the payment provider and has not settled yet; we keep checking and will tell you when it clears."
-      : refund === "manual"
-      ? "Order cancelled. The refund did not go through automatically; our team has been told and will review it."
-      : "Order cancelled. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.";
+const cancelledMessage = (
+  refund: BuyerRefundState,
+  orderId: string,
+  by: "buyer" | "operator" = "buyer",
+): string => buyerRefundCopy[refund]({ orderId, by }).message;
 
 // A cancellation that stands has to reach both sides, whichever way the refund
 // went: the seller's dashboard, stock and payout all changed without a word
@@ -2665,7 +2663,7 @@ const cancelledMessage = (refund: "refunded" | "pending" | "manual" | "none"): s
 const notifyCancellation = async (
   order: { id: string; shopId: string; userId: string; total: number },
   creatorId: string,
-  refund: "refunded" | "pending" | "manual" | "none",
+  refund: BuyerRefundState,
   // Who cancelled. A seller who is told "the buyer cancelled" when an operator
   // did it acts on something false: they read it as the buyer changing their
   // mind, not as the platform closing the order.
@@ -2676,31 +2674,20 @@ const notifyCancellation = async (
   const sellerByLine = byOperator
     ? "was cancelled by our team, not by the buyer."
     : "was cancelled by the buyer.";
-  const buyerLead = byOperator ? `Our team cancelled order ${order.id}` : `Order ${order.id} was cancelled`;
   const sellerRefundLine =
     refund === "refunded"
       ? "The payment was refunded."
       : refund === "pending"
-        ? "Its refund is being settled."
+        ? "Its refund has not been confirmed yet."
         : refund === "manual"
-          ? "Its refund did not go through automatically and is being settled by hand."
+          ? "Its refund could not be sent automatically; our team will settle it."
           : "Nothing was paid online.";
-  const buyerTitle =
-    refund === "refunded"
-      ? "Your refund is on its way"
-      : refund === "pending"
-        ? "Your refund is still being sorted out"
-        : refund === "manual"
-          ? "We could not refund this order automatically"
-          : "Your order was cancelled";
-  const buyerMessage =
-    refund === "refunded"
-      ? `${buyerLead} and its payment was refunded. It can take a few days to appear on your statement.`
-      : refund === "pending"
-        ? `${buyerLead} and the stock is back. We could not confirm the refund with the payment provider yet. We keep checking automatically and will tell you when it clears; if it is not settled within a day or two, a person takes it over.`
-        : refund === "manual"
-          ? `${buyerLead} and the stock is back. It could not be refunded automatically, so our team has been told and will review it.`
-          : `${buyerLead} and the stock is back. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`;
+  // The buyer's words come from the same source the reconcile job and the case
+  // decision use, so a refund reads the same way whichever path wrote it. This
+  // path and the job both keep watching a pending refund, so it passes the
+  // default follow-up: the confirmation notice the message promises is one the
+  // sweep sends.
+  const buyerCopy = buyerRefundCopy[refund]({ orderId: order.id, by });
 
 
   try {
@@ -2728,8 +2715,8 @@ const notifyCancellation = async (
   try {
     await prisma.notifications.create({
       data: {
-        title: buyerTitle,
-        message: buyerMessage,
+        title: buyerCopy.title,
+        message: buyerCopy.message,
         creatorId,
         receiverId: order.userId,
         redirect_link: `/order/${order.id}`,
@@ -2759,7 +2746,7 @@ const alertAdminsRefundNeedsManual = async (
     await prisma.notifications.create({
       data: {
         title: "Cancelled order refund needs manual settling",
-        message: `Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told a person is on it.`,
+        message: `Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told the refund is still owed and that our team will review it.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,
@@ -3043,7 +3030,7 @@ export const cancelOrder = async (
         return res.status(200).json({
           success: true,
           message:
-            "The order was cancelled and the stock is back. We could not confirm the refund with the payment provider yet; we retry automatically and will let you know when it clears.",
+            cancelledMessage("pending", order.id, by),
           refund: { refunded: false, pending: true },
         });
       }
@@ -3279,7 +3266,7 @@ export const cancelOrder = async (
 
     return res.status(200).json({
       success: true,
-      message: cancelledMessage(outcome),
+      message: cancelledMessage(outcome, order.id, by),
       refund: refundResult,
     });
   } catch (error) {
