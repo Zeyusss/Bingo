@@ -3,44 +3,48 @@
 // stale /payment-success?redirect_status=succeeded link showed a success screen
 // (and emptied the cart) with no payment behind it.
 //
-// Stripe puts redirect_status on the return URL. "succeeded" only means the 3D
-// Secure step finished, so it starts a lookup, it does not end one. The server's
-// order is the only thing that can say a payment happened.
+// The other direction held for longer: ?redirect_status=failed told the buyer
+// "You have not been charged for this attempt" without asking the server
+// anything, so a payment that had landed could be announced as a failed one, and
+// a stale tab could repeat it. Stripe puts redirect_status on the return URL, but
+// it describes the step the buyer just finished, and it is a string anyone can
+// type: a card decline redirects with "failed", and so does a hand-written link.
+//
+// ?method=cod was the same mistake in a quieter place: it chose whether a Pending
+// order counted as placed, so a cash buyer who arrived without it was shown the
+// "we could not confirm" alarm for an order that had been placed. The order row
+// carries its own paymentMethod, so nothing here reads a query string at all.
+// decideView answers for every visit, from the rows the server returns.
 
-export type View = 'checking' | 'success' | 'processing' | 'failed' | 'unconfirmed';
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+
+export type View = 'checking' | 'success' | 'processing' | 'unconfirmed';
 
 // A card payment is real only when the order reached Paid. Pending is not a
-// card state (a card order waits as pending_payment until the webhook confirms
-// it), and Pending on a cash order means the buyer has not paid yet either.
+// card state: a card order waits as pending_payment until the webhook confirms it.
 export const CARD_PAID = new Set(['Paid']);
 
 // Cash on delivery: the placed order is the proof. Pending is the COD placed
 // state; Paid is a COD order the buyer has since settled at the door.
 export const COD_PLACED = new Set(['Pending', 'Paid']);
 
-export const viewFromParams = (redirectStatus: string | null): View => {
-  if (redirectStatus === 'failed' || redirectStatus === 'requires_payment_method') return 'failed';
-  // Everything else, including redirect_status=succeeded, is checked against the
-  // server before the page calls it a success.
-  return 'checking';
-};
-
 /**
- * The view for this session's orders (already filtered to the sessionId).
- * `processing` means "not settled yet, look again"; nothing here trusts a query
- * string, so a direct visit to the page gets the same answer as a real return.
+ * The view for this session's orders (already filtered to the sessionId), each
+ * judged by its own payment method. `processing` means "not settled yet, look
+ * again"; nothing here trusts a query string, so a direct visit to the page gets
+ * the same answer as a real return.
  */
 export const decideView = (
-  orders: Array<{ status?: string | null }>,
-  isCod: boolean,
+  orders: Array<{ status?: string | null; paymentMethod?: string | null }>,
 ): View => {
-  if (orders.length === 0) {
-    // A card return can beat the order write; keep looking. Cash on delivery
-    // creates its orders before redirecting, so nothing here means nothing was placed.
-    return isCod ? 'unconfirmed' : 'processing';
-  }
-  const placed = isCod ? COD_PLACED : CARD_PAID;
-  if (orders.some((order) => placed.has(order.status ?? ''))) return 'success';
+  // No row for this session yet. Nothing here means nothing was placed, and with
+  // no row there is no payment method to reason from either, so keep looking.
+  if (orders.length === 0) return 'processing';
+  const placed = (order: { status?: string | null; paymentMethod?: string | null }) =>
+    isCashOnDelivery(order.paymentMethod)
+      ? COD_PLACED.has(order.status ?? '')
+      : CARD_PAID.has(order.status ?? '');
+  if (orders.some(placed)) return 'success';
   if (orders.some((order) => order.status === 'Cancelled')) return 'unconfirmed';
   // pending_payment: the card step has not been confirmed by the webhook yet.
   if (orders.some((order) => order.status === 'pending_payment')) return 'processing';
