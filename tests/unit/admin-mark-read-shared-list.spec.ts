@@ -33,15 +33,20 @@ const makeRes = () => {
 const install = (rows: Array<{ id: string; receiverId: string; status: string }>) => {
   const store = rows.map((r) => ({ ...r }));
   db.users.findMany.mockResolvedValue([{ id: "admin-1" }, { id: "admin-2" }]);
+  // Mongo's answer to the filter, not the test's. An absent `receiverId`
+  // constrains nothing, so a filter that matches every row matches every row -
+  // the mock cannot agree with a filter that quietly matches nothing, which is
+  // the shape of the bug this file exists to catch.
   db.notifications.updateMany.mockImplementation(async ({ where, data }: any) => {
-    const filter = where.receiverId;
-    const hit = store.filter(
-      (r) =>
-        r.id === where.id &&
-        filter &&
-        Array.isArray(filter.in) &&
-        filter.in.includes(r.receiverId)
-    );
+    const hit = store.filter((r) => {
+      if (r.id !== where.id) return false;
+      const filter = where.receiverId;
+      if (filter === undefined) return true;
+      if (filter && typeof filter === "object" && Array.isArray(filter.in)) {
+        return filter.in.includes(r.receiverId);
+      }
+      return filter === r.receiverId;
+    });
     hit.forEach((r) => Object.assign(r, data));
     return { count: hit.length };
   });
