@@ -304,6 +304,7 @@ describe("releaseReservation", () => {
     // The counter did cover the row. Another writer touched the product between
     // this transaction's read and its commit, which is what a conflict means, so
     // a retry releases it and the row is not an under-cover at all.
+    const timeout = jest.spyOn(global, "setTimeout");
     db.$transaction
       .mockRejectedValueOnce(
         Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }),
@@ -317,6 +318,9 @@ describe("releaseReservation", () => {
     });
 
     expect(out).toEqual({ released: 1, stuck: 0 });
+    // A wait before the retry: three immediate attempts can collide with the
+    // same in-flight writer and lose every one of them.
+    expect(timeout).toHaveBeenCalledWith(expect.any(Function), 20);
     const logger = (globalThis as any).__logger;
     expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("lost a write race"));
     expect(logger.warning).not.toHaveBeenCalledWith(expect.stringContaining("does not cover it"));

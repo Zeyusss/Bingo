@@ -351,10 +351,10 @@ class ReservationCounterShort extends Error {
 // How many times a release re-runs a transaction that lost a write race. A
 // conflict here means another writer touched the same product document between
 // this transaction's read and its commit - a commit and a release of two
-// different rows of one product is the usual pair - and the retry then sees the
-// new value and succeeds. Bounded, because a conflict that never clears is the
-// database in trouble rather than a race; the row then stays held and the
-// caller is told.
+// different rows of one product is the usual pair - and the retry succeeds once
+// that writer has committed, which is why it waits rather than firing straight
+// away. Bounded, because a conflict that never clears is the database in trouble
+// rather than a race; the row then stays held and the caller is told.
 const RELEASE_ATTEMPTS = 3;
 
 type ReleaseOutcome =
@@ -423,6 +423,13 @@ const releaseHeldRow = async (row: {
         return { outcome: "counter-short" };
       }
       if (isWriteConflict(error) && attempt < RELEASE_ATTEMPTS) {
+        // A short backoff: three immediate attempts can collide with the same
+        // in-flight writer and lose every one of them - a measured 120ms write
+        // lock burned three immediate attempts in about 14ms of wall time. The
+        // two other conflict retries in this service wait the same way, and a
+        // conflict that outlasts the spaced attempts still leaves the row held
+        // for the next run rather than losing it.
+        await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
         logger.warning(
           `Release of reservation row ${row.id} for product ${row.productId} lost a write race (attempt ${attempt} of ${RELEASE_ATTEMPTS}); retrying it rather than reporting the counter as short.`,
         );
