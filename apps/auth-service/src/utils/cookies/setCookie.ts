@@ -1,16 +1,23 @@
 import { Response } from "express";
-import { getAuthCookieOptions } from "@packages/libs/auth/cookie-options";
+import {
+  ACCESS_COOKIE_BY_ROLE,
+  REFRESH_COOKIE_BY_ROLE,
+  getAuthCookieOptions,
+} from "@packages/libs/auth/cookie-options";
+
+type AuthRole = keyof typeof ACCESS_COOKIE_BY_ROLE;
 
 const DEFAULT_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-export const AUTH_COOKIE_NAMES = [
-  "access_token",
-  "refresh_token",
-  "admin_access_token",
-  "admin_refresh_token",
-  "seller_access_token",
-  "seller_refresh_token",
-] as const;
+// Every auth cookie, derived from the two maps rather than written out again.
+// clearAuthCookies walks this list, so a name that is set but missing here is a
+// cookie logout leaves behind - and a hand-written list is exactly how that
+// happens. The setters below take a role, never a name, so a set site cannot
+// spell one of these differently from the guard that reads it.
+export const AUTH_COOKIE_NAMES: readonly string[] = [
+  ...Object.values(ACCESS_COOKIE_BY_ROLE),
+  ...Object.values(REFRESH_COOKIE_BY_ROLE),
+];
 
 export const setCookie = (res: Response, name: string, value: string) => {
   res.cookie(name, value, {
@@ -18,6 +25,12 @@ export const setCookie = (res: Response, name: string, value: string) => {
     maxAge: DEFAULT_MAX_AGE,
   });
 };
+
+export const setAccessCookie = (res: Response, role: AuthRole, value: string) =>
+  setCookie(res, ACCESS_COOKIE_BY_ROLE[role], value);
+
+export const setRefreshCookie = (res: Response, role: AuthRole, value: string) =>
+  setCookie(res, REFRESH_COOKIE_BY_ROLE[role], value);
 
 /** Must match setCookie options or browsers won't clear secure cookies in production. */
 export const clearAuthCookies = (res: Response) => {

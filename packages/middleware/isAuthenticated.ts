@@ -1,11 +1,15 @@
 import * as jwt from "jsonwebtoken";
 import { NextFunction, Response } from "express";
 import prisma from "../libs/prisma";
+import { ACCESS_COOKIE_BY_ROLE } from "../libs/auth/cookie-options";
 
+// Derived from the one map, in this order: admin first is what makes an admin
+// cookie the primary identity when several sessions are live, and the rest of
+// the guards depend on that.
 const ACCESS_TOKEN_COOKIE_NAMES = [
-  "admin_access_token",
-  "access_token",
-  "seller_access_token",
+  ACCESS_COOKIE_BY_ROLE.admin,
+  ACCESS_COOKIE_BY_ROLE.user,
+  ACCESS_COOKIE_BY_ROLE.seller,
 ] as const;
 
 type Role = "user" | "admin" | "seller";
@@ -35,6 +39,39 @@ type Rejection = { status: number; body: Record<string, unknown> };
 const isSessionStale = (rejection: Rejection) =>
   rejection.body.code === "SESSION_STALE";
 
+// Row 129: which roles the browser still holds an expired access token for.
+//
+// A role guard refuses with 403 when the caller is authenticated and lacks the
+// role, which is final. But when the only thing missing is a session for that
+// role that has merely expired, the session can be refreshed, and the client
+// only tries on a 401. This is what tells the two apart.
+//
+// It classifies, it does not authenticate. The signature is verified with the
+// access secret pinned to HS256 and only the expiry is ignored - a token signed
+// with another secret, tampered with, or carrying `alg: none` is not classified.
+// Nothing here becomes a candidate, loads an account, records a token version or
+// satisfies any guard: a classified token only chooses 401 over 403 on a refusal
+// that was going to happen anyway, and the refresh endpoint stays the only thing
+// that can mint a session.
+const expiredRole = (token: string, secret: string): Role | null => {
+  try {
+    const payload = jwt.verify(token, secret, {
+      algorithms: ["HS256"],
+      ignoreExpiration: true,
+    }) as TokenPayload & { exp?: number };
+    if (!payload?.id || !payload?.role) return null;
+    // verify() with ignoreExpiration says the signature is good, not that the
+    // token has expired. The expiry has to be read off the verified payload:
+    // a token with no expiry at all is not an expired session.
+    if (typeof payload.exp !== "number" || payload.exp * 1000 > Date.now()) {
+      return null;
+    }
+    return payload.role;
+  } catch {
+    return null;
+  }
+};
+
 const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
   try {
     // Token version each accepted identity was issued with, by account id. Old
@@ -53,16 +90,29 @@ const isAuthenticated = async (req: any, res: Response, next: NextFunction) => {
     // or a cookie next to a fresh bearer - and stopping at the first
     // signature-valid token refused the live session because of the dead one.
     const candidates: Candidate[] = [];
+    const expiredRoles = new Set<Role>();
     for (const token of tokens) {
       try {
+        // No algorithm pin here, unlike the classifier below: with a string secret
+        // only HMAC verifies, so nothing else can pass today. If this ever moves to
+        // an asymmetric key, pin it here too, or every expired-token case silently
+        // degrades to the old 403.
         const payload = jwt.verify(token, secret) as TokenPayload;
         if (payload?.id && payload?.role) {
           candidates.push({ ...payload, tv: Number(payload.tv ?? 0) });
         }
-      } catch {
-        // Not a usable token; try the next one.
+      } catch (error) {
+        // Not a usable token; try the next one. An expired one is classified so
+        // the role guards can answer 401 for the role it names - jsonwebtoken
+        // checks the signature before the expiry, so anything else here is not a
+        // session anyone can refresh.
+        if ((error as { name?: string })?.name === "TokenExpiredError") {
+          const role = expiredRole(token, secret);
+          if (role) expiredRoles.add(role);
+        }
       }
     }
+    req.expiredRoles = expiredRoles;
 
     if (candidates.length === 0) {
       const hasAnyCookie = ACCESS_TOKEN_COOKIE_NAMES.some(

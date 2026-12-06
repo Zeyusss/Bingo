@@ -8,6 +8,7 @@ if(err instanceof AppError) {
 return res.status(err.statusCode).json({
     status: 'error',
     message: err.message,
+    ...(err.code && { code: err.code }),
     ...(err.details && { details: err.details }),
 })}
 // Errors that are the caller's fault should not look like server crashes.
