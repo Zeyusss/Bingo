@@ -24,6 +24,10 @@ import { PrismaClient } from "@prisma/client";
 const url = process.env.MONGO_TEST_URL ?? "";
 
 let prisma: PrismaClient;
+// Which handle the release's raw commands went through. The transaction handle
+// routes through the root client's method, so a spy on the client cannot tell them
+// apart; the handle itself is what has to be watched.
+let rawOnTransaction: any[];
 let releaseReservation: (details: {
   sessionId?: string | null;
   items: Array<{ productId: string; quantity: number }>;
@@ -110,12 +114,55 @@ afterAll(async () => {
 beforeEach(async () => {
   await prisma.$runCommandRaw({ delete: "products", deletes: [{ q: {}, limit: 0 }] });
   await prisma.$runCommandRaw({ delete: "stock_reservations", deletes: [{ q: {}, limit: 0 }] });
+
+  // Watch both handles: the release has to send its give-back through the one the
+  // transaction handed it, and a give-back on the root client autocommits outside
+  // the transaction the claim is in.
+  rawOnTransaction = [];
+  const realTransaction = prisma.$transaction.bind(prisma);
+  jest.spyOn(prisma, "$transaction").mockImplementation((async (arg: any, options?: any) => {
+    if (typeof arg !== "function") return realTransaction(arg, options);
+    return realTransaction(async (tx: any) => {
+      // A proxy, not an assignment: writing to the transaction handle's own
+      // property writes through to the client, and the client is then left holding a
+      // method bound to a transaction that has already closed.
+      const wrapped = new Proxy(tx, {
+        get(target, property) {
+          if (property === "$runCommandRaw") {
+            return (command: any) => {
+              rawOnTransaction.push(command);
+              return target.$runCommandRaw(command);
+            };
+          }
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      return arg(wrapped);
+    }, options);
+  }) as any);
 });
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+const expectGiveBackOnTheTransaction = () => {
+  // Exactly one give-back, and it went through the handle the transaction handed
+  // over. Sending it to the client instead autocommits: the units go back on the
+  // shelf and a claim that then rolls back leaves them counted as reserved as well.
+  // A spy on the client cannot see the difference - the handle routes through it -
+  // so the handle is what is wrapped above.
+  expect(rawOnTransaction.filter((command: any) => command?.update)).toHaveLength(1);
+};
+
 it("rolls a raw write back with the transaction it ran in", async () => {
-  // The guard for the assumption the whole release rests on. Move the raw write in
-  // releaseHeldRow outside its transaction and this test is the one that fails:
-  // the write lands, the claim rolls back, and the product keeps the units twice.
+  // Guards one thing only: that a raw command sent through a transaction handle
+  // joins the session at all, which is a runtime property of the driver and not a
+  // documented one. It does NOT catch the release sending its give-back to the root
+  // client instead of the handle it was given - that write autocommits either way,
+  // so this test still passes. `expectGiveBackOnTheTransaction` is what covers that,
+  // and it is the assertion to keep when this file is edited.
   const productId = await insertProduct(10);
 
   await expect(
@@ -145,6 +192,7 @@ it("gives the units back and leaves an absent counter absent", async () => {
   });
 
   expect(out).toEqual({ released: 1, stuck: 0 });
+  expectGiveBackOnTheTransaction();
   const product = await readProduct(productId);
   expect(product.stock).toBe(12);
   // Still absent, not written as zero: absent reads as zero once the row holds
@@ -166,6 +214,7 @@ it("decrements a counter that covers the row, in the same write", async () => {
   });
 
   expect(out).toEqual({ released: 1, stuck: 0 });
+  expectGiveBackOnTheTransaction();
   const product = await readProduct(productId);
   expect(product.stock).toBe(12);
   expect(product.reservedStock).toBe(2);
@@ -186,6 +235,7 @@ it("writes nothing and keeps the row held when the counter is short", async () =
   // The reconcile raises short counters; the row stays held so the shortfall keeps
   // an owner, and the claim rolled back with the write that did not happen.
   expect(out).toEqual({ released: 0, stuck: 1 });
+  expectGiveBackOnTheTransaction();
   const product = await readProduct(productId);
   expect(product.stock).toBe(10);
   expect(product.reservedStock).toBe(0);
@@ -206,6 +256,7 @@ it("treats an explicitly null counter as absent rather than subtracting from nul
   });
 
   expect(out).toEqual({ released: 1, stuck: 0 });
+  expectGiveBackOnTheTransaction();
   const product = await readProduct(productId);
   expect(product.stock).toBe(12);
   expect(product.reservedStock).toBeUndefined();
