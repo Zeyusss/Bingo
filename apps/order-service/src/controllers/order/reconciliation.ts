@@ -61,7 +61,13 @@ export const clearReconciliation = async (
       );
     }
 
-    const order = await prisma.orders.findUnique({ where: { id: orderId } });
+    // The lines live on order_items, not on the order: without this include the
+    // read returns no `items`, the shortfall check has nothing to compare and a
+    // clear goes through blind - the one failure this action exists to prevent.
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      include: { items: true },
+    });
     if (!order || order.isDeleted) {
       return next(new NotFoundError("Order not found."));
     }

@@ -89,6 +89,12 @@ describe("clearing a reconciliation stamp", () => {
     const { res } = await call();
 
     expect(res.status).toHaveBeenCalledWith(200);
+    // The lines are a relation, not columns on the order: a read without this
+    // include hands the shortfall check an empty list and clears blind.
+    expect(db.orders.findUnique).toHaveBeenCalledWith({
+      where: { id: "507f1f77bcf86cd799439011" },
+      include: { items: true },
+    });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       // Claimed on the stamp that was read, so a second clear writes nothing.
       where: { id: "order-1", needsReconciliationAt: STAMP },
