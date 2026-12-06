@@ -704,6 +704,14 @@ model message {
   conversationId String   @db.ObjectId
   senderId       String   @db.ObjectId
   senderType     String
+  // message | system
+  // A line the platform wrote into the conversation, such as the seller's answer
+  // to a help request (row 484). senderType alone could not carry it: the inbox
+  // draws anything that is not your own role as the other person's bubble, so a
+  // system line would have been attributed to a person and looked like a message.
+  // A system line keeps senderType "system" and the acting seller's id in
+  // senderId, so the attribution survives without the bubble.
+  kind           String   @default("message")
   content        String?
   attachments    String[]
   status         String   @default("sent")

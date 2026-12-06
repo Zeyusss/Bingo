@@ -164,7 +164,9 @@ export async function notifySellerOfHelpRequest(
         message: helpNotificationBody(input),
         creatorId: input.userId,
         receiverId: shop.sellerId,
-        redirect_link: "/dashboard/orders",
+        // Where the seller can answer it (row 484): the notice used to point at
+        // the order list, which had no answer on it anywhere.
+        redirect_link: "/dashboard/help-requests",
       },
     });
     return tx.help_requests.update({

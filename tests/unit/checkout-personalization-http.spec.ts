@@ -78,6 +78,7 @@ jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
     couponRateLimiter: passthrough,
     caseBuyerRateLimiter: passthrough,
     caseAdminRateLimiter: passthrough,
+    caseSellerRateLimiter: passthrough,
   };
 });
 

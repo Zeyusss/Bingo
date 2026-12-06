@@ -28,6 +28,8 @@ export { getAdminAbandonmentAnalytics } from "./analytics";
 export {
   createHelpRequest,
   getHelpRequest,
+  listSellerHelpRequests,
+  answerHelpRequest,
   openCase,
   listCases,
   getCase,

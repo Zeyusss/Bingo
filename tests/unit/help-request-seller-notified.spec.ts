@@ -104,7 +104,9 @@ describe("a help request tells the seller", () => {
     const data = tx.notifications.create.mock.calls[0][0].data;
     expect(data.receiverId).toBe("seller-1");
     expect(data.creatorId).toBe("buyer-1");
-    expect(data.redirect_link).toBe("/dashboard/orders");
+    // Row 484: the notice points at the screen the seller answers from. The
+    // order list it used to point at had no answer on it anywhere.
+    expect(data.redirect_link).toBe("/dashboard/help-requests");
     // The seller has to be able to tell which order and what kind of problem
     // without opening anything: the notification is the whole message.
     expect(data.title).toMatch(/help/i);
