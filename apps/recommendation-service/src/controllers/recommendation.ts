@@ -88,10 +88,14 @@ export const getRecommendedProducts = async (
       });
       // Row 370: the stored ids are the ranked ones, in order.
       const shelf = inRankedOrder(cached, recommendations);
-      return res.status(200).json({
-        success: true,
-        recommendations: shelf.length > 0 ? shelf : await newestActiveShelf(),
-      });
+      // Row 430: a cache that resolves to nothing is not an answer. Every id in
+      // it is delisted, invisible or gone, and serving the generic shelf until
+      // the window expires hides a buyer's own picks for up to three hours - the
+      // picks a recomputation would produce right now. Fall through instead, so
+      // the cache is either a real shelf or it is recomputed.
+      if (shelf.length > 0) {
+        return res.status(200).json({ success: true, recommendations: shelf });
+      }
     }
 
     if (actions.length < 10) {
