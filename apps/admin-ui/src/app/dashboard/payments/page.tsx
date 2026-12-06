@@ -1,5 +1,5 @@
 "use client";
-import React, {  useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
@@ -123,10 +123,23 @@ const PaymentsPage = () => {
     }
   ];
 
+  const [searchInput, setSearchInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
   const limit = 10;
+  // Typing goes through a timer: searchTerm feeds the query, so without this
+  // every keystroke of an order id was a findMany plus a count over every order.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchTerm(searchInput.trim());
+      // The page reset happens in the same timer as the term: in a later effect
+      // it let one request go out carrying the new search and the old page
+      // number before the page-1 request landed.
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
   const { data, isLoading } = useQuery<
     OrdersApiResponse,
     Error,
@@ -144,8 +157,7 @@ const PaymentsPage = () => {
         limit: String(limit),
       });
       if (statusFilter !== "all") params.set("status", statusFilter);
-      const q = searchTerm.trim();
-      if (q) params.set("q", q);
+      if (searchTerm) params.set("q", searchTerm);
       const res = await axiosInstance.get(
         `/order/api/get-admin-orders?${params.toString()}`
       );
@@ -158,9 +170,15 @@ const PaymentsPage = () => {
       ? data
       : { orders: [], currentPage: 1, totalPages: 1 };
   const orders = safeData.orders;
-  // The server already applied the filter; filtering again here would only
-  // hide rows it returned.
-  const filteredOrders = orders;
+  // A page can sit past the end when the data behind it shrinks - the sweep
+  // soft-deletes rows, or a filter in another tab moved them - and the pager
+  // then says "Page 3 of 2" until something is touched. Step back to the last
+  // page that exists.
+  useEffect(() => {
+    if (safeData.totalPages >= 1 && page > safeData.totalPages) {
+      setPage(safeData.totalPages);
+    }
+  }, [page, safeData.totalPages]);
   return (
     <div className="p-6 space-y-6">
 
@@ -173,7 +191,7 @@ const PaymentsPage = () => {
         </div>
         <div className="flex items-center gap-4">
           <div className="text-sm text-gray-500">
-            {safeData.total ?? filteredOrders.length} payments
+            {safeData.total ?? orders.length} payments
           </div>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
@@ -188,11 +206,8 @@ const PaymentsPage = () => {
         <div className="relative flex-1">
           <Input
             placeholder="Search payments by order ID, shop, or buyer..."
-            value={searchTerm}
-            onChange={(e) => {
-              setSearchTerm(e.target.value);
-              setPage(1);
-            }}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             className="pl-10"
           />
         </div>
@@ -210,7 +225,11 @@ const PaymentsPage = () => {
             className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="all">All</option>
-            {/* Every word an order can hold, from the list the API accepts. */}
+            {/* Every word an order can hold, from the list the API accepts, and
+                abandoned is offered here on purpose: the sweep soft-deletes
+                those orders, so an operator needs this screen to see them
+                before it runs. The seller dropdown leaves it out - a seller has
+                nothing to do with an abandoned checkout. */}
             {ORDER_STATUSES.map((status) => (
               <option key={status} value={status}>
                 {status}
@@ -242,7 +261,7 @@ const PaymentsPage = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : filteredOrders.length === 0 ? (
+            ) : orders.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={7}
@@ -252,7 +271,7 @@ const PaymentsPage = () => {
                 </TableCell>
               </TableRow>
             ) : (
-              filteredOrders.map((order: any) => {
+              orders.map((order: any) => {
                 // Cash on delivery takes no platform fee: the seller collected
                 // the whole amount in cash, so a 10% fee here would invent
                 // money that was never taken. Card orders pay the 10% the

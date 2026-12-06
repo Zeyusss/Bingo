@@ -6,7 +6,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, isOrderStatus } from "@packages/utils/order-status";
-import { sellerDeliveryWhere } from "../../utils/order-list-filters";
+import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 import { releaseReservation } from "../../utils/stock-reservation";
 import { unset } from "@packages/libs/mongo/unset";
@@ -2311,9 +2311,11 @@ export const getAdminOrders = async (
     const where: any = { isDeleted: false };
     if (status !== "all") where.status = status;
     if (q) {
-      // An order id is an ObjectId: only an exact id can match, and a partial one
-      // would otherwise be turned into a regex over every id.
-      const byId = /^[0-9a-fA-F]{24}$/.test(q) ? [{ id: q }] : [];
+      // An order id is an ObjectId, and the tables print only its last six
+      // characters, so a prefix has to find the order it came from. The clause
+      // turns a hex prefix into the id range that starts with it, which the _id
+      // index answers - see orderIdSearchClause.
+      const byId = orderIdSearchClause(q);
       // The value is escaped before it reaches the filter: `contains` on the
       // Mongo connector becomes a regex, so an unescaped metacharacter typed in
       // the search box would be a pattern. `mode: "insensitive"` is what makes
