@@ -27,7 +27,15 @@ permissions:
   contents: read
 
 jobs:
-  main:
+  # Its own job, so a type error reports as a check called `typecheck`.
+  #
+  # It used to be a step inside `main`, and that had two costs. "main green" then
+  # meant type evidence for the projects in the loop and silence for every other
+  # one - the *-ui apps were skipped, and three services sat on a known-backlog
+  # list. And a PR that failed unit tests or lint never reached the step at all,
+  # so its type status was unknown rather than clean. In parallel with `main` this
+  # costs one extra npm ci and buys a check nobody has to open a job to read.
+  typecheck:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,13 +43,6 @@ jobs:
           filter: tree:0
           fetch-depth: 0
 
-      # This enables task distribution via Nx Cloud
-      # Run this command as early as possible, before dependencies are installed
-      # Learn more at https://nx.dev/ci/reference/nx-cloud-cli#npx-nxcloud-startcirun
-      # Uncomment this line to enable task distribution
-      # - run: npx nx-cloud start-ci-run --distribute-on="3 linux-medium-js" --stop-agents-after="build"
-
-      # Cache node_modules
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -54,66 +55,32 @@ jobs:
       # log says "N packages have install scripts not yet covered by
       # allowScripts" and names @prisma/client - and that postinstall cannot
       # resolve the Prisma CLI in this repo anyway, so it writes throw-stubs. The
-      # typecheck below then compiles against a client that knows no schema: every
+      # type-check below then compiles against a client that knows no schema: every
       # Prisma call is `any`, and a wrong field or a renamed column passes.
       # Do not delete this line as redundant. It is what makes the check below
       # mean anything, and the assertions inside that step fail if it is removed.
       - run: npx prisma generate
 
-      # This is the only reason the unit job needs a real server:
-      # tests/unit/chat-bus-presence.spec.ts starts its own Redis on a free port,
-      # because a mocked bus cannot show a frame crossing between two socket
-      # servers and that crossing is the assertion. ubuntu-latest ships no Redis,
-      # and the spec fails with a message naming REDIS_TEST_BIN if it finds none.
-      # The version is echoed so a failure that turns on a Lua or TIME semantic
-      # can be read off the run rather than inferred later.
-      - name: Install Redis for the live-bus spec
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends redis-server
-          redis-server --version
-
-      - run: npm run test:unit
-
-      # Fails on ESLint errors only. Warnings stay visible: the summary prints
-      # the count per rule on every run, so growth in any of them is obvious.
-      # @nx/enforce-module-boundaries needs the Nx project graph; without it the
-      # rule skips itself and its count would silently read zero, so the graph is
-      # built first and the step fails if ESLint still reports it as missing.
-      - name: Lint
-        run: |
-          npx nx show projects > /dev/null
-          npx eslint . -f json -o eslint-report.json > eslint-stdout.txt 2> eslint-stderr.txt || true
-          cat eslint-stdout.txt eslint-stderr.txt
-          # the Nx plugin prints this warning on stdout; check both streams
-          if grep -q "No cached ProjectGraph" eslint-stdout.txt eslint-stderr.txt; then
-            echo "lint: the Nx project graph was not available, module-boundaries did not run"
-            exit 1
-          fi
-          node scripts/lint-summary.mjs eslint-report.json
-
+      # Every backend service is type-checked here from its own tsconfig.app.json.
       # `nx build` runs the webpack service builds, which do not type-check the
       # shared packages; a real bug (logger.warn, a wrong Prisma include) has
-      # twice reached master green. Every backend service not named in UNCHECKED
-      # below is type-checked here from its own tsconfig.app.json, so that class
-      # fails at PR time instead.
-      # A service used to be skipped without a word, so only order-service was
-      # ever checked, and the check ran against tsconfig.json, which is a
-      # solution file with no files: it compiled nothing and always passed. The
-      # listFiles assertion below is what makes that impossible now. UNCHECKED is
-      # the known backlog (each has type errors today); a new service with
-      # neither a clean project nor a place in that list fails the build.
-      - run: |
+      # twice reached master green, so that class fails at PR time instead.
+      #
+      # There is no skip list. blog-service, chatting-service and logger-service
+      # were on one, each with real errors behind it (1, 7 and 4); they are fixed
+      # and the list is gone, so a service that cannot type-check fails here rather
+      # than going quietly unchecked. A service used to be skipped without a word,
+      # so only order-service was ever checked, and the check ran against
+      # tsconfig.json, which is a solution file with no files: it compiled nothing
+      # and always passed. The listFiles assertion below is what makes that
+      # impossible now.
+      - name: Type-check the services
+        run: |
           set -e
-          UNCHECKED=" blog-service chatting-service logger-service "
           for dir in apps/*; do
             case "$dir" in *-ui) continue ;; esac
             name=$(basename "$dir")
             cfg="$dir/tsconfig.app.json"
-            if [[ "$UNCHECKED" == *" $name "* ]]; then
-              echo "::warning::$name is not type-checked (known backlog)"
-              continue
-            fi
             echo "type-checking $cfg"
             npx tsc -p "$cfg" --noEmit --listFiles > "$RUNNER_TEMP/typecheck-$name.txt" || {
               echo "::error::$name has type errors"
@@ -150,6 +117,31 @@ jobs:
             }
           done
         shell: bash
+
+      # The three browser apps. The service loop skips them, and nothing else
+      # type-checked them: `nx affected -t build` runs `next build`, which does
+      # type-check, but only when the app is affected - so a UI type error passed
+      # any PR that did not touch that app. Checked here from each app's own
+      # tsconfig.json, which is the project the Next build uses.
+      - name: Type-check the UI apps
+        run: |
+          set -e
+          for dir in apps/*-ui; do
+            name=$(basename "$dir")
+            cfg="$dir/tsconfig.json"
+            echo "type-checking $cfg"
+            npx tsc -p "$cfg" --noEmit --listFiles > "$RUNNER_TEMP/typecheck-$name.txt" || {
+              echo "::error::$name has type errors"
+              grep "error TS" "$RUNNER_TEMP/typecheck-$name.txt" | head -20 || true
+              exit 1
+            }
+            grep -q "/apps/$name/src/" "$RUNNER_TEMP/typecheck-$name.txt" || {
+              echo "::error::$name type-check covered no source files"
+              exit 1
+            }
+          done
+        shell: bash
+
       # The two browser packages no service compiles: tsconfig.service.json
       # leaves packages/ui (React, needs --jsx) and packages/utils/convertToWebP.ts
       # (needs the DOM lib) out of every service project. They are checked by
@@ -164,6 +156,66 @@ jobs:
           npx tsc -p packages/utils/tsconfig.browser.json --listFiles > "$RUNNER_TEMP/webp-files.txt"
           grep -q "/packages/utils/convertToWebP.ts" "$RUNNER_TEMP/webp-files.txt" || { echo "::error::convertToWebP type-check covered no files"; exit 1; }
         shell: bash
+
+  main:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: tree:0
+          fetch-depth: 0
+
+      # This enables task distribution via Nx Cloud
+      # Run this command as early as possible, before dependencies are installed
+      # Learn more at https://nx.dev/ci/reference/nx-cloud-cli#npx-nxcloud-startcirun
+      # Uncomment this line to enable task distribution
+      # - run: npx nx-cloud start-ci-run --distribute-on="3 linux-medium-js" --stop-agents-after="build"
+
+      # Cache node_modules
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+
+      - run: npm ci --legacy-peer-deps
+
+      # The same generate the typecheck job runs, for the same reason: the unit
+      # tests and the builds below import the generated client, and npm does not
+      # run its postinstall here.
+      - run: npx prisma generate
+
+      # This is the only reason the unit job needs a real server:
+      # tests/unit/chat-bus-presence.spec.ts starts its own Redis on a free port,
+      # because a mocked bus cannot show a frame crossing between two socket
+      # servers and that crossing is the assertion. ubuntu-latest ships no Redis,
+      # and the spec fails with a message naming REDIS_TEST_BIN if it finds none.
+      # The version is echoed so a failure that turns on a Lua or TIME semantic
+      # can be read off the run rather than inferred later.
+      - name: Install Redis for the live-bus spec
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends redis-server
+          redis-server --version
+
+      - run: npm run test:unit
+
+      # Fails on ESLint errors only. Warnings stay visible: the summary prints
+      # the count per rule on every run, so growth in any of them is obvious.
+      # @nx/enforce-module-boundaries needs the Nx project graph; without it the
+      # rule skips itself and its count would silently read zero, so the graph is
+      # built first and the step fails if ESLint still reports it as missing.
+      - name: Lint
+        run: |
+          npx nx show projects > /dev/null
+          npx eslint . -f json -o eslint-report.json > eslint-stdout.txt 2> eslint-stderr.txt || true
+          cat eslint-stdout.txt eslint-stderr.txt
+          # the Nx plugin prints this warning on stdout; check both streams
+          if grep -q "No cached ProjectGraph" eslint-stdout.txt eslint-stderr.txt; then
+            echo "lint: the Nx project graph was not available, module-boundaries did not run"
+            exit 1
+          fi
+          node scripts/lint-summary.mjs eslint-report.json
+
       - uses: nrwl/nx-set-shas@v4
 
       # Prepend any command with "nx-cloud record --" to record its logs to Nx Cloud

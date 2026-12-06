@@ -58,6 +58,10 @@ const participants = jest.fn(async (args: any) => {
   return [];
 });
 
+// A real 24-hex id, because the delete route validates the shape before it reads
+// anything.
+const DELETED_MESSAGE_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
 const storedMessage = jest.fn(async (args: any) => ({
   id: "m1",
   ...args.data,
@@ -81,6 +85,17 @@ jest.mock("@packages/libs/prisma", () => ({
     message: {
       create: (args: any) => storedMessage(args),
       findMany: jest.fn().mockResolvedValue([]),
+      // Row 382: the delete path reads the row it is taking back and marks it
+      // deleted. The sender is the buyer in the conversation below.
+      findUnique: jest.fn(async () => ({
+        id: DELETED_MESSAGE_ID,
+        conversationId: "c1",
+        senderId: "u1",
+        senderType: "user",
+        createdAt: new Date("2026-12-06T09:00:00.000Z"),
+        deletedAt: null,
+      })),
+      update: jest.fn(async () => ({})),
     },
   },
 }));
@@ -249,6 +264,53 @@ it("delivers a message to a receiver connected to the other replica", async () =
   expect(sender.frames.some((f) => f.type === "NEW_MESSAGE" && f.payload.clientMessageId === "temp-1")).toBe(true);
   // And nobody else hears about it.
   expect(unrelated.frames).toEqual([]);
+}, 20000);
+
+// Row 382: the deletion used to be pushed through a sender the socket server was
+// supposed to register and never did, so it reached no socket at all - and a
+// process-local sender would still have missed the other replica. The frame now
+// goes out on the same bus the messages do, so both sides hear it wherever they
+// are connected. Nothing in this test registers a sender.
+it("tells both sides a message was taken back, across replicas", async () => {
+  const buyer = await open(ports[0], "u1:user");
+  const seller = await open(ports[1], "s1:seller");
+  await wait(300);
+
+  const bus = require("../../apps/chatting-service/src/live-bus");
+  const publishSpy = jest.spyOn(bus, "publishLive");
+  const { deleteMessage } = require("../../apps/chatting-service/src/controllers/chatting");
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  await deleteMessage(
+    // role: the delete guard picks the identity by the surface the request acts
+    // on, which isAuthenticated sets from the primary token. A request without
+    // one is not a request production can produce.
+    { params: { messageId: DELETED_MESSAGE_ID }, role: "user", user: { id: "u1" } } as any,
+    res,
+    jest.fn(),
+  );
+  // The frame really left through Redis rather than being written to the
+  // process's own socket maps: both servers here share one process, so a
+  // process-local delivery would reach them too and pass the assertions below.
+  expect(publishSpy).toHaveBeenCalled();
+  publishSpy.mockRestore();
+
+  await waitFor(
+    () =>
+      buyer.frames.some((f) => f.type === "MESSAGE_DELETED") &&
+      seller.frames.some((f) => f.type === "MESSAGE_DELETED"),
+    5000,
+  );
+
+  const toBuyer = buyer.frames.filter((f) => f.type === "MESSAGE_DELETED");
+  const toSeller = seller.frames.filter((f) => f.type === "MESSAGE_DELETED");
+  // Once each: the publisher's own subscription brings the frame back, so a
+  // local send as well would deliver it twice.
+  expect(toBuyer).toHaveLength(1);
+  expect(toSeller).toHaveLength(1);
+  expect(toSeller[0].payload).toEqual({ conversationId: "c1", messageId: DELETED_MESSAGE_ID });
+  expect(res.status).toHaveBeenCalledWith(200);
 }, 20000);
 
 it("says nothing about anyone being offline", async () => {

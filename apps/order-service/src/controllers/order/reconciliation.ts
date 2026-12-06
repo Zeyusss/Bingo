@@ -14,6 +14,7 @@ import {
 } from "../../utils/reconciliation-stock";
 import { completeOrders, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
+import { refundOutcome } from "../../utils/reconciliation-money";
 
 const logger = createLogger("order-service");
 
@@ -38,6 +39,13 @@ const logger = createLogger("order-service");
  * takes them, so a clear that cannot be fulfilled is refused rather than left to
  * spend another buyer's hold. If completion then fails, the transaction rolled
  * back, so the order keeps its stamp and nothing is half-done.
+ *
+ * One case cannot be completed at all: the money has already gone back in full,
+ * by a hand refund in the provider or a refund the order records. That order is
+ * closed as Cancelled in the same conditional write that clears the stamp, with
+ * the refund on its record, and nothing is completed and no money is moved. A
+ * partial refund is refused instead: closing it would say the buyer got the whole
+ * order back when they did not, and the row stays where a person can see it.
  */
 export const clearReconciliation = async (
   req: any,
@@ -88,6 +96,94 @@ export const clearReconciliation = async (
         res,
         409,
         "This order is not waiting for reconciliation, so there is nothing to clear.",
+      );
+    }
+
+    // The money decides this, not the stamp. A refund issued by hand in the
+    // payment provider writes no status on the order, so the claim below would
+    // still match and the order would complete with the buyer already paid back.
+    // Required here rather than imported at the top: processRefund builds a
+    // Stripe client at module load, and a deployment with no card key must still
+    // be able to load this controller. Same pattern as payment-provider.ts.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { refundStateAtProvider } = require("../../utils/processRefund");
+    const providerState = await refundStateAtProvider({
+      id: order.id,
+      paymentMethod: order.paymentMethod ?? null,
+      paymentIntentId: order.paymentIntentId ?? null,
+      total: Number(order.total ?? 0),
+    });
+    const refund = refundOutcome(order, providerState);
+
+    if (refund.kind === "refunded_in_full") {
+      // The order can never be completed: the buyer has the money back in full.
+      // Refusing the clear would keep the row here for good, and clearing the
+      // stamp alone would hand the order back to the lifecycle sweeps, which
+      // would cancel it and queue a refund that already exists. So the clear
+      // states the outcome in the same write it clears with: Cancelled, stamp
+      // off, the refund on the order's own record. A replay of the webhook then
+      // finds no order of the session in [pending_payment, abandoned] and
+      // acknowledges it as a duplicate instead of stamping it again.
+      const closed = await prisma.orders.updateMany({
+        where: {
+          id: order.id,
+          status: order.status,
+          needsReconciliationAt: { not: null },
+        },
+        data: {
+          status: "Cancelled",
+          needsReconciliationAt: null,
+          reconciliationClearedAt: new Date(),
+          reconciliationClearedBy: req.user.id,
+          reconciliationClearedReason: reason.slice(0, 500),
+          refundNote: `${refund.note} Closed as Cancelled without completion: ${reason}`.slice(
+            0,
+            500,
+          ),
+        },
+      });
+      if (closed.count !== 1) {
+        return sendApiError(
+          res,
+          409,
+          "This order is no longer waiting for reconciliation: it may have been completed, cancelled or refunded since it was read. Nothing was changed. Reload it before acting again.",
+        );
+      }
+      await writeAuditLog({
+        actorType: "admin",
+        actorId: req.user.id,
+        shopId: order.shopId,
+        action: "order.reconciliation_closed_refunded",
+        targetType: "order",
+        targetId: order.id,
+        metadata: {
+          status: "Cancelled",
+          completed: false,
+          refundedMinor: refund.refundedMinor,
+          totalMinor: refund.totalMinor,
+          providerState,
+        },
+        requestId: req.requestId ?? null,
+      });
+      logger.info(
+        `Reconciliation closed as refunded for order ${order.id} by admin ${req.user.id}: ${refund.note} (provider ${providerState})`,
+      );
+      return res.status(200).json({
+        success: true,
+        message:
+          "The money had already gone back in full, so the order was closed as Cancelled with the refund on its record. Nothing was completed and no money was moved.",
+        order: { id: order.id, status: "Cancelled" },
+      });
+    }
+
+    if (refund.kind === "refused") {
+      logger.warning(
+        `Reconciliation clear refused for order ${order.id}: ${refund.reason} (refundStatus ${order.refundStatus ?? "none"}, refundedMinor ${order.refundedMinor ?? 0}, total ${order.total ?? "none"}, provider ${providerState}).`,
+      );
+      return sendApiError(
+        res,
+        409,
+        `${refund.completionRefusal} Nothing was changed and the reconciliation stamp is still on it.`,
       );
     }
 

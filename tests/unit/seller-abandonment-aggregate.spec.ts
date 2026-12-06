@@ -302,6 +302,17 @@ it("answers 200 with zeroes for a shop that has no orders at all", async () => {
     totalRevenueEarned: 0,
     totalRevenueLost: 0,
     overallConversionRate: 0,
+    // Row 410: the rate is over every checkout that started, and the response
+    // carries the four buckets it is over. On a shop with no orders they are all
+    // zero, which is the honest answer rather than a missing field.
+    checkoutFunnel: {
+      started: 0,
+      completed: 0,
+      abandoned: 0,
+      awaitingPayment: 0,
+      cancelled: 0,
+      conversionRate: 0,
+    },
     products: [],
   });
 });

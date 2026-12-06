@@ -1,0 +1,86 @@
+// The day a business day means, in the business's own timezone.
+//
+// Row 418. Both dashboards' "Paid orders today" counted `startOfDay(now)` to
+// `endOfDay(now)` from date-fns, which is the *server's* local day. The server
+// runs in UTC, the sellers and buyers are in Egypt, and Egyptian midnight is not
+// UTC midnight - so for two hours every night the card was counting the wrong
+// day, and an order placed at 23:30 in Cairo appeared on the next day's figure
+// or on none.
+//
+// The timezone is Africa/Cairo, and it is not a fixed offset: Egypt reintroduced
+// daylight saving in 2023, so the offset is +2 in winter and +3 from the last
+// Friday in April to the last Thursday in October. A hardcoded +2 would be an
+// hour wrong for half the year - which is exactly the kind of "right today"
+// arithmetic this batch exists to remove. So the offset is read from the
+// timezone database through Intl, at the moment that matters.
+export const BUSINESS_TIME_ZONE = "Africa/Cairo";
+
+type Parts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
+
+const partsIn = (date: Date, timeZone: string): Parts => {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const out: Record<string, number> = {};
+  for (const part of dtf.formatToParts(date)) {
+    if (part.type !== "literal") out[part.type] = Number(part.value);
+  }
+  return {
+    year: out.year,
+    month: out.month,
+    day: out.day,
+    // en-US with hour12:false renders midnight as 24 in some ICU versions.
+    hour: out.hour === 24 ? 0 : out.hour,
+    minute: out.minute,
+    second: out.second,
+  };
+};
+
+/** Minutes the zone is ahead of UTC at that instant (Cairo: 120 or 180). */
+const offsetMinutesAt = (date: Date, timeZone: string): number => {
+  const p = partsIn(date, timeZone);
+  const asIfUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return (asIfUtc - Math.floor(date.getTime() / 1000) * 1000) / 60000;
+};
+
+/** The instant the clock in `timeZone` reads 00:00 on the date `now` falls on. */
+export const startOfDayIn = (timeZone: string, now: Date = new Date()): Date => {
+  const p = partsIn(now, timeZone);
+  const midnightAsIfUtc = Date.UTC(p.year, p.month - 1, p.day, 0, 0, 0);
+  // Two passes: the first finds the offset at the naive instant, the second
+  // re-reads it at the corrected one, which is what a DST change between now and
+  // midnight requires. A third pass cannot move it further.
+  const first = midnightAsIfUtc - offsetMinutesAt(new Date(midnightAsIfUtc), timeZone) * 60000;
+  const second = midnightAsIfUtc - offsetMinutesAt(new Date(first), timeZone) * 60000;
+  return new Date(second);
+};
+
+/**
+ * The half-open window [start, end] of the business day `now` falls in, with
+ * `end` one millisecond before the next day's start.
+ *
+ * Not `start + 24h - 1ms`: a day with a DST change in it is 23 or 25 hours long,
+ * and the next day's start is the only thing that is true either way.
+ */
+export const businessDayWindow = (
+  now: Date = new Date(),
+  timeZone: string = BUSINESS_TIME_ZONE,
+): { start: Date; end: Date } => {
+  const start = startOfDayIn(timeZone, now);
+  // 26 hours is safely inside the next local day whatever the offset does.
+  const nextStart = startOfDayIn(timeZone, new Date(start.getTime() + 26 * 60 * 60 * 1000));
+  return { start, end: new Date(nextStart.getTime() - 1) };
+};
+
+/** The window as a Prisma date filter: `createdAt: businessDayWhere()`. */
+export const businessDayWhere = (now: Date = new Date()): { gte: Date; lte: Date } => {
+  const { start, end } = businessDayWindow(now);
+  return { gte: start, lte: end };
+};

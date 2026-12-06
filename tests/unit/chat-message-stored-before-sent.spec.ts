@@ -358,21 +358,10 @@ it("keeps a badge clear inside the same rate limit the messages have", async () 
 it("treats a duplicate insert as stored, not as a failed send", async () => {
   const buyer = await connect("buyer");
   const seller = await connect("seller");
-  // Same sender, same text, same millisecond: the unique index answers for a
-  // row that is already there.
+  // A concurrent send of the same clientMessageId won the insert, so the unique
+  // index [conversationId, clientMessageId] answered for a row that is there.
+  db.message.findFirst.mockResolvedValueOnce(null).mockResolvedValue({ id: "m9" });
   db.message.create.mockRejectedValue({ code: "P2002" });
-  db.message.findFirst.mockImplementation(async ({ where }: any) => {
-    // The read-back has to name the row the unique index matched; an empty
-    // where would "find" the wrong message.
-    expect(where).toMatchObject({
-      conversationId: "c1",
-      senderId: "u1",
-      senderType: "user",
-      content: "hello",
-    });
-    expect(where.createdAt).toBeInstanceOf(Date);
-    return { id: "m9" };
-  });
 
   buyer.ws.send(
     JSON.stringify({
@@ -384,13 +373,102 @@ it("treats a duplicate insert as stored, not as a failed send", async () => {
     }),
   );
 
-  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+  // The sender's echo is what a duplicate answers: its bubble settles against
+  // the row that is already there.
+  await waitUntil(() => of(buyer.frames, "NEW_MESSAGE").length === 1);
 
+  // The read-back names the row the index matched: the id the client drew, not
+  // the text and the millisecond.
+  expect(db.message.findFirst).toHaveBeenLastCalledWith({
+    where: { conversationId: "c1", clientMessageId: "temp-3" },
+    select: { id: true },
+  });
   expect(of(buyer.frames, "ERROR")).toHaveLength(0);
   expect(of(buyer.frames, "NEW_MESSAGE")[0].payload).toMatchObject({
     id: "m9",
     content: "hello",
     clientMessageId: "temp-3",
   });
+  // And the receiver is told nothing a second time: one message, one bubble.
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(0);
+});
+
+// The two directions of row 383, with a store that enforces the index the way
+// Mongo will: one row per [conversationId, clientMessageId].
+const indexedStore = () => {
+  const rows: any[] = [];
+  db.message.create.mockImplementation(async ({ data }: any) => {
+    const duplicate = rows.some(
+      (row) => row.conversationId === data.conversationId && row.clientMessageId === data.clientMessageId,
+    );
+    if (duplicate) {
+      const error: any = new Error("duplicate key");
+      error.code = "P2002";
+      throw error;
+    }
+    const row = { id: `m${rows.length + 1}`, ...data };
+    rows.push(row);
+    return row;
+  });
+  db.message.findFirst.mockImplementation(
+    async ({ where }: any) =>
+      rows.find(
+        (row) => row.conversationId === where.conversationId && row.clientMessageId === where.clientMessageId,
+      ) ?? null,
+  );
+  return rows;
+};
+
+it("stores one row when the same clientMessageId arrives twice", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  const rows = indexedStore();
+
+  const frame = JSON.stringify({
+    toUserId: "s1",
+    conversationId: "c1",
+    messageBody: "hello",
+    senderType: "user",
+    clientMessageId: "temp-7",
+  });
+  buyer.ws.send(frame);
+  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+  // The retry after a lost ack: the same bubble, the same id, a moment later.
+  buyer.ws.send(frame);
+  await waitUntil(() => of(buyer.frames, "NEW_MESSAGE").length === 2);
+
+  // One row, one bubble on each side, and the insert attempted once: the retry
+  // is answered from the row it already wrote.
+  expect(rows).toHaveLength(1);
+  expect(db.message.create).toHaveBeenCalledTimes(1);
   expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
+  expect(of(buyer.frames, "ERROR")).toHaveLength(0);
+  // One message, one badge. The retry carries a new createdAt, so counting it
+  // again would leave the badge reading two.
+  expect(unseen).toHaveBeenCalledTimes(1);
+});
+
+it("stores both sends when two different ids carry the same text in the same second", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  const rows = indexedStore();
+
+  for (const clientMessageId of ["temp-a", "temp-b"]) {
+    buyer.ws.send(
+      JSON.stringify({
+        toUserId: "s1",
+        conversationId: "c1",
+        messageBody: "hello",
+        senderType: "user",
+        clientMessageId,
+      }),
+    );
+    await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length >= (clientMessageId === "temp-a" ? 1 : 2));
+  }
+
+  // Two bubbles for two different sends. The old key merged these into one row
+  // whenever the text and the millisecond matched.
+  expect(rows).toHaveLength(2);
+  expect(db.message.create).toHaveBeenCalledTimes(2);
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(2);
 });

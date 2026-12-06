@@ -106,6 +106,10 @@ const NON_GUARD_NAMES = new Set([
   // row 289: the per-handler origin check a GET that writes carries. A helper,
   // never an identity guard: it says where the request came from, not who sent it.
   "requireBrowserOrigin",
+  // row 299: express's cookie parser, mounted on the one recommendation route that
+  // reads a session. A parser, never a guard: it makes req.cookies readable and
+  // decides nothing about who sent the request.
+  "cookieParser",
 ]);
 
 // A rate limiter, by name. Anchored at the end of the identifier, unlike the
@@ -231,6 +235,7 @@ const CSRF_SCOPED_FILES = [
   "apps/auth-service/src/routes/auth.routes.ts",
   "apps/blog-service/src/routes/blog.routes.ts",
   "apps/seller-service/src/routes/seller.routes.ts",
+  "apps/admin-service/src/routes/admin.routes.ts",
 ];
 
 // The checks that actually verify something, by exact name.
