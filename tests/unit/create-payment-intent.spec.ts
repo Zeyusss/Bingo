@@ -73,10 +73,13 @@ jest.mock("@packages/mail", () => ({
   sendEmail: jest.fn().mockResolvedValue(undefined),
 }));
 
+// The methods the service logger actually has: `warning`, not `warn`. A mock
+// that invented `warn` let a call to a method that does not exist pass the
+// suite while it threw on the one path that reached it.
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({
     info: jest.fn(),
-    warn: jest.fn(),
+    warning: jest.fn(),
     error: jest.fn(),
     debug: jest.fn(),
   }),
@@ -641,7 +644,7 @@ describe("createPaymentIntent", () => {
   // swallowed, and the checkout still completes.
   it("logs when the session was gone and the write with XX did nothing", async () => {
     mockedRedis.set.mockResolvedValue(null);
-    const warn = jest.spyOn(logger, "warn");
+    const warn = jest.spyOn(logger, "warning");
 
     const { res } = await call(validBody);
 
@@ -657,7 +660,7 @@ describe("createPaymentIntent", () => {
   // The same write, when it lands: nothing to report.
   it("says nothing when the session write lands", async () => {
     mockedRedis.set.mockResolvedValue("OK");
-    const warn = jest.spyOn(logger, "warn");
+    const warn = jest.spyOn(logger, "warning");
 
     const { res } = await call(validBody);
 

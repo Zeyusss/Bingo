@@ -71,10 +71,12 @@ const slideCheckoutWindow = async (
       // means a later checkout does not find this session to release it.
       try {
         await redis.expire(`payment-session-user:${session.userId}`, seconds);
-      } catch (error) {
-        console.error(
-          `Could not extend the checkout pointer of session ${sessionId}; the session's own TTL still holds:`,
-          error,
+      } catch (error: any) {
+        // Logged through the service logger, not console: the pointer is an
+        // index and this failure is not worth failing a checkout over, but it
+        // has to land where the rest of the service's warnings land.
+        logger.warning(
+          `Could not extend the checkout pointer of session ${sessionId}; the session's own TTL still holds: ${error?.message ?? error}`,
         );
       }
     }
@@ -512,7 +514,7 @@ export const createPaymentIntent = async (
     // invisible, and not made fatal: a checkout that fails over a log line's
     // precondition is worse than the gap it was trying to report.
     if (!sessionWritten) {
-      logger.warn(
+      logger.warning(
         `[payment] Session ${sessionId} was gone when intent ${paymentIntent.id} was recorded, so the write with XX did nothing. The intent is on the orders and the webhook can still match it, but the session does not hold it.`
       );
     }
