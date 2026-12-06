@@ -180,6 +180,30 @@ describe("requireCsrf", () => {
     expect(res.status).toHaveBeenCalledWith(401);
   });
 
+  // The admin service mounts requireCsrf(["admin"]) on every write it has. The
+  // role list is generic and the cases above already exercise it, but naming
+  // admin here is what keeps the guard's behaviour pinned for the role that
+  // actually mounts it, if the role handling ever grows a special case.
+  const adminSession = signRefresh("admin", "session-adm");
+  const adminToken = deriveCsrfToken("admin", "session-adm") as string;
+
+  it("refuses an admin write with no token and lets the same write through with one", () => {
+    const refused = run(requireCsrf(["admin"]), {
+      [REFRESH_COOKIE_BY_ROLE.admin]: adminSession,
+    });
+    expect(refused.next).not.toHaveBeenCalled();
+    expect(refused.res.status).toHaveBeenCalledWith(403);
+    expect(refused.res.json.mock.calls[0][0]).toMatchObject({ code: CSRF_FAILURE_CODE });
+
+    const accepted = run(
+      requireCsrf(["admin"]),
+      { [REFRESH_COOKIE_BY_ROLE.admin]: adminSession },
+      { [CSRF_HEADER]: adminToken },
+    );
+    expect(accepted.next).toHaveBeenCalledTimes(1);
+    expect(accepted.res.status).not.toHaveBeenCalled();
+  });
+
   it("does not let one role's token pass a route scoped to another", () => {
     const sellerSession = signRefresh("seller", "session-s");
     const sellerToken = deriveCsrfToken("seller", "session-s") as string;
