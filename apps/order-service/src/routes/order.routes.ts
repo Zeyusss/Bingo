@@ -76,25 +76,6 @@ export const refundQueueAdminRateLimiter = rateLimit({
   },
 });
 
-// The resend control's limiter, in the same shape and for the same reason: static
-// analysis only recognises a limiter constructed in the file that registers the
-// route, and this route had none. Its own bucket, because a resend is not a case
-// action and an admin working the queue should not spend the resend allowance by
-// paging it.
-export const adminResendRateLimiter = rateLimit({
-  windowMs: ADMIN_CASE_LIMIT.windowMs,
-  max: ADMIN_CASE_LIMIT.max,
-  store: new RedisRateLimitStore("order-admin-resend"),
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: ADMIN_CASE_LIMIT.key,
-  message: {
-    success: false,
-    message: "Too many resend requests. Please wait a minute before trying again.",
-    retryAfter: 60,
-  },
-});
-
 const router: Router = express.Router();
 
 // Help requests and cases. A buyer asks, waits out the seller's window, then
@@ -148,11 +129,30 @@ router.post("/resolve-delivery-dispute/:orderId", isAuthenticatedFresh, isAdmin,
 // The control the give-up notification tells an admin to use. It sends mail, so
 // it carries a limiter of its own: an authenticated loop on this route is a
 // mailbox full of confirmations, and it had none at all.
+//
+// The limiter is written here, as a literal call, rather than built above and
+// registered by name: static analysis counts a limiter it can see constructed
+// where the route is registered. Its own bucket, because a resend is not a case
+// action and an admin working the queue should not spend the resend allowance by
+// paging it. Authentication and the role check come first, so the account is what
+// is counted, not the address.
 router.post(
   "/admin-resend-confirmation/:orderId",
   isAuthenticatedFresh,
   isAdmin,
-  adminResendRateLimiter,
+  rateLimit({
+    windowMs: ADMIN_CASE_LIMIT.windowMs,
+    max: ADMIN_CASE_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-resend"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_LIMIT.key,
+    message: {
+      success: false,
+      message: "Too many resend requests. Please wait a minute before trying again.",
+      retryAfter: 60,
+    },
+  }),
   resendOrderConfirmation
 );
 router.get("/get-user-orders", isAuthenticated, hasUserAccount, getUserOrders);
