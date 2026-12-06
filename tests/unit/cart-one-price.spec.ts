@@ -285,13 +285,19 @@ describe("row 24: a quiet re-check, and a notice instead of an error", () => {
 });
 
 describe("row 24: a fresh coupon clears the old notice", () => {
-  it("clears the re-check notice when a coupon is applied", () => {
-    const page = require("fs").readFileSync(
+  const page = () =>
+    require("fs").readFileSync(
       require("path").join(__dirname, "../../apps/user-ui/src/app/(routes)/cart/page.tsx"),
       "utf8",
     );
-    // Right after the server says the coupon is valid, before anything is
-    // stored: the notice described the old coupon, not this one.
-    expect(page).toMatch(/res\.data\.valid\) \{[\s\S]{0,300}setCouponNotice\(""\)/);
+
+  it("clears the re-check notice on every apply attempt, beside the error", () => {
+    // A rejected code leaves no discount in the totals, so the old "we could not
+    // re-check it, it is still applied" notice must not survive the attempt and
+    // sit next to the rejection. Both are cleared at the top of the handler.
+    expect(page()).toMatch(
+      /const couponCodeApplyHandler = async \(\) => \{\s*setError\(""\);\s*(?:\/\/[^\n]*\n\s*)*setCouponNotice\(""\);/,
+    );
   });
+
 });

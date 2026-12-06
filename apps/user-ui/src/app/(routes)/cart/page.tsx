@@ -345,6 +345,10 @@ const CartPage = () => {
 
   const couponCodeApplyHandler = async () => {
     setError("");
+    // A rejection is about this attempt, not about the coupon that is applied:
+    // the old "we could not re-check it" notice must not sit beside a rejection
+    // while the totals show no discount.
+    setCouponNotice("");
     if (!couponCode.trim()) {
       setError("Coupon code is required!");
       return;
@@ -356,9 +360,6 @@ const CartPage = () => {
       });
 
       if (res.data.valid) {
-        // A fresh coupon, freshly checked: any "we could not re-check it"
-        // notice belongs to the old one and must not sit beside this.
-        setCouponNotice("");
         setStoredCouponCode(couponCode.trim());
         setDiscountAmount(parseFloat(res.data.discountAmount));
         setDiscountPercent(res.data.discount);
