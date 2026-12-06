@@ -73,11 +73,6 @@ export async function resolveCartFromDb(
     // are still theirs, so they count as available to them: without this a
     // re-checkout of the same cart fails on stock the buyer owns.
     ownHeld?: Map<string, number>;
-    // Re-pricing a session that already exists is not placing an order: a seller
-    // who makes personalization required after the buyer started must not break
-    // a checkout that is already holding its stock. Only the calls that create
-    // an order check it.
-    skipPersonalizationCheck?: boolean;
   } = {},
 ): Promise<{ cart: ResolvedCartLine[]; subtotal: number }> {
   if (!Array.isArray(cartInput) || cartInput.length === 0) {
@@ -183,7 +178,6 @@ export async function resolveCartFromDb(
     // personalization (enabled off) gives the buyer nowhere to type, so the
     // requirement only binds when it is on.
     if (
-      !opts.skipPersonalizationCheck &&
       product.personalizationEnabled &&
       product.personalizationRequired
     ) {
@@ -301,11 +295,26 @@ export async function revalidateSessionTotal(
   },
   options?: { userId?: string },
 ): Promise<void> {
-  // The session already holds this stock as a reservation, so the raw
-  // available count is smaller by design; only prices are re-checked here.
+  // The session already holds this stock as a reservation, so the raw available
+  // count is smaller by design; stock is the one thing skipped here. That skip
+  // is real - re-checking stock against a session holding its own reservation
+  // false-fails, which is what ownHeld exists for on the path that creates the
+  // session - and content has none of that interference.
+  //
+  // So content is checked. Both callers of this function are about to create an
+  // order, and a session that cannot produce a fulfilable order has to refuse
+  // here rather than at the seller's workbench. The accepted cost, named because
+  // somebody will argue for the old behaviour later: a seller who makes
+  // personalization required while a buyer is mid-checkout breaks that
+  // checkout, and the buyer is told which product and to add their details on
+  // the product page before checking out again. That is the same buyer-facing
+  // cost the price check twelve lines below already imposes for a strictly
+  // smaller harm - a changed price is at least fulfilable - and treating content
+  // more leniently than price was the inconsistency. The buyer's stock is not
+  // lost: the live session still holds it, and a replacement session counts
+  // their own units as available through ownHeld.
   const { cart: resolvedCart, subtotal } = await resolveCartFromDb(session.cart, {
     skipStockCheck: true,
-    skipPersonalizationCheck: true,
   });
 
   // The discount was frozen when the session was created. A code deleted,
