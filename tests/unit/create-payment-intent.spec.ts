@@ -246,6 +246,42 @@ describe("createPaymentIntent", () => {
     });
   });
 
+  // A split-shop checkout marks every one of its orders Paid from the same
+  // intent, so "the Paid row" is not one row. Without an ordering the read
+  // returns whichever the server feels like, and the buyer is sent to a
+  // different order on two reads of the same checkout.
+  it("opens the same Paid order every time when a split checkout paid more than one", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_paid" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_paid",
+      status: "succeeded",
+    });
+    // An unordered read comes back as the second row; the ordered one as the first.
+    type OrderQuery = { where?: { status?: string }; orderBy?: unknown };
+    db.orders.findFirst.mockImplementation(async (args: OrderQuery) =>
+      args?.where?.status !== "Paid"
+        ? { id: "order-pending", status: "pending_payment" }
+        : args?.orderBy
+          ? { id: "order-paid-first" }
+          : { id: "order-paid-second" },
+    );
+
+    const { res } = await call(validBody);
+
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ details: { orderId: "order-paid-first" } }),
+    );
+    const paidRead = db.orders.findFirst.mock.calls.find(
+      ([args]: [OrderQuery]) => args?.where?.status === "Paid",
+    );
+    expect(paidRead?.[0]?.orderBy).toEqual([
+      { createdAt: "asc" },
+      { id: "asc" },
+    ]);
+  });
+
   // The webhook has not landed yet, so nothing reads Paid. The buyer is still
   // owed a destination, and it has to be the same one on every read rather than
   // whichever row happens to come back first.

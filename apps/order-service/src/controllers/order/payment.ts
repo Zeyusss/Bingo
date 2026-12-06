@@ -97,9 +97,16 @@ const sendCheckoutNotHeld = (res: Response, reason: "expired" | "not-held") => {
 // buyer with two orders in flight was sent to whichever row the database
 // happened to return, which can be a sibling that is still pending rather than
 // the one the money went to.
+//
+// The ordering is here for the case where more than one row is Paid: a
+// split-shop checkout marks every one of its orders Paid from the same intent,
+// so the status alone does not single out a row. (createdAt, id) makes the same
+// order come back on every read instead of whichever one the server returns
+// first.
 const paidOrderOf = async (sessionId: string) =>
   prisma.orders.findFirst({
     where: { sessionId, status: "Paid", isDeleted: false },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true },
   });
 
