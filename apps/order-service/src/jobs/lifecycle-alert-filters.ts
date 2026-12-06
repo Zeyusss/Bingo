@@ -61,3 +61,16 @@ export const undeliveredCardWhere = (now: number, days = 5) => ({
   createdAt: { lte: new Date(now - days * DAY_MS) },
   AND: [{ OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] }],
 });
+
+// The seller's reminder is for an order still waiting on the seller: paid, and
+// not yet handed to the carrier. Once the order is Shipped, Out for Delivery,
+// Delivered or Cancelled it has left that state and the reminder stops; the
+// admin digest (undeliveredCardWhere, above) still watches a shipped order that
+// never arrives. Absent reads as Ordered, like everywhere else, so it stays in.
+export const REMINDER_WAITING_STATUSES = ['Ordered', 'Packed'];
+export const REMINDER_CAP = 3;
+export const awaitingShipmentCardWhere = (now: number, days = 5) => ({
+  status: 'Paid', paymentMethod: 'Credit Card', isDeleted: false,
+  createdAt: { lte: new Date(now - days * DAY_MS) },
+  AND: [{ OR: [unset('deliveryStatus'), { deliveryStatus: { in: REMINDER_WAITING_STATUSES } }] }],
+});

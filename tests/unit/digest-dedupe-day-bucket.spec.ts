@@ -30,6 +30,14 @@ const makeDb = (now: number, opts: { orders?: any[]; admins?: any[]; seed?: Stor
           n.createdAt.getTime() >= where.createdAt.gte.getTime(),
         ) ?? null,
       ),
+      // The reminder cap counts what was already sent for the order, any day.
+      count: jest.fn(async ({ where }: any) =>
+        notifications.filter((n) =>
+          n.receiverId === where.receiverId &&
+          n.title === where.title &&
+          (where.redirect_link === undefined || n.redirect_link === where.redirect_link),
+        ).length,
+      ),
       create: jest.fn(async ({ data }: any) => {
         notifications.push({ ...data, createdAt: new Date(now) });
         return {};

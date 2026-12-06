@@ -49,6 +49,7 @@ const makeDb = () => {
       users: { findMany: jest.fn(async ({ where }: any) => ADMIN_ROWS.filter((row) => row.role === where.role)) },
       notifications: {
         findFirst: jest.fn().mockResolvedValue(null),
+        count: jest.fn().mockResolvedValue(0),
         create: jest.fn(async ({ data }: any) => {
           notifications.push({ receiverId: data.receiverId, title: data.title });
           return {};

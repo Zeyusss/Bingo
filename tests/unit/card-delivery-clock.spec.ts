@@ -8,7 +8,7 @@ const now = Date.parse('2026-12-06T00:00:00Z');
 const makeDb = () => ({
   orders: { findMany: jest.fn().mockResolvedValue([{ id: 'o1', shop: { sellerId: 's1' } }]), count: jest.fn().mockResolvedValue(2) },
   users: { findMany: jest.fn().mockResolvedValue([{ id: 'a1' }, { id: 'a2' }]) },
-  notifications: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) },
+  notifications: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({}) },
 });
 
 describe('card delivery operational clock (row 13)', () => {

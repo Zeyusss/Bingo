@@ -1,4 +1,4 @@
-import { ADMIN_ROLE_WHERE, isActiveAdmin, unresolvedIntentAgeWhere, undeliveredCardWhere } from './lifecycle-alert-filters';
+import { ADMIN_ROLE_WHERE, isActiveAdmin, unresolvedIntentAgeWhere, undeliveredCardWhere, awaitingShipmentCardWhere, REMINDER_CAP } from './lifecycle-alert-filters';
 
 export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
 
@@ -90,10 +90,11 @@ export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => 
 export const CARD_DELIVERY_ALERT_TITLE = 'Paid card orders need delivery review';
 export const CARD_DELIVERY_REMINDER_TITLE = 'Paid order awaiting delivery';
 
-// Remind the seller from day 5 and escalate from day 7. Never mark delivered,
+// Remind the seller from day 5, until the order ships (at most three times),
+// and escalate from day 7. Never mark delivered,
 // refund, or cancel automatically: age alone cannot prove what happened.
 export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now()) => {
-  const due = undeliveredCardWhere(now);
+  const due = awaitingShipmentCardWhere(now);
   let cursor: string | undefined;
   let reminded = 0;
   // Stable ID pagination, not a fixed oldest page which could starve new work.
@@ -112,6 +113,14 @@ export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now())
         select: { id: true },
       });
       if (recent) continue;
+      // The status change is the normal exit (awaitingShipmentCardWhere stops
+      // matching once the order ships or is cancelled). This cap is only the
+      // backstop for an order that sits: it is not the design, and nobody
+      // should read three as the intended number of reminders.
+      const sentSoFar = await prisma.notifications.count({
+        where: { receiverId: sellerId, title: CARD_DELIVERY_REMINDER_TITLE, redirect_link: link },
+      });
+      if (sentSoFar >= REMINDER_CAP) continue;
       await prisma.notifications.create({ data: {
         title: CARD_DELIVERY_REMINDER_TITLE,
         message: `Paid order ${order.id} is at least 5 days old and is not marked delivered. Check fulfillment and update the buyer. Do not mark delivered without evidence.`,
