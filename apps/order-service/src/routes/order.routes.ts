@@ -151,7 +151,12 @@ router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, case
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentSession);
-router.get("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, verifyingPaymentSession);
+// A POST because it writes: the handler slides the checkout window and deletes
+// the session when the window is over. As a GET it was outside the gateway's
+// origin backstop, which passes every GET whatever the Origin; as a POST it is
+// behind it like every other write. The checkout page sends the same request with
+// the verb changed.
+router.post("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, verifyingPaymentSession);
 router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);

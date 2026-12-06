@@ -99,7 +99,30 @@ const NON_GUARD =
 //                                 accept a name that merely contains it, such as
 //                                 `rateLimitBypass`, and pass a route that carries
 //                                 no limiter at all. An exact name cannot.
-const NON_GUARD_NAMES = new Set(["allowClosedAccountOrderReads", "expressRateLimit"]);
+const NON_GUARD_NAMES = new Set([
+  "allowClosedAccountOrderReads",
+  "expressRateLimit",
+  // row 289: the per-handler origin check a GET that writes carries. A helper,
+  // never an identity guard: it says where the request came from, not who sent it.
+  "requireBrowserOrigin",
+]);
+
+// The writes a GET must not make quietly: a row created, changed or removed, or a
+// cache key set or dropped. Selects are not in here - a GET that only reads is
+// what a GET is for.
+// `auditAdminAction` is in here by name because the write it makes is a row
+// insert one call away from the handler that calls it: admin-service's chat view
+// reads messages and records the read, and the prisma call is inside the helper.
+// A reader that only looked at the handler body would pass that route.
+//
+// This is a tripwire over the shapes it knows, not a proof that a GET cannot
+// write. `prisma.$transaction` is here because the repo uses it (the cancel path)
+// and the callback writes through `tx`, which no plain `prisma.x.update` match
+// would see. The Redis arm covers the commands this repo actually uses rather
+// than the whole API, and a command it does not list passes. When a new shape
+// appears, add it here and add the probe case with it.
+const WRITES_ON_A_READ =
+  /\b(?:prisma\.(?:[A-Za-z_$][\w$]*\.)?(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(|prisma\.\$transaction\s*\(|redis\.(?:set|setex|psetex|setnx|mset|del|unlink|incr|decr|incrby|decrby|expire|pexpire|hset|hmset|hsetnx|hdel|hincrby|lpush|rpush|lpop|rpop|sadd|srem|zadd|zrem|zincrby)\s*\(|auditAdminAction\s*\()/;
 
 // Routes a client may reach with no session at all, each with the reason it is
 // safe. A route here still has to answer for itself: this list is the register of
@@ -224,7 +247,8 @@ const ALLOWED = [
   // Storefront reads.
   { method: "GET", path: "/blogs/", basis: "public-read", reason: "published posts" },
   { method: "GET", path: "/blogs/:blogId", basis: "public-read", reason: "a published post; the handler filters status=Accepted" },
-  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "signed-link",
+  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", 
+    basis: "signed-link",
     proof: { file: "apps/product-service/src/routes/abandoned-cart.routes.ts", method: "get", route: "/unsubscribe-by-link", handler: "unsubscribeByLinkController", mustCall: "\\bisValidUnsubscribeToken\\s*\\(", before: "optOutOfCartEmails(", helper: { file: "packages/utils/unsubscribe-token.ts", mustCall: "\\.createHmac\\s*\\(" } },
     reason: "one-click unsubscribe from an email; the link carries a signed token" },
   { method: "GET", path: "/seller/api/get-seller/:id", basis: "public-read", reason: "public shop page, by id or slug" },
@@ -532,6 +556,7 @@ function readFile(file, prefix, root = ROOT) {
         (n) => !GUARDS[n] && !NON_GUARD.test(n) && !NON_GUARD_NAMES.has(n),
       ),
       handler: (rest.length ? rest[rest.length - 1] : "(none)").replace(/\s+/g, " ").slice(0, 60),
+      middleware: mw,
       file: rel,
       line: lineOf(src, m.index),
     });
@@ -875,6 +900,29 @@ function checkRouteGuards(root = ROOT, allowed = ALLOWED) {
       });
     }
   });
+
+  // A GET that writes. `originBackstop` passes GET whatever the Origin
+  // (STATE_CHANGING_METHODS excludes it by design), so a read that changes state
+  // has to answer for itself: it carries `requireBrowserOrigin`, or it sits in the
+  // allowance register with a basis. Prose is not enough for the reason row 288
+  // exists - an entry with a reason and no basis waives unconditionally - so the
+  // allowance arm requires a basis, the same way the signed-link entries do.
+  for (const route of routes) {
+    if (route.method !== "GET") continue;
+    const found = handlerBody(root, route.file, route.handler);
+    const body = found && found.body ? stripComments(found.body) : "";
+    if (!WRITES_ON_A_READ.test(body)) continue;
+    const carries = (route.middleware ?? []).includes("requireBrowserOrigin");
+    const covered = allowed.some(
+      (a) => a.method === route.method && a.path === route.path && a.basis,
+    );
+    if (carries || covered) continue;
+    violations.push({
+      rule: "state-changing-get",
+      route,
+      message: `${route.method} ${route.path} writes through prisma or redis on a GET, which the origin backstop does not cover; carry requireBrowserOrigin or add an ALLOWED entry with a basis`,
+    });
+  }
 
   for (const route of routes) {
     const allowIndex = allowed.findIndex((a) => matches(a, route));

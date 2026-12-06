@@ -1,5 +1,8 @@
+import { requireBrowserOrigin } from "@packages/middleware/require-browser-origin";
 import { adminWriteLimiter } from "../middleware/write-limiter";
 import express, { Router } from "express";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
   getRevenue,
   getDeviceUsage,
@@ -90,7 +93,34 @@ router.get("/get-all-products", isAuthenticated, isAdmin, getAllProducts);
 // hides it (out of the list and the rating, still on record) or deletes it.
 router.get("/reviews/reported", isAuthenticated, isAdmin, getReportedReviews);
 router.get("/chats", isAuthenticated, isAdmin, getAdminChats);
-router.get("/chats/:conversationId/messages", isAuthenticated, isAdmin, getAdminChatMessages);
+// A read that writes: opening a conversation records an admin audit row, so it
+// carries its own origin check - the backstop passes GET by design. See
+// packages/middleware/require-browser-origin.ts.
+// Sixty a minute per admin account. Opening a conversation reads a page of
+// messages and records the read, so an operator paging through chats is the
+// normal caller and a loop is what this bounds; the audit row is the write that
+// makes the bucket worth having. Keyed on the account after the guards.
+router.get(
+  "/chats/:conversationId/messages",
+  isAuthenticated,
+  isAdmin,
+  requireBrowserOrigin,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("admin-chat-read"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many chat reads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getAdminChatMessages
+);
 router.get("/audit-logs", isAuthenticated, isAdmin, getAuditLogs);
 router.get("/reviews/hidden", isAuthenticated, isAdmin, getHiddenReviews);
 router.post("/reviews/hide", isAuthenticatedFresh, isAdmin, adminWriteLimiter, hideReview);

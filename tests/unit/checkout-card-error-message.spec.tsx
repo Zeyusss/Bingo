@@ -35,7 +35,15 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
   default: {
     get: (...args: any[]) => getMock(...args),
-    post: (...args: any[]) => postMock(...args),
+    // Row 289: the verify route is a POST now, because its handler slides or
+    // deletes the checkout session and a GET was a write behind the verb the
+    // origin backstop skips. Its response is still driven through getMock, which
+    // every case below already sets up for that call, so the intent call stays
+    // distinguishable as postMock.
+    post: (...args: any[]) =>
+      String(args[0]).includes("verify-payment-session")
+        ? getMock(...args)
+        : postMock(...args),
   },
 }));
 
