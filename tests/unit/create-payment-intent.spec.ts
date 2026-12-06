@@ -468,6 +468,33 @@ describe("createPaymentIntent", () => {
     );
   });
 
+  // A session that belongs to someone else is refused before any order is
+  // read. The 403 has always been one condition in the handler; this pins the
+  // behaviour across the dead-code removal in row 563 (a separate `!userId`
+  // branch that could not fire), so the shape of the refusal is covered even
+  // though the removal itself cannot change it.
+  it("refuses a session that belongs to another buyer", async () => {
+    mockedRedis.get.mockResolvedValueOnce(
+      JSON.stringify({ ...session, userId: "someone-else" }),
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Forbidden" }),
+    );
+    expect(db.orders.findFirst).not.toHaveBeenCalled();
+    expect(db.orders.findMany).not.toHaveBeenCalled();
+  });
+
   // The session's TTL is minutes and the tab outlives it. A buyer comes back
   // from the card form to a verify call that finds no session left, while the
   // money has already gone through and their order exists. The gone-session
