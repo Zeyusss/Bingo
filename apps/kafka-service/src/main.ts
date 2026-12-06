@@ -127,7 +127,14 @@ export const queueKafkaMessage = async ({
   eventQueue.push({ event, topic, partition, offset: message.offset });
 };
 
-setInterval(processQueue, 3000); // 3 sec
+// The interval only starts the next pass, so it does not await this one. Every
+// await inside processQueue sits in a try and the commit has its own catch, so
+// the promise cannot reject today - but if one ever did, nothing would be
+// listening and Node would report an unhandled rejection and exit. Catch it and
+// log it, so that is true by construction rather than by inspection.
+setInterval(() => {
+  processQueue().catch((error) => console.error("Error draining users-events:", error));
+}, 3000); // 3 sec
 
 //kafka consumer
 export const consumeKafkaMessages = async () => {
