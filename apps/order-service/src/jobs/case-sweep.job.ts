@@ -22,6 +22,8 @@ import { decideCase, setFundsFrozen } from "../utils/case-decision";
 import { escalateReconciliation } from "../utils/reconciliation-queue";
 import {
   HELP_NOTIFY_RETRY_AFTER_MS,
+  claimableHelpRequestWhere,
+  helpRequestLeaseUntil,
   unnotifiedHelpRequestWhere,
   notifySellerOfHelpRequest,
 } from "../utils/help-request-notify";
@@ -218,7 +220,29 @@ export async function retryHelpRequestNotifications(now: Date = new Date()) {
   const notified: string[] = [];
   const noSeller: string[] = [];
   const failed: string[] = [];
+  const skipped: string[] = [];
   for (const request of due as any[]) {
+    // Claim before notifying. Two sweeps reading the same unstamped request is
+    // normal - the cron lock fails open - and only the one that moves the lease
+    // wins, so the seller is told once.
+    const lease = helpRequestLeaseUntil(now);
+    try {
+      const claimed = await prisma.help_requests.updateMany({
+        where: claimableHelpRequestWhere(request.id, now),
+        data: { sellerNotifyLeaseUntil: lease },
+      });
+      if (claimed.count === 0) {
+        skipped.push(request.id);
+        continue;
+      }
+    } catch (error: any) {
+      failed.push(request.id);
+      logger.warning(
+        `[help-notify-sweep] could not claim help request ${request.id}: ${error?.message || error}`,
+      );
+      continue;
+    }
+
     try {
       const stamped = await notifySellerOfHelpRequest(prisma, {
         helpRequestId: request.id,
@@ -232,13 +256,26 @@ export async function retryHelpRequestNotifications(now: Date = new Date()) {
       else noSeller.push(request.id);
     } catch (error: any) {
       failed.push(request.id);
-      // Left unstamped on purpose: the next sweep tries again.
+      // Hand the claim back, conditioned on the lease this run set: a release
+      // that matched on the id alone would clear a lease another sweep had
+      // taken in the meantime and let a third one in. Left unstamped on
+      // purpose, so the next sweep tries again.
+      try {
+        await prisma.help_requests.updateMany({
+          where: { id: request.id, sellerNotifyLeaseUntil: lease },
+          data: { sellerNotifyLeaseUntil: null },
+        });
+      } catch (releaseError: any) {
+        logger.warning(
+          `[help-notify-sweep] could not release the claim on help request ${request.id}: ${releaseError?.message || releaseError}`,
+        );
+      }
       logger.warning(
         `[help-notify-sweep] could not tell the seller about help request ${request.id}: ${error?.message || error}`,
       );
     }
   }
-  return { notified, noSeller, failed, ageMs: HELP_NOTIFY_RETRY_AFTER_MS };
+  return { notified, noSeller, failed, skipped, ageMs: HELP_NOTIFY_RETRY_AFTER_MS };
 }
 
 export const helpNotifySweepJob = scheduleJob("help-notify-sweep", "*/10 * * * *", async () => {

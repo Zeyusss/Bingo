@@ -28,7 +28,7 @@ jest.mock("@packages/libs/prisma", () => {
     help_requests: { update: jest.fn() },
   };
   const prisma: any = {
-    help_requests: { findMany: jest.fn(), update: jest.fn(), create: jest.fn() },
+    help_requests: { findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn(), create: jest.fn() },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
@@ -51,6 +51,7 @@ import {
 } from "../../apps/order-service/src/jobs/case-sweep.job";
 import {
   HELP_NOTIFY_RETRY_AFTER_MS,
+  claimableHelpRequestWhere,
   unnotifiedHelpRequestWhere,
 } from "../../apps/order-service/src/utils/help-request-notify";
 
@@ -67,6 +68,12 @@ const request = {
 };
 
 const now = new Date("2026-12-06T15:00:00Z");
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  // The claim is a write only one sweep can win; these cases assume this one did.
+  db.help_requests.updateMany.mockResolvedValue({ count: 1 });
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -144,5 +151,63 @@ describe("a request the seller was never told about", () => {
 
     expect(result.failed).toEqual(["help-1"]);
     expect(result.notified).toEqual(["help-2"]);
+  });
+});
+
+// The cron lock fails open (`acquireCronLock` returns true when Redis times out,
+// and no job sets noOverlap), so two sweeps reading the same unstamped request is
+// normal. Without a claim both notify and both stamp: the seller reads the same
+// notice twice, and the second stamp overwrites the record of the first.
+describe("the claim a notification sweep takes", () => {
+  it("loses to another sweep and does not notify a second time", async () => {
+    db.help_requests.findMany.mockResolvedValue([request]);
+    db.shops.findUnique.mockResolvedValue({ sellerId: "seller-1" });
+    db.help_requests.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await retryHelpRequestNotifications(now);
+
+    expect(result.skipped).toEqual([request.id]);
+    expect(result.notified).toEqual([]);
+    expect(tx.notifications.create).not.toHaveBeenCalled();
+    expect(tx.help_requests.update).not.toHaveBeenCalled();
+  });
+
+  it("claims with the same conditions as the read, and frees only its own lease", async () => {
+    db.help_requests.findMany.mockResolvedValue([request]);
+    db.shops.findUnique.mockResolvedValue({ sellerId: "seller-1" });
+    tx.notifications.create.mockRejectedValue(new Error("mongo is down"));
+
+    const result = await retryHelpRequestNotifications(now);
+
+    expect(result.failed).toEqual([request.id]);
+    const [claim, release] = db.help_requests.updateMany.mock.calls.map((c: any) => c[0]);
+    const lease = claim.data.sellerNotifyLeaseUntil as Date;
+    expect(lease).toBeInstanceOf(Date);
+    expect(JSON.stringify(claim.where)).toContain("sellerNotifiedAt");
+    // The release matches the lease this run set, so it cannot clear a lease
+    // another sweep took in the gap.
+    expect(release.where).toEqual({ id: request.id, sellerNotifyLeaseUntil: lease });
+    expect(release.data).toEqual({ sellerNotifyLeaseUntil: null });
+  });
+
+  it("ends the claim in the transaction that stamps the request", async () => {
+    db.help_requests.findMany.mockResolvedValue([request]);
+    db.shops.findUnique.mockResolvedValue({ sellerId: "seller-1" });
+    tx.help_requests.update.mockResolvedValue({ ...request, sellerNotifiedAt: now });
+
+    await retryHelpRequestNotifications(now);
+
+    const stamp = tx.help_requests.update.mock.calls[0][0];
+    expect(stamp.data.sellerNotifiedAt).toBeInstanceOf(Date);
+    expect(stamp.data.sellerNotifyLeaseUntil).toBeNull();
+  });
+
+  it("asks for the stamp and the lease as absent as well as null", () => {
+    const where: any = claimableHelpRequestWhere("help-1", now);
+    const json = JSON.stringify(where);
+    expect(json).toContain('"isSet":false');
+    const leaseArm = where.AND.find((clause: any) => JSON.stringify(clause).includes("sellerNotifyLeaseUntil"));
+    expect(leaseArm.OR.some((arm: any) => arm.sellerNotifyLeaseUntil === null)).toBe(true);
+    expect(leaseArm.OR.some((arm: any) => arm.sellerNotifyLeaseUntil?.isSet === false)).toBe(true);
   });
 });
