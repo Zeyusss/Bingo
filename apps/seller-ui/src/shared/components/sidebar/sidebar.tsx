@@ -10,6 +10,7 @@ import enhancedAxiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import HomeIcon from "apps/seller-ui/src/app/assets/icons/home";
 import SidebarMenu from "./sidebar.menu";
 import {
+  AlertCircle,
   BarChart3,
   BellPlus,
   BellRing,
@@ -101,6 +102,14 @@ const SidebarBarWrapper = () => {
               icon={<PaymentIcon fill={getIconColor("/dashboard/payments")} />}
               isActive={activeSidebar === "/dashboard/payments"}
               href="/dashboard/payments"
+            />
+            {/* Where the help-request notification points: the seller answers
+                from here, and the answer lands in the buyer's chat (row 484). */}
+            <SidebarItem
+              title="Help Requests"
+              icon={<AlertCircle size={20} color={getIconColor("/dashboard/help-requests")} />}
+              isActive={activeSidebar === "/dashboard/help-requests"}
+              href="/dashboard/help-requests"
             />
           </SidebarMenu>
         </div>

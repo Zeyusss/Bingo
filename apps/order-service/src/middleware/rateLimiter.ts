@@ -150,6 +150,25 @@ export const caseBuyerRateLimiter = createRateLimiter({
   byUser: true,
 });
 
+// The seller's side of a help request: the list they answer from and the answer
+// itself. Per seller account, and as generous as the buyer's - a seller working
+// through a morning's requests is nowhere near thirty an hour, and a loop has to
+// be stopped before it writes lines into buyers' chats.
+export const caseSellerRateLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 60,
+  message: 'Too many help request actions. Please wait an hour before trying again.',
+  prefix: 'order-case-seller',
+  // Per seller, not per address. byUser reads req.user.id, and a seller's account
+  // is on req.seller - isAuthenticated puts a seller token there and never on
+  // req.user - so byUser would have fallen back to the client IP: one bucket for
+  // every seller behind the same address. The address is only the last resort.
+  keyGenerator: (req: any) =>
+    req.seller?.id
+      ? `seller-${req.seller.id}`
+      : `ip-${req.ip || req.socket?.remoteAddress || 'unknown'}`,
+});
+
 // The admin's refund queue, as a direct express-rate-limit instance.
 //
 // The admin refund queue's limiter lives in routes/order.routes.ts, beside the

@@ -16,7 +16,13 @@ import {
   canTransition,
 } from "../../utils/case-rules";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { unset } from "@packages/libs/mongo/unset";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
+import {
+  isHelpAnswer,
+  orderRef,
+  recordHelpAnswer,
+} from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
@@ -132,6 +138,166 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       canOpenCase: eligibility.allowed,
       reason: eligibility.reason ?? null,
       unlockAt: eligibility.unlockAt ?? helpRequest.caseUnlockedAt ?? null,
+    });
+  } catch (error: any) {
+    return next(error);
+  }
+};
+
+/**
+ * The open help requests addressed to this seller.
+ *
+ * The seller is told about a request by a notification that points here (row
+ * 484): a notice with nowhere to answer from is a notice the seller can only
+ * read. "Open" means no answer yet and no case on it - once the buyer has opened
+ * a case, the request has left the seller's hands.
+ */
+export const listSellerHelpRequests = async (req: any, res: Response, next: NextFunction) => {
+  try {
+    const shop = await prisma.shops.findUnique({ where: { sellerId: req.seller?.id } });
+    if (!shop) return sendApiError(res, 404, "Shop not found.");
+
+    const requests = await prisma.help_requests.findMany({
+      where: {
+        shopId: shop.id,
+        AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    });
+
+    const orderIds = [...new Set(requests.map((row: any) => row.orderId))];
+    const orders = orderIds.length
+      ? await prisma.orders.findMany({
+          where: { id: { in: orderIds } },
+          select: { id: true, status: true, estimatedDeliveryAt: true },
+        })
+      : [];
+    const orderById = new Map(orders.map((order: any) => [order.id, order]));
+
+    return res.status(200).json({
+      requests: requests.map((row: any) => {
+        const order = orderById.get(row.orderId);
+        return {
+          id: row.id,
+          orderId: row.orderId,
+          orderRef: orderRef(row.orderId),
+          orderStatus: order?.status ?? null,
+          type: row.type,
+          message: row.message,
+          createdAt: row.createdAt,
+          // When the buyer may open a case: the seller's window to answer ends
+          // there, so it is the only deadline on this screen worth showing.
+          caseUnlockedAt: row.caseUnlockedAt ?? null,
+        };
+      }),
+    });
+  } catch (error: any) {
+    return next(error);
+  }
+};
+
+/**
+ * The seller accepts or declines a help request.
+ *
+ * The answer is a line in the pair's own conversation (see
+ * utils/help-request-answer), and the stamp is the claim: updateMany with the
+ * two conditions that made the row eligible, so two clicks - or a double submit -
+ * write one line, not two. Declining is an answer too, and it stamps the same
+ * field: silence is not an answer, and a request the seller never answered must
+ * stay distinguishable from one they refused.
+ */
+export const answerHelpRequest = async (req: any, res: Response, next: NextFunction) => {
+  try {
+    const sellerId = req.seller?.id;
+    const answer = req.body?.answer;
+    if (!isHelpAnswer(answer)) {
+      return sendApiError(res, 400, "Answer with accept or decline.");
+    }
+
+    const shop = await prisma.shops.findUnique({ where: { sellerId } });
+    if (!shop) return sendApiError(res, 404, "Shop not found.");
+
+    const helpRequest = await prisma.help_requests.findUnique({
+      where: { id: String(req.params.id) },
+    });
+    // Someone else's request answers as missing, not as forbidden: the id is not
+    // a secret, but a seller has no reason to learn which ids are real.
+    if (!helpRequest || helpRequest.shopId !== shop.id) {
+      return sendApiError(res, 404, "Help request not found.");
+    }
+    if (helpRequest.caseOpenedAt) {
+      return sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.");
+    }
+
+    const now = new Date();
+    const claim = await prisma.help_requests.updateMany({
+      where: {
+        id: helpRequest.id,
+        AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
+      },
+      data: { sellerFirstReplyAt: now },
+    });
+    if (claim.count === 0) {
+      // Two ways to lose the claim, and they are different sentences: another
+      // answer got there first, or the buyer opened a case while this one was in
+      // flight. Telling a seller "already answered" when they never answered is
+      // the kind of refusal that reads as the product being broken.
+      const after = await prisma.help_requests.findUnique({ where: { id: helpRequest.id } });
+      return after?.caseOpenedAt
+        ? sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.")
+        : sendApiError(res, 409, "This request was already answered.");
+    }
+
+    let written: { conversationId: string; messageId: string };
+    try {
+      written = await recordHelpAnswer(prisma, {
+        helpRequest: {
+          id: helpRequest.id,
+          orderId: helpRequest.orderId,
+          userId: helpRequest.userId,
+          type: helpRequest.type,
+        },
+        sellerId: String(sellerId),
+        answer,
+        now,
+      });
+    } catch (writeError: any) {
+      // The claim is the only thing that has happened, so it is the only thing
+      // to take back: a stamp with no line says the seller answered a buyer who
+      // was never told. Released, the request is answerable again.
+      //
+      // Retried, and then said out loud. A release that fails silently is the
+      // worst of the three outcomes: the stamp stays, the buyer has no line, and
+      // the request can never be answered again by anyone. It is logged at error
+      // with the request and the order so a person can clear the stamp by hand.
+      let released = false;
+      for (let attempt = 0; attempt < 3 && !released; attempt += 1) {
+        try {
+          const undone = await prisma.help_requests.updateMany({
+            where: { id: helpRequest.id, sellerFirstReplyAt: now },
+            data: { sellerFirstReplyAt: null },
+          });
+          released = undone.count > 0;
+        } catch (releaseError: any) {
+          if (attempt === 2) {
+            logger.error(
+              `Help request ${helpRequest.id} on order ${helpRequest.orderId} is stamped answered but has no line and no notice: the release failed (${releaseError?.message}). Clear sellerFirstReplyAt on that request so the seller can answer it.`,
+            );
+          }
+        }
+      }
+      throw writeError;
+    }
+
+    logger.info(
+      `Help request ${helpRequest.id} on order ${helpRequest.orderId}: seller ${sellerId} answered "${answer}".`,
+    );
+
+    return res.status(200).json({
+      answered: answer,
+      conversationId: written.conversationId,
+      messageId: written.messageId,
     });
   } catch (error: any) {
     return next(error);

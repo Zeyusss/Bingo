@@ -968,7 +968,20 @@ const Page = () => {
                       </button>
                     </div>
                   )}
-                  {messages?.map((msg: any, index: number) => (
+                  {messages?.map((msg: any, index: number) =>
+                    // A line the platform wrote, such as the seller's answer to a
+                    // help request (row 484). It is neither side's bubble: both
+                    // people read the same sentence, centred, with no delete.
+                    msg.kind === "system" || msg.senderType === "system" ? (
+                      <div
+                        key={msg.id ?? index}
+                        data-message-id={msg.id}
+                        data-message-kind="system"
+                        className="mx-auto my-1 max-w-[85%] rounded-full bg-slate-100 px-4 py-2 text-center text-xs text-slate-600"
+                      >
+                        {msg.content}
+                      </div>
+                    ) : (
                     <div
                       // Keyed by the stored id, so prepending an older page does
                       // not remount every row and reload its images.
@@ -1035,7 +1048,8 @@ const Page = () => {
                         )}
                       </div>
                     </div>
-                  ))}
+                    )
+                  )}
                   <div ref={scrollAnchorRef} />
                 </div>
 

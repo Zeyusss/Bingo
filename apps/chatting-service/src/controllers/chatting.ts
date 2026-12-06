@@ -14,6 +14,7 @@ import {
 import { isIdentityOnline } from "../presence-lease";
 import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
+import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { pathParam } from "@packages/middleware/params";
 
 // Paging a thread by offset has no stable order. A message that arrives between
@@ -72,68 +73,15 @@ export const newConversation = async (
       return next(new ValidationError("Seller not found"));
     }
 
-    const existingGroup = await prisma.conversationGroup.findFirst({
-      where: {
-        isGroup: false,
-        participantIds: {
-          hasEvery: [userId, sellerId],
-        },
-      },
+    // The pair's one conversation, found or made in one place: the same helper
+    // the seller's answer to a help request uses to write its system line (row
+    // 484), so the two can never disagree about which chat is the pair's.
+    const { conversation, isNew } = await findOrCreatePairConversation(prisma, {
+      userId,
+      sellerId,
     });
-
-    if (existingGroup) {
-      return res
-        .status(200)
-        .json({ conversation: existingGroup, isNew: false });
-    }
-
-    const newGroup = await prisma.conversationGroup.create({
-      data: {
-        // No isGroup here: the schema default is already false, and writing the
-        // constant made the field look like a feature that gets set (row 318).
-        creatorId: userId,
-        participantIds: [userId, sellerId],
-      },
-    });
-
-    await prisma.participant.createMany({
-      data: [
-        {
-          conversationId: newGroup.id,
-          userId,
-        },
-        {
-          conversationId: newGroup.id,
-          sellerId,
-        },
-      ],
-    });
-
-    // Two requests can pass the check above at the same time and both create a
-    // group for the same pair. Keep the older group so the pair ends up with
-    // one chat; the loser removes its own group and answers with the winner.
-    const twin = await prisma.conversationGroup.findFirst({
-      where: {
-        isGroup: false,
-        participantIds: { hasEvery: [userId, sellerId] },
-        id: { not: newGroup.id },
-      },
-      orderBy: { createdAt: "asc" },
-    });
-    if (
-      twin &&
-      (twin.createdAt < newGroup.createdAt ||
-        (twin.createdAt.getTime() === newGroup.createdAt.getTime() &&
-          twin.id < newGroup.id))
-    ) {
-      await prisma.participant.deleteMany({
-        where: { conversationId: newGroup.id },
-      });
-      await prisma.conversationGroup.delete({ where: { id: newGroup.id } });
-      return res.status(200).json({ conversation: twin, isNew: false });
-    }
-
-    return res.status(201).json({ conversation: newGroup, isNew: true });
+    if (isNew) return res.status(201).json({ conversation, isNew });
+    return res.status(200).json({ conversation, isNew });
   } catch (error) {
     return next(error);
   }
