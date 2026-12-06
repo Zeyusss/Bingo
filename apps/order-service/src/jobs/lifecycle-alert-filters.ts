@@ -49,9 +49,11 @@ export const unresolvedIntentAgeWhere = (now: number) => ({
 // isDeleted stays in this where, unlike the intent report: a soft-deleted order
 // is out of the delivery clock by definition, and nagging a seller about one is
 // the wrong kind of noise. The gap that leaves is a row written before
-// orders.isDeleted existed, which no Prisma predicate can reach and which no
-// backfill covers yet; that is stated as a known limit in the PR rather than
-// papered over with a predicate that reads as if it handled it.
+// orders.isDeleted existed, which no Prisma predicate can reach. The fix is
+// scripts/backfill-legacy-defaults.mjs, which sets the default on those rows;
+// until it is run they stay outside this clock. They are the same rows the
+// unresolved-intent digest names without a marker (see reportUnresolvedIntents
+// in ./lifecycle-alerts.ts).
 export const undeliveredCardWhere = (now: number, days = 5) => ({
   status: 'Paid', paymentMethod: 'Credit Card', isDeleted: false,
   createdAt: { lte: new Date(now - days * DAY_MS) },
