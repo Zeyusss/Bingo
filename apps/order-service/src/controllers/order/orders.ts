@@ -4,6 +4,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
+import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund } from "./shared";
 import { releaseReservation } from "../../utils/stock-reservation";
 import { unset } from "@packages/libs/mongo/unset";
@@ -1388,10 +1389,17 @@ export const getSellerOrders = async (
     }
 
     if (deliveryStatus !== "all" && deliveryStatus) {
-      const validDeliveryStatuses = ["Processing", "Packed", "Shipped", "Out for Delivery", "Delivered"];
-      if (validDeliveryStatuses.includes(deliveryStatus)) {
-        whereClause.deliveryStatus = deliveryStatus;
+      // The accepted set is the one an order can actually hold, shared with the
+      // screen that offers it. This list used to carry "Processing", which no
+      // order has ever held, and to omit "Ordered" and "Cancelled", which were
+      // then dropped without a word: choosing one returned the unfiltered list,
+      // which reads as "there is nothing to filter" rather than as a mistake.
+      if (!isDeliveryStatus(deliveryStatus)) {
+        return res.status(400).json({
+          message: `Unknown deliveryStatus "${deliveryStatus}". Use one of: ${DELIVERY_STATUSES.join(", ")}, or "all".`,
+        });
       }
+      whereClause.deliveryStatus = deliveryStatus;
     }
 
     if (dateFrom && isNaN(new Date(dateFrom).getTime())) {

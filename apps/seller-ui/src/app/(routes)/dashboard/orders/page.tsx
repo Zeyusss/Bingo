@@ -12,6 +12,7 @@ import Pagination from 'apps/seller-ui/src/shared/components/pagination/Paginati
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
+import { DELIVERY_STATUSES } from "@packages/utils/delivery-status";
 
 const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
@@ -211,13 +212,12 @@ const OrdersTable = () => {
             deliveryStatus: {
               value: filters.deliveryStatus,
               onChange: (value) => setFilter('deliveryStatus', value),
+              // The words an order can hold, from the same list the API accepts.
+              // "Processing" was offered here and no order has ever held it, so
+              // that option returned nothing however many orders the seller had.
               options: [
                 { value: 'all', label: 'All Delivery Status' },
-                { value: 'Processing', label: 'Processing' },
-                { value: 'Packed', label: 'Packed' },
-                { value: 'Shipped', label: 'Shipped' },
-                { value: 'Out for Delivery', label: 'Out for Delivery' },
-                { value: 'Delivered', label: 'Delivered' },
+                ...DELIVERY_STATUSES.map((status) => ({ value: status, label: status })),
               ],
             },
           }}
