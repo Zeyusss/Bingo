@@ -52,14 +52,32 @@ const slideCheckoutWindow = async (
   return seconds;
 };
 
-// The session's newest order, which is the one a buyer who is looking for their
-// checkout wants to open.
-const newestOrderOf = async (sessionId: string) =>
+// The order the payment actually completed. Asked for by status, not picked as
+// "newest": every order of a checkout is created in the same transaction, so
+// two of them can share a createdAt - a tie this codebase has already been
+// bitten by (orders.ts:243-246) - and "newest" then has no tiebreak at all. A
+// buyer with two orders in flight was sent to whichever row the database
+// happened to return, which can be a sibling that is still pending rather than
+// the one the money went to.
+const paidOrderOf = async (sessionId: string) =>
+  prisma.orders.findFirst({
+    where: { sessionId, status: "Paid", isDeleted: false },
+    select: { id: true },
+  });
+
+// Before the webhook lands, no order of the session reads Paid yet and the buyer
+// still has a checkout to be sent to. The session's first order is the one to
+// open, and the tie is broken by id so two reads of the same session never
+// disagree about which row that is.
+const firstOrderOf = async (sessionId: string) =>
   prisma.orders.findFirst({
     where: { sessionId, isDeleted: false },
-    orderBy: { createdAt: "desc" },
-    select: { id: true, status: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true },
   });
+
+const orderToOpen = async (sessionId: string) =>
+  (await paidOrderOf(sessionId)) ?? (await firstOrderOf(sessionId));
 
 // The buyer has already paid for this checkout: the payment succeeded and the
 // order is only waiting for its webhook. The 409 carries the order id so the
@@ -69,7 +87,7 @@ const sendAlreadyPaid = async (
   sessionId: string,
   orderId?: string | null
 ) => {
-  const id = orderId ?? (await newestOrderOf(sessionId))?.id;
+  const id = orderId ?? (await orderToOpen(sessionId))?.id;
   return res.status(409).json({
     status: "error",
     message: "The payment for this order has already gone through.",
@@ -81,7 +99,7 @@ const sendAlreadyPaid = async (
 // The payment is on its way and cannot be started again. The order id rides
 // along so the buyer can tap through instead of being told to look around.
 const sendPaymentProcessing = async (res: Response, sessionId: string) => {
-  const id = (await newestOrderOf(sessionId))?.id;
+  const id = (await orderToOpen(sessionId))?.id;
   return res.status(409).json({
     status: "error",
     message: "This payment is still being processed. Check your order in a moment.",
@@ -95,13 +113,9 @@ const sendPaymentProcessing = async (res: Response, sessionId: string) => {
 // order completed, so "start again from your cart" is a dead end for exactly the
 // person the payment worked for.
 const sendCheckoutClosed = async (res: Response, sessionId: string) => {
-  // The Paid row is asked for explicitly rather than picked as "newest": two
-  // orders created in the same transaction can share a createdAt, and this
-  // codebase has already been bitten by exactly that tie (orders.ts:243-246).
-  const paid = await prisma.orders.findFirst({
-    where: { sessionId, status: "Paid", isDeleted: false },
-    select: { id: true },
-  });
+  // Asked for by status rather than picked as "newest": see paidOrderOf above
+  // for the tie that makes "newest" the wrong question.
+  const paid = await paidOrderOf(sessionId);
   if (paid?.id) {
     return sendAlreadyPaid(res, sessionId, paid.id);
   }

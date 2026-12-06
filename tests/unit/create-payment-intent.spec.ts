@@ -217,6 +217,63 @@ describe("createPaymentIntent", () => {
     });
   });
 
+  // A session can hold more than one order: the cart is split per shop and every
+  // order is created in one transaction, so two of them can share a createdAt.
+  // "Newest" has no tiebreak there, and it can land on the sibling that is still
+  // pending - which is not the order the money went to.
+  it("opens the order the payment completed, not the newest sibling", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_paid" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_paid",
+      status: "succeeded",
+    });
+    db.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === "Paid"
+        ? { id: "order-paid" }
+        : { id: "order-pending-newest", status: "pending_payment" },
+    );
+
+    const { res } = await call(validBody);
+
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-paid" },
+    });
+  });
+
+  // The webhook has not landed yet, so nothing reads Paid. The buyer is still
+  // owed a destination, and it has to be the same one on every read rather than
+  // whichever row happens to come back first.
+  it("opens the session's first order when none of them reads Paid yet", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_inflight" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_inflight",
+      status: "processing",
+    });
+    db.orders.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.status === "Paid") return null;
+      // What a "newest first" read would have opened, versus the first order.
+      return args?.orderBy?.[0]?.createdAt === "asc"
+        ? { id: "order-first" }
+        : { id: "order-newest", status: "pending_payment" };
+    });
+
+    const { res } = await call(validBody);
+
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This payment is still being processed. Check your order in a moment.",
+      code: "payment_processing",
+      details: { orderId: "order-first" },
+    });
+  });
+
   // The live-order check is a read-then-act: the session write lands after the
   // Stripe call, so a cancellation can close the orders in between. A minted
   // intent nobody can pay for has to be taken back out of circulation.
