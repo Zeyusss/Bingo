@@ -96,6 +96,17 @@ describe("countsAsSale", () => {
     expect(countsAsSale({ status: "Paid", isDeleted: true })).toBe(false);
     expect(countsAsSale({ status: "Pending" })).toBe(false);
   });
+
+  it("drops a row with no isDeleted, the way the query does", () => {
+    // A row written before the column existed. A required Boolean has no filter
+    // that matches an absent field on this Prisma/Mongo client, so the row is
+    // invisible to every read that uses the clause; the in-memory answer has to
+    // agree, or a count and a money figure built from the same rows disagree
+    // about the same order. The remedy for the row is the backfill, not a second
+    // definition of "not deleted".
+    expect(countsAsSale({ status: "Paid" })).toBe(false);
+    expect(countsAsSale({ status: "Paid", isDeleted: null })).toBe(false);
+  });
 });
 
 it("the money predicate still asks only for paid, live orders", () => {
