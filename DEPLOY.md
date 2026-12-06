@@ -20,6 +20,7 @@ Optional:
 
 - `TRUST_PROXY`: hop count, address list, or `false`. Default trusts private and loopback peers only. Set it to match your load balancer so rate limits see the real client address.
 - `RATE_LIMIT_WEBHOOK_MAX`: requests per minute per IP on `/order/api/create-order`, the Stripe webhook path. Default 1000. The limit is per IP, so Stripe's deliveries are counted against Stripe's own addresses and no browser traffic can spend their budget; a 429 there is a retry Stripe schedules, not a lost event. Raise it if a bulk event or a backlog replay ever exceeds it, and check `TRUST_PROXY` first if every client seems to share one budget.
+- `RATE_LIMIT_CREATE_ORDER_ANON_MAX`: unsigned requests per minute per IP on order-service's own `/api/create-order`. Default 30. Deliveries carrying a `stripe-signature` header are never counted and never refused there: that route is the only path that creates a paid order, and an endpoint Stripe disables takes ordering down with it. This bounds the unsigned path and satisfies the static check on the handler; the volume bound for the path is the gateway's `RATE_LIMIT_WEBHOOK_MAX` (#515).
 - `ENABLE_COD`: set `false` to turn cash on delivery off.
 - `COOKIE_SECURE`: cookie Secure flag. Defaults to on in production, off in development. Only override for a plain-HTTP deploy (never do that for real users).
 
