@@ -29,7 +29,7 @@ import prisma from "@packages/libs/prisma";
 import {
   buildSellerPaymentsWhere,
   getSellerPayments,
-} from "../../apps/order-service/src/controllers/seller-payments";
+} from "../../apps/order-service/src/controllers/order";
 import { getSellerOrders } from "../../apps/order-service/src/controllers/order/orders";
 import { PLATFORM_FEE_RATE, platformFee } from "@packages/utils/platform-fee";
 

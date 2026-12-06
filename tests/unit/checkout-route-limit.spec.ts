@@ -46,13 +46,6 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
   const handler = (_req: any, res: any) => res.status(200).json({ ok: true });
   return new Proxy({}, { get: () => handler });
 });
-// The order route file also serves the seller payments endpoint, and that
-// handler lives outside the controllers/order barrel stubbed above. Without this
-// the real module loads, reaches Prisma at import time, and the suite dies
-// before a request is sent.
-jest.mock("../../apps/order-service/src/controllers/seller-payments", () => ({
-  getSellerPayments: (_req: any, res: any) => res.status(200).json({ ok: true }),
-}));
 
 import express from "express";
 import { once } from "events";

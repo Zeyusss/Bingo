@@ -6,6 +6,7 @@ import {
   createPaymentSession,
   verifyingPaymentSession,
   getSellerOrders,
+  getSellerPayments,
   getOrderDetails,
   updateDeliveryStatus,
   confirmDeliveryReceived,
@@ -36,7 +37,6 @@ import {
   clearUnattributedRefund,
   clearReconciliation,
 } from "../controllers/order";
-import { getSellerPayments } from "../controllers/seller-payments";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";

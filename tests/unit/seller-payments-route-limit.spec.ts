@@ -43,9 +43,6 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
   const handler = (_req: any, res: any) => res.status(200).json({ ok: true });
   return new Proxy({}, { get: () => handler });
 });
-jest.mock("../../apps/order-service/src/controllers/seller-payments", () => ({
-  getSellerPayments: (_req: any, res: any) => res.status(200).json({ ok: true }),
-}));
 
 import express from "express";
 import { once } from "events";
