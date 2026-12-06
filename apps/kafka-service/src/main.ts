@@ -18,7 +18,7 @@ type QueuedEvent = { event: any; topic: string; partition: number; offset: strin
 const eventQueue: QueuedEvent[] = [];
 
 let isProcessing = false;
-const processQueue = async () => {
+export const processQueue = async () => {
   if (isProcessing || eventQueue.length === 0) return;
   isProcessing = true;
   const queued = [...eventQueue];
@@ -77,6 +77,44 @@ const processQueue = async () => {
   }
 };
 
+type UsersEventMessage = {
+  topic: string;
+  partition: number;
+  message: { value: Buffer | null; offset: string };
+};
+
+// Queues one message for the batch that processQueue commits.
+//
+// A message with no value is a tombstone or a filtered record, and it still has
+// an offset. Offsets are committed from the newest message in the batch, so
+// returning early on a null would leave that offset behind the next committed
+// one and it would never be redelivered - the message is skipped by Kafka for
+// good. It is queued as a placeholder so it is passed over on purpose, the same
+// way the parse-failure path below does, and logged so a stream of them is
+// visible.
+export const queueKafkaMessage = async ({
+  topic,
+  partition,
+  message,
+}: UsersEventMessage) => {
+  if (!message.value) {
+    console.warn(
+      `[kafka-service] ${topic}:${partition}@${message.offset} has no value; committing past it`,
+    );
+    eventQueue.push({ event: {}, topic, partition, offset: message.offset });
+    return;
+  }
+  let event;
+  try {
+    event = JSON.parse(message.value.toString());
+  } catch (error) {
+    console.error("Skipping a users-events message that is not valid JSON:", error);
+    // still queued (as an empty event) so its offset gets committed
+    event = {};
+  }
+  eventQueue.push({ event, topic, partition, offset: message.offset });
+};
+
 setInterval(processQueue, 3000); // 3 sec
 
 //kafka consumer
@@ -87,21 +125,7 @@ export const consumeKafkaMessages = async () => {
   }
   await consumer.connect();
   await consumer.subscribe({ topic: "users-events", fromBeginning: false });
-  await consumer.run({
-    autoCommit: false,
-    eachMessage: async ({ topic, partition, message }) => {
-      if (!message.value) return;
-      let event;
-      try {
-        event = JSON.parse(message.value.toString());
-      } catch (error) {
-        console.error("Skipping a users-events message that is not valid JSON:", error);
-        // still queued (as an empty event) so its offset gets committed
-        event = {};
-      }
-      eventQueue.push({ event, topic, partition, offset: message.offset });
-    },
-  });
+  await consumer.run({ autoCommit: false, eachMessage: queueKafkaMessage });
 };
 
 consumeKafkaMessages().catch(console.error);
