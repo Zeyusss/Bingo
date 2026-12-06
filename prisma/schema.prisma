@@ -604,7 +604,12 @@ model address {
   state     String?
   zip       String
   country   String
-  isDefault Boolean     @default(true)
+  // The writer decides this: the first address an account saves is the default,
+  // and after that only the form can say so. The column default said true, which
+  // no writer used, and on this client a schema default is filled in on read for
+  // a row that does not carry the field - so an absent value read as the default
+  // while no `where: { isDefault: true }` could match it.
+  isDefault Boolean     @default(false)
   createdAt DateTime    @default(now())
 
   @@index([userId])
