@@ -217,6 +217,12 @@ model stock_reservations {
   // given back", and it would release units another tab is holding.
   state     String   @default("held")
   orderId   String?  @db.ObjectId
+  // Set when this row's commit could not convert it from reservedStock and the
+  // units came out of available stock instead: the reservation's counter was
+  // already lost upstream. A record rather than a log, so the units that are
+  // still sitting in reservedStock with no row behind them can be attributed to
+  // an order and a product.
+  reservationLostAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

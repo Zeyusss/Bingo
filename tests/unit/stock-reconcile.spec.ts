@@ -14,11 +14,29 @@ type Product = { id: string; title: string; reservedStock?: number | null };
 const makePrisma = (
   products: Product[],
   heldByProduct: Record<string, number>,
-  { counterAbsent = false }: { counterAbsent?: boolean | string[] } = {},
+  {
+    counterAbsent = false,
+    lostRows = [] as Array<{ quantity: number; lostAt: Date }>,
+  }: {
+    counterAbsent?: boolean | string[];
+    lostRows?: Array<{ quantity: number; lostAt: Date }>;
+  } = {},
 ) => {
   const writes: any[] = [];
   const prisma = {
     stock_reservations: {
+      // The rows whose commit took its units from available stock. Counted into
+      // the report beside the excess they explain.
+      aggregate: jest.fn(async () => ({
+        _count: { _all: lostRows.length },
+        _sum: { quantity: lostRows.reduce((sum, row) => sum + row.quantity, 0) },
+      })),
+      count: jest.fn(async (args: any) => {
+        const since = args?.where?.reservationLostAt?.gte;
+        return since
+          ? lostRows.filter((row) => row.lostAt >= since).length
+          : lostRows.length;
+      }),
       groupBy: jest.fn(async () =>
         Object.entries(heldByProduct).map(([productId, quantity]) => ({
           productId,
@@ -370,4 +388,31 @@ describe("reconcileReservedStock", () => {
       expect.stringContaining("100001 held units, which is not believable"),
     );
   });
+});
+
+it("counts the reservations that lost their counter conversion, beside the excess they explain", async () => {
+  // The marker on the row is what makes the phantom units in reservedStock
+  // attributable, and a count in the same report is what makes anyone look at it.
+  const recent = new Date(Date.now() - 60 * 60 * 1000);
+  const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  const { prisma } = makePrisma(
+    [{ id: "p1", title: "Shirt", reservedStock: 5 }],
+    {},
+    {
+      lostRows: [
+        { quantity: 2, lostAt: recent },
+        { quantity: 1, lostAt: old },
+      ],
+    },
+  );
+  const logger = makeLogger();
+
+  const result = await reconcileReservedStock({ prisma, logger, apply: false });
+
+  expect(result.lostReservations).toBe(2);
+  expect(result.lostUnits).toBe(3);
+  expect(result.lostReservationsLastDay).toBe(1);
+  expect(logger.info).toHaveBeenCalledWith(
+    expect.stringContaining("counter conversions lost: 2 (3 units, 1 in the last day"),
+  );
 });

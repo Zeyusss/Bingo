@@ -13,15 +13,20 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
-jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  // One logger for the whole module, so a test can read what the code logged:
+  // createLogger returns a fresh object per call otherwise, and the module calls
+  // it at load time.
+  const logger = {
     info: jest.fn(),
     warn: jest.fn(),
     warning: jest.fn(),
     error: jest.fn(),
     debug: jest.fn(),
-  }),
-}));
+  };
+  (globalThis as any).__logger = logger;
+  return { createLogger: () => logger };
+});
 
 import prisma from "@packages/libs/prisma";
 import {
@@ -470,6 +475,13 @@ describe("commitReservation", () => {
       where: { id: "row-a", state: "held" },
       data: { state: "committed", orderId: "order-a" },
     });
+    // The loss is recorded on the row, not only logged: the units this
+    // reservation failed to convert stay in reservedStock with nothing behind
+    // them, and this marker is what attributes them to an order and a product.
+    expect(t.stock_reservations.updateMany).toHaveBeenCalledWith({
+      where: { id: "row-a" },
+      data: { reservationLostAt: expect.any(Date) },
+    });
   });
 
   it("reports nothing committed for a session from before the table existed", async () => {
@@ -490,5 +502,61 @@ describe("commitReservation", () => {
 describe("RESERVATION_MINUTES", () => {
   it("defaults to the 10-minute checkout window", () => {
     expect(RESERVATION_MINUTES).toBe(10);
+  });
+});
+
+describe("releaseReservation when the counter cannot cover the row", () => {
+  it("returns the stock once and never twice", async () => {
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+
+    await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+    // The second call finds the row released and touches no stock.
+    db.stock_reservations.updateMany.mockResolvedValueOnce({ count: 0 });
+    await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release again",
+    });
+
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.products.updateMany).toHaveBeenCalledWith({
+      where: { id: "product-1", reservedStock: { gte: 2 } },
+      data: {
+        stock: { increment: 2 },
+        reservedStock: { decrement: 2 },
+      },
+    });
+  });
+
+  it("leaves the row held when the counter has nothing to give back", async () => {
+    // Marking it released would leave the units in reservedStock with no row
+    // behind them: an excess, which the reconcile never lowers. Held, the
+    // shortfall is what it repairs, and the next release completes.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    db.products.updateMany.mockResolvedValue({ count: 0 });
+
+    await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+    });
+
+    const logger = (globalThis as any).__logger;
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("stays held: reservedStock does not cover it"),
+    );
+    // Nothing was handed back, so the counter and the row still agree that the
+    // units are reserved.
+    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
   });
 });
