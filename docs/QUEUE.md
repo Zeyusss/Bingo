@@ -1350,7 +1350,7 @@ The pass traced eighteen crons, three consumers and five timers. Fourteen findin
 
 ### Added 2026-12-06 17:57 - the displayed-numbers pass, seller and admin (the review's, read at `f8ce7e0a`; not re-read by me)
 
-Thirty-one surfaces, 22 rows 407-428 in the scout list's order. Its "Active Listings" item is **365**, not a second row. The "correct only by luck" block and the latent list are in the rows file as text, not rows; its eight questions are not in the register, and Q1 (the earnings definition) and Q7 (what "today" means) go in the maintainer's morning report.
+Thirty-one surfaces, 22 rows 407-428 in the row list's order. Its "Active Listings" item is **365**, not a second row. The "correct only by luck" block and the latent list are in the rows file as text, not rows; its eight questions are not in the register, and Q1 (the earnings definition) and Q7 (what "today" means) go in the maintainer's morning report.
 
 - **407** (108+) - **A seller's "Total Revenue" and "Your earnings" include money that was given back.** **Where:** `apps/seller-service/src/controllers/seller-payments.ts:148-181` sums `order.total` over `Paid` with no refund netting, while the seller dashboard's card of the same name is net.
  - CORRECTED at `f8ce7e0a` (17:58): the file is `order-service/src/controllers/order/seller-payments.ts`, filter `status: COLLECTED_STATUS`, no refund netting (`:168-181`). The review's `seller-service` path does not exist.
