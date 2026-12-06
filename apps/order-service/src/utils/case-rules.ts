@@ -18,6 +18,59 @@ export const CASE_WINDOW_DAYS = 30;
 /** When a seller ships without naming a date, the promise is this far out. */
 export const DEFAULT_ESTIMATED_DELIVERY_DAYS = 7;
 
+/**
+ * The furthest out a seller's own date may be.
+ *
+ * caseUnlockAt uses this date, so an estimate the seller picks is also the day a
+ * not-received case unlocks. With no ceiling, a seller holding the money could
+ * put that day years away - and a typo of 2027 for 2026 would do it by accident.
+ * Sixty days covers a slow cross-border parcel; past that, the date is a lock
+ * rather than a promise.
+ */
+export const MAX_ESTIMATED_DELIVERY_DAYS = 60;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The day a promise falls on, as a number.
+ *
+ * A date-only input ("2026-12-20") is stored at midday UTC. new Date() read it as
+ * midnight UTC, so a buyer west of UTC formatted it as 19 Dec for a promise made
+ * for the 20th, and a seller in a positive-offset zone picking today was refused
+ * in the evening for a date that had "passed". Midday is the same calendar date
+ * from UTC-11 to UTC+12, and the comparison below is by day, not by instant.
+ */
+export const promiseDateAtMidday = (input: unknown): Date | null => {
+  const raw = String(input ?? "").trim();
+  if (!raw) return null;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+  const parsed = new Date(dateOnly ? `${raw}T12:00:00.000Z` : raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+export const utcDayStart = (date: Date): number =>
+  Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+
+/** The middle of the promise's own day, so one date reads the same everywhere. */
+export const middayUtc = (date: Date): Date => new Date(utcDayStart(date) + 12 * 60 * 60 * 1000);
+
+/**
+ * Why a seller's date cannot be the promise, or null when it can. Refused where
+ * the promise is made, so every stored estimate means the same thing to every
+ * reader instead of caseUnlockAt quietly ignoring the ones that are absurd.
+ */
+export const promiseDateRefusal = (input: { given: Date; shippedAt: Date }): string | null => {
+  const day = utcDayStart(input.given);
+  const today = utcDayStart(input.shippedAt);
+  if (day < today) {
+    return "The estimated delivery date has already passed.";
+  }
+  if (day > today + MAX_ESTIMATED_DELIVERY_DAYS * DAY_MS) {
+    return `An estimated delivery date more than ${MAX_ESTIMATED_DELIVERY_DAYS} days away is not a promise: the buyer could not open a not-received case until then. Choose a date within ${MAX_ESTIMATED_DELIVERY_DAYS} days.`;
+  }
+  return null;
+};
+
 /** The admin's request to the seller, and the silence that decides the case. */
 export const ADMIN_REQUEST_HOURS = 48;
 

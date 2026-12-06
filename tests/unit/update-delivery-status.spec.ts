@@ -296,10 +296,16 @@ describe("updateDeliveryStatus when an order ships", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     const data = db.orders.updateMany.mock.calls[0][0].data;
-    expect(data.estimatedDeliverySource).toBe("default");
+    // The column's contract (schema.prisma:568-573): platform_default | seller |
+    // admin_override. "default" is none of the three, and the first reader would
+    // have classified every defaulted order as neither.
+    expect(data.estimatedDeliverySource).toBe("platform_default");
     const promised = new Date(data.estimatedDeliveryAt).getTime();
-    expect(promised).toBeGreaterThanOrEqual(before + 7 * DAY);
-    expect(promised).toBeLessThanOrEqual(Date.now() + 7 * DAY);
+    // The middle of the day seven days out, so the date reads the same in every
+    // zone rather than sliding to the day before west of UTC.
+    expect(new Date(data.estimatedDeliveryAt).toISOString()).toMatch(/T12:00:00\.000Z$/);
+    expect(promised).toBeGreaterThan(before + 6 * DAY);
+    expect(promised).toBeLessThan(Date.now() + 8 * DAY);
   });
 
   it("keeps the date the seller named and records that it was theirs", async () => {
@@ -310,9 +316,8 @@ describe("updateDeliveryStatus when an order ships", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     const data = db.orders.updateMany.mock.calls[0][0].data;
-    expect(new Date(data.estimatedDeliveryAt).toISOString()).toBe(
-      new Date("2026-12-20").toISOString(),
-    );
+    // Stored at midday UTC: one calendar date, whatever zone reads it.
+    expect(new Date(data.estimatedDeliveryAt).toISOString()).toBe("2026-12-20T12:00:00.000Z");
     expect(data.estimatedDeliverySource).toBe("seller");
   });
 
@@ -348,5 +353,45 @@ describe("updateDeliveryStatus when an order ships", () => {
     const data = db.orders.updateMany.mock.calls[0][0].data;
     expect(data.estimatedDeliveryAt).toBeUndefined();
     expect(data.estimatedDeliverySource).toBeUndefined();
+  });
+
+  // A seller's date is also the day a not-received case unlocks, so an unbounded
+  // date is a lock on the buyer's case rather than a promise about the parcel.
+  it("refuses a date beyond the sixty day ceiling", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const far = new Date(Date.now() + 400 * DAY).toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: far }) as any, res as any, next);
+
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/60 days/) }),
+    );
+  });
+
+  it("accepts a date inside the ceiling", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const inside = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: inside }) as any, res as any, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany.mock.calls[0][0].data.estimatedDeliverySource).toBe("seller");
+  });
+
+  // Picking today is a promise for today at any hour. Comparing instants refused
+  // it after midday in a positive-offset zone, for a date the seller had not got
+  // wrong.
+  it("accepts today, whatever the hour", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const today = new Date().toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: today }) as any, res as any, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });

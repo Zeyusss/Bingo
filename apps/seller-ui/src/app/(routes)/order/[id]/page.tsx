@@ -310,6 +310,9 @@ const Page = () => {
                     onChange={(e) => setEstimatedDelivery(e.target.value)}
                     disabled={updating}
                     min={new Date().toISOString().slice(0, 10)}
+                    // The server refuses anything past 60 days as well: this only
+                    // saves the seller the round trip.
+                    max={new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}
                     className="border border-gray-300 bg-white text-gray-800 px-3 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
                   />
                 </label>

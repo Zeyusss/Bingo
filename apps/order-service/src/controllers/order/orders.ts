@@ -19,7 +19,13 @@ import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
-import { caseHoldsTheMoney, DEFAULT_ESTIMATED_DELIVERY_DAYS } from "../../utils/case-rules";
+import {
+  caseHoldsTheMoney,
+  DEFAULT_ESTIMATED_DELIVERY_DAYS,
+  middayUtc,
+  promiseDateAtMidday,
+  promiseDateRefusal,
+} from "../../utils/case-rules";
 import {
   isDuplicateKey,
   isWriteConflict,
@@ -2456,20 +2462,26 @@ export const updateDeliveryStatus = async (
     let promisedAt: Date | null = null;
     let promisedSource: string | null = null;
     if (isShipped) {
-      const given =
-        promisedAtInput === undefined || promisedAtInput === null || promisedAtInput === ""
-          ? null
-          : new Date(promisedAtInput);
-      if (given && Number.isNaN(given.getTime())) {
+      const hasInput =
+        promisedAtInput !== undefined && promisedAtInput !== null && promisedAtInput !== "";
+      const given = hasInput ? promiseDateAtMidday(promisedAtInput) : null;
+      if (hasInput && !given) {
         return next(new ValidationError("The estimated delivery date is not a date we can read."));
       }
-      // A date in the past is not a promise; it would also put the buyer's case
-      // window behind them the moment the order shipped.
-      if (given && given.getTime() < shippedAt.getTime()) {
-        return next(new ValidationError("The estimated delivery date has already passed."));
+      // Refused here, where the promise is made: the date is also the day a
+      // not-received case unlocks, so a date years out is a lock on the buyer's
+      // case rather than a promise about the parcel. Compared by day, so picking
+      // today is not "already passed" just because it is evening.
+      if (given) {
+        const refusal = promiseDateRefusal({ given, shippedAt });
+        if (refusal) return next(new ValidationError(refusal));
       }
-      promisedAt = given ?? new Date(shippedAt.getTime() + DEFAULT_ESTIMATED_DELIVERY_DAYS * 24 * 60 * 60 * 1000);
-      promisedSource = given ? "seller" : "default";
+      promisedAt =
+        given ??
+        middayUtc(new Date(shippedAt.getTime() + DEFAULT_ESTIMATED_DELIVERY_DAYS * 24 * 60 * 60 * 1000));
+      // The column's own contract (schema.prisma:568-573): a platform constant
+      // must never read to a buyer as the seller's promise.
+      promisedSource = given ? "seller" : "platform_default";
     }
 
     // Delivery no longer marks a cash-on-delivery order paid: the buyer
@@ -2518,6 +2530,8 @@ export const updateDeliveryStatus = async (
     const promiseLine =
       isShipped && promisedAt
         ? ` Estimated delivery: ${promisedAt.toLocaleDateString("en-GB", {
+            // One date for everyone: the promise is a calendar date, not an instant.
+            timeZone: "UTC",
             day: "numeric",
             month: "short",
             year: "numeric",

@@ -366,6 +366,9 @@ const page = () => {
           Estimated delivery:{" "}
           <span className="font-medium">
             {new Date(order.estimatedDeliveryAt).toLocaleDateString("en-GB", {
+              // The promise is a calendar date, so it is read in UTC: a buyer west
+              // of UTC used to see the day before for the same promise.
+              timeZone: "UTC",
               day: "numeric",
               month: "short",
               year: "numeric",
