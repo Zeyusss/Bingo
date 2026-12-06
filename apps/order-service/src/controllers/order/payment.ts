@@ -68,7 +68,22 @@ const slideCheckoutWindow = async (
     if (session?.userId) {
       // The per-user pointer has to outlive its session, or a later checkout
       // would not find this one to release its stock.
-      await redis.expire(`payment-session-user:${session.userId}`, seconds);
+      //
+      // It is an index, not the hold, so it is renewed on its own and a failure
+      // here is logged rather than fatal. Inside the try below, a throwing
+      // pointer stopped the checkoutExpiresAt write that the sweep reads: the
+      // session's TTL was already extended, so the Redis session outlived the
+      // database hold and the sweep would abandon an order the buyer could still
+      // pay for. The pointer expiring early is the cheaper failure - it only
+      // means a later checkout does not find this session to release it.
+      try {
+        await redis.expire(`payment-session-user:${session.userId}`, seconds);
+      } catch (error) {
+        console.error(
+          `Could not extend the checkout pointer of session ${sessionId}; the session's own TTL still holds:`,
+          error,
+        );
+      }
     }
     await prisma.orders.updateMany({
       where: { sessionId, status: "pending_payment" },

@@ -462,6 +462,28 @@ describe("createPaymentIntent", () => {
     );
   });
 
+  // The per-user pointer is renewed after the session's own TTL, and it used to
+  // share one try with the database write below it. A pointer that threw then
+  // aborted the slide after the session's TTL had already been extended: the
+  // Redis session outlived checkoutExpiresAt, which is the clock the sweep reads,
+  // so the sweep would abandon an order the buyer could still pay for. The
+  // pointer is an index, not the hold, so its failure costs nothing.
+  it("moves the order's hold even when the checkout pointer cannot be renewed", async () => {
+    mockedRedis.expire
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error("redis is down"));
+
+    const { res } = await call(validBody);
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { sessionId: "session-1", status: "pending_payment" },
+      }),
+    );
+    expect(res.status).not.toHaveBeenCalledWith(503);
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
   it("asks for a session id", async () => {
     const { res } = await call({ amount: 200, sellerStripeAccountId: "acct_1" });
 
