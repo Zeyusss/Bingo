@@ -26,3 +26,17 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const isOrderStatus = (value: unknown): value is OrderStatus =>
   typeof value === "string" && (ORDER_STATUSES as readonly string[]).includes(value);
+
+// An order that counts as a sale: the card payment settled. One status, not a
+// list, because `Paid` is the only word money arrives under. `Pending` is cash
+// on delivery that has not been collected at the door yet, and `pending_payment`
+// and `abandoned` are checkouts with nothing behind them.
+//
+// Refunded orders keep `Paid`, because there is no refunded state in this file,
+// so any figure filtered by this still includes money that was given back. That
+// question is open; this constant does not answer it.
+export const SALE_ORDER_STATUS = "Paid";
+
+// The `where` fragment for it. Spread it into a where, or use it on a relation:
+// `prisma.order_items.findMany({ where: { order: saleOrderWhere() } })`.
+export const saleOrderWhere = () => ({ status: SALE_ORDER_STATUS });

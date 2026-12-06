@@ -27,9 +27,7 @@ beforeEach(() => {
 
 it("counts only orders that were paid", async () => {
   await topShops({ query: {} } as any, makeRes(), jest.fn());
-  expect(db.orders.groupBy.mock.calls[0][0].where.status).toEqual({
-    in: ["Paid"],
-  });
+  expect(db.orders.groupBy.mock.calls[0][0].where.status).toBe("Paid");
 });
 
 it("excludes soft-deleted shops and unverified sellers", async () => {
