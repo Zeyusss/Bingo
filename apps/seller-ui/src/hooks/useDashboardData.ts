@@ -69,6 +69,11 @@ export interface ShopStatsData {
   totalRevenue: number;
   conversionRate: number;
   averageRating: number;
+  // Why the storefront does not show this shop - the seller is blocked, not
+  // verified, or the shop is deleted. Null (or absent, from an older server) when
+  // the shop is visible. Sent with the counts so a zero can be explained on the
+  // card instead of reading as lost listings.
+  shopHiddenReason?: "blocked" | "unverified" | "deleted" | null;
 }
 
 export interface SystemStatsData {

@@ -79,7 +79,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import redis from "@packages/libs/redis";
-import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
+import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import prisma from "@packages/libs/prisma";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order";
 
@@ -274,6 +274,23 @@ describe("confirmCashOnDelivery", () => {
 
   it("answers 409 when prices changed since the session started", async () => {
     (revalidateSessionTotal as jest.Mock).mockRejectedValueOnce(new PriceChangedError());
+
+    const { res, next } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+    expect(mockedPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockedRedis.del).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when the seller made personalization required after the session started", async () => {
+    // Row 314 follow-up: cash on delivery takes the same last step, and the
+    // session is not cleared, so the buyer can go back and add the text.
+    (revalidateSessionTotal as jest.Mock).mockRejectedValueOnce(
+      new PersonalizationRequiredAtConfirmError(
+        "Mug needs your personalization details before you can order it. Add them and check out again.",
+      ),
+    );
 
     const { res, next } = await call(makeReq());
 
