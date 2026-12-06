@@ -110,6 +110,9 @@ describe("the reconciliation queue screen", () => {
     expect(screen.getAllByText("Cash on delivery")).toHaveLength(2);
     expect(screen.queryByText("card")).toBeNull();
     expect(screen.queryByText("cash")).toBeNull();
+    // A method that wraps makes its row taller than the one above it, and this is
+    // a queue a person scans down a column.
+    expect(screen.getAllByText("Cash on delivery")[0].className).toContain("whitespace-nowrap");
   });
 
   it("does not wrap the action label, and keeps the waiting column in one convention", async () => {
@@ -139,6 +142,10 @@ describe("the reconciliation queue screen", () => {
     // The oldest row is a shade darker; the seven-hour one is not.
     expect(screen.getByText("8 d").className).toContain("text-gray-900");
     expect(screen.getByText("7 h").className).toContain("text-gray-600");
+    // "5 d 20 h" wrapped and left a lone "h" on its own line at the column's
+    // width, and the digits have to line up down the column.
+    expect(screen.getByText("2 d 11 h").className).toContain("whitespace-nowrap");
+    expect(screen.getByText("2 d 11 h").className).toContain("tabular-nums");
   });
 
   it("makes the order reference usable: full id on hover, a copy control, and the order's date", async () => {
@@ -152,6 +159,17 @@ describe("the reconciliation queue screen", () => {
     ).toBeTruthy();
     // So an admin on the phone can say "the order from 2 December, DEFGHI".
     expect(screen.getByText("2 December")).toBeTruthy();
+  });
+
+  it("cuts a long shop name off with the whole of it on hover, rather than wrapping", async () => {
+    respondWith([row({ shop: { id: "s1", name: "The Very Long Named Cairo Bazaar And Lamp Studio" } })]);
+    render(<ReconciliationQueuePage />);
+
+    const shop = await waitFor(() =>
+      screen.getByText("The Very Long Named Cairo Bazaar And Lamp Studio"),
+    );
+    expect(shop.className).toContain("truncate");
+    expect(shop.getAttribute("title")).toBe("The Very Long Named Cairo Bazaar And Lamp Studio");
   });
 
   it("copies the full id from the row and says so", async () => {
