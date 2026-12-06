@@ -204,4 +204,38 @@ describe("a stamped order under the lifecycle sweep", () => {
     expect(abandoned.status).toBe("abandoned");
     expect(abandoned.refundStatus).toBeUndefined();
   });
+
+  // The row's harder half. The page read and the claim are two statements, so a
+  // stamp can land between them: an admin saving a decision while the sweep is
+  // mid-grace. The page filter cannot see a stamp that did not exist when it
+  // read, so the claim has to re-check it - otherwise the order above passes
+  // only because the stamp was already there when the page ran.
+  it("does not cancel an order stamped between the page read and the claim", async () => {
+    const late = {
+      id: "order-stamp-mid-grace",
+      status: "abandoned",
+      paymentIntentId: "pi_stamp_mid_grace",
+      sessionId: "session-d",
+      checkoutExpiresAt: HOURS_AGO(3),
+      items: [],
+      paidIntentSeenAt: HOURS_AGO(2),
+    };
+    orders.push(late);
+
+    // The stamp lands after the sweep has paged the row and before it writes:
+    // the page returns it unstamped, the live row carries the stamp from then on.
+    db.orders.findMany.mockImplementation(async ({ where, take }: any) => {
+      const page = orders.filter((row) => matches(row, where)).slice(0, take ?? 50);
+      if (page.some((row) => row.id === late.id) && !late.needsReconciliationAt) {
+        late.needsReconciliationAt = STAMP;
+      }
+      return page;
+    });
+
+    await sweepAbandonedOrders();
+
+    expect(late.status).toBe("abandoned");
+    expect(late.refundStatus).toBeUndefined();
+    expect(late.refundNote).toBeUndefined();
+  });
 });
