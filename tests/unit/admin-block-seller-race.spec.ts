@@ -19,9 +19,14 @@ jest.mock("../../apps/admin-service/src/utils/admin-audit", () => ({
   auditAdminAction: jest.fn(),
 }));
 
+jest.mock("@packages/mail", () => ({
+  sendEmail: jest.fn().mockResolvedValue(true),
+}));
+
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
 import { blockSeller } from "../../apps/admin-service/src/controllers/admin/sellers";
+import { reviewVerification } from "../../apps/admin-service/src/controllers/admin/verifications";
 
 const db = prisma as any;
 const SELLER_ID = "0123456789abcdef01234567";
@@ -42,7 +47,8 @@ const call = async (seller: any) => {
   return { res, next };
 };
 
-const p2025 = () => Object.assign(new Error("Record to update not found"), { code: "P2025" });
+const p2025 = () =>
+  Object.assign(new Error("Record to update not found"), { code: "P2025" });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -50,7 +56,11 @@ beforeEach(() => {
 
 describe("blockSeller", () => {
   it("writes only against the block flag and status it read", async () => {
-    db.sellers.update.mockResolvedValue({ id: SELLER_ID, isBlocked: true, email: "s@example.com" });
+    db.sellers.update.mockResolvedValue({
+      id: SELLER_ID,
+      isBlocked: true,
+      email: "s@example.com",
+    });
 
     await call({
       id: SELLER_ID,
@@ -90,7 +100,11 @@ describe("blockSeller", () => {
   });
 
   it("still blocks an unchanged seller and audits it", async () => {
-    db.sellers.update.mockResolvedValue({ id: SELLER_ID, isBlocked: true, email: "s@example.com" });
+    db.sellers.update.mockResolvedValue({
+      id: SELLER_ID,
+      isBlocked: true,
+      email: "s@example.com",
+    });
 
     const { res, next } = await call({
       id: SELLER_ID,
@@ -112,5 +126,55 @@ describe("blockSeller", () => {
     const { next } = await call(null);
     expect(db.sellers.update).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("reviewVerification", () => {
+  const pendingSeller = {
+    id: SELLER_ID,
+    verificationStatus: "Pending",
+    isBlocked: false,
+    termsAccepted: true,
+    name: "Seller",
+    email: "s@example.com",
+  };
+  const req = () =>
+    ({
+      params: { sellerId: SELLER_ID },
+      body: { action: "approve" },
+      user: { id: "0123456789abcdef01234599" },
+    }) as any;
+
+  it("refuses an approval when the seller was blocked between the read and the write", async () => {
+    // Admin B blocks the seller after A's read and before A's write. The guard
+    // that refuses to approve a blocked seller only saw the row A read, so the
+    // approval has to miss rather than put the badge back on a shut account.
+    db.sellers.findUnique.mockResolvedValue(pendingSeller);
+    db.sellers.update.mockRejectedValue(p2025());
+
+    const res = makeRes();
+    const next = jest.fn();
+    await reviewVerification(req(), res, next);
+
+    const arg = db.sellers.update.mock.calls[0][0];
+    expect(arg.where).toEqual({
+      id: SELLER_ID,
+      isBlocked: false,
+      verificationStatus: "Pending",
+    });
+    expect(next.mock.calls[0][0].statusCode).toBe(409);
+    expect(auditAdminAction).not.toHaveBeenCalled();
+  });
+
+  it("approves against the row it read when nothing changed", async () => {
+    db.sellers.findUnique.mockResolvedValue(pendingSeller);
+    db.sellers.update.mockResolvedValue({ id: SELLER_ID });
+
+    const res = makeRes();
+    const next = jest.fn();
+    await reviewVerification(req(), res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });

@@ -103,9 +103,16 @@ export const blockSeller = async (
     // isVerified false with verificationStatus Approved, a pair the rest of the
     // app reads as "verified but no badge". Matching the two fields we derive
     // from turns that into a miss, and a miss is refused below rather than
-    // written. A transaction was the other option; it would not have helped,
-    // because the read is the caller's view and serialising it only moves the
-    // stale read inside the transaction instead of removing it.
+    // written. A transaction was the other option and it would have worked: a
+    // read-then-write inside one takes a snapshot, and a concurrent commit to the
+    // same document aborts it with a write conflict. The conditional write is the
+    // better tool here - one filter instead of a retry loop, a failure the admin
+    // can act on, and nothing paid when nothing raced - not a workaround for a
+    // transaction that could not do the job.
+    //
+    // The guard cannot be weakened by an undefined value: Prisma drops an
+    // undefined key from a `where`, and both fields are required with defaults in
+    // the schema, so no row can be missing either one.
     let updatedSeller: any;
     try {
       updatedSeller = await prisma.sellers.update({
