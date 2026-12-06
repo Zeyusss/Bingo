@@ -200,9 +200,26 @@ describe("every route carries its guard", () => {
       expect(rulesWith("allowance-guard", [fixed])).toContain("missing-allowance-guard");
     });
 
+    it("does not let no-session cover a write just because it is unguarded", () => {
+      // A buyer write that lost hasUserAccount, listed as no-session, must not pass.
+      const entry = { method: "POST", path: "/order/api/dump-everything", basis: "no-session", reason: "sign-in" };
+      const rules = rulesWith("unguarded-write", [entry]);
+      expect(rules).toContain("allowance-basis");
+      expect(rules).toContain("unguarded-route");
+      // A real sign-in route is still accepted.
+      expect(entryProblems({ method: "POST", path: "/api/login-user", basis: "no-session", reason: "sign-in" } as any)).toEqual([]);
+    });
+
+    it("does not read a trailing * as a prefix waiver", () => {
+      const entry = { method: "GET", path: "/product/api/*", basis: "public-read", reason: "everything" };
+      const rules = rulesWith("unguarded-read", [entry]);
+      expect(rules).toContain("allowance-basis");
+      expect(rules).toContain("unguarded-route");
+    });
+
     it("never lets an entry cover a method its basis does not", () => {
       expect(entryProblems({ method: "DELETE", path: "/p", basis: "signed-link", reason: "r" } as any)).toHaveLength(1);
-      expect(entryProblems({ method: "GET", path: "/p", basis: "no-session", reason: "r" } as any)).toHaveLength(1);
+      expect(entryProblems({ method: "GET", path: "/p", basis: "no-session", reason: "r" } as any).length).toBeGreaterThan(0);
     });
   });
 

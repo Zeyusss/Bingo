@@ -91,22 +91,48 @@ const NON_GUARD =
 //
 // Every entry names a `basis`, and the checker verifies what the basis can
 // prove. The reason is documentation only: it waives nothing by itself.
-//   no-session     POST/PUT/PATCH/DELETE, no `guard`: sign-up, sign-in, reset, session plumbing.
+//   no-session     no `guard`; only the routes in NO_SESSION_ROUTES (sign-up, sign-in, reset, session plumbing).
 //   signed-webhook POST, no `guard`: a provider's signed delivery.
 //   public-read    GET, no `guard`: a storefront read of published rows.
 //   signed-link    GET, no `guard`: a link whose own token is the credential.
+//                  public-read and signed-link are the same shape to the checker
+//                  (GET, no guard); they differ only in what a reader is told.
+//                  Nothing here verifies that a read is public or a token signed.
 //   guarded        needs `guard`, and that guard must be on the route. It waives
 //                  only the mount and path rules; the guard stands in for them.
 // A basis never waives the unknown-middleware rule, and a `guarded` entry whose
 // guard is only a session (auth, auth+fresh) may not name a role in its reason,
 // because a session check does not refuse the other role.
 const BASES = {
-  "no-session": { methods: ["POST", "PUT", "PATCH", "DELETE"], guard: false },
+  "no-session": { methods: ["POST"], guard: false },
   "signed-webhook": { methods: ["POST"], guard: false },
   "public-read": { methods: ["GET"], guard: false },
   "signed-link": { methods: ["GET"], guard: false },
   guarded: { methods: null, guard: true },
 };
+// The only routes a no-session entry may name: sign-up, sign-in, password reset
+// and session plumbing, where the caller has no session by definition. A write
+// that is merely unguarded is not on this list, so deleting a guard from a buyer
+// write and listing it here does not pass; adding a route here is a change to
+// the checker and gets read as one.
+const NO_SESSION_ROUTES = new Set([
+  "POST /api/user-registration",
+  "POST /api/verify-user",
+  "POST /api/login-user",
+  "POST /api/seller-registration",
+  "POST /api/verify-seller",
+  "POST /api/login-seller",
+  "POST /api/login-admin",
+  "POST /api/forget-password-user",
+  "POST /api/verify-password-user",
+  "POST /api/reset-password-user",
+  "POST /api/forget-password-seller",
+  "POST /api/verify-password-seller",
+  "POST /api/reset-password-seller",
+  "POST /api/refresh-token",
+  "POST /api/logout-user",
+  "POST /api/logout-seller",
+]);
 const SESSION_ONLY_GUARDS = ["auth", "auth+fresh"];
 const ROLE_WORDS = /\b(buyers?|customers?|sellers?|admins?|users?|shoppers?)\b/i;
 
@@ -121,6 +147,10 @@ function entryProblems(entry) {
   if (basis.methods && !basis.methods.includes(entry.method)) {
     out.push(`${where} is ${entry.basis}, which only covers ${basis.methods.join("/")}; its reason is wider than that`);
   }
+  if (entry.basis === "no-session" && !NO_SESSION_ROUTES.has(where)) {
+    out.push(`${where} is no-session but is not a sign-up, sign-in, reset or session route; a write that is only unguarded is not covered`);
+  }
+  if (String(entry.path).includes("*")) out.push(`${where} is a wildcard; list each route`);
   if (basis.guard && !entry.guard) out.push(`${where} is guarded but names no guard`);
   if (!basis.guard && entry.guard) out.push(`${where} is ${entry.basis} but names guard ${entry.guard}; use basis guarded`);
   if (entry.guard && !Object.values(GUARDS).includes(entry.guard)) out.push(`${where} names unknown guard ${entry.guard}`);
@@ -606,7 +636,6 @@ const PATH_RULES = [
 
 function matches(entry, route) {
   if (entry.method && entry.method !== route.method) return false;
-  if (entry.path.endsWith("*")) return route.path.startsWith(entry.path.slice(0, -1));
   return entry.path === route.path;
 }
 
