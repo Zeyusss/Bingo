@@ -298,7 +298,15 @@ const ReconciliationQueuePage = () => {
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3">{row.user?.name ?? "No buyer recorded"}</td>
+                      {/* Same treatment as the shop: one line, cut off, whole name on
+                          hover. "No buyer recorded" said the same thing as "No buyer"
+                          and wrapped doing it. */}
+                      <td
+                        className="max-w-[12rem] truncate px-4 py-3"
+                        title={row.user?.name ?? "No buyer"}
+                      >
+                        {row.user?.name ?? "No buyer"}
+                      </td>
                       {/* A long shop name cuts off with the whole of it on hover:
                           overflowing is worse, and wrapping makes the row taller. */}
                       <td
