@@ -1458,10 +1458,13 @@ export const verifyingPaymentSession = async (
     }
 
     const session = JSON.parse(sessionData);
-    // The `!userId` arm is for the compiler, not for the buyer: a caller with no
-    // user id already returned above, so it cannot be true here. It narrows the
-    // type for the two calls below and is why nothing below needs a non-null
-    // assertion - do not pull it back out into a separate branch.
+    // Unreachable behind the route: /verify-payment-session sits behind
+    // isAuthenticated + hasUserAccount, and isAuthenticated sets req.user.id
+    // from the token, so userId is always a string by the time a request gets
+    // here. Kept for two reasons: it narrows the type for the calls below, which
+    // is why nothing below needs a non-null assertion, and a direct call with no
+    // user id and a stored session would otherwise fall through this check and
+    // hand the session object back.
     if (!userId || session.userId !== userId) {
       return sendApiError(res, 403, "Forbidden");
     }
