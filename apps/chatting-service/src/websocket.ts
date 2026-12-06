@@ -24,6 +24,7 @@ import {
   unseenMessageKey,
 } from "@packages/libs/redis/message.redis";
 import { WebSocketServer, WebSocket } from "ws";
+import { drainSockets, type ChatSocketMap as SocketMap } from "./socket-drain";
 
 // Diagnostics for a frame that was answered without doing what it asked. Module
 // scope on purpose: a client reconnecting in a loop would otherwise log once per
@@ -64,7 +65,6 @@ const producer = kafka.producer();
 // A person can be connected from several tabs or devices at once. This map is
 // one server's own sockets, and it is deliberately the only thing this process
 // knows about who is connected: there is no cross-replica view to keep in sync.
-type SocketMap = Map<string, Set<WebSocket>>;
 const socketMaps = new Set<SocketMap>();
 const reapTimers = new Set<ReturnType<typeof setInterval>>();
 
@@ -748,21 +748,15 @@ export async function createWebSocketServer(server: HttpServer) {
  * still open a moment later is terminated so the process can exit on time.
  */
 export const closeChatSockets = () => {
-  const open: WebSocket[] = [];
   for (const timer of reapTimers) clearInterval(timer);
   reapTimers.clear();
-  for (const sockets of socketMaps) {
-    sockets.forEach((socket) => {
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        open.push(socket);
-        try {
-          socket.close(1001, "server shutting down");
-        } catch {
-          // already closing
-        }
-      }
-    });
-  }
+  // The traversal is in socket-drain.ts: a map holds one Set of sockets per user,
+  // and walking the map with forEach hands back the Set, not a socket.
+  const open = drainSockets(socketMaps, {
+    isOpen: (socket) =>
+      socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING,
+    close: (socket) => socket.close(1001, "server shutting down"),
+  });
   if (open.length > 0) {
     const timer = setTimeout(() => {
       for (const socket of open) {
