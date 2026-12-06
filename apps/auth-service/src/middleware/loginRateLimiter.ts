@@ -100,6 +100,16 @@ export const otpRateLimiter = rateLimit({
  * ceiling by six the moment this limiter gained a keyGenerator: an edit that
  * looked like consistency and was a sixfold loosening. The fixed name in the
  * key is what says so out loud; the address alone is the identity.
+ *
+ * The gateway keys the opposite way on purpose and neither layer should be
+ * "corrected" to match the other without deciding which problem is being
+ * solved: the gateway's authLimiter is address+path at 5/min because one shared
+ * bucket there locked busy addresses out of everything, so it shapes normal
+ * traffic per route, while this one defends direct access to the service port.
+ * Production-visible ceiling is this one: 60 sensitive auth actions per address
+ * per 15 minutes across all six routes, tighter than the gateway's 75 per route.
+ * A campus or carrier NAT therefore gets 60 in total per quarter hour, which is
+ * the cost of aggregating and is the tighter reading of the two.
  */
 export const sensitiveRouteLimiter = rateLimit({
   keyGenerator: (req: any) => `sensitive-route:${clientAddress(req)}`,
