@@ -332,6 +332,22 @@ function readFile(file, prefix, root = ROOT) {
     const pathLit = /^["'`]([^"'`]*)["'`]$/.exec(args[0]);
     if (!pathLit) {
       if (m[2] === "use") {
+        const only = args.length === 1 ? args[0].trim() : "";
+        if (/^[A-Za-z_$][\w$]*$/.test(only)) {
+          const importedFrom = routerImports.get(only);
+          // `router.use(XRouter)` mounts a router at "/". When XRouter comes
+          // from a route file MOUNT names, that file carries its routes; when it
+          // is built in this one, nothing reads them.
+          if (localRouters.has(only)) {
+            unsupported.push({
+              file: rel,
+              line: lineOf(src, m.index),
+              message: `${only} is a router built in this file and mounted with no path; this check only follows router. and app., so the routes on it are read by nothing - register them on router itself`,
+            });
+            continue;
+          }
+          if (importedFrom !== undefined && MOUNT[importedFrom] !== undefined) continue;
+        }
         // `router.use(middleware)` with no path: the file's base guard, which
         // applies to the routes registered after it and to nothing above it.
         rows.push({ base: true, guards: guardsOf(middlewareNames(args)), line: lineOf(src, m.index) });
