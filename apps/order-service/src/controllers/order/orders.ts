@@ -2345,7 +2345,10 @@ export const getRefundsNeedingAttention = async (
     const skip = (page - 1) * limit;
 
     const where = {
-      isDeleted: false,
+      // not: true, not false: an order document written before isDeleted existed
+      // has no value there, and a plain false matches nothing against a missing
+      // field. Such an order that fails a refund later must still reach a person.
+      isDeleted: { not: true },
       OR: [
         { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
         {
@@ -3050,9 +3053,11 @@ export const cancelOrder = async (
               refundedMinor: orderTotalMinor(order.total),
               // What a person still has to send, written with the status. This
               // is the path that puts a card refund in the queue every day, and
-              // without it every new manual row lands with no amount recorded.
+              // without it every new row lands with no amount recorded. A pending
+              // refund carries it too: a pending refund that stops retrying is
+              // listed by the queue, and the money is not back either.
               refundOwedMinor:
-                refundStatus === "manual"
+                refundStatus === "manual" || refundStatus === "pending"
                   ? Math.max(
                       0,
                       orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))

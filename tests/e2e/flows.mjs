@@ -1137,6 +1137,104 @@ await check("the refund queue lists the refunds a person must settle, with their
   );
 });
 
+// The backfill that prices the rows already in the queue, run for real against
+// the database it will run against once. Three shapes: a manual row with no
+// amount, a manual_pending row whose owning case decided 20000 beside a newer
+// case with no decision, and a manual_pending row whose case was already settled.
+await check("the refund-owed backfill prices the right case and finishes a settled one", async () => {
+  const totalMinor = Math.round(state.productA.regular_price * 100);
+  const manualNoAmount = await seedConfirmationOrder("bf-manual", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundedMinor: totalMinor,
+  });
+  const ownerCase = await prisma.order_cases.create({
+    data: {
+      orderId: (await seedConfirmationOrder("bf-owner-case", {
+        status: "Cancelled",
+        refundStatus: "manual_pending",
+      })).id,
+      userId: state.userId,
+      shopId: state.shopId,
+      status: "decided",
+      decisionOutcome: "full_refund",
+      decisionAmountMinor: 20000,
+      refundStatus: "manual_pending",
+    },
+  });
+  const ownedOrder = await prisma.orders.update({
+    where: { id: ownerCase.orderId },
+    data: { openCaseId: ownerCase.id, refundedMinor: totalMinor },
+  });
+  // A newer case on the same order with no decision: the old script took the
+  // newest case and priced from nothing.
+  await prisma.order_cases.create({
+    data: {
+      orderId: ownedOrder.id,
+      userId: state.userId,
+      shopId: state.shopId,
+      status: "awaiting_seller",
+    },
+  });
+  const settledOrder = await seedConfirmationOrder("bf-settled", {
+    status: "Cancelled",
+    refundStatus: "manual_pending",
+    refundedMinor: totalMinor,
+  });
+  await prisma.order_cases.create({
+    data: {
+      orderId: settledOrder.id,
+      userId: state.userId,
+      shopId: state.shopId,
+      status: "decided",
+      decisionOutcome: "full_refund",
+      decisionAmountMinor: 30000,
+      refundStatus: "manual_settled",
+    },
+  });
+
+  const runScript = (args) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, ["scripts/backfill-refund-owed.js", ...args], {
+        env: process.env,
+      });
+      let out = "";
+      child.stdout.on("data", (d) => (out += String(d)));
+      child.stderr.on("data", (d) => (out += String(d)));
+      child.on("close", (code) => resolve({ code, out }));
+    });
+
+  // Report only by default: nothing may be written by a run that was only
+  // looking.
+  const reportOnly = await runScript([]);
+  expect(reportOnly.code === 0, `report-only run exited ${reportOnly.code}: ${reportOnly.out}`);
+  const untouched = await prisma.orders.findUnique({ where: { id: manualNoAmount.id } });
+  expect(
+    untouched.refundOwedMinor == null,
+    `a report-only run wrote ${untouched.refundOwedMinor}`,
+  );
+
+  const applied = await runScript(["--apply"]);
+  expect(applied.code === 0, `backfill exited ${applied.code}: ${applied.out}`);
+
+  const priced = await prisma.orders.findUnique({ where: { id: manualNoAmount.id } });
+  expect(priced.refundOwedMinor === totalMinor, `the manual row priced at ${priced.refundOwedMinor}, expected ${totalMinor}`);
+  const fromOwner = await prisma.orders.findUnique({ where: { id: ownedOrder.id } });
+  expect(
+    fromOwner.refundOwedMinor === 20000,
+    `the manual_pending row priced at ${fromOwner.refundOwedMinor}, expected the owning case's 20000`,
+  );
+  const finished = await prisma.orders.findUnique({ where: { id: settledOrder.id } });
+  expect(
+    finished.refundStatus === "refunded" && finished.refundOwedMinor == null,
+    `a settled case left the order ${finished.refundStatus} with owed ${finished.refundOwedMinor}`,
+  );
+
+  // Idempotent: a second run has nothing to write.
+  const again = await runScript(["--apply"]);
+  expect(/wrote 0/.test(again.out), `a second run wrote something: ${again.out.slice(-200)}`);
+});
+
 // A real checkout creates the intent with the seller's destination and the
 // platform's application fee (payment.ts:195-207). Refunding one of those
 // without reverse_transfer and refund_application_fee takes the buyer's money

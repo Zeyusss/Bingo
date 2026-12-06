@@ -60,7 +60,16 @@ export function refundOutstanding(order: RefundQueueRow): number | null {
   // recorded what to send" - and the screen has to say so rather than clear it.
   // refundedMinor cannot fill the gap: it holds the whole total on these rows as
   // a reservation, not money that went out.
-  if (order.refundStatus === "manual" || order.refundStatus === "manual_pending") return null;
+  // Every state the queue holds, not only the hand refunds: a pending refund is
+  // in the queue because it stopped retrying, so the money is not back either, and
+  // the subtraction reads zero there for the same reason.
+  if (
+    order.refundStatus === "manual" ||
+    order.refundStatus === "manual_pending" ||
+    order.refundStatus === "pending"
+  ) {
+    return null;
+  }
 
   // The states that are not a hand refund: what went back is real, so it is
   // subtracted.

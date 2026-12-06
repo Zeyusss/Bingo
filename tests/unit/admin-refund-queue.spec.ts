@@ -64,7 +64,9 @@ describe("getRefundsNeedingAttention", () => {
     await call();
 
     const where = db.orders.findMany.mock.calls[0][0].where;
-    expect(where.isDeleted).toBe(false);
+    // not: true, because a document written before isDeleted existed has no
+    // value there and a plain false matches nothing.
+    expect(where.isDeleted).toEqual({ not: true });
     expect(where.OR).toContainEqual({
       refundStatus: { in: [...REFUND_QUEUE_STATUSES] },
     });
@@ -232,7 +234,17 @@ describe("refundOutstanding", () => {
     ).toBeNull();
   });
 
-  it("falls back to total less refunded for the states that are not a hand refund", () => {
+  it("reads a stuck pending row with no recorded amount as unpriced, not as zero", () => {
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 50000, refundStatus: "pending" })
+    ).toBeNull();
+    // A recorded amount on a pending row is what a person has to send.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000, refundStatus: "pending" })
+    ).toBe(400);
+  });
+
+  it("still subtracts for a row outside the queue's states", () => {
     expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 0 })).toBe(400);
     expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 25000 })).toBe(150);
     expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 50000 })).toBe(0);
@@ -288,9 +300,9 @@ describe("the refund queue table", () => {
   it("says nothing is left to refund in words, not as a zero", () => {
     const html = renderToStaticMarkup(
       React.createElement(RefundsTable, {
-        // Nothing owed: an explicit zero, which is different from an absent
-        // value on a hand refund (that one owes the whole order).
-        rows: [{ ...row, refundStatus: "pending", refundedMinor: 40000, refundOwedMinor: 0 }],
+        // A row whose money really is all back: words, not a zero that reads like
+        // a number someone still has to act on.
+        rows: [{ ...row, refundStatus: "refunded", refundedMinor: 40000, refundOwedMinor: null }],
       })
     );
     expect(html).toContain("Nothing left to refund");
@@ -608,16 +620,20 @@ describe("the queue's remaining layout and empty-state rules", () => {
     expect(html).toContain("Mark settled");
   });
 
-  it("says nothing is left to refund on a row that really has nothing owed", () => {
+  it("does not print a zero on a stuck pending row either", () => {
+    // A pending refund is in the queue because it stopped retrying, so the money
+    // is not back - refundedMinor is the reservation, not a refund. This row used
+    // to read "Nothing left to refund" on a refund where nothing was sent.
     const html = renderToStaticMarkup(
       React.createElement(RefundsTable, {
-        // A stuck pending refund whose money is all back: not a hand refund, so
-        // the subtraction is the truth here.
-        rows: [{ ...row, refundStatus: "pending", refundOwedMinor: 0, refundedMinor: 125000 }],
+        rows: [{ ...row, refundStatus: "pending", refundOwedMinor: null, refundedMinor: 125000 }],
         onSettle: () => {},
       })
     );
-    expect(html).toContain("Nothing left to refund");
+    expect(html).toContain("No amount recorded");
+    expect(html).not.toContain("Nothing left to refund");
+    // No settle action: a pending row is the job's, not a person's, until it
+    // turns manual.
     expect(html).not.toContain("Mark settled");
   });
 });
