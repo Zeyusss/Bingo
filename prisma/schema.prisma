@@ -450,7 +450,9 @@ model orders {
   address                 String?
   paymentMethod           String?
   couponCode              String?
+  // Unused: nothing reads or writes this field. discountAmount is the live field. Row 317.
   discount                Float?
+  // Unused: nothing reads or writes this field. Row 317.
   shippingFee             Float?
   notes                   String?
   shippingAddressId       String?
