@@ -95,7 +95,12 @@ describe("every route file is read", () => {
     // Skipping every use(path, XRouter) hid a router defined in this same file
     // twice: once at the mount, once at the scan, which only follows router.
     expect(fixtureRules("inline-router")).toContain("unsupported-construct");
-    expect(explain(fixtureViolations("inline-router"))).toContain("probeInner");
+    expect(explain(fixtureViolations("inline-router"))).toContain("api");
+  });
+
+  it("fails on a mount whose second argument is not a bare identifier", () => {
+    // router.use("/x", require("./y").default) fell through the silent continue.
+    expect(fixtureRules("require-mount")).toContain("unsupported-construct");
   });
 
   it("fails on a file in MOUNT that yields no route", () => {
