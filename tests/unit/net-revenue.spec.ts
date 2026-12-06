@@ -51,6 +51,43 @@ describe("netRevenueOf", () => {
   it("keeps full value when a refund was recorded but nothing is confirmed back", () => {
     expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "manual_pending" })).toBe(300);
   });
+
+  it("does not subtract the whole total the writer reserves on a committed refund", () => {
+    // refundRecord(false, 300) writes the whole order total into refundedMinor
+    // with the status "pending": that is the reservation a later case decision is
+    // capped against, not money that has gone back. Before this case, the chart
+    // showed this order at 0 while the buyer still had their money.
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "pending" })).toBe(300);
+  });
+
+  it("treats a reserved total under the manual statuses the same way", () => {
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual" })).toBe(300);
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual_pending" })).toBe(300);
+  });
+
+  it("subtracts a refund above the total, and clamps at zero", () => {
+    // Above the total is real money out - the writer only goes past the total on
+    // the moneyMoved path, where the provider has already paid - so it is not a
+    // reservation. The answer cannot go negative.
+    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "pending" })).toBe(0);
+  });
+
+  it("subtracts the same total once the refund is confirmed", () => {
+    expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "refunded" })).toBe(0);
+  });
+
+  it("counts nothing for a refund the row cannot attribute, rather than the full total", () => {
+    // refundUnattributedAt says the money moved but this order cannot say how
+    // much: full value is the overstating direction.
+    expect(
+      netRevenueOf({
+        total: 300,
+        refundedMinor: null,
+        refundStatus: null,
+        refundUnattributedAt: new Date("2026-12-01T00:00:00Z"),
+      }),
+    ).toBe(0);
+  });
 });
 
 describe("countsAsSale", () => {

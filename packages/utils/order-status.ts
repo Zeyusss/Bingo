@@ -73,6 +73,7 @@ export const NET_MONEY_SELECT = {
   total: true,
   refundedMinor: true,
   refundStatus: true,
+  refundUnattributedAt: true,
 } as const;
 
 /**
@@ -83,21 +84,50 @@ export const NET_MONEY_SELECT = {
  * amount is `refundedMinor`, in minor units; `total` is EGP, so the conversion
  * lives here and nowhere else.
  *
- * Rows written before `refundedMinor` existed carry the status and not the
- * amount. A row whose status is "refunded" with no amount was a full refund, so
- * it nets to zero; "pending", "manual" and "manual_pending" with no amount has
- * nothing confirmed back, so it keeps its full value. That rule is what lets
- * this reach old data instead of only new.
+ * `refundedMinor` is not always money returned. `refundRecord` writes the WHOLE
+ * order total there the moment a refund is committed, with the status left
+ * "pending" or "manual", because the column is also the reservation a later case
+ * decision is capped against - the `refundOwedMinor` comment in schema.prisma
+ * says so. Subtracting that reservation would show a full refund on an order
+ * whose money has not gone back, so:
+ *
+ *   - status "refunded": what was handed back is subtracted. With no amount
+ *     recorded the whole order went back, so it nets to zero.
+ *   - any other status, with refundedMinor exactly the total: a reservation, not
+ *     money returned. The order keeps its value. The writer rounds with the same
+ *     expression this reads with, so equality is exact.
+ *   - any other status, with refundedMinor below the total: a partial refund
+ *     that has gone back under a status that is not "refunded" (a partial on a
+ *     multi-order payment), so it is subtracted.
+ *   - any other status, with refundedMinor above the total: real money out, not
+ *     a reservation - the writer only goes past the total on the moneyMoved
+ *     path, where the provider has already paid. Subtracted, and the answer is
+ *     clamped at zero so a period cannot go negative.
+ *   - refundUnattributedAt set with no amount: the money moved but this row
+ *     cannot say how much, so it is not counted as revenue at all. Counting it
+ *     at full value is the overstating direction.
  */
 export const netRevenueOf = (order: {
   total?: number | null;
   refundedMinor?: number | null;
   refundStatus?: string | null;
+  refundUnattributedAt?: Date | string | null;
 }): number => {
   const total = Number(order.total ?? 0);
-  const recorded = order.refundedMinor;
-  if ((recorded === null || recorded === undefined) && order.refundStatus === "refunded") {
-    return 0;
+  const recorded = order.refundedMinor ?? null;
+  const totalMinor = Math.round(total * 100);
+
+  // The money moved but the row cannot attribute it: not revenue at full value.
+  if (order.refundUnattributedAt && recorded === null) return 0;
+
+  if (order.refundStatus === "refunded") {
+    return recorded === null ? 0 : Math.max(0, total - recorded / 100);
   }
-  return total - Number(recorded ?? 0) / 100;
+
+  // Exactly the total, under a status that is not "refunded", is the
+  // reservation the writer leaves behind - not money that went back. Above the
+  // total is money out, and is subtracted below like any other refund.
+  if (recorded !== null && recorded === totalMinor) return total;
+
+  return Math.max(0, total - Number(recorded ?? 0) / 100);
 };
