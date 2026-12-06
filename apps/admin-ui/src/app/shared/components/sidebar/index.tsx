@@ -19,6 +19,7 @@ import {
   PackageSearch,
   PencilRuler,
   RotateCcw,
+  Scale,
   ShieldCheck,
   ShoppingCart,
   Users,
@@ -138,6 +139,18 @@ const SidebarWrapper = () => {
             >
               <RotateCcw size={20} color={activeSidebar === "/dashboard/refunds" ? "#dc2626" : "#6b7280"} />
               <span className="font-medium font-Roboto">Refunds to settle</span>
+            </Link>
+
+            <Link
+              href="/dashboard/reconciliation"
+              className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
+                activeSidebar === "/dashboard/reconciliation"
+                  ? "bg-red-50 text-red-600 shadow-sm"
+                  : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+              }`}
+            >
+              <Scale size={20} color={activeSidebar === "/dashboard/reconciliation" ? "#dc2626" : "#6b7280"} />
+              <span className="font-medium font-Roboto">Needs reconciliation</span>
             </Link>
 
             <Link
