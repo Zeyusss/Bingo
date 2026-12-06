@@ -47,12 +47,20 @@ export const recoveryEmailDueWhere = (cutoff: Date) => ({
   status: "abandoned",
   updatedAt: { lt: cutoff },
   AND: [
-    unset("recoveryEmailSentAt"),
+    // unset() returns an index-signature OR arm, which Prisma's generated where
+    // type refuses once this array also carries a keyed arm; the cast is on the
+    // clause, not on the filter, so the shape is still asserted at runtime in
+    // tests/unit/optional-column-filters.spec.ts.
+    unset("recoveryEmailSentAt") as any,
     // An order that never carried an attempt count has it absent, not zero, so
-    // the cap is an OR over the two absent arms and the comparison.
+    // the cap is an OR over the two absent arms and the comparison. The arms are
+    // written out rather than spread from unset(): the spread's arms carry an
+    // index signature, and mixing them with a keyed arm here makes the whole AND
+    // array fail Prisma's where type, which tsc catches and jest does not.
     {
       OR: [
-        ...unset("recoveryEmailAttempts").OR,
+        { recoveryEmailAttempts: null },
+        { recoveryEmailAttempts: { isSet: false } },
         { recoveryEmailAttempts: { lt: RECOVERY_EMAIL_MAX_ATTEMPTS } },
       ],
     },
@@ -79,7 +87,11 @@ export const recoveryEmailPage = (cutoff: Date) => ({
 export const recoveryEmailClaimWhere = (orderId: string, attempts: number) => ({
   id: orderId,
   AND: [
-    unset("recoveryEmailSentAt"),
+    // unset() returns an index-signature OR arm, which Prisma's generated where
+    // type refuses once this array also carries a keyed arm; the cast is on the
+    // clause, not on the filter, so the shape is still asserted at runtime in
+    // tests/unit/optional-column-filters.spec.ts.
+    unset("recoveryEmailSentAt") as any,
     ...(attempts === 0
       ? [unset("recoveryEmailAttempts")]
       : [{ recoveryEmailAttempts: attempts }]),
