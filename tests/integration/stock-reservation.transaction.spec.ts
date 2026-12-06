@@ -18,7 +18,10 @@
  */
 import { PrismaClient } from "@prisma/client";
 
-const url = process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL ?? "";
+// Deliberately not falling back to DATABASE_URL: these tests empty the two
+// collections they use, and a fallback would point them at whatever database the
+// service is configured for. Unset means the suite fails, loudly.
+const url = process.env.MONGO_TEST_URL ?? "";
 
 let prisma: PrismaClient;
 let releaseReservation: (details: {
@@ -85,7 +88,7 @@ const readRow = async (rowId: string) => {
 beforeAll(async () => {
   if (!/replicaSet|mongodb\+srv/.test(url)) {
     throw new Error(
-      "test:integration needs a replica set: set MONGO_TEST_URL, for example " +
+      "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +
         "'mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true'. " +
         "A standalone mongod has no transactions, and the release is all-or-nothing.",
     );

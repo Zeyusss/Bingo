@@ -94,6 +94,17 @@ jobs:
       - run: npx prisma generate
       - run: npx prisma db push --skip-generate
 
+      # The release claims a row and gives its units back in one transaction, and
+      # the give-back is a raw `update` command. That the raw command joins the
+      # transaction is a runtime property of the driver, not a documented one, so
+      # this spec is the tripwire: it writes through a transaction handle, throws,
+      # and asserts nothing landed. It is allowed to fail the job on purpose, and it
+      # fails if MONGO_TEST_URL is missing rather than skipping itself.
+      - name: Stock release spec (needs the replica set above)
+        env:
+          MONGO_TEST_URL: mongodb://localhost:27017/bingo_integration?replicaSet=rs0&directConnection=true
+        run: npm run test:integration
+
       - name: Build services
         run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
 
