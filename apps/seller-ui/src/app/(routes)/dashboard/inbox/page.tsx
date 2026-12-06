@@ -37,6 +37,16 @@ const ChatPageInner = () => {
   const searchParams = useSearchParams();
   const router = useRouter();
   const messageContainerRef = useRef<HTMLDivElement | null>(null);
+  // Whether the reader is following the newest message, and where the list was
+  // the last time it changed. Both are read by the effect that decides what to do
+  // with a change to the thread - see the three cases there.
+  const atBottomRef = useRef(true);
+  const threadScroll = useRef<{
+    conversationId: string | null;
+    firstId: string | null;
+    scrollHeight: number;
+    firstOffsetTop: number;
+  }>({ conversationId: null, firstId: null, scrollHeight: 0, firstOffsetTop: 0 });
   const { seller } = useSeller({ enabled: true });
   const conversationId = searchParams.get("conversationId");
   const { ws, wsReady } = useWebSocket();
@@ -171,11 +181,65 @@ const ChatPageInner = () => {
       setLoadingOlderFor((current) => (current === target ? null : current));
     }
   };
+  // The list used to jump to the bottom when the draft's length changed, and not
+  // when a message arrived: the dependency was `message.length`, the string in
+  // the input, so the effect never fired for the thing it was written for. The
+  // socket handler scrolled on its own instead - unconditionally - which yanked a
+  // reader who had paged back down to the newest message (row 341).
+  //
+  // Three cases now, decided by what changed rather than by the fact that
+  // something did:
+  //
+  // - a different thread, or its first page arriving: start at the newest
+  //   message, which is what opening a thread means;
+  // - rows inserted above the first row that was on screen: hold the reader where
+  //   they were by moving scrollTop by the distance that row moved, so the row
+  //   they were looking at stays under their eyes. Measured on the row itself
+  //   rather than on the list's height, because the same commit can also append a
+  //   message at the end - the height would count that message too and move the
+  //   reader one row too far;
+  // - a message appended at the end: follow it only when the reader was already
+  //   at the bottom, so paging back is not undone by an arriving message.
+  //
+  // The measurement is read once, synchronously, in this effect. A prepended row
+  // that grows after it lands - an avatar, an image - moves the rows below it
+  // with no correction from here, so this holds the reader to the row, not to the
+  // pixel. The buyer's thread had the same defect and the same fix.
   useEffect(() => {
-    if (!conversationId || messages.length === 0) return;
-    const timeout = setTimeout(scrollToBottom, 100);
-    return () => clearTimeout(timeout);
-  }, [conversationId, message.length]);
+    const rows = messages ?? [];
+    if (rows.length === 0) return;
+    const container = messageContainerRef.current;
+    const previous = threadScroll.current;
+    const firstId = rows[0]?.id ?? null;
+    const sameThread = previous.conversationId === conversationId;
+    // A height is only useful if it was measured on this thread's list. If the
+    // first page arrived before the thread area mounted there is none, and
+    // nothing can be measured against it - so the reader gets the behaviour a
+    // first render has: the newest message.
+    const measured = sameThread && previous.scrollHeight > 0;
+    const rowOf = (id: string | null) =>
+      container && id
+        ? (container.querySelector(`[data-message-id="${id}"]`) as HTMLElement | null)
+        : null;
+    const anchor = rowOf(previous.firstId);
+    const moved = anchor ? anchor.offsetTop - previous.firstOffsetTop : 0;
+
+    if (!measured) {
+      atBottomRef.current = true;
+      scrollToBottom();
+    } else if (container && moved > 0) {
+      container.scrollTop = container.scrollTop + moved;
+    } else if (atBottomRef.current) {
+      scrollToBottom();
+    }
+
+    threadScroll.current = {
+      conversationId: conversationId ?? null,
+      firstId,
+      scrollHeight: container?.scrollHeight ?? 0,
+      firstOffsetTop: rowOf(firstId)?.offsetTop ?? 0,
+    };
+  }, [messages, conversationId]);
 
   useEffect(() => {
     if (conversationId && chats.length > 0) {
@@ -205,9 +269,31 @@ const ChatPageInner = () => {
         const container = messageContainerRef.current;
         if (container) {
           container.scrollTop = container.scrollHeight;
+          // The height the list has once the newest row is in view is the height
+          // a later prepend is measured against.
+          threadScroll.current.scrollHeight = container.scrollHeight;
         }
       }, 50);
     });
+  };
+
+  // How far from the end a reader can be and still be following the thread. Sized
+  // against one message row, so a reader parked within a row of the newest message
+  // is treated as reading it, rather than as having left and being left behind by
+  // the next arrival.
+  const AT_BOTTOM_SLACK_PX = 80;
+
+  // A thread counts as "at the bottom" when the newest rows are on screen, with a
+  // message's worth of slack so a reader who nudged the wheel is not treated as
+  // having left. The scroll event is also where the height a prepend is measured
+  // against stays current: the reader is looking at this list, so this is the list
+  // a page arriving above it has to hold.
+  const handleThreadScroll = () => {
+    const container = messageContainerRef.current;
+    if (!container) return;
+    atBottomRef.current =
+      container.scrollHeight - container.scrollTop - container.clientHeight <= AT_BOTTOM_SLACK_PX;
+    threadScroll.current.scrollHeight = container.scrollHeight;
   };
 
   const { data: conversations, isLoading } = useQuery({
@@ -407,7 +493,9 @@ const ChatPageInner = () => {
               return [...withoutSameId(old), settled];
             }
           );
-          scrollToBottom();
+          // No scroll here: the effect above decides, because a message arriving
+          // is only one of the three ways this list changes, and only a reader
+          // who is already at the bottom should follow it.
           // A message that lands in the thread being read is read. Naming it
           // here is what stops the sidebar showing a badge next to the bubble
           // the seller is looking at; the marking effect cannot cover it,
@@ -798,6 +886,7 @@ const ChatPageInner = () => {
                 {/* Messages Container */}
                 <div
                   ref={messageContainerRef}
+                  onScroll={handleThreadScroll}
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
                   {hasMore && (
@@ -820,6 +909,9 @@ const ChatPageInner = () => {
                       // Keyed by the stored id, so prepending an older page does
                       // not remount every row and reload its images.
                       key={msg.id ?? index}
+                      // The effect measures a prepend against this row, so a page
+                      // arriving above the reader holds them where they were.
+                      data-message-id={msg.id}
                       className={`flex flex-col ${
                         msg.senderType === "seller"
                           ? "items-end"
