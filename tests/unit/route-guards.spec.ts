@@ -140,6 +140,24 @@ describe("every route carries its guard", () => {
     expect(fixtureRules("mount-guard")).toContain("mount-guard");
   });
 
+  it("reads a limiter written as the package's named export as a helper, not as unclassified middleware", () => {
+    // The third spelling of express-rate-limit's own name, and the one the helper
+    // regex missed: a capital R with no "er" after "Limit" matched neither
+    // `rateLimit` nor `RateLimiter`, so a correctly limited route failed closed as
+    // "neither a known guard nor a known helper" and the route never reached the
+    // rules that matter (row 334). This fixture is a tree the checker must accept.
+    const { routes, violations } = checkRouteGuards(fixture("express-rate-limit-helper"), []);
+    expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /order/api/get-user-orders"]);
+    expect(explain(violations)).toBe("");
+  });
+
+  it("still refuses a name that only looks like a limiter", () => {
+    // The other half of row 334: the helper list is exact names on purpose. A
+    // substring rule would accept `rateLimitBypass` as a limiter and pass a route
+    // that has none, which is the failure this checker exists to prevent.
+    expect(fixtureRules("rate-limit-bypass")).toContain("unknown-middleware");
+  });
+
   it("fails when an allowlist entry's own guard is missing from the route", () => {
     expect(fixtureRules("allowance-guard")).toContain("missing-allowance-guard");
   });
