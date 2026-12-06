@@ -1255,8 +1255,10 @@ await check("the refund-owed backfill prices the right case and finishes a settl
       })).id,
       userId: state.userId,
       shopId: state.shopId,
-      // Required and unique on order_cases: a case always comes from a help request.
+      // Required on order_cases: a case always comes from a help request, and it
+      // carries that request's type.
       helpRequestId: crypto.randomBytes(12).toString("hex"),
+      type: "not_received",
       status: "decided",
       decisionOutcome: "full_refund",
       decisionAmountMinor: 20000,
@@ -1275,6 +1277,7 @@ await check("the refund-owed backfill prices the right case and finishes a settl
       userId: state.userId,
       shopId: state.shopId,
       helpRequestId: crypto.randomBytes(12).toString("hex"),
+      type: "not_received",
       status: "awaiting_seller",
     },
   });
@@ -1289,6 +1292,7 @@ await check("the refund-owed backfill prices the right case and finishes a settl
       userId: state.userId,
       shopId: state.shopId,
       helpRequestId: crypto.randomBytes(12).toString("hex"),
+      type: "not_received",
       status: "decided",
       decisionOutcome: "full_refund",
       decisionAmountMinor: 30000,
