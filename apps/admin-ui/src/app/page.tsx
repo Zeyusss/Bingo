@@ -7,7 +7,8 @@ import { useForm } from "react-hook-form";
 import axios, { AxiosError } from "axios";
 import { Modal } from "packages/ui";
 
-import useAdmin from "../hooks/useAdmin";
+import { setLoggingOut } from "../utils/axiosInstance";
+import useAdmin, { setAdminLoggingOut } from "../hooks/useAdmin";
 
 type FormData = {
   email: string;
@@ -46,6 +47,14 @@ const Page = () => {
     },
     onSuccess: () => {
       setServerError(null);
+      // Row 303: clear both "a logout is in progress" latches before the new
+      // session starts. They are module-level booleans, so a sign-out that
+      // stayed on this page left them set; every 401 after the next sign-in was
+      // then rejected without a refresh attempted, and the session died
+      // silently at its next expiry. This is the only path that starts a new
+      // session in this page lifetime, so it is where they are cleared.
+      setLoggingOut(false);
+      setAdminLoggingOut(false);
       // Manually trigger admin data fetch after successful login
       refetch();
       router.replace("/dashboard");
