@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo } from "react";
+import { clampPage } from "@packages/utils/list-page";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { Search, Filter, Edit, Trash2, Eye } from "lucide-react";
@@ -245,6 +246,12 @@ const UsersPage = () => {
       : (data?.users || []).filter((u) => !!u.isDeleted === showDeleted);
 
   const meta = data?.meta || {};
+  // "all" merges two separately paged lists and returns no totalPages, so this
+  // is a no-op there until that is fixed; in the single-role modes it stops the
+  // screen sitting past the end after the last user on the last page is deleted.
+  useEffect(() => {
+    clampPage(page, data?.meta?.totalPages, setPage);
+  }, [page, data?.meta?.totalPages]);
 
   const filteredEntities = useMemo(() => {
     return entities.filter((entity: any) => {

@@ -1,6 +1,7 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { clampPage } from "@packages/utils/list-page";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
@@ -48,6 +49,11 @@ const ChatsPage = () => {
 
   const chats = list.data?.chats ?? [];
   const pagination = list.data?.pagination ?? { total: 0, page: 1, limit: 20, totalPages: 1 };
+  // A page can sit past the end when the data behind it shrinks; clamp on the
+  // fetched total only, so a page change is never cancelled by the empty fallback.
+  useEffect(() => {
+    clampPage(page, list.data?.pagination?.totalPages, setPage);
+  }, [page, list.data?.pagination?.totalPages]);
 
   return (
     <div className="p-6 space-y-6">

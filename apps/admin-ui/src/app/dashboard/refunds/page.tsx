@@ -9,6 +9,7 @@
 // order itself, so this screen cannot become a second place that refunds.
 
 import React, { useCallback, useEffect, useState } from "react";
+import { clampPage } from "@packages/utils/list-page";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import RefundsTable from "./RefundsTable";
@@ -41,7 +42,11 @@ const RefundsNeedingAttentionPage = () => {
       );
       setRows(Array.isArray(res.data?.orders) ? res.data.orders : []);
       setTotal(Number(res.data?.total ?? 0));
-      setTotalPages(Math.max(1, Number(res.data?.totalPages ?? 1)));
+      const pages = Math.max(1, Number(res.data?.totalPages ?? 1));
+      setTotalPages(pages);
+      // Settling the last row on the last page leaves the screen past the end.
+      // There is no react-query here, so the clamp runs on the response itself.
+      clampPage(wantedPage, pages, setPage);
     } catch (err: any) {
       // A failed read must not read as "nothing needs attention".
       setRows([]);

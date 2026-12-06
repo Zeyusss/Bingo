@@ -1,5 +1,6 @@
 "use client";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { clampPage } from "@packages/utils/list-page";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { formatEgp } from "@/utils/format-currency";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -155,7 +156,7 @@ const ProductsPage = () => {
   const limit = 10;
   const queryClient = useQueryClient();
   const {
-    data: products = { data: [], currentPage: 1, totalPages: 1 },
+    data: productsData,
     isLoading,
   } = useQuery<ProductApiResponse>({
     queryKey: ["all-products", page, limit],
@@ -167,6 +168,12 @@ const ProductsPage = () => {
     },
     staleTime: 1000 * 60 * 5,
   });
+  // The fallback is for rendering only. The clamp reads productsData, because
+  // during a page change there is no data yet and the fallback says totalPages 1.
+  const products = productsData ?? { data: [], currentPage: 1, totalPages: 1 };
+  useEffect(() => {
+    clampPage(page, productsData?.totalPages, setPage);
+  }, [page, productsData?.totalPages]);
   const categories = useMemo(() => {
     if (!products.data) return [] as string[];
     const unique = new Set((products.data as any[]).map((p) => p.category));

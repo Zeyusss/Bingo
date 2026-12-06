@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { pageToClamp } from "@packages/utils/list-page";
 import { Clock,  AlertCircle, CheckCircle, Eye, Search, ChevronLeft, ChevronRight, Activity, Database, Mail, Users } from "lucide-react";
 import { toast } from "react-hot-toast";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
@@ -102,7 +103,16 @@ export default function CronJobsPage() {
         const statsData = await statsResponse.json();
         
         setCronJobs(jobsData.data.jobs);
-        setPagination(jobsData.data.pagination);
+        // The server answers page 3 of 1 when a filter leaves one page - the
+        // empty table then reads "Page 3 of 1" and there is no way back but the
+        // pager. Adopt the server's page, clamped to the pages that exist.
+        setPagination((prev: any) => {
+          const next = jobsData.data.pagination;
+          return {
+            ...next,
+            currentPage: pageToClamp(next.currentPage, next.totalPages) ?? next.currentPage,
+          };
+        });
         setStats(statsData.data);
       } else {
         toast.error('Failed to fetch cron jobs data');
@@ -301,7 +311,12 @@ export default function CronJobsPage() {
                   type="text"
                   placeholder="Search cron jobs..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    // A new filter is a new result set: staying on page 3 of a
+                    // one-page answer showed an empty table reading "Page 3 of 1".
+                    setPagination(prev => ({ ...prev, currentPage: 1 }));
+                  }}
                   className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                 />
               </div>
@@ -310,7 +325,10 @@ export default function CronJobsPage() {
             <div className="flex gap-4">
               <select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setPagination(prev => ({ ...prev, currentPage: 1 }));
+                }}
                 className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               >
                 <option value="all">All Status</option>
@@ -322,7 +340,10 @@ export default function CronJobsPage() {
 
               <select
                 value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  setPagination(prev => ({ ...prev, currentPage: 1 }));
+                }}
                 className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               >
                 <option value="all">All Categories</option>

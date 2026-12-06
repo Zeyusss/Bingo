@@ -17,3 +17,17 @@ export const pageToClamp = (
   if (totalPages < 1) return null;
   return page > totalPages ? totalPages : null;
 };
+
+// The effect body the screens run, as a plain function so the setter can be a
+// spy in a test and the page state can live in a component or in a pagination
+// object: cron-jobs and abandoned-carts keep currentPage inside their
+// pagination state, so their setter is (next) => setPagination(prev => ({...prev,
+// currentPage: next})).
+export const clampPage = (
+  page: number,
+  totalPages: number | undefined,
+  setCurrentPage: (next: number) => void
+): void => {
+  const target = pageToClamp(page, totalPages);
+  if (target !== null) setCurrentPage(target);
+};

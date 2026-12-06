@@ -1,5 +1,6 @@
 "use client";
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { clampPage } from '@packages/utils/list-page';
 import { formatEgp } from "@/utils/format-currency";
 import {
   useReactTable,
@@ -50,6 +51,11 @@ const EventsPage = () => {
 
   const events = data?.data || [];
   const meta = data?.meta || { totalEvents: 0, currentPage: 1, totalPages: 1 };
+  // Clamp on the fetched total, never the fallback: a page change has no data
+  // yet and the fallback would cancel it.
+  useEffect(() => {
+    clampPage(currentPage, data?.meta?.totalPages, setCurrentPage);
+  }, [currentPage, data?.meta?.totalPages]);
 
   // Calculate event status and summary
   const eventSummary = useMemo(() => {
