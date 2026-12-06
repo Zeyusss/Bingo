@@ -1793,7 +1793,7 @@ export const updateDeliveryStatus = async (
             : isDelivered
               ? `Order ${orderId} was marked as delivered. If something is wrong with it, open the order and report a problem.`
               : `Order ${orderId} is now ${deliveryStatus}.`,
-          creatorId: asAdmin ? (req.admin?.id ?? req.user?.id) : req.seller.id,
+          creatorId: asAdmin ? req.user.id : req.seller.id,
           receiverId: existingOrder.userId,
           redirect_link: `/order/${orderId}`,
         },
@@ -3342,11 +3342,19 @@ export const cancelOrder = async (
             : "none";
 
     // Who is acting, for both records this handler writes: the seller's notice
-    // and the audit row below. `req.user` is the operator only when the admin
-    // identity is primary; an admin bearer behind a live buyer cookie leaves the
-    // buyer on `req.user` and the operator on `req.admin`, and both records then
-    // named the buyer - the notice its creator, the audit row its actor.
-    const actorId = req.admin?.id ?? req.user?.id;
+    // and the audit row below. `req.user` is the operator because isAdmin has
+    // already made it so, including the case this used to get wrong - an admin
+    // bearer behind a live buyer cookie, where the buyer is the primary identity
+    // until isAdmin fills `req.user` from `req.admin`.
+    //
+    // No fallback to `req.admin`, and not because it would be dead: on the
+    // buyer's own route (cancel-order, hasUserAccount) a buyer cookie plus an
+    // admin bearer made the fallback file the seller's notice under the admin
+    // while the message said the buyer cancelled. Reading `req.user.id` files it
+    // under the buyer, who is who cancelled. On the admin routes the fallback was
+    // dead - isAdmin has already made `req.user` the operator - so the same line
+    // was dead there and wrong here, and both directions show up in a probe.
+    const actorId = req.user.id;
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
@@ -3356,16 +3364,9 @@ export const cancelOrder = async (
     // order and what the money did. The reason itself stays on the order: the
     // audit collection keeps only fixed-vocabulary values, by design.
     if (opts.asAdmin) {
-      // The operator, not whoever else the request is signed in as. The admin
-      // identity is not always on `req.user`: when it arrives as an Authorization
-      // bearer behind a live buyer cookie, isAuthenticated puts the buyer on
-      // `req.user` and the admin on `req.admin`, and authorizeRoles only fills
-      // `req.user` from `req.admin` when it is still empty. Filing this row
-      // against `req.user` then says the buyer cancelled their own order and
-      // names no operator, which is the first thing asked when a refund is
-      // disputed. (Cookies alone cannot produce this: the candidate list is fixed
-      // with admin_access_token first, so a live admin cookie is always primary.)
-      // `actorId` is the same one the seller's notice was filed with.
+      // The same `actorId` the seller's notice was filed with: the operator
+      // isAdmin settled on. This is the row asked about first when a refund is
+      // disputed, so it names the person who did it, not the order's buyer.
       await writeAuditLog({
         actorType: "admin",
         actorId,
@@ -3402,7 +3403,12 @@ export const adminCancelOrder = async (
   // an admin - lives in the route's middleware, one file away. Checking it where
   // the flag is read keeps the wrapper safe to reuse, and turns a convention
   // between two files into something this function enforces itself.
-  if (req.role !== "admin" && req.user?.role !== "admin") {
+  //
+  // The check is on `req.user`, the identity the records below are filed
+  // against. `req.role` is not enough: it is "admin" from whichever token was
+  // primary, so if isAdmin stopped filling `req.user` from `req.admin`, a buyer
+  // primary would pass this guard and have the audit row named after them.
+  if (req.user?.role !== "admin") {
     return res.status(403).json({ success: false, message: "Forbidden." });
   }
   return cancelOrder(req, res, next, { asAdmin: true });

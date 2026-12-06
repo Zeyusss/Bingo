@@ -39,16 +39,30 @@ beforeEach(() => {
 it("lets an admin delete a product they do not own, and logs it", async () => {
   db.products.findUnique.mockResolvedValue({ id: pid, title: "T", shopId: "shop-1", isDeleted: false });
   const res = makeRes();
-  await adminDeleteProduct({ params: { productId: pid }, admin: { id: "a1" } } as any, res, jest.fn());
+  // `admin: { id: "a2" }` is a decoy: a second admin identity beside the
+  // operator, mirroring two different admin tokens on one request - an admin
+  // cookie for A as primary, an admin bearer for B beside it - which is the one
+  // shape where a fallback to `req.admin` names the wrong admin. The record must
+  // be filed against `req.user`, so a reintroduced `req.admin?.id ?? req.user?.id`
+  // would log a2.
+  await adminDeleteProduct(
+    { params: { productId: pid }, user: { id: "a1", role: "admin" }, admin: { id: "a2", role: "admin" } } as any,
+    res,
+    jest.fn(),
+  );
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(sendLog).toHaveBeenCalledWith(expect.objectContaining({ message: "Admin delete product" }));
+  // The identity resolves: the log's userId and the audit row's actor are the
+  // operator isAdmin put on `req.user`, not a fallback to whoever else is signed
+  // in. This is the line that would go quiet if that middleware regressed.
+  expect(sendLog).toHaveBeenCalledWith(expect.objectContaining({ userId: "a1" }));
 });
 
 it("lets an admin restore a deleted product", async () => {
   db.products.findUnique.mockResolvedValue({ id: pid, title: "T", shopId: "shop-1", isDeleted: true });
   const res = makeRes();
-  await adminRestoreProduct({ params: { productId: pid }, admin: { id: "a1" } } as any, res, jest.fn());
+  await adminRestoreProduct({ params: { productId: pid }, user: { id: "a1", role: "admin" } } as any, res, jest.fn());
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(db.products.update).toHaveBeenCalledWith({
@@ -75,7 +89,7 @@ it("lets an admin update a product without a seller session", async () => {
   db.products.findUnique.mockResolvedValue(existing);
   const res = makeRes();
   await adminUpdateProduct(
-    { params: { productId: pid }, admin: { id: "a1" }, body: { title: "New" } } as any,
+    { params: { productId: pid }, user: { id: "a1", role: "admin" }, body: { title: "New" } } as any,
     res,
     jest.fn(),
   );

@@ -22,9 +22,16 @@ const audit = async (
   productId: string,
   extra: Record<string, any> = {},
 ) => {
+  // The operator, from `req.user`. isAdmin has already put the admin there - it
+  // fills `req.user` from `req.admin` when the admin arrived as a bearer behind a
+  // live buyer cookie - so these three records do not need to choose between the
+  // two. The `req.admin?.id ?? req.user?.id` copies that used to be here were the
+  // fix for exactly that bug, and kept in place they would hide a regression of
+  // that line: every record would quietly fall back to the buyer again.
+  const actorId = req.user.id;
   await writeAuditLog({
     actorType: "admin",
-    actorId: req.admin?.id ?? req.user?.id,
+    actorId,
     action: `product.${action}`,
     targetType: "product",
     targetId: productId,
@@ -36,8 +43,8 @@ const audit = async (
     message: `Admin ${action} product`,
     source: "product-service",
     requestId: req.requestId,
-    userId: req.admin?.id ?? req.user?.id,
-    metadata: { action, productId, adminId: req.admin?.id ?? req.user?.id, ...extra },
+    userId: actorId,
+    metadata: { action, productId, adminId: actorId, ...extra },
   }).catch((err) => console.error(`Failed to write admin audit log (${action}):`, err));
 };
 
