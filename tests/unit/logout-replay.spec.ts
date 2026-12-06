@@ -1,3 +1,4 @@
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: require("./helpers/limiter-redis").mockRedis }));
 // Logout has no auth in front of it: it works from whatever cookies the browser
 // still carries, and it bumps the account's token version to end the session.
 // That makes the token it accepts a credential for ending sessions, so a token

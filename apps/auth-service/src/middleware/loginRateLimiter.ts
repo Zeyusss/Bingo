@@ -1,3 +1,4 @@
+import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
 /**
@@ -35,6 +36,7 @@ const perIpAndRoute = (req: any) => {
  * logins from a shared IP never use the allowance up.
  */
 export const loginRateLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-login"),
   windowMs: 15 * 60 * 1000,
   max: attemptsAllowed,
   skipSuccessfulRequests: true,
@@ -56,6 +58,7 @@ export const loginRateLimiter = rateLimit({
  * everyone else behind it.
  */
 export const logoutLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-logout"),
   windowMs: 15 * 60 * 1000,
   max: 20,
   keyGenerator: perIpAndRoute,
@@ -72,6 +75,7 @@ export const logoutLimiter = rateLimit({
  * forgot-password sends an email and must stay limited. Per IP and route.
  */
 export const otpRateLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-otp"),
   windowMs: 15 * 60 * 1000,
   max: attemptsAllowed,
   keyGenerator: perIpAndRoute,
@@ -88,6 +92,8 @@ export const otpRateLimiter = rateLimit({
  * is reached directly (the gateway already limits these to 5 per minute).
  */
 export const sensitiveRouteLimiter = rateLimit({
+  keyGenerator: perIpAndRoute,
+  store: new RedisRateLimitStore("auth-sensitive"),
   windowMs: 15 * 60 * 1000,
   max: 60,
   standardHeaders: true,
@@ -104,6 +110,7 @@ export const sensitiveRouteLimiter = rateLimit({
  * account (falling back to the IP when there is no account yet) per 15 minutes.
  */
 export const changePasswordLimiter = rateLimit({
+  store: new RedisRateLimitStore("auth-change-password"),
   windowMs: 15 * 60 * 1000,
   max: 5,
   standardHeaders: true,
