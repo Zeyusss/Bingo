@@ -76,6 +76,19 @@ const at = (minute: number) => new Date(Date.UTC(2026, 11, 6, 9, minute, 0));
 let rows: any[] = [];
 
 // --- a small, faithful stand-in for the message collection -------------------
+// Dates compare as instants; anything else - an id, a string - compares as
+// itself. Both sides of a comparison are the same kind here: the cursor carries a
+// Date for createdAt and a 24-hex string for id. Running the id through Date as
+// well would compare Invalid Date against Invalid Date, which is false both ways,
+// so the id half of a cursor clause could never match inside the fake and a
+// clause pointing the wrong direction could not be told apart from the right one.
+const compareValues = (value: any, bound: any): number => {
+  const left = value instanceof Date ? value.getTime() : value;
+  const right = bound instanceof Date ? bound.getTime() : bound;
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+};
+
 const conditionHolds = (row: any, field: string, condition: any): boolean => {
   const value = row[field];
   if (condition === null) return value === null || value === undefined;
@@ -84,14 +97,8 @@ const conditionHolds = (row: any, field: string, condition: any): boolean => {
   }
   if (typeof condition === "object") {
     if ("isSet" in condition) return condition.isSet ? value != null : value == null;
-    if ("lt" in condition) {
-      const bound = condition.lt instanceof Date ? condition.lt.getTime() : condition.lt;
-      return value != null && new Date(value).getTime() < new Date(bound).getTime();
-    }
-    if ("gt" in condition) {
-      const bound = condition.gt instanceof Date ? condition.gt.getTime() : condition.gt;
-      return value != null && new Date(value).getTime() > new Date(bound).getTime();
-    }
+    if ("lt" in condition) return value != null && compareValues(value, condition.lt) < 0;
+    if ("gt" in condition) return value != null && compareValues(value, condition.gt) > 0;
   }
   return value === condition;
 };
@@ -202,17 +209,32 @@ describe("row 307: a page of a thread starts after the last row the reader has",
     expect(seen).not.toContain(id(12));
   });
 
-  it("orders by id as well as createdAt, so same-millisecond rows have one order", async () => {
-    // Two rows written in the same millisecond: with createdAt alone the two
-    // queries can disagree about which side of the boundary each is on.
-    rows[4].createdAt = at(4);
-    rows[5].createdAt = at(4);
+  it("orders by id as well as createdAt, and the id half of the cursor decides a tie at the boundary", async () => {
+    // The oldest two rows are written in the same millisecond, and the newer of
+    // the two is the tenth row - the last row of page one, which is the cursor.
+    // The second page can then only be reached through the id half of the cursor:
+    // on createdAt alone both rows sit on the same side of the boundary, so the
+    // older one would land on neither page. A cursor whose id clause pointed the
+    // wrong way would lose it the same way.
+    rows[0].createdAt = at(1);
+    rows[1].createdAt = at(1);
 
     const first = await readPage({ page: "1" });
-    const second = await readPage({ cursor: first.nextCursor });
 
     const orderBy = db.message.findMany.mock.calls[0][0].orderBy;
     expect(orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
+
+    // The boundary really is the tie: the cursor row shares its millisecond with
+    // a row on the other side of it, and it is the higher id of the pair.
+    expect(first.messages).toHaveLength(10);
+    expect(first.messages.at(-1).id).toBe(id(2));
+    expect(first.messages.at(-1).createdAt).toEqual(at(1));
+    expect(first.nextCursor).toBe(`${at(1).toISOString()}|${id(2)}`);
+
+    const second = await readPage({ cursor: first.nextCursor });
+    expect(second.messages.map((message: any) => message.id)).toEqual([id(1)]);
+    expect(second.hasMore).toBe(false);
+
     const seen = [...first.messages, ...second.messages].map((message: any) => message.id);
     expect(seen).toHaveLength(new Set(seen).size);
     expect(seen).toHaveLength(11);

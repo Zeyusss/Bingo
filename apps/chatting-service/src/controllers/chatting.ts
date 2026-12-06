@@ -23,6 +23,11 @@ import { pathParam } from "@packages/middleware/params";
 // is the last row the reader has: the next page starts strictly older than it,
 // so nothing that arrives while they read can move the boundary.
 //
+// The window also moves the other way. A row soft-deleted between the two
+// requests leaves the result short by one, and the row that shifts up is skipped
+// without a word - a loss rather than a duplicate, and live, because
+// unset("deletedAt") is part of the where. Keyset is immune to both directions.
+//
 // The pair is (createdAt, id) because createdAt alone is not unique.
 const encodeMessageCursor = (message: { id: string; createdAt: Date | string }) =>
   `${new Date(message.createdAt).toISOString()}|${message.id}`;
