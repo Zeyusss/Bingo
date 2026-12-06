@@ -486,7 +486,7 @@ export const createOrder = async (
             template: "order-cancelled-seller-unavailable",
             subject: refunded
               ? "Your Bingo order was cancelled and refunded"
-              : "Your Bingo order was cancelled, refund is on the way",
+              : "Your Bingo order was cancelled, refund being confirmed",
             reason: "seller-unavailable",
           });
         } catch (notifyError) {

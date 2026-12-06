@@ -256,9 +256,12 @@ export const tellBuyerAboutTheRefund = async (details: {
   try {
     await prisma.notifications.create({
       data: {
+        // The title says what the body says. "Refund on the way" was the phrase
+        // retired everywhere else: the refund has not been confirmed, so the
+        // notice promises nothing about it arriving.
         title: details.refunded
           ? "Your order was cancelled and refunded"
-          : "Your order was cancelled, refund on the way",
+          : "Your order was cancelled, refund being confirmed",
         message: details.refunded
           ? `${what}, so we cancelled the order and refunded ${details.amount} EGP. Card refunds usually arrive within ${REFUND_WAITING_TIME}.`
           : `${what}, so we cancelled the order. The ${details.amount} EGP refund is being processed and we will confirm when it settles.`,
@@ -288,7 +291,7 @@ export const tellBuyerAboutTheRefund = async (details: {
         details.subject ??
           (details.refunded
             ? "Your Bingo order was cancelled and refunded"
-            : "Your Bingo order was cancelled, refund on the way"),
+            : "Your Bingo order was cancelled, refund being confirmed"),
         details.template ?? "order-out-of-stock-refund",
         {
           name: buyer.name || "there",
