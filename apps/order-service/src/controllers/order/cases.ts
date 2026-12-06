@@ -1,6 +1,11 @@
 // The case routes. Every refusal names its reason, because the buyer and the
 // seller are shown why: a dead button with no sentence is what this replaces.
-import { Request, Response } from "express";
+//
+// A failure that is not the caller's fault goes to next(error), not back as a
+// message: the error middleware logs it with the request, answers the client a
+// generic 500, and keeps Prisma's text (a file path, a code excerpt) on the
+// server. Answering error.message here put that text on an admin's screen.
+import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import {
@@ -29,7 +34,7 @@ const refusedOrder = (order: any): string | null => {
   return null;
 };
 
-export const createHelpRequest = async (req: Request, res: Response) => {
+export const createHelpRequest = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user?.id;
     const { orderId, type, message } = req.body ?? {};
@@ -68,11 +73,11 @@ export const createHelpRequest = async (req: Request, res: Response) => {
     });
     return res.status(201).json({ helpRequest });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not open the help request.");
+    return next(error);
   }
 };
 
-export const getHelpRequest = async (req: Request, res: Response) => {
+export const getHelpRequest = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user?.id;
     const order = await ownedOrder(String(req.params.orderId), String(userId));
@@ -96,11 +101,11 @@ export const getHelpRequest = async (req: Request, res: Response) => {
       unlockAt: eligibility.unlockAt ?? helpRequest.caseUnlockedAt ?? null,
     });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not read the help request.");
+    return next(error);
   }
 };
 
-export const openCase = async (req: Request, res: Response) => {
+export const openCase = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = String((req as any).user?.id);
     const { orderId } = req.body ?? {};
@@ -179,12 +184,12 @@ export const openCase = async (req: Request, res: Response) => {
     }
     return res.status(201).json({ case: created });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not open the case.");
+    return next(error);
   }
 };
 
 /** The admin queue: oldest deadline first, because that is the one about to be missed. */
-export const listCases = async (req: Request, res: Response) => {
+export const listCases = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const status = String(req.query.status ?? "open,awaiting_seller");
     const page = Math.max(1, Number(req.query.page ?? 1));
@@ -201,14 +206,18 @@ export const listCases = async (req: Request, res: Response) => {
     ]);
     return res.status(200).json({ cases, page, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not read the case queue.");
+    return next(error);
   }
 };
 
 /** One case with its log. The buyer sees their own, the seller their shop's, an admin any. */
-export const getCase = async (req: Request, res: Response) => {
+export const getCase = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    // isAuthenticated puts a seller on req.seller and leaves req.user to a buyer
+    // (or an admin), so reading req.user alone compared a shop's sellerId against
+    // "undefined" and refused the shop its own case.
     const user = (req as any).user ?? {};
+    const seller = (req as any).seller;
     const orderCase = await prisma.order_cases.findFirst({
       where: { orderId: String(req.params.orderId) },
       orderBy: { openedAt: "desc" },
@@ -220,7 +229,7 @@ export const getCase = async (req: Request, res: Response) => {
     let isSeller = false;
     if (!isAdmin && !isBuyer) {
       const shop = await prisma.shops.findUnique({ where: { id: orderCase.shopId } });
-      isSeller = Boolean(shop && shop.sellerId === String(user.id));
+      isSeller = Boolean(shop && seller?.id && shop.sellerId === String(seller.id));
     }
     if (!isAdmin && !isBuyer && !isSeller) return sendApiError(res, 403, "This case is not on your account.");
 
@@ -233,12 +242,12 @@ export const getCase = async (req: Request, res: Response) => {
       : orderCase;
     return res.status(200).json({ case: shown, events, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not read the case.");
+    return next(error);
   }
 };
 
 /** The admin asks the seller for something, which starts their 48 hours. */
-export const requestSellerAnswer = async (req: Request, res: Response) => {
+export const requestSellerAnswer = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const adminId = String((req as any).user?.id);
     const { note } = req.body ?? {};
@@ -272,11 +281,11 @@ export const requestSellerAnswer = async (req: Request, res: Response) => {
     });
     return res.status(200).json({ dueAt });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not ask the seller.");
+    return next(error);
   }
 };
 
-export const decide = async (req: Request, res: Response) => {
+export const decide = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const adminId = String((req as any).user?.id);
     const { outcome, amountMinor, reasonCode, note } = req.body ?? {};
@@ -291,12 +300,12 @@ export const decide = async (req: Request, res: Response) => {
     if (!result.ok) return sendApiError(res, result.code, result.message);
     return res.status(200).json(result);
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not decide the case.");
+    return next(error);
   }
 };
 
 /** An admin reopens a decided or closed case on new facts. */
-export const reopenCase = async (req: Request, res: Response) => {
+export const reopenCase = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const adminId = String((req as any).user?.id);
     const orderCase = await prisma.order_cases.findUnique({ where: { id: String(req.params.id) } });
@@ -367,7 +376,7 @@ export const reopenCase = async (req: Request, res: Response) => {
     await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now });
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
-    return sendApiError(res, 500, error?.message || "Could not reopen the case.");
+    return next(error);
   }
 };
 

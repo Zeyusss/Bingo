@@ -787,7 +787,9 @@ describe("the refund routes' limiter", () => {
       const at = routes.indexOf(path);
       expect(at).toBeGreaterThan(-1);
       const chain = routes.slice(at, routes.indexOf(");", at));
-      expect(chain).toMatch(/isAuthenticated,[\s\S]*isAdmin,[\s\S]*refundQueueAdminRateLimiter/);
+      // The read takes a session; the write that records a payout takes a fresh
+      // one, like every other admin write. Both put the limiter last.
+      expect(chain).toMatch(/isAuthenticated(Fresh)?,[\s\S]*isAdmin,[\s\S]*refundQueueAdminRateLimiter/);
     }
   });
 

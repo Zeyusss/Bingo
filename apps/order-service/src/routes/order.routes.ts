@@ -89,16 +89,19 @@ router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, caseBuyerR
 router.post("/cases", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, openCase);
 router.get("/cases/:orderId", isAuthenticated, caseBuyerRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
-router.post("/cases/:id/admin-request", isAuthenticated, isAdmin, caseAdminRateLimiter, requestSellerAnswer);
+// Every case action is an admin write, and an admin write takes a fresh session:
+// a token issued before a password change must not keep deciding cases or
+// settling payouts. These carried isAuthenticated alone.
+router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, requestSellerAnswer);
 // A decision and a settlement both reach a payment provider, so they carry the
 // strictest bucket of the set.
-router.post("/cases/:id/decision", isAuthenticated, isAdmin, caseAdminRateLimiter, decide);
-router.post("/cases/:id/reopen", isAuthenticated, isAdmin, caseAdminRateLimiter, reopenCase);
+router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, decide);
+router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, reopenCase);
 // A cash payout is confirmed by a person, and that is what writes its ledger row.
-router.post("/cases/:id/settle-refund", isAuthenticated, isAdmin, caseAdminRateLimiter, settleRefund);
+router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, settleRefund);
 // An unattributed refund blocks every case on the payment until a person says
 // where the money went, so the action that unblocks them is the admin's too.
-router.post("/cases/:id/clear-unattributed", isAuthenticated, isAdmin, caseAdminRateLimiter, clearUnattributedRefund);
+router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, clearUnattributedRefund);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, createPaymentSession);
@@ -118,7 +121,7 @@ router.put(
 // not a seller"), which left the admin order screen with no working control.
 router.put(
   "/admin-update-status/:orderId",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isAdmin,
   updateDeliveryStatus
 );
@@ -197,7 +200,7 @@ router.get(
 // A person paid the buyer; this records it so the row leaves the queue.
 router.post(
   "/admin-settle-refund/:orderId",
-  isAuthenticated,
+  isAuthenticatedFresh,
   isAdmin,
   refundQueueAdminRateLimiter,
   settleManualOrderRefund

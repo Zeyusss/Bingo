@@ -1,0 +1,116 @@
+// Every case controller answered a 500 with error.message and returned, which put
+// Prisma's text (a file path, a code excerpt) on the caller's screen and kept the
+// failure out of createErrorLoggingMiddleware. A failure now goes to next(error):
+// the middleware logs it with the request and the client gets a generic 500.
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { create: jest.fn(), update: jest.fn() },
+    help_requests: { update: jest.fn() },
+    case_events: { create: jest.fn() },
+  };
+  const prisma: any = {
+    orders: { findUnique: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn(), count: jest.fn() },
+    help_requests: { findFirst: jest.fn() },
+    case_events: { findMany: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
+  decideCase: jest.fn(),
+  settleManualRefund: jest.fn(),
+  setFundsFrozen: jest.fn(async () => {}),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { errorMiddleware } from "@packages/error-handler/error-middleware";
+import {
+  createHelpRequest,
+  decide,
+  getCase,
+  getHelpRequest,
+  listCases,
+  openCase,
+  reopenCase,
+  requestSellerAnswer,
+} from "../../apps/order-service/src/controllers/order/cases";
+
+const db = prisma as any;
+const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
+
+// The shape of what used to reach the client: Prisma names the call, the file and
+// the line, and quotes the schema.
+const driverText =
+  "Invalid `prisma.order_cases.findFirst()` invocation in /app/apps/order-service/src/controllers/order/cases.ts:212";
+const failure = Object.assign(new Error(driverText), { code: "P2021" });
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const run = async (handler: any, req: any) => {
+  const res = makeRes();
+  const next = jest.fn();
+  await handler(req as any, res, next);
+  return { res, next };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  for (const model of [db.orders, db.order_cases, db.help_requests, db.case_events, db.shops]) {
+    for (const fn of Object.keys(model)) model[fn].mockReset();
+  }
+  db.orders.findUnique.mockRejectedValue(failure);
+  db.order_cases.findFirst.mockRejectedValue(failure);
+  db.order_cases.findMany.mockRejectedValue(failure);
+  db.order_cases.findUnique.mockRejectedValue(failure);
+  db.order_cases.count.mockResolvedValue(0);
+  db.help_requests.findFirst.mockRejectedValue(failure);
+  db.case_events.findMany.mockRejectedValue(failure);
+  decideCase.mockRejectedValue(failure);
+});
+
+const handlers: [string, any, any][] = [
+  [
+    "createHelpRequest",
+    createHelpRequest,
+    { body: { orderId: "order-1", type: "not_received", message: "it never arrived" }, user: { id: "buyer-1" } },
+  ],
+  ["getHelpRequest", getHelpRequest, { params: { orderId: "order-1" }, user: { id: "buyer-1" } }],
+  ["openCase", openCase, { body: { orderId: "order-1" }, user: { id: "buyer-1" } }],
+  ["listCases", listCases, { query: {}, user: { id: "admin-1", role: "admin" } }],
+  ["getCase", getCase, { params: { orderId: "order-1" }, user: { id: "buyer-1" } }],
+  ["requestSellerAnswer", requestSellerAnswer, { params: { id: "case-1" }, body: {}, user: { id: "admin-1" } }],
+  ["decide", decide, { params: { id: "case-1" }, body: { outcome: "refund" }, user: { id: "admin-1" } }],
+  ["reopenCase", reopenCase, { params: { id: "case-1" }, body: {}, user: { id: "admin-1" } }],
+];
+
+describe.each(handlers)("%s", (_name, handler, req) => {
+  it("hands the failure to the error middleware instead of answering it", async () => {
+    const { res, next } = await run(handler, req);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledWith(failure);
+    // nothing was written: the middleware owns the response
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalled();
+  });
+});
+
+it("answers the client a generic 500, with none of the driver's text", () => {
+  const log = jest.spyOn(console, "log").mockImplementation(() => {});
+  const res = makeRes();
+
+  errorMiddleware(failure as any, { method: "GET", url: "/api/cases/order-1" } as any, res as any, jest.fn());
+
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({ status: "error", message: "Internal Server Error" });
+  expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain("/app/apps/order-service");
+  log.mockRestore();
+});
