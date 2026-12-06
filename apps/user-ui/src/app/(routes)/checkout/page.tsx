@@ -19,6 +19,11 @@ function CheckoutContent() {
     const [loading,setLoading] = useState(true);
     const [error,setError] = useState<string | null>(null);
     const [cardUnavailable,setCardUnavailable] = useState(false);
+    // What the server said when card payment could not start. It used to be
+    // thrown away and replaced with one generic line, so a specific instruction -
+    // "This checkout has closed. Please start again from your cart." - reached
+    // the buyer as "Card payment is not available for this order right now".
+    const [cardUnavailableReason,setCardUnavailableReason] = useState<string | null>(null);
     const [placingOrder,setPlacingOrder] = useState(false);
     // A failed cash-on-delivery placement (a price change, a stock change) is
     // shown on the page, not instead of it, so the buyer can try again or pay
@@ -61,8 +66,16 @@ function CheckoutContent() {
                         }
                     )
                     setClientSecret(intentRes.data.clientSecret);
-                } catch (intentError) {
+                } catch (intentError: any) {
                     console.error(intentError)
+                    const refusal = intentError?.response?.data;
+                    // Already paid: the order is where they can see it, not a
+                    // payment form that would take the money twice.
+                    if (refusal?.code === "payment_already_succeeded" && refusal?.details?.orderId) {
+                        router.push(`/order/${refusal.details.orderId}`);
+                        return;
+                    }
+                    setCardUnavailableReason(refusal?.message ?? null);
                     setCardUnavailable(true);
                 }
             } catch (error) {
@@ -150,7 +163,7 @@ Back to Cart
         ) : (
           cardUnavailable && (
             <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-              Card payment is not available for this order right now. Cash on delivery is still available.
+              {cardUnavailableReason ?? "Card payment is not available for this order right now. Cash on delivery is still available."}
             </p>
           )
         )}

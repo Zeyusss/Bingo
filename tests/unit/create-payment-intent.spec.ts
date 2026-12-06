@@ -13,6 +13,7 @@ jest.mock("stripe", () => {
       create: jest.fn().mockResolvedValue({ id: "pi_1", client_secret: "secret_123" }),
       retrieve: jest.fn(),
       update: jest.fn(),
+      cancel: jest.fn().mockResolvedValue({ id: "pi_1", status: "canceled" }),
     };
     constructor() {
       // the controller builds one client at import time; keep it for assertions
@@ -40,7 +41,16 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    orders: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // How many orders of this session can still be paid for. Default: one, so
+      // the closed-checkout guard is not what the other cases are testing.
+      count: jest.fn().mockResolvedValue(1),
+      findFirst: jest.fn().mockResolvedValue({ id: "order-1" }),
+    },
     products: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -73,10 +83,12 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import redis from "@packages/libs/redis";
+import prisma from "@packages/libs/prisma";
 import { createPaymentIntent } from "../../apps/order-service/src/controllers/order";
 import { revalidateSessionTotal, PriceChangedError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 
 const mockedRedis = redis as any;
+const db = prisma as any;
 
 const session = {
   userId: "user-1",
@@ -111,6 +123,110 @@ beforeEach(() => {
 });
 
 describe("createPaymentIntent", () => {
+  // A session can outlive its orders: the cancellation closes them, the session
+  // lives on for its window, and a reload mints an intent for a checkout with
+  // nothing left to pay for. The buyer pays it and the money arrives as an admin
+  // notification instead of an order.
+  it("refuses a session whose orders are all closed", async () => {
+    db.orders.count.mockResolvedValue(0);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This checkout has closed. Please start again from your cart.",
+    });
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // The succeeded handler completes abandoned orders too, so a sweep-abandoned
+  // order can still be paid for and must not be refused here.
+  it("still lets a checkout with an abandoned order be paid", async () => {
+    db.orders.count.mockResolvedValue(1);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    expect(db.orders.count).toHaveBeenCalledWith({
+      where: {
+        sessionId: "session-1",
+        status: { in: ["pending_payment", "abandoned"] },
+        isDeleted: false,
+      },
+    });
+  });
+
+  // A succeeded intent means the buyer has paid; the order may still read
+  // pending_payment only because the webhook has not landed. Minting a payable
+  // replacement here lets them pay twice on a page that just told them it
+  // worked, and the live-orders guard cannot catch it - the order is still
+  // pending_payment.
+  it("never replaces a succeeded intent, and sends the buyer to the order", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_paid" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_paid",
+      status: "succeeded",
+    });
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "The payment for this order has already gone through.",
+      code: "payment_already_succeeded",
+      details: { orderId: "order-1" },
+    });
+  });
+
+  // A payment in flight has the same shape as a succeeded one: the money is on
+  // its way, so a second intent would be a second charge.
+  it("never replaces an intent that is still processing", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_inflight" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_inflight",
+      status: "processing",
+    });
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This payment is still being processed. Check your order in a moment.",
+    });
+  });
+
+  // The live-order check is a read-then-act: the session write lands after the
+  // Stripe call, so a cancellation can close the orders in between. A minted
+  // intent nobody can pay for has to be taken back out of circulation.
+  it("cancels an intent it minted after the orders closed underneath it", async () => {
+    db.orders.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This checkout has closed. Please start again from your cart.",
+    });
+    // The dead intent is not written onto the session as the one to charge.
+    expect(mockedRedis.set).not.toHaveBeenCalledWith(
+      "payment-session:session-1",
+      expect.stringContaining("pi_1"),
+      "KEEPTTL",
+    );
+  });
+
   it("asks for a session id", async () => {
     const { res } = await call({ amount: 200, sellerStripeAccountId: "acct_1" });
 

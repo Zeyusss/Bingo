@@ -16,7 +16,7 @@ import {
   releaseCouponClaim,
 } from "../../utils/coupon-claim";
 import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldRows, MAX_CHECKOUT_MS, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
-import { AuthenticatedRequest, stripe } from "./shared";
+import { AuthenticatedRequest, logger, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
 
 // An intent in one of these states has money moving or moved; the webhook owns
@@ -50,6 +50,23 @@ const slideCheckoutWindow = async (
     console.error(`Could not extend checkout session ${sessionId}:`, error);
   }
   return seconds;
+};
+
+// The buyer has already paid for this checkout: the payment succeeded and the
+// order is only waiting for its webhook. The 409 carries the order id so the
+// checkout page can open the order rather than leave them on a payment form.
+const sendAlreadyPaid = async (res: Response, sessionId: string) => {
+  const order = await prisma.orders.findFirst({
+    where: { sessionId, isDeleted: false },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  return res.status(409).json({
+    status: "error",
+    message: "The payment for this order has already gone through.",
+    code: "payment_already_succeeded",
+    ...(order?.id ? { details: { orderId: order.id } } : {}),
+  });
 };
 
 export const createPaymentIntent = async (
@@ -138,6 +155,30 @@ export const createPaymentIntent = async (
       );
     }
 
+    // A session can outlive its orders. Stripe's cancellation closes the orders
+    // waiting on an intent that was canceled - and once the session holds a
+    // replacement, that cancellation is the one this page's retry produces - so
+    // a reload or a retry while the session is still alive would otherwise mint
+    // an intent for a checkout that has nothing left to pay for. The buyer pays
+    // it, the succeeded handler finds no order to complete, and the money lands
+    // as an admin notification instead of an order. abandoned stays in the set:
+    // the succeeded handler completes abandoned orders, so they can still be
+    // paid for. Only Cancelled is final.
+    const payableOrders = await prisma.orders.count({
+      where: {
+        sessionId,
+        status: { in: ["pending_payment", "abandoned"] },
+        isDeleted: false,
+      },
+    });
+    if (!payableOrders) {
+      return sendApiError(
+        res,
+        409,
+        "This checkout has closed. Please start again from your cart."
+      );
+    }
+
     // Re-resolve prices before charging anything: the session froze prices at
     // checkout start, and a seller edit since then must not bill the stale
     // total. The buyer restarts checkout at the new prices instead.
@@ -178,6 +219,14 @@ export const createPaymentIntent = async (
     // Remounts, double clicks and retries must not mint a second chargeable
     // intent for the same checkout. Reuse the intent the session already
     // holds while it is still payable; only a changed total updates it.
+    //
+    // Only two states may be replaced, and both mean the stored intent will
+    // never take money: Stripe reports it canceled, or Stripe no longer knows
+    // it. Anything else stops here. A succeeded intent means the buyer has
+    // paid - the orders may still read pending_payment only because the webhook
+    // has not landed - and minting a payable replacement there would let them
+    // pay twice on a page that just told them it worked. processing is a
+    // payment in flight and has the same shape.
     if (session.paymentIntentId) {
       try {
         const existing = await stripe.paymentIntents.retrieve(
@@ -197,8 +246,27 @@ export const createPaymentIntent = async (
           }
           return res.send({ clientSecret: existing.client_secret });
         }
+        if (existing.status === "succeeded") {
+          return sendAlreadyPaid(res, sessionId);
+        }
+        if (existing.status === "processing") {
+          return sendApiError(
+            res,
+            409,
+            "This payment is still being processed. Check your order in a moment."
+          );
+        }
+        if (existing.status !== "canceled") {
+          // A status this code does not know: stop rather than mint a second
+          // chargeable intent on a guess.
+          return sendApiError(
+            res,
+            409,
+            "This payment could not be started again. Please check your order or start a new checkout."
+          );
+        }
       } catch (error: any) {
-        // An intent Stripe no longer knows just gets replaced below.
+        // An intent Stripe no longer knows is the other replaceable state.
         if (error?.code !== "resource_missing") throw error;
       }
     }
@@ -240,6 +308,35 @@ export const createPaymentIntent = async (
           : `pi-${sessionId}-${customerAmount}`,
       }
     );
+
+    // The live-order check above is a read-then-act, and the session write lands
+    // after the Stripe call: a cancellation can close the orders in between. So
+    // read them again now that the intent exists, and if nothing is left to pay
+    // for, take the intent back out of circulation instead of leaving a
+    // chargeable one behind. Cancelling is safe on a brand-new intent, and a
+    // cancel that fails is logged rather than swallowed: the intent is then
+    // payable and somebody has to know.
+    const liveAfterMint = await prisma.orders.count({
+      where: {
+        sessionId,
+        status: { in: ["pending_payment", "abandoned"] },
+        isDeleted: false,
+      },
+    });
+    if (!liveAfterMint) {
+      try {
+        await stripe.paymentIntents.cancel(paymentIntent.id);
+      } catch (cancelError: any) {
+        logger.error(
+          `[payment] Minted ${paymentIntent.id} for session ${sessionId} after its orders closed, and could not cancel it: ${cancelError?.message}. It is payable and needs reconciliation.`
+        );
+      }
+      return sendApiError(
+        res,
+        409,
+        "This checkout has closed. Please start again from your cart."
+      );
+    }
 
     // Remember the intent on the session: retries reuse it, and the webhook
     // can tell its own delivery apart from a second intent paid for the
@@ -350,10 +447,24 @@ export const createPaymentSession = async (
       const data = await redis.get(existingKey);
       if (data) {
         const session = JSON.parse(data);
+        // A session with nothing left to pay for must not be handed back. Its
+        // orders were closed - by a cancellation, by the sweep - and returning
+        // it here sends the buyer round the same loop one screen later: cart,
+        // checkout, the same closed session, the 409 again. Falling through is
+        // the path a changed cart already takes, and it mints a fresh session
+        // below.
+        const liveForExisting = await prisma.orders.count({
+          where: {
+            sessionId: existingSessionId,
+            status: { in: ["pending_payment", "abandoned"] },
+            isDeleted: false,
+          },
+        });
         if (
           session.userId === userId &&
           (session.shippingAddressId ?? null) === (selectedAddressId ?? null) &&
-          serializeCartForSessionCompare(session.cart) === normailizedCart
+          serializeCartForSessionCompare(session.cart) === normailizedCart &&
+          liveForExisting > 0
         ) {
           return res.status(200).json({ sessionId: existingSessionId });
         }

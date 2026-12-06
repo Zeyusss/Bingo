@@ -46,7 +46,15 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn(),
     address: { findFirst: jest.fn() },
     shops: { findMany: jest.fn() },
-    orders: { create: jest.fn(), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    orders: {
+      create: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // How many orders of a session can still be paid for. Default: one, so the
+      // reuse branch is not what the other cases are testing.
+      count: jest.fn().mockResolvedValue(1),
+      findFirst: jest.fn(),
+    },
     products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     // The release gives the units back with one raw conditional write, and asks
     // whether the counter is absent with a raw find.
@@ -688,6 +696,35 @@ describe("createPaymentSession", () => {
       (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
         status: "requires_payment_method",
       });
+    });
+
+    it("does not hand back an existing session whose orders are all cancelled", async () => {
+      // The session is alive for its ten minutes but every order behind it was
+      // closed by the cancellation. Handing it back sends the buyer round the
+      // same loop: cart, checkout, the same closed session, the closed-checkout
+      // 409 again. A fresh session is minted instead.
+      db.orders.count.mockResolvedValue(0);
+      // The same cart and address as the stored session: the reuse branch would
+      // hand it back if the orders were not the only thing standing in the way.
+      mockedRedis.get.mockImplementation(async (key: string) => {
+        if (key === "payment-session-user:user-1") return "old-session";
+        if (key === "payment-session:old-session")
+          return JSON.stringify({ ...oldSession, cart });
+        return null;
+      });
+      makeStock([], {
+        "product-a": { stock: 10, reservedStock: 0 },
+        "product-b": { stock: 10, reservedStock: 0 },
+      });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const reused = res.json.mock.calls.some(
+        (c: any[]) => c[0]?.sessionId === "old-session",
+      );
+      expect(reused).toBe(false);
+      expect(mockedRedis.setex).toHaveBeenCalled();
     });
 
     it("lets the buyer re-checkout the last unit their old session holds", async () => {
