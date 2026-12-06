@@ -231,6 +231,7 @@ const CSRF_SCOPED_FILES = [
   "apps/auth-service/src/routes/auth.routes.ts",
   "apps/blog-service/src/routes/blog.routes.ts",
   "apps/seller-service/src/routes/seller.routes.ts",
+  "apps/admin-service/src/routes/admin.routes.ts",
 ];
 
 // The checks that actually verify something, by exact name.
