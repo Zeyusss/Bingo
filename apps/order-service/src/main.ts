@@ -24,6 +24,8 @@ import './jobs/order-notifications.job';
 import './jobs/case-sweep.job';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { assertCouponUsageIndex } from './utils/coupon-usage-index';
+import { createOrderLimiter } from './utils/create-order-limiter';
+import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
 const app = express();
 
@@ -36,18 +38,27 @@ app.use(
     credentials:true,
   })
 )
+// The gateway passes the real client address in x-forwarded-for, and this route
+// limits per address, so the header is only believed from a proxy we trust. A hop
+// count would make the key client-chosen: a request arriving straight at this
+// service could send one x-forwarded-for value per attempt and get a fresh
+// bucket every time, which is the case the limiter exists to bound. A range list
+// trusts the gateway's network and ignores the header from anyone else, so a
+// direct peer is keyed by its socket address.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
+// The webhook is the only path that creates a paid order, so the limiter counts
+// the unsigned path only and never refuses a signed delivery; the comment in
+// utils/create-order-limiter.ts says why at length.
 // Deliberately before checkInternalToken: this is the Stripe webhook, authenticated
 // by createOrder with stripe-signature over the raw body, not a service token.
 // The gateway injects its internal token when proxying here, but Stripe itself
 // cannot supply it. Keep the raw parser before express.json for signature checks.
-app.post("/api/create-order", bodyParser.raw({type:"application/json"}), (req,res,next)=>{
+app.post("/api/create-order", createOrderLimiter(), bodyParser.raw({type:"application/json"}), (req,res,next)=>{
   (req as any).rawBody = req.body;
   next();
 },
 createOrder
 )
-// the gateway passes the real client address in x-forwarded-for
-app.set('trust proxy', 1);
 app.use(express.json());
 applyExpress4Compat(app);
 app.use(cookieParser())

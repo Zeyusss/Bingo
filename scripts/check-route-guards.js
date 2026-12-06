@@ -165,7 +165,7 @@ const ALLOWED = [
   { method: "PATCH", path: "/admin/api/user-notifications/:id/read", guard: "user-account", reason: "the caller's own notification" },
   { method: "DELETE", path: "/admin/api/user-notifications/:id", guard: "user-account", reason: "the caller's own notification" },
   // Registered on the app, not a router.
-  { method: "POST", path: "/order/api/create-order", reason: "the Stripe webhook: the signature is verified in the handler and Stripe carries no session" },
+  { method: "POST", path: "/order/api/create-order", reason: "the Stripe webhook: the signature is verified in the handler and Stripe carries no session; the route limits the unsigned path per address and never refuses a signed delivery (utils/create-order-limiter.ts)" },
 ];
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import express, { Request, Response, NextFunction } from "express";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
+import { parseTrustProxy } from "@packages/utils/trust-proxy";
 import cors from "cors";
 import proxy from "express-http-proxy";
 import morgan from "morgan";
@@ -187,24 +188,12 @@ app.use(
 app.use(express.json({ limit: "5mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());
-// Client address behind a load balancer or reverse proxy.
-// TRUST_PROXY accepts what Express accepts: a hop count (1), "false", or a list
-// of addresses/ranges. The default trusts only private and loopback peers, so a
-// proxy on the same network is understood, while a client connecting directly
-// from the internet cannot fake its address with an x-forwarded-for header.
-const trustProxyEnv = (process.env.TRUST_PROXY || "").trim();
-app.set(
-  "trust proxy",
-  trustProxyEnv === ""
-    ? "loopback, linklocal, uniquelocal"
-    : /^\d+$/.test(trustProxyEnv)
-      ? Number(trustProxyEnv)
-      : trustProxyEnv === "false"
-        ? false
-        : trustProxyEnv === "true"
-          ? true
-          : trustProxyEnv
-);
+// Client address behind a load balancer or reverse proxy. parseTrustProxy holds
+// the ladder, so every service reads TRUST_PROXY the same way: the default trusts
+// only private and loopback peers, a hop count or a range list is taken as given,
+// "false" trusts nothing, and "true" is refused because trusting every hop lets
+// any client pick its own rate-limit bucket with an x-forwarded-for header.
+app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
 app.use((req: Request, res: Response, next: NextFunction) => {
   req.headers['x-request-id'] = (req.headers['x-request-id'] as string) || uuidv4();
