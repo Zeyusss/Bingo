@@ -1,0 +1,109 @@
+// The refund queue's one judgement: why this order is on it.
+//
+// The list of orders is the server's; this is only the sentence an operator
+// reads next to each one, kept out of the page so it can be tested without a
+// browser. The order's own refundNote is shown underneath as the detail - it is
+// what a person needs to act, but it is not the explanation. There is no
+// refundError on an order; that field belongs to a case.
+
+export interface RefundQueueRow {
+  id: string;
+  status?: string | null;
+  paymentMethod?: string | null;
+  total?: number | null;
+  refundStatus?: string | null;
+  refundNote?: string | null;
+  refundOwedMinor?: number | null;
+  /**
+   * Whether a person can settle this row from here. The server decides: "manual"
+   * always, "pending" once the retry job has stopped, never a case's row.
+   */
+  canSettle?: boolean | null;
+  refundAttempts?: number | null;
+  refundLastAttemptAt?: string | null;
+  refundedMinor?: number | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  user?: { id?: string | null; name?: string | null; email?: string | null } | null;
+  shop?: { id?: string | null; name?: string | null } | null;
+}
+
+/**
+ * What to ask before a row is marked settled. A pending refund is one the
+ * provider took and may still be sending, and what the action records there is a
+ * payout made by hand; "Have you already sent this refund?" reads on that row as
+ * "yes, the provider sent it", the opposite of what the route writes.
+ */
+export const settleConfirmText = (refundStatus?: string | null): string =>
+  refundStatus === "pending"
+    ? "The payment provider may still be sending this refund. Continue only if you have already paid the buyer by hand: this records your payout, marks the order refunded and takes it off the queue."
+    : "Have you already sent this refund? This marks the order refunded and takes it off the queue.";
+
+/** Why a refund needs a person, in words that say what has to happen. */
+export function refundReason(order: RefundQueueRow): string {
+  switch (order.refundStatus) {
+    case "manual_pending":
+      return "A hand refund was started and has not been finished. Finish it, or record where the money went.";
+    case "manual":
+      return "The payment provider could not send this refund, so it has to be sent by hand.";
+    case "pending": {
+      const attempts = Number(order.refundAttempts ?? 0);
+      return `Automatic retries have not settled this refund after ${attempts} ${attempts === 1 ? "attempt" : "attempts"}. It needs a person now.`;
+    }
+    default:
+      return "This order has a refund that needs a person.";
+  }
+}
+
+/**
+ * What a person still has to send.
+ *
+ * refundOwedMinor is the answer: every path that commits a refund writes the
+ * whole order total into refundedMinor as a reservation, so total minus
+ * refundedMinor read zero on exactly the rows this queue holds. The subtraction
+ * stays as the fallback for a row written before refundOwedMinor existed, and
+ * it is only trusted when it is positive.
+ */
+export function refundOutstanding(order: RefundQueueRow): number | null {
+  const raw = order.refundOwedMinor;
+  const total = Number(order.total ?? 0);
+  const recorded = raw === null || raw === undefined ? null : Number(raw);
+
+  if (recorded !== null && Number.isFinite(recorded) && recorded > 0) return recorded / 100;
+
+  // A queued row with no usable amount: absent, or the 0 the old arithmetic
+  // wrote from a reservation. That is not "nothing owed" - it is "nobody
+  // recorded what to send" - and the screen has to say so rather than clear it.
+  // refundedMinor cannot fill the gap: it holds the whole total on these rows as
+  // a reservation, not money that went out.
+  // Every state the queue holds, not only the hand refunds: a pending refund is
+  // in the queue because it stopped retrying, so the money is not back either, and
+  // the subtraction reads zero there for the same reason.
+  if (
+    order.refundStatus === "manual" ||
+    order.refundStatus === "manual_pending" ||
+    order.refundStatus === "pending"
+  ) {
+    return null;
+  }
+
+  // The states that are not a hand refund: what went back is real, so it is
+  // subtracted.
+  const refunded = Number(order.refundedMinor ?? 0) / 100;
+  const outstanding = total - refunded;
+  return outstanding > 0 ? outstanding : 0;
+}
+
+/** "3 days ago", "just now": how long the money has been waiting. */
+export function waitedFor(since?: string | null): string {
+  if (!since) return "not attempted yet";
+  const at = new Date(since).getTime();
+  if (!Number.isFinite(at)) return "not attempted yet";
+  const minutes = Math.floor((Date.now() - at) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
+}

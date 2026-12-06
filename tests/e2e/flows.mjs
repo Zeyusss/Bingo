@@ -1008,6 +1008,393 @@ await check("a live refund nobody can attribute stops another one being issued",
   expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
 });
 
+// ---------- the refund queue reads real orders ----------
+// The queue's select is the one thing a mocked client cannot check. A field that
+// does not exist on the model makes Prisma reject the whole query, so the screen
+// reads "could not be read" for every admin while every unit test stays green.
+// Four shapes are seeded as real rows and read back through the gateway.
+await check("the refund queue lists the refunds a person must settle, with their reasons", async () => {
+  // A card refund the job stopped retrying, on an intent whose only refund was
+  // cancelled. That is the shape the probe used to issue a fresh refund from: the
+  // route asks the provider before recording a hand payout, so the row has to
+  // look like a card order for that question to mean anything, and the cancelled
+  // attempt is what makes the old repair path reachable.
+  const stuckIntent = `pi_queue_stuck_${run}`;
+  const stuck = await seedConfirmationOrder("queue-stuck", {
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundAttempts: 4,
+    refundLastAttemptAt: new Date(Date.now() - 3600_000),
+    paymentMethod: "card",
+    paymentIntentId: stuckIntent,
+  });
+  // The same row, except the provider did send the refund and only the status
+  // write was lost. Settling it by hand would pay the buyer twice.
+  const providerIntent = `pi_queue_provider_${run}`;
+  const stuckProvider = await seedConfirmationOrder("queue-stuck-provider", {
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundAttempts: 4,
+    refundLastAttemptAt: new Date(Date.now() - 3600_000),
+    paymentMethod: "card",
+    paymentIntentId: providerIntent,
+  });
+  stripeStub.seedRefund(stuckIntent, {
+    amount: Math.round(state.productA.regular_price * 100),
+    status: "cancelled",
+    metadata: { orderId: stuck.id },
+  });
+  stripeStub.seedRefund(providerIntent, {
+    amount: Math.round(state.productA.regular_price * 100),
+    status: "succeeded",
+    metadata: { orderId: stuckProvider.id },
+  });
+  // What the job writes when it commits a refund to a hand: the whole total as a
+  // reservation, and the amount a person still has to send.
+  const manual = await seedConfirmationOrder("queue-manual", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundNote: "The payment provider did not send this refund.",
+    refundedMinor: Math.round(state.productA.regular_price * 100),
+    refundOwedMinor: Math.round(state.productA.regular_price * 100),
+  });
+  const handPending = await seedConfirmationOrder("queue-manual-pending", {
+    status: "Cancelled",
+    refundStatus: "manual_pending",
+    refundNote: "A hand refund was started and has not been finished.",
+  });
+  const inFlight = await seedConfirmationOrder("queue-in-flight", {
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundAttempts: 1,
+  });
+
+  const r = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
+  expectStatus(r, [200], "refund queue read");
+  const rows = r.json?.orders ?? [];
+  const byId = new Map(rows.map((o) => [o.id, o]));
+
+  for (const o of [stuck, manual, handPending]) {
+    expect(byId.has(o.id), `order ${o.id} (${o.refundStatus}) is not in the queue`);
+  }
+  // A pending refund the job has only tried once is still in flight, not work.
+  expect(!byId.has(inFlight.id), "a pending refund still being retried is in the queue");
+
+  // The reason has to be on the row: a blank line where the reason goes is worse
+  // than no queue at all.
+  expect(
+    byId.get(manual.id).refundNote === "The payment provider did not send this refund.",
+    `the manual row's note is ${byId.get(manual.id).refundNote}`,
+  );
+  expect(
+    byId.get(handPending.id).refundNote === "A hand refund was started and has not been finished.",
+    `the manual_pending row's note is ${byId.get(handPending.id).refundNote}`,
+  );
+  // total is the order's own field. The select asked for totalAmount, which does
+  // not exist, and that rejected the query.
+  expect(
+    byId.get(manual.id).total === state.productA.regular_price,
+    `the row's total is ${byId.get(manual.id).total}, expected ${state.productA.regular_price}`,
+  );
+  expect(
+    typeof r.json?.total === "number" && r.json.total >= 3,
+    `the queue reports total ${JSON.stringify(r.json?.total)}`,
+  );
+
+  // A buyer must not be able to read the queue.
+  const asUser = await call("GET", "/order/api/admin-refunds-needing-attention", { jar: userJar });
+  expect(
+    asUser.status === 403 || asUser.status === 401,
+    `a buyer read the admin refund queue: ${asUser.status}`,
+  );
+
+  // A row has to be able to leave, or the list only ever grows. The job marks an
+  // order "manual" and no case owns it, so this route is the only clear it has.
+  const owedBefore = byId.get(manual.id).refundOwedMinor;
+  expect(owedBefore > 0, `the manual row owes ${owedBefore}, so the queue cannot show what to send`);
+  const settled = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
+  expectStatus(settled, [200], "settle a hand refund");
+  const after = await prisma.orders.findUnique({ where: { id: manual.id } });
+  expect(after.refundStatus === "refunded", `after settling the order is ${after.refundStatus}`);
+  expect(after.refundOwedMinor == null, `after settling the owed amount is ${after.refundOwedMinor}`);
+  // The committed amount stays recorded: settling confirms it, it does not add
+  // a second payout.
+  expect(
+    after.refundedMinor === Math.round(state.productA.regular_price * 100),
+    `after settling refundedMinor is ${after.refundedMinor}`,
+  );
+  const reread = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
+  expect(
+    !(reread.json?.orders ?? []).some((o) => o.id === manual.id),
+    "the settled order is still in the queue",
+  );
+  // Settling twice is refused rather than writing a second time.
+  const twice = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
+  expect(twice.status === 409, `settling the same order twice answered ${twice.status}`);
+
+  // A pending refund the job has stopped retrying is a person's to finish:
+  // attempt 4 is the last one it grants a backoff for, so nothing will ever send
+  // it again. The server says so on the row, and the route has to agree - a
+  // button the route refuses is worse than no button.
+  expect(
+    byId.get(stuck.id).canSettle === true,
+    `a stuck pending row says canSettle=${byId.get(stuck.id).canSettle}`,
+  );
+  expect(
+    byId.get(handPending.id).canSettle === false,
+    `a case's row says canSettle=${byId.get(handPending.id).canSettle}`,
+  );
+  // A pending refund the job is still retrying stays the job's: settling it by
+  // hand would race the next attempt.
+  const liveSettle = await call("POST", `/order/api/admin-settle-refund/${inFlight.id}`, { jar: adminJar });
+  expect(
+    liveSettle.status === 409 && /retrying/i.test(JSON.stringify(liveSettle.json)),
+    `settling a live pending refund answered ${liveSettle.status}: ${JSON.stringify(liveSettle.json)}`,
+  );
+  // The question must not move money: an intent whose refunds all failed used to
+  // get a fresh refund created from this click.
+  const refundCreatesBefore = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds").length;
+  const stuckSettle = await call("POST", `/order/api/admin-settle-refund/${stuck.id}`, { jar: adminJar });
+  expectStatus(stuckSettle, [200], "settle a stuck pending refund");
+  const refundCreates = stripeStub.calls
+    .filter((c) => c.method === "POST" && c.path === "/v1/refunds")
+    .slice(refundCreatesBefore);
+  expect(
+    refundCreates.length === 0,
+    `settling by hand issued ${refundCreates.length} refund(s) at the provider: ${JSON.stringify(refundCreates.map((c) => c.params))}`,
+  );
+  expect(
+    stuckSettle.json?.providerRefund !== true,
+    `the provider had no refund for this order, but the route answered ${JSON.stringify(stuckSettle.json)}`,
+  );
+  const stuckAfter = await prisma.orders.findUnique({ where: { id: stuck.id } });
+  expect(
+    stuckAfter.refundStatus === "refunded",
+    `after settling a stuck refund the order is ${stuckAfter.refundStatus}`,
+  );
+  const stuckLedger = await prisma.ledger_entries.findFirst({
+    where: { orderId: stuck.id },
+    orderBy: { createdAt: "desc" },
+  });
+  expect(stuckLedger, "settling a stuck pending refund wrote no ledger row");
+  expect(
+    stuckLedger.entryType === "cod_settlement" &&
+      stuckLedger.amountMinor === Math.round(state.productA.regular_price * 100),
+    `the stuck refund's ledger row is ${stuckLedger.entryType} for ${stuckLedger.amountMinor}`,
+  );
+
+  // The provider did send this one. The route asks before recording anything, so
+  // it marks the order refunded and writes no hand payout.
+  const providerSettle = await call("POST", `/order/api/admin-settle-refund/${stuckProvider.id}`, { jar: adminJar });
+  expectStatus(providerSettle, [200], "settle a stuck pending refund the provider already sent");
+  expect(
+    providerSettle.json?.providerRefund === true,
+    `the route recorded a hand payout over a refund the provider sent: ${JSON.stringify(providerSettle.json)}`,
+  );
+  const providerAfter = await prisma.orders.findUnique({ where: { id: stuckProvider.id } });
+  expect(
+    providerAfter.refundStatus === "refunded" && providerAfter.refundOwedMinor == null,
+    `the provider-refunded order is ${providerAfter.refundStatus} owing ${providerAfter.refundOwedMinor}`,
+  );
+  const providerLedger = await prisma.ledger_entries.findFirst({ where: { orderId: stuckProvider.id } });
+  expect(
+    !providerLedger,
+    `a hand payout was recorded for an order the provider had already refunded: ${providerLedger?.entryType} ${providerLedger?.amountMinor}`,
+  );
+
+  // The shape every order already in the queue had on the day this shipped: no
+  // recorded owed amount, and refundedMinor holding the whole total as a
+  // reservation. The payout must still be recorded for the whole order.
+  const legacy = await seedConfirmationOrder("queue-legacy", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundedMinor: Math.round(state.productA.regular_price * 100),
+  });
+  const legacyRow = (r.json?.orders ?? []).concat(
+    (await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar })).json?.orders ?? [],
+  ).find((o) => o.id === legacy.id);
+  expect(legacyRow, "the pre-deploy row is not in the queue");
+  expect(
+    legacyRow.refundOwedMinor == null,
+    `the pre-deploy row already has an owed amount: ${legacyRow.refundOwedMinor}`,
+  );
+  const legacySettle = await call("POST", `/order/api/admin-settle-refund/${legacy.id}`, { jar: adminJar });
+  expectStatus(legacySettle, [200], "settle a pre-deploy row");
+  expect(
+    legacySettle.json?.amountMinor === Math.round(state.productA.regular_price * 100),
+    `a pre-deploy row settled for ${legacySettle.json?.amountMinor} instead of the whole order`,
+  );
+  const ledger = await prisma.ledger_entries.findFirst({
+    where: { orderId: legacy.id },
+    orderBy: { createdAt: "desc" },
+  });
+  expect(ledger, "settling a pre-deploy row wrote no ledger row");
+  expect(
+    ledger.entryType === "cod_settlement" &&
+      ledger.amountMinor === Math.round(state.productA.regular_price * 100),
+    `the ledger row is ${ledger.entryType} for ${ledger.amountMinor}`,
+  );
+});
+
+// The backfill that prices the rows already in the queue, run for real against
+// the database it will run against once. Three shapes: a manual row with no
+// amount, a manual_pending row whose owning case decided 20000 beside a newer
+// case with no decision, and a manual_pending row whose case was already settled.
+await check("the refund-owed backfill prices the right case and finishes a settled one", async () => {
+  const totalMinor = Math.round(state.productA.regular_price * 100);
+  const manualNoAmount = await seedConfirmationOrder("bf-manual", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundedMinor: totalMinor,
+  });
+  const ownerCase = await prisma.order_cases.create({
+    data: {
+      orderId: (await seedConfirmationOrder("bf-owner-case", {
+        status: "Cancelled",
+        refundStatus: "manual_pending",
+      })).id,
+      userId: state.userId,
+      shopId: state.shopId,
+      // Required on order_cases: a case always comes from a help request, and it
+      // carries that request's type.
+      helpRequestId: crypto.randomBytes(12).toString("hex"),
+      type: "not_received",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      decisionAmountMinor: 20000,
+      refundStatus: "manual_pending",
+    },
+  });
+  const ownedOrder = await prisma.orders.update({
+    where: { id: ownerCase.orderId },
+    data: { openCaseId: ownerCase.id, refundedMinor: totalMinor },
+  });
+  // A newer case on the same order with no decision: the old script took the
+  // newest case and priced from nothing.
+  await prisma.order_cases.create({
+    data: {
+      orderId: ownedOrder.id,
+      userId: state.userId,
+      shopId: state.shopId,
+      helpRequestId: crypto.randomBytes(12).toString("hex"),
+      type: "not_received",
+      status: "awaiting_seller",
+    },
+  });
+  const settledOrder = await seedConfirmationOrder("bf-settled", {
+    status: "Cancelled",
+    refundStatus: "manual_pending",
+    refundedMinor: totalMinor,
+  });
+  await prisma.order_cases.create({
+    data: {
+      orderId: settledOrder.id,
+      userId: state.userId,
+      shopId: state.shopId,
+      helpRequestId: crypto.randomBytes(12).toString("hex"),
+      type: "not_received",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      decisionAmountMinor: 30000,
+      refundStatus: "manual_settled",
+    },
+  });
+
+  // An order document with no isDeleted field at all - what a row written outside
+  // Prisma looks like. No typed Prisma filter reaches it (false, not: true and
+  // NOT { isDeleted: true } all miss it, and isSet is refused on a required
+  // field), so the queue cannot see it until the repair writes false on it. The
+  // queue read is exercised against the real client while the document is in
+  // this state: if the filter it uses throws, this goes red here.
+  const bare = await seedConfirmationOrder("bf-no-isdeleted", {
+    status: "Cancelled",
+    refundStatus: "manual",
+    refundOwedMinor: 24000,
+  });
+  await prisma.$runCommandRaw({
+    update: "orders",
+    updates: [{ q: { _id: { $oid: bare.id } }, u: { $unset: { isDeleted: "" } } }],
+  });
+  const queueIds = async () =>
+    ((await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar })).json?.orders ?? []);
+  const beforeRepair = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
+  expectStatus(beforeRepair, [200], "refund queue read with a document that has no isDeleted");
+  expect(
+    !(beforeRepair.json?.orders ?? []).some((o) => o.id === bare.id),
+    "an order with no isDeleted field is in the queue before the repair",
+  );
+
+  const runScript = (args) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, ["scripts/backfill-refund-owed.js", ...args], {
+        env: process.env,
+      });
+      let out = "";
+      child.stdout.on("data", (d) => (out += String(d)));
+      child.stderr.on("data", (d) => (out += String(d)));
+      child.on("close", (code) => resolve({ code, out }));
+    });
+
+  // Report only by default: nothing may be written by a run that was only
+  // looking.
+  const reportOnly = await runScript([]);
+  expect(reportOnly.code === 0, `report-only run exited ${reportOnly.code}: ${reportOnly.out}`);
+  const untouched = await prisma.orders.findUnique({ where: { id: manualNoAmount.id } });
+  expect(
+    untouched.refundOwedMinor == null,
+    `a report-only run wrote ${untouched.refundOwedMinor}`,
+  );
+  // Report-only means report-only for the repair too: the document still has no
+  // isDeleted field.
+  expect(
+    /with no isDeleted field/.test(reportOnly.out),
+    `a report-only run did not report the documents with no isDeleted: ${reportOnly.out.slice(0, 300)}`,
+  );
+  const bareBefore = (
+    await prisma.$runCommandRaw({ find: "orders", filter: { _id: { $oid: bare.id } }, limit: 1 })
+  ).cursor.firstBatch[0];
+  expect(
+    !("isDeleted" in bareBefore),
+    `a report-only run wrote isDeleted ${bareBefore.isDeleted}`,
+  );
+
+  const applied = await runScript(["--apply"]);
+  expect(applied.code === 0, `backfill exited ${applied.code}: ${applied.out}`);
+
+  const priced = await prisma.orders.findUnique({ where: { id: manualNoAmount.id } });
+  expect(priced.refundOwedMinor === totalMinor, `the manual row priced at ${priced.refundOwedMinor}, expected ${totalMinor}`);
+  const fromOwner = await prisma.orders.findUnique({ where: { id: ownedOrder.id } });
+  expect(
+    fromOwner.refundOwedMinor === 20000,
+    `the manual_pending row priced at ${fromOwner.refundOwedMinor}, expected the owning case's 20000`,
+  );
+  const finished = await prisma.orders.findUnique({ where: { id: settledOrder.id } });
+  expect(
+    finished.refundStatus === "refunded" && finished.refundOwedMinor == null,
+    `a settled case left the order ${finished.refundStatus} with owed ${finished.refundOwedMinor}`,
+  );
+
+  // The repair is what makes the document reachable: false on it, and the queue
+  // read now returns it as a row a person can settle.
+  const bareAfter = (
+    await prisma.$runCommandRaw({ find: "orders", filter: { _id: { $oid: bare.id } }, limit: 1 })
+  ).cursor.firstBatch[0];
+  expect(
+    bareAfter.isDeleted === false,
+    `after --apply the document's isDeleted is ${JSON.stringify(bareAfter.isDeleted)}`,
+  );
+  const repairedRow = (await queueIds()).find((o) => o.id === bare.id);
+  expect(repairedRow, "the repaired order is still not in the queue");
+  expect(
+    repairedRow.canSettle === true,
+    `the repaired row says canSettle=${repairedRow.canSettle}`,
+  );
+
+  // Idempotent: a second run has nothing to write.
+  const again = await runScript(["--apply"]);
+  expect(/wrote 0/.test(again.out), `a second run wrote something: ${again.out.slice(-200)}`);
+});
+
 // A real checkout creates the intent with the seller's destination and the
 // platform's application fee (payment.ts:195-207). Refunding one of those
 // without reverse_transfer and refund_application_fee takes the buyer's money

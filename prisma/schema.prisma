@@ -459,6 +459,20 @@ model orders {
   // existed read as "never tried".
   refundAttempts          Int?
   refundLastAttemptAt     DateTime?
+  // Why a refund needs a person, in the words that person needs: the provider's
+  // refusal, or the reason no automatic refund could be made. Written in the
+  // same update that moves refundStatus to manual or manual_pending, so the
+  // queue shows a reason on exactly the rows that need one instead of a blank
+  // line where the reason should be. Nullable: a refund settled before this
+  // existed reads as "no note recorded", which is the truth about it.
+  refundNote              String?
+  // What a person still has to send for this order, in minor units, recorded
+  // when the refund is committed to a hand. refundedMinor cannot answer this:
+  // every path that commits a refund writes the whole order total there as a
+  // reservation, so total minus refundedMinor reads zero on exactly the rows the
+  // queue holds. Nullable: a row that needs no hand has nothing owed, and an
+  // order from before this existed falls back to total less refundedMinor.
+  refundOwedMinor         Int?
   // When the abandonment sweep last looked at this order and left it alone,
   // because its payment intent was still live. Without it the sweep page
   // never rotates: a skipped order is skipped without a write, so its sort
@@ -507,6 +521,9 @@ model orders {
   @@index([notifiedAt, notifyPendingAt])
   // charge.refunded looks an order up by the intent Stripe names.
   @@index([paymentIntentId])
+  // The refund queue's query: the statuses it lists, in the order it lists
+  // them (oldest attempt first), so it is not a collection scan.
+  @@index([refundStatus, refundLastAttemptAt])
   // One order per shop per checkout session. A retry after an unknown commit
   // re-runs the reservation (which is idempotent) and would otherwise create a
   // second set of orders for the same session; this makes that fail loudly.

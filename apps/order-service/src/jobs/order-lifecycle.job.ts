@@ -699,6 +699,11 @@ export type PendingRefundOrder = {
   updatedAt: Date;
   refundAttempts?: number | null;
   refundLastAttemptAt?: Date | null;
+  // What is already recorded against the order, and the last thing the provider
+  // said. Both are read by the sweep and written back into the queue row.
+  refundedMinor?: number | null;
+  refundNote?: string | null;
+  refundOwedMinor?: number | null;
 };
 
 export type SettleRefundDeps = {
@@ -740,6 +745,16 @@ export const settlePendingRefund = async (
   const now = deps.now ?? Date.now();
   const db = deps.prisma;
   const attempts = order.refundAttempts ?? 0;
+  // What a person would still have to send: the order total less whatever has
+  // already gone back. refundedMinor alone cannot say it, because every commit
+  // writes the whole total there as a reservation.
+  // A recorded owed amount is the answer. Without one the owed amount is the
+  // whole order: every path that commits a refund writes the whole total into
+  // refundedMinor as a reservation, not as money that went out, so subtracting it
+  // read zero on exactly the rows that owe everything - and the job then flipped
+  // them to manual with owed 0.
+  const recordedOwed = Math.round(Number(order.refundOwedMinor ?? 0));
+  const owedMinor = recordedOwed > 0 ? recordedOwed : orderTotalMinor(order.total);
 
   const notifyBuyer = async (title: string, message: string) => {
     if (!order.userId) return;
@@ -816,7 +831,17 @@ export const settlePendingRefund = async (
       where: { id: order.id, refundStatus: 'pending' },
       // A person owes this money, so the order records the amount committed: a
       // case must not decide the same total again on top of it.
-      data: { refundStatus: 'manual', refundedMinor: orderTotalMinor(order.total) },
+      data: {
+        refundStatus: 'manual',
+        refundedMinor: orderTotalMinor(order.total),
+        // Why the queue row exists, written with the status that puts it there.
+        refundOwedMinor: owedMinor,
+        // The provider's own last words when there are any: a queue row with a
+        // blank reason is worse than no queue.
+        refundNote: order.refundNote
+          ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
+          : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
+      },
     });
     if (marked.count !== 1) return { state: 'skipped' };
 
@@ -916,7 +941,12 @@ export const settlePendingRefund = async (
       where: { id: order.id, refundStatus: 'pending' },
       // "manual" still commits the whole order to a refund: a person owes the
       // buyer that money, and a case must not decide it again on top.
-      data: { refundStatus: 'manual', refundedMinor: orderTotalMinor(order.total) },
+      data: {
+        refundStatus: 'manual',
+        refundedMinor: orderTotalMinor(order.total),
+        refundOwedMinor: owedMinor,
+        refundNote: `The payment provider has nothing to refund for this order (${result.message}), so a person has to settle it.`,
+      },
     });
     deps.logger.error(
       `[order-lifecycle] Order ${order.id} has nothing to refund at the provider (${result.message}); marked refundStatus "manual".`,
@@ -928,6 +958,14 @@ export const settlePendingRefund = async (
     return { state: 'manual' };
   } catch (error) {
     deps.logger.error(`[order-lifecycle] Retry of the refund for order ${order.id} failed: ${error}`);
+    // The provider's answer is kept on the order, not only in the log: if this
+    // order ends up with a person, the queue has to say what the provider said.
+    await db.orders
+      .updateMany({
+        where: { id: order.id, refundStatus: 'pending' },
+        data: { refundNote: `The last refund attempt failed: ${String((error as any)?.message ?? error)}` },
+      })
+      .catch(() => { /* the note is a nicety; the retry already counted */ });
     if (attempts === 0) {
       await notifyBuyer(
         'Your refund is still being sorted out',
@@ -965,6 +1003,11 @@ export const reconcileRefundsJob = cron.schedule('*/30 * * * *', trackedRun('ord
         updatedAt: true,
         refundAttempts: true,
         refundLastAttemptAt: true,
+        // What is already recorded against the order, and the last thing the
+        // provider said: the queue row's amount and reason are built from both.
+        refundedMinor: true,
+        refundNote: true,
+        refundOwedMinor: true,
       },
       take: 50,
     });

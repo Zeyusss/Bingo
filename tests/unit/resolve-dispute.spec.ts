@@ -201,7 +201,7 @@ describe("a card order cancelled for the buyer", () => {
       paymentIntentId: "pi_1",
       total: 250,
     });
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00 } });
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null } });
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
@@ -263,14 +263,20 @@ describe("a card order cancelled for the buyer", () => {
     mockRefundAlreadyIssued.mockResolvedValue(true);
     await run("cancel-refund", card);
 
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00 } });
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null } });
   });
 
   it("marks the refund manual, and says so, when nothing could be refunded automatically", async () => {
     mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
     await run("cancel-refund", { ...card, paymentIntentId: null });
 
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "manual", refundedMinor: 250_00 } });
+    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: {
+      refundStatus: "manual",
+      refundedMinor: 250_00,
+      // The queue shows the provider's own words and what is still to be sent.
+      refundNote: "no payment intent",
+      refundOwedMinor: 250_00,
+    } });
     expect(messageOf()).not.toContain("was refunded");
   });
 

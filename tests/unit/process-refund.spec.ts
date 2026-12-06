@@ -169,6 +169,20 @@ describe("refundAlreadyIssued", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("issues nothing when the caller only wants to know, and says nothing was issued", async () => {
+    // The admin settle route asks with repair: false. With the repair left on, a
+    // click that was recording a hand payout issued a real refund through Stripe
+    // and wrote no ledger row - the money moved and nothing recorded it.
+    list.mockResolvedValue({ data: [{ id: "re_1", status: "cancelled", amount: 12345 }] });
+    expect(await refundAlreadyIssued({ ...order, total: 500 }, { repair: false })).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+
+    // The job's own question still repairs: that is how a refund whose every
+    // attempt failed gets sent.
+    expect(await refundAlreadyIssued({ ...order, total: 500 })).toBe(true);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it("retries with a fresh key, scoped to the order's share, when every attempt failed", async () => {
     list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
     expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(true);

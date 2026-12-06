@@ -343,6 +343,14 @@ export const reopenCase = async (req: Request, res: Response) => {
         where: { id: orderCase.id },
         data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null, refundStatus: null, decisionAmountMinor: null },
       });
+      // The order leaves the queue with the decision that put it there: a
+      // reopened case has no hand refund waiting, and a row nobody can clear is
+      // a list nobody can finish. Guarded, so an order a person settled by hand
+      // in the meantime is left alone.
+      await tx.orders.updateMany({
+        where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+        data: { refundStatus: null, refundOwedMinor: null, refundNote: null },
+      });
       await tx.case_events.create({
         data: {
           caseId: orderCase.id,

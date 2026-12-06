@@ -107,7 +107,17 @@ describe("charge.refunded", () => {
       // refundedMinor is what a case decision caps itself at. The order's own
       // total is what it refunded: the charge's figure is the sum across every
       // order on the payment and would tell each of them it had refunded the lot.
-      data: { refundStatus: "refunded", refundedMinor: 250_00, updatedAt: expect.any(Date) },
+      //
+      // The owed amount and the note are cleared with it: the queue prices a
+      // pending row, so a refund that lands here after one was priced would
+      // otherwise leave an amount to send on a row that owes nothing.
+      data: {
+        refundStatus: "refunded",
+        refundedMinor: 250_00,
+        refundOwedMinor: null,
+        refundNote: null,
+        updatedAt: expect.any(Date),
+      },
     });
   });
 

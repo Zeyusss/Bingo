@@ -5,6 +5,12 @@ export interface RequestOptions {
   retries?: number;
   timeout?: number;
   deduplicationKey?: string;
+  /**
+   * A request the person on this screen did not make - a background refresh -
+   * says nothing when it fails. The page that asked for it owns what is shown,
+   * so the shared 5xx and 429 toasts stay quiet for it.
+   */
+  quiet?: boolean;
 }
 
 export interface QueuedRequest {
@@ -244,6 +250,9 @@ class RequestManager {
       const requestPromise = configuredAxiosInstance.direct({
         url,
         timeout: options.timeout,
+        // The response interceptor reads this off the request config, so it has
+        // to travel with the request and not only in the queue's options.
+        ...(options.quiet ? { quiet: true } : {}),
         ...config
       });
 

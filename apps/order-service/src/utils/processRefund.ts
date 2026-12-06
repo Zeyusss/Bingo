@@ -158,12 +158,20 @@ export const processRefund = async (
  * null = could not tell - including when the intent carries live refunds that
  * cannot be attributed to this order, where issuing one would pay the buyer twice.
  */
-export const refundAlreadyIssued = async (order: {
-  id?: string;
-  paymentMethod: string | null;
-  paymentIntentId: string | null;
-  total?: number;
-}): Promise<boolean | null> => {
+export const refundAlreadyIssued = async (
+  order: {
+    id?: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+    total?: number;
+  },
+  // A caller that only wants to know the provider's state passes repair: false.
+  // The reconciliation job wants the repair - it is how a refund whose every
+  // attempt failed gets sent - but an admin recording a hand payout must never
+  // issue one: that moved real money and recorded nothing, on exactly the rows
+  // this question exists for.
+  options: { repair?: boolean } = {},
+): Promise<boolean | null> => {
   const method = order.paymentMethod?.toLowerCase() ?? "";
   if (isCashOnDelivery(order.paymentMethod)) {
     return false;
@@ -241,8 +249,12 @@ export const refundAlreadyIssued = async (order: {
     return null;
   }
 
-  // Every attempt on this intent failed or was cancelled: nothing moved, so one
-  // more attempt for this order's own share is safe.
+  // Every attempt on this intent failed or was cancelled: nothing moved. The job
+  // sends one more attempt for this order's own share here; a read-only caller is
+  // told that, so it can record the payout by hand instead of issuing a refund
+  // nobody asked it for.
+  if (options.repair === false) return false;
+
   try {
     await stripe.refunds.create(
       await refundBody({ id: order.id, paymentIntentId: order.paymentIntentId }, expected),

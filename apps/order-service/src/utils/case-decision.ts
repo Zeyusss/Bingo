@@ -232,6 +232,12 @@ export const settleManualRefund = async (input: {
       where: { id: input.caseId },
       data: { refundStatus: "manual_settled", refundReference: input.reference ?? null },
     });
+    // The order leaves the queue in the same transaction that records the
+    // settlement: a row that cannot be cleared is a list nobody can finish.
+    await tx.orders.updateMany({
+      where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+      data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+    });
     await tx.case_events.create({
       data: {
         caseId: input.caseId,
@@ -594,6 +600,17 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               // refundedMinor was written by recordRefundedMinor above, as an
               // increment, so nothing here assigns over it.
               ...(check.refunds ? { refundStatus } : {}),
+              // A hand refund is the case the queue exists for, so it carries
+              // its reason on the order rather than only on the case.
+              ...(check.refunds && refundStatus === "manual_pending"
+                ? {
+                    refundNote: providerError
+                      ? `A hand refund was started and has not been finished: ${providerError}`
+                      : "A hand refund was started and has not been finished.",
+                    // The decision's own amount is what the person has to send.
+                    refundOwedMinor: check.amountMinor,
+                  }
+                : {}),
             },
           });
           return { capRefusal: null };

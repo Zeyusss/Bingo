@@ -11,7 +11,13 @@ export { updateDeliveryStatus } from "./orders";
 export { confirmDeliveryReceived, disputeDelivery, resolveDeliveryDispute } from "./orders";
 export { getUserOrders } from "./orders";
 export { getRecentOrders } from "./orders";
-export { getAdminOrders } from "./orders";
+export {
+  getAdminOrders,
+  getRefundsNeedingAttention,
+  settleManualOrderRefund,
+  REFUND_QUEUE_STATUSES,
+  REFUND_QUEUE_STUCK_ATTEMPTS,
+} from "./orders";
 export { cancelOrder } from "./orders";
 export { resendOrderConfirmation } from "./order-confirmation";
 export { getSellerAbandonmentAnalytics } from "./analytics";

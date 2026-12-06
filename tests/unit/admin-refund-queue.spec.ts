@@ -1,0 +1,964 @@
+// The refund queue: the refunds that need a person have to land on a screen.
+//
+// Nothing in admin-ui read refundStatus, so a refund the provider could not
+// settle existed only as a notification that scrolled away. The list behind the
+// screen is what these tests cover: which orders it holds, what it returns, and
+// that it is paginated rather than unbounded.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+}));
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
+    orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    ledger_entries: { create: jest.fn() },
+  };
+  // The settle route writes the order and the ledger row in one transaction.
+  client.$transaction = jest.fn((fn: any) => fn(client));
+  return { __esModule: true, default: client };
+});
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  return { createLogger: () => logger };
+});
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: jest.fn(),
+  refundAlreadyIssued: jest.fn(),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { refundAlreadyIssued } from "../../apps/order-service/src/utils/processRefund";
+import {
+  getRefundsNeedingAttention,
+  settleManualOrderRefund,
+  REFUND_QUEUE_STATUSES,
+  REFUND_QUEUE_STUCK_ATTEMPTS,
+} from "../../apps/order-service/src/controllers/order";
+
+const db = prisma as any;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const call = (query: any = {}) => {
+  const req: any = { query };
+  const res = makeRes();
+  return getRefundsNeedingAttention(req, res, jest.fn()).then(() => res);
+};
+
+const body = (res: any) => res.json.mock.calls[0][0];
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([]);
+  db.orders.count.mockResolvedValue(0);
+  // The provider reports no refund on the order unless a test says otherwise.
+  (refundAlreadyIssued as jest.Mock).mockResolvedValue(false);
+});
+
+describe("getRefundsNeedingAttention", () => {
+  it("holds the refunds a person has to act on, and the ones retrying cannot fix", async () => {
+    await call();
+
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    // A plain false, and nothing else: Prisma refuses `isSet` on this required
+    // field, and `false`, `not: true` and `NOT: { isDeleted: true }` all miss a
+    // document that has no isDeleted. The backfill repairs those in raw Mongo.
+    expect(where.isDeleted).toBe(false);
+    expect(where).not.toHaveProperty("AND");
+    expect(JSON.stringify(where)).not.toContain("isSet");
+    expect(where.OR).toContainEqual({
+      refundStatus: { in: [...REFUND_QUEUE_STATUSES] },
+    });
+    // A "pending" refund that the job has retried this many times is not still
+    // in flight; it belongs in the same queue.
+    expect(where.OR).toContainEqual({
+      refundStatus: "pending",
+      refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
+    });
+    expect(REFUND_QUEUE_STATUSES).toEqual(["manual", "manual_pending"]);
+    // REFUND_RETRY_BACKOFF_MS in the job has four steps, so attempt 4 is the
+    // first one it will never retry. A queue that waits for 5 lists a refund
+    // nobody is working on.
+    expect(REFUND_QUEUE_STUCK_ATTEMPTS).toBe(4);
+  });
+
+  it("returns what a person working the queue needs, and not the whole order", async () => {
+    db.orders.count.mockResolvedValue(1);
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "o1",
+        status: "Cancelled",
+        refundStatus: "manual",
+        refundNote: "transfer_reversal_failed",
+        total: 400,
+        user: { id: "u1", name: "Buyer", email: "b@example.com" },
+        shop: { id: "s1", name: "Shop" },
+      },
+    ]);
+
+    const res = await call();
+
+    const select = db.orders.findMany.mock.calls[0][0].select;
+    for (const field of [
+      "id",
+      "status",
+      "refundStatus",
+      "refundNote",
+      "refundOwedMinor",
+      "refundAttempts",
+      "refundLastAttemptAt",
+      "refundedMinor",
+      "total",
+    ]) {
+      // The column names are checked against the real schema by the e2e phase in
+      // tests/e2e/flows.mjs: asking for a field that does not exist makes Prisma
+      // reject the whole query, which a mocked client cannot show.
+
+      expect(select[field]).toBe(true);
+    }
+    // The buyer and the shop come as the three fields the queue shows, not as
+    // whole rows.
+    expect(select.user.select).toEqual({ id: true, name: true, email: true });
+    expect(select.shop.select).toEqual({ id: true, name: true });
+    // The queue has no use for addresses or line items, and a screen that
+    // carries them is a screen that leaks them.
+    expect(select.items).toBeUndefined();
+    expect(select.shippingAddress).toBeUndefined();
+    expect(select.paymentIntentId).toBeUndefined();
+    // There is no refundError on an order; it belongs to order_cases, and
+    // selecting it made the whole query fail against a real client.
+    expect(select.refundError).toBeUndefined();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res).orders).toHaveLength(1);
+    expect(body(res).total).toBe(1);
+  });
+
+  it("shows the oldest attempt first, so the money waiting longest is at the top", async () => {
+    await call();
+
+    expect(db.orders.findMany.mock.calls[0][0].orderBy).toEqual([
+      { refundLastAttemptAt: "asc" },
+      { createdAt: "asc" },
+    ]);
+  });
+
+  it("pages, and clamps a page size the client asks for", async () => {
+    await call({ page: "-4", limit: "500" });
+    const asked = db.orders.findMany.mock.calls[0][0];
+    expect(asked.take).toBe(50);
+    expect(asked.skip).toBe(0);
+
+    jest.clearAllMocks();
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(120);
+    const res = await call({ page: "3", limit: "20" });
+    expect(db.orders.findMany.mock.calls[0][0].skip).toBe(40);
+    expect(body(res).totalPages).toBe(6);
+  });
+
+  it("reads the count with the same filter as the rows", async () => {
+    await call();
+    expect(db.orders.count.mock.calls[0][0].where).toEqual(
+      db.orders.findMany.mock.calls[0][0].where
+    );
+  });
+
+  it("passes a database failure to the error handler instead of answering 200", async () => {
+    db.orders.findMany.mockRejectedValue(new Error("mongo down"));
+    const req: any = { query: {} };
+    const res = makeRes();
+    const next = jest.fn();
+
+    await getRefundsNeedingAttention(req, res, next);
+
+    expect(res.json).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+});
+
+// The queue's own judgement: the sentence an operator reads, what is still owed,
+// and how long the money has been waiting.
+import {
+  refundOutstanding,
+  refundReason,
+  waitedFor,
+} from "../../apps/admin-ui/src/utils/refund-queue";
+
+describe("refundReason", () => {
+  it("says what has to happen, per state", () => {
+    expect(refundReason({ id: "o", refundStatus: "manual" })).toBe(
+      "The payment provider could not send this refund, so it has to be sent by hand."
+    );
+    expect(refundReason({ id: "o", refundStatus: "manual_pending" })).toContain(
+      "has not been finished"
+    );
+    expect(refundReason({ id: "o", refundStatus: "pending", refundAttempts: 4 })).toContain(
+      "after 4 attempts"
+    );
+    expect(refundReason({ id: "o", refundStatus: "pending", refundAttempts: 1 })).toContain(
+      "after 1 attempt."
+    );
+    // An unknown state still lands somewhere a person can act on.
+    expect(refundReason({ id: "o", refundStatus: "something-new" })).toContain("needs a person");
+  });
+});
+
+describe("refundOutstanding", () => {
+  it("reads the amount a person still has to send, not a subtraction that is always zero", () => {
+    // Every path that commits a refund writes the whole order total into
+    // refundedMinor as a reservation, so this row - a real queue row - used to
+    // read 0.00 EGP owed while 150 was still to be sent.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 40000, refundOwedMinor: 15000 })
+    ).toBe(150);
+    // A hand refund the job recorded as the whole order.
+    expect(refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000 })).toBe(400);
+  });
+
+  it("says a queued row has no usable amount instead of claiming it owes nothing", () => {
+    // The day-one queue: refundOwedMinor absent, refundedMinor holding the whole
+    // total as a reservation. This used to read "Nothing left to refund" and hide
+    // the action, on an order that owed everything.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 40000, refundStatus: "manual" })
+    ).toBeNull();
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 40000, refundStatus: "manual_pending" })
+    ).toBeNull();
+    // The 0 the old arithmetic wrote is the same thing: nobody recorded an amount,
+    // not "nothing owed".
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundOwedMinor: 0, refundStatus: "manual" })
+    ).toBeNull();
+  });
+
+  it("reads a stuck pending row with no recorded amount as unpriced, not as zero", () => {
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 50000, refundStatus: "pending" })
+    ).toBeNull();
+    // A recorded amount on a pending row is what a person has to send.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000, refundStatus: "pending" })
+    ).toBe(400);
+  });
+
+  it("still subtracts for a row outside the queue's states", () => {
+    expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 0 })).toBe(400);
+    expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 25000 })).toBe(150);
+    expect(refundOutstanding({ id: "o", total: 400, refundedMinor: 50000 })).toBe(0);
+    expect(refundOutstanding({ id: "o" })).toBe(0);
+  });
+});
+
+describe("waitedFor", () => {
+  it("reads as time passed, and says when nothing was attempted", () => {
+    expect(waitedFor(null)).toBe("not attempted yet");
+    expect(waitedFor("not a date")).toBe("not attempted yet");
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    expect(waitedFor(ago(2 * 60 * 1000))).toBe("2 min ago");
+    expect(waitedFor(ago(3 * 60 * 60 * 1000))).toBe("3 hours ago");
+    expect(waitedFor(ago(25 * 60 * 60 * 1000))).toBe("1 day ago");
+  });
+});
+
+// What a person actually sees on the queue, rendered without a browser.
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import RefundsTable from "../../apps/admin-ui/src/app/dashboard/refunds/RefundsTable";
+import { settleConfirmText } from "../../apps/admin-ui/src/utils/refund-queue";
+
+// Walk a rendered element tree for the buttons that carry a click handler. The
+// component is a plain function, so this runs its own render without a browser.
+const clicks = (node: any, found: any[] = []): any[] => {
+  if (!node || typeof node !== "object") return found;
+  if (Array.isArray(node)) {
+    node.forEach((child) => clicks(child, found));
+    return found;
+  }
+  if (typeof node.props?.onClick === "function") found.push(node.props.onClick);
+  if (node.props?.children) clicks(node.props.children, found);
+  return found;
+};
+
+describe("the refund queue table", () => {
+  const row = {
+    id: "66f1a2b3c4d5e6f708091234",
+    status: "Cancelled",
+    total: 400,
+    refundStatus: "manual",
+    refundNote: "transfer_reversal_failed",
+    refundOwedMinor: 40000,
+    canSettle: true,
+    refundAttempts: 2,
+    refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    refundedMinor: 0,
+    user: { id: "u1", name: "Nour", email: "nour@example.com" },
+    shop: { id: "s1", name: "Cairo Crafts" },
+  };
+
+  it("shows the order, the money still owed, why it is there and the provider's reason", () => {
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
+
+    expect(html).toContain("#08091234");
+    expect(html).toContain('href="/order/66f1a2b3c4d5e6f708091234"');
+    expect(html).toContain("Nour");
+    expect(html).toContain("nour@example.com");
+    expect(html).toContain("Cairo Crafts");
+    expect(html).toContain("400.00 EGP");
+    expect(html).toContain("sent by hand");
+    expect(html).toContain("transfer_reversal_failed");
+    expect(html).toContain("3 hours ago");
+  });
+
+  it("says nothing is left to refund in words, not as a zero", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        // A row whose money really is all back: words, not a zero that reads like
+        // a number someone still has to act on.
+        rows: [{ ...row, refundStatus: "refunded", refundedMinor: 40000, refundOwedMinor: null }],
+      })
+    );
+    expect(html).toContain("Nothing left to refund");
+    expect(html).not.toContain("0.00 EGP");
+  });
+
+  it("hands the settle action the row's own status, so the page asks the right question", () => {
+    // The wiring this test exists for: the page chooses its wording from the
+    // status argument, so a table that passed only the id asked a stuck pending
+    // row "Have you already sent this refund?" - the opposite of what the route
+    // records there.
+    const calls: any[] = [];
+    const tree: any = RefundsTable({
+      rows: [
+        { ...row, id: "pending-row", refundStatus: "pending", refundAttempts: 4, canSettle: true },
+        { ...row, id: "manual-row", refundStatus: "manual", canSettle: true },
+      ],
+      onSettle: (id: string, status?: string | null) => calls.push([id, status]),
+    } as any);
+    const handlers = clicks(tree);
+    expect(handlers.length).toBeGreaterThanOrEqual(2);
+    handlers.forEach((handler: any) => handler());
+    expect(calls).toEqual([
+      ["pending-row", "pending"],
+      ["manual-row", "manual"],
+    ]);
+  });
+
+  it("wraps a long address and a long note instead of widening the page", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [
+          {
+            ...row,
+            user: { ...row.user, email: "a-very-long-address-that-would-otherwise-widen-the-page@example.com" },
+            refundNote: "x".repeat(120),
+          },
+        ],
+      })
+    );
+    expect(html).toContain("break-all");
+  });
+
+  it("says the queue is empty, and says so differently when it could not be read", () => {
+    expect(renderToStaticMarkup(React.createElement(RefundsTable, { rows: [] }))).toContain(
+      "No refund needs a person right now."
+    );
+    expect(
+      renderToStaticMarkup(React.createElement(RefundsTable, { rows: [], error: "boom" }))
+    ).toContain("could not be read");
+  });
+});
+
+// Which rows a person can settle is the server's answer, not the screen's: the
+// screen renders `canSettle` and the route enforces the same rule, so the two
+// cannot drift into a button the route refuses.
+describe("which queue rows a person can settle", () => {
+  const queueRow = (over: any) => ({
+    id: "o1",
+    status: "Cancelled",
+    total: 400,
+    refundedMinor: 40000,
+    ...over,
+  });
+
+  it("says yes to a hand refund, and to a pending one the job has stopped retrying", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "manual", refundAttempts: 1 }),
+      // Attempt 4 is the last one the job grants a backoff for: after it,
+      // `backoff === undefined` and the job never claims another attempt.
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS }),
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS + 2 }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([true, true, true]);
+  });
+
+  it("says no to a pending refund the job is still retrying, and to a case's row", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS - 1 }),
+      queueRow({ refundStatus: "pending" }),
+      // A case owns it: the case route is the one that may settle it, so the
+      // screen must not offer an action that would leave the case waiting.
+      queueRow({ refundStatus: "manual_pending", refundAttempts: 2 }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([false, false, false]);
+  });
+});
+
+// A row nobody can clear is a list nobody can finish. This is the clear for the
+// orders no case owns: the job marks them "manual" and nothing ever took them
+// off the queue.
+describe("settleManualOrderRefund", () => {
+  const settle = async (orderId = "o1") => {
+    const req: any = { params: { orderId }, user: { id: "admin-1" } };
+    const res = makeRes();
+    const next = jest.fn();
+    await settleManualOrderRefund(req, res, next);
+    return { res, next };
+  };
+
+  it("marks a hand refund settled and takes the order off the queue", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    const write = db.orders.updateMany.mock.calls[0][0];
+    // Guarded on the status it read: two admins clicking at once cannot both win.
+    expect(write.where).toEqual({ id: "o1", refundStatus: "manual" });
+    expect(write.data).toEqual({
+      refundStatus: "refunded",
+      refundOwedMinor: null,
+      refundNote: null,
+    });
+    // refundedMinor already holds the committed amount; adding it again would
+    // record one payout twice.
+    expect(write.data).not.toHaveProperty("refundedMinor");
+
+    // The payout is traceable: the same ledger row the case route writes, under
+    // this order's own key, in the same transaction.
+    expect(db.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        entryType: "cod_settlement",
+        amountMinor: 40000,
+        currency: "EGP",
+        direction: "debit",
+        idempotencyKey: "order-hand-refund-o1-settled",
+      }),
+    });
+  });
+
+  it("refuses a refund a case owns, and points at the case", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual_pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toContain("case");
+    // Nothing written: the case route is the only one that may settle it, so the
+    // case and the ledger cannot disagree.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("settles a row written before the field existed for the whole amount", async () => {
+    // The shape every order already in the queue had on the day this shipped:
+    // no recorded owed amount, and refundedMinor holding the whole total as a
+    // reservation. Subtracting it would have settled the payout for nothing.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: null,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    expect(db.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ entryType: "cod_settlement", amountMinor: 40000 }),
+    });
+  });
+
+  it("answers 409, not 500, when another admin settles at the same moment", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    // The second insert hits the ledger key the first one wrote.
+    db.ledger_entries.create.mockRejectedValueOnce(
+      Object.assign(new Error("Unique constraint failed"), { code: "P2002" })
+    );
+
+    const { res, next } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order that has no refund waiting for a person", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "refunded",
+      refundOwedMinor: null,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("settles a pending refund the job has stopped retrying, under the same key", async () => {
+    // The queue offers the action on these rows, so the route has to accept
+    // them: nothing will ever send this refund again, and leaving it here would
+    // keep a payout nobody can record on the screen forever.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    // "pending" means the provider took the refund, so the route asks before it
+    // records a payout: the answer here is that no refund exists on the order.
+    expect(refundAlreadyIssued).toHaveBeenCalledWith(
+      {
+        id: "o1",
+        paymentMethod: "card",
+        paymentIntentId: "pi_1",
+        total: 400,
+      },
+      // Read-only: this question must never issue a refund of its own.
+      { repair: false }
+    );
+    // Guarded on the state it read, which here is "pending".
+    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
+      id: "o1",
+      refundStatus: "pending",
+    });
+    expect(db.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        entryType: "cod_settlement",
+        amountMinor: 40000,
+        idempotencyKey: "order-hand-refund-o1-settled",
+      }),
+    });
+  });
+
+  it("marks the order refunded, and writes no payout, when the provider already sent the refund", async () => {
+    // The money moved and only the status write was lost. Recording a hand
+    // payout here would pay the buyer twice.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(true);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, providerRefund: true, amountMinor: 40000 });
+    const write = db.orders.updateMany.mock.calls[0][0];
+    expect(write.where).toEqual({ id: "o1", refundStatus: "pending" });
+    expect(write.data).toEqual({
+      refundStatus: "refunded",
+      refundedMinor: 40000,
+      refundOwedMinor: null,
+      refundNote: null,
+    });
+    // No payout was made, so there is nothing to record.
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing, and says the provider could not be read, when the answer is unknown", async () => {
+    // No payment intent, a Paymob order, a provider error, or live refunds
+    // covering less than this order's share: all "cannot tell", and none of them
+    // is "no refund is coming".
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(null);
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    // The words name what happened: a refusal with only "nothing was written"
+    // reads like a bug to the person who clicked.
+    expect(body(res).message).toMatch(/could not be read/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("does not ask the provider about a refund that never had a payment intent", async () => {
+    // A cash refund: there is no provider side to ask about.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Cash on Delivery",
+      paymentIntentId: null,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(refundAlreadyIssued).not.toHaveBeenCalled();
+  });
+
+  it("asks the provider about a manual card refund, which the 24h flip makes", async () => {
+    // The sweep turns a pending refund it could not confirm into "manual" after a
+    // day, without asking the provider again. Settling that by hand without the
+    // question would record a payout over a refund the provider may still send.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(null);
+
+    const { res } = await settle();
+
+    expect(refundAlreadyIssued).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toMatch(/could not be read/i);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("pays out a manual card refund when the provider reports nothing issued", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundAlreadyIssued as jest.Mock).mockResolvedValue(false);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.ledger_entries.create).toHaveBeenCalled();
+  });
+
+  it("refuses a pending refund the job is still retrying", async () => {
+    // Below the last attempt the job still owns it. A person settling it here
+    // would race the next retry and record a payout the job may also send.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS - 1,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toContain("still retrying");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for an order that is not there", async () => {
+    db.orders.findUnique.mockResolvedValue(null);
+    const { res } = await settle();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when another admin settled it first", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toContain("changed while you were looking");
+  });
+
+  it("passes a database failure to the error handler instead of answering 200", async () => {
+    db.orders.findUnique.mockRejectedValue(new Error("mongo down"));
+    const { res, next } = await settle();
+    expect(res.json).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+});
+
+// The page around the table: one name, a fetch that does not stack toasts, and a
+// wide row that does not drag the whole dashboard sideways.
+describe("the refund queue page", () => {
+  const page = require("fs").readFileSync(
+    require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
+    "utf8",
+  );
+
+  it("is called Refunds to settle, like the sidebar link to it", () => {
+    expect(page).toContain("Refunds to settle");
+    expect(page).not.toContain("Refunds needing a person");
+  });
+
+  it("reads quietly, so its own box is the only thing that speaks", () => {
+    expect(page).toMatch(/admin-refunds-needing-attention[\s\S]{0,200}quiet: true/);
+  });
+
+  it("scrolls the table sideways instead of the page", () => {
+    expect(page).toContain("overflow-x-auto");
+  });
+
+  it("asks a pending row a different question from a manual one", () => {
+    // The copy itself, called the way the page calls it.
+    expect(settleConfirmText("pending")).toMatch(/may still be sending this refund/i);
+    expect(settleConfirmText("pending")).toMatch(/paid the buyer by hand/i);
+    expect(settleConfirmText("manual")).toMatch(/Have you already sent this refund\?/);
+    expect(settleConfirmText(null)).toMatch(/Have you already sent this refund\?/);
+    // The page chooses its words from the status it is handed, and says so when
+    // the provider had already refunded the order.
+    expect(page).toMatch(/settleConfirmText\(refundStatus\)/);
+    expect(page).toMatch(/onSettle=\{\(id, status\) =>/);
+    expect(page).toMatch(/providerRefund/);
+  });
+
+  it("offers the settle action, and asks first", () => {
+    expect(page).toContain("window.confirm");
+    expect(page).toContain("admin-settle-refund");
+  });
+});
+
+describe("the settle action is only for the orders no case owns", () => {
+  const row = {
+    id: "66f1a2b3c4d5e6f708091234",
+    status: "Cancelled",
+    total: 400,
+    refundOwedMinor: 40000,
+    refundStatus: "manual",
+    refundAttempts: 2,
+    refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    refundedMinor: 40000,
+    canSettle: true,
+    user: { id: "u1", name: "Nour", email: "nour@example.com" },
+    shop: { id: "s1", name: "Cairo Crafts" },
+  };
+
+  it("offers Mark settled on a manual row", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, { rows: [row], onSettle: () => {} })
+    );
+    expect(html).toContain("Mark settled");
+  });
+
+  it("does not offer it on a case's manual_pending row, and says where it is settled", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        // The server never marks a case-owned row settleable from here.
+        rows: [{ ...row, refundStatus: "manual_pending", canSettle: false }],
+        onSettle: () => {},
+      })
+    );
+    expect(html).not.toContain("Mark settled");
+    expect(html).toContain("Settled through the case");
+  });
+});
+
+// The admin dashboard's own request layer, which is not the buyer's: the flag has
+// to reach the interceptor through the queue's options or the page's quiet read
+// is only a comment.
+describe("the dashboard's quiet flag actually travels", () => {
+  const read = (p: string) =>
+    require("fs").readFileSync(require("path").join(__dirname, "../../apps/admin-ui/src/utils", p), "utf8");
+
+  it("is part of the queue's options and is put on the request", () => {
+    const manager = read("requestManager.ts");
+    expect(manager).toContain("quiet?: boolean");
+    expect(manager).toMatch(/options\.quiet \? \{ quiet: true \}/);
+  });
+
+  it("silences the shared 5xx and 429 toasts", () => {
+    const client = read("axiosInstance.tsx");
+    expect(client).toContain("const quiet = Boolean((originalRequest as any)?.quiet);");
+    expect(client).toContain("status >= 500 && showToast && !quiet");
+    expect(client).toContain("if (showToast && !quiet) {");
+  });
+
+  it("is passed by the page as a request option, not as an axios key", () => {
+    const page = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
+      "utf8",
+    );
+    expect(page).toContain("requestOptions: { quiet: true }");
+    expect(page).not.toMatch(/\{ quiet: true \} as any/);
+  });
+});
+
+describe("the queue's remaining layout and empty-state rules", () => {
+  const row = {
+    id: "66f1a2b3c4d5e6f708091234",
+    status: "Cancelled",
+    total: 1250,
+    refundOwedMinor: 125000,
+    refundStatus: "manual",
+    canSettle: true,
+    refundAttempts: 2,
+    refundLastAttemptAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    refundedMinor: 125000,
+    user: { id: "u1", name: "Nour", email: "nour@example.com" },
+    shop: { id: "s1", name: "Cairo Crafts" },
+  };
+
+  it("keeps the amount on one line, currency included", () => {
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
+    expect(html).toContain("whitespace-nowrap");
+    expect(html).toMatch(/font-semibold whitespace-nowrap">1,250\.00 EGP/);
+  });
+
+  it("gives the reason column a minimum width so one sentence does not stack", () => {
+    const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
+    expect(html).toContain("min-w-[16rem]");
+  });
+
+  it("says no amount is recorded on a queued row, and still lets a person settle it", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [{ ...row, refundOwedMinor: 0, refundedMinor: 125000 }],
+        onSettle: () => {},
+      })
+    );
+    expect(html).toContain("No amount recorded");
+    expect(html).not.toContain("Nothing left to refund");
+    expect(html).toContain("Mark settled");
+  });
+
+  it("does not print a zero on a stuck pending row either", () => {
+    // A pending refund is in the queue because it stopped retrying, so the money
+    // is not back - refundedMinor is the reservation, not a refund. This row used
+    // to read "Nothing left to refund" on a refund where nothing was sent.
+    const html = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        // A pending refund the retry job has stopped retrying: the server marks
+        // it settleable, because nothing else will ever send it.
+        rows: [
+          {
+            ...row,
+            refundStatus: "pending",
+            refundAttempts: 4,
+            refundOwedMinor: null,
+            refundedMinor: 125000,
+            canSettle: true,
+          },
+        ],
+        onSettle: () => {},
+      })
+    );
+    expect(html).toContain("No amount recorded");
+    expect(html).not.toContain("Nothing left to refund");
+    expect(html).toContain("Mark settled");
+  });
+});
+
+describe("the count line when the queue could not be read", () => {
+  it("says it is not known instead of claiming zero", () => {
+    const page = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/admin-ui/src/app/dashboard/refunds/page.tsx"),
+      "utf8",
+    );
+    expect(page).toContain("how many refunds need a person is not known");
+  });
+});
+
+describe("the dashboard frame and the settle failure", () => {
+  const read = (p: string) =>
+    require("fs").readFileSync(require("path").join(__dirname, "../../apps/admin-ui/src/app", p), "utf8");
+
+  it("lets the table scroll inside its card instead of the whole document", () => {
+    // A flex child defaults to min-width: auto and grows to fit the table.
+    expect(read("dashboard/layout.tsx")).toContain("flex-1 min-w-0");
+  });
+
+  it("gives a failed settlement its own line, so the footer does not claim the read failed", () => {
+    const page = read("dashboard/refunds/page.tsx");
+    expect(page).toContain("setSettleError(");
+    expect(page).toContain("settleError &&");
+    // The read error is the only thing that sets `error` now.
+    const settleCatch = page.slice(page.indexOf("const settle = async"));
+    expect(settleCatch.slice(0, 1200)).not.toContain("setError(");
+  });
+});

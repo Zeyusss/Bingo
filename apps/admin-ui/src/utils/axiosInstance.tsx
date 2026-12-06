@@ -78,11 +78,15 @@ axiosInstance.interceptors.response.use(
     const originalRequest = error.config;
     const currentTime = Date.now();
 
+    // A quiet request is a background refresh the person on this screen did not
+    // make. It says nothing: the page that asked for it draws its own box.
+    const quiet = Boolean((originalRequest as any)?.quiet);
+
     if (error.response?.status === 429) {
       rateLimitCount++;
       lastRateLimitTime = currentTime;
       
-      if (showToast) {
+      if (showToast && !quiet) {
         if (rateLimitCount === 1) {
           showToast('Dashboard busy. Please wait a moment...', 'loading');
         } else if (rateLimitCount <= 3) {
@@ -140,7 +144,7 @@ axiosInstance.interceptors.response.use(
     }
 
 
-    if (error.response?.status >= 500 && showToast) {
+    if (error.response?.status >= 500 && showToast && !quiet) {
       showToast('The server had a problem with that request. Try again in a moment.', 'error');
     }
 
