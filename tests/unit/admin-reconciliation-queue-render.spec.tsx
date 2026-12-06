@@ -184,6 +184,21 @@ describe("the reconciliation queue screen", () => {
     expect(screen.getAllByRole("button", { name: /Complete order/ })).toHaveLength(1);
   });
 
+  it("gives the buyer column the same one-line treatment, with a shorter fallback", async () => {
+    respondWith([
+      row({ id: "ord_01HZX9NOBUYER", user: null }),
+      row({ id: "ord_01HZX9BUYER2", user: { id: "u2", name: "Youssef Hany El-Sayed Ibrahim" } }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    const fallback = await waitFor(() => screen.getByText("No buyer"));
+    expect(fallback.className).toContain("truncate");
+    expect(screen.queryByText("No buyer recorded")).toBeNull();
+    const buyer = screen.getByText("Youssef Hany El-Sayed Ibrahim");
+    expect(buyer.className).toContain("truncate");
+    expect(buyer.getAttribute("title")).toBe("Youssef Hany El-Sayed Ibrahim");
+  });
+
   it("copies the full id from the row and says so", async () => {
     const writeText = jest.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
