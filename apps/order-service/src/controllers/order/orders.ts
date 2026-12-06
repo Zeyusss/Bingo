@@ -1344,20 +1344,15 @@ export const getSellerOrders = async (
       const searchConditions: any[] = [];
       
      
-      if (search.length >= 6 && /^[0-9a-fA-F]+$/.test(search)) {
-        try {
-          if (search.length <= 24) {
-            searchConditions.push({
-              id: {
-                contains: search,
-                mode: 'insensitive'
-              }
-            });
-          }
-        } catch (error) {
-          console.error('Hex search filter error:', error);
-        }
-      }
+      // A hex term is the start of an order id, and the seller table prints the
+      // last six characters of it, so six is the shortest term that can be the
+      // id someone can see. The clause is a range over the id, which the _id
+      // index answers; the `contains` that used to sit here was refused by
+      // Prisma on an ObjectId field, so a hex search of six to twenty-four
+      // characters failed the whole request with a 500 rather than finding
+      // anything - and the try/catch around it wrapped an object literal, so it
+      // could never have caught that.
+      searchConditions.push(...orderIdSearchClause(search));
       
       searchConditions.push(
         {
