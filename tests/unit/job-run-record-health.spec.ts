@@ -10,6 +10,7 @@
 // the job. A fallback that swallowed its own failure would leave us where we
 // started with more code, so that path logs too.
 const mockRedis = {
+  sadd: jest.fn(),
   set: jest.fn(),
   lpush: jest.fn(),
   ltrim: jest.fn(),
@@ -58,6 +59,7 @@ const makeRes = () => {
 beforeEach(() => {
   jest.clearAllMocks();
   resetJobRunRecordHealth();
+  mockRedis.sadd.mockResolvedValue(1);
   mockRedis.set.mockResolvedValue("OK");
   mockRedis.lpush.mockResolvedValue(1);
   mockRedis.ltrim.mockResolvedValue("OK");
