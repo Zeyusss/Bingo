@@ -4,6 +4,7 @@ import { requireEnv } from "@packages/libs/validation/requireEnv";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import  cookieParser  from 'cookie-parser';
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from 'express';
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
@@ -40,3 +41,5 @@ const server = app.listen(port, () => {
   console.log(`Recommendation-service Listening at http://localhost:${port}/api`);
 });
 server.on('error', console.error);
+
+installGracefulShutdown({ service: "recommendation-service", server });

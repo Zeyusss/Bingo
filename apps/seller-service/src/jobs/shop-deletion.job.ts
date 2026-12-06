@@ -1,7 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
-import cron from "node-cron";
+import { scheduleJob } from "@packages/libs/lifecycle";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 
@@ -124,7 +124,7 @@ export const runShopDeletion = async (
     }
 };
 
-cron.schedule("0 * * * *", async () => {
+scheduleJob("shop-deletion-processing", "0 * * * *", async () => {
     if (!(await acquireCronLock("shop-deletion-processing", 50 * 60 * 1000))) return;
     await runShopDeletion();
 });

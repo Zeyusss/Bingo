@@ -9,6 +9,7 @@ import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { v4 as uuidv4 } from 'uuid';
 
 const app = express();
@@ -400,6 +401,7 @@ initializeConfig()
       console.log(`api-gateway running on port ${port}`);
     });
     server.on("error", console.error);
+    installGracefulShutdown({ service: "api-gateway", server });
   })
   .catch((err) => {
     console.error('Failed to initialize config:', err);

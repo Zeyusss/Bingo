@@ -14,6 +14,7 @@ import prisma from "@packages/libs/prisma";
 import cookieParser  from 'cookie-parser';
 import cors from 'cors';
 
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import express from 'express';
 import router from './routes/admin.routes';
 import sliderRouter from './routes/slider.routes';
@@ -55,3 +56,5 @@ const server = app.listen(port, () => {
   console.log(`Listening at http://localhost:${port}/api`);
 });
 server.on('error', console.error);
+
+installGracefulShutdown({ service: "admin-service", server });

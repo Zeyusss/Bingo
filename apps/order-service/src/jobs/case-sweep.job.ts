@@ -8,7 +8,7 @@
 //    whose case is decided or closed is released, and an open case whose order was
 //    never frozen gets its freeze. That pair is what stops an order sitting frozen
 //    forever behind a closed case.
-import cron from "node-cron";
+import { scheduleJob } from "@packages/libs/lifecycle";
 import { randomUUID } from "crypto";
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
@@ -126,7 +126,7 @@ export const runCaseSweep = async (input: {
 
 // Every fifteen minutes: the seller's clock is measured in hours, so a tighter
 // tick buys nothing, and each run is a handful of reads when nothing is due.
-export const caseSweepJob = cron.schedule("*/15 * * * *", async () => {
+export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () => {
   if (!(await acquireCronLock("case-sweep", LOCK_MS))) return;
   const startedAt = new Date().toISOString();
   const started = Date.now();

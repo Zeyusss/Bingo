@@ -8,7 +8,8 @@ import express from 'express';
 import WebSocket from "ws";
 import http from "http"
 import prisma from "@packages/libs/prisma";
-import { consumeKafkaMessages } from './logger-consumer';
+import { consumeKafkaMessages, logConsumerService } from './logger-consumer';
+import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { adminSocketIdentity, AdminSocketIdentity } from './admin-socket-auth';
 import { adminSocketCloseCode } from './socket-revalidation';
 const app = express();
@@ -104,3 +105,21 @@ server.listen(process.env.PORT || 6008 , ()=>{
 
 // start kafka consumer
 consumeKafkaMessages()
+
+// The admin log stream is a WebSocket, which a server close does not end.
+installGracefulShutdown({
+  service: "logger-service",
+  server,
+  closeSockets: () => {
+    for (const ws of clients) {
+      try {
+        ws.close(1001, "server shutting down");
+      } catch {
+        // already closing
+      }
+    }
+  },
+  // The consumer holds queued log lines; stop() flushes them before it
+  // disconnects, inside the same bounded shutdown.
+  onDrained: () => logConsumerService.stop(),
+});
