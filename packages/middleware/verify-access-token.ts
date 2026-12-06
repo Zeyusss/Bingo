@@ -1,5 +1,20 @@
 import * as jwt from "jsonwebtoken";
 import prisma from "@packages/libs/prisma";
+import { ACCESS_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
+
+// The order the socket reads cookies in, and deliberately not the guards':
+// chat has no admin identity, so a browser carrying both an admin and a
+// buyer or seller session must stay its buyer/seller self here. The admin
+// cookie is the fallback that lets the admin app's own socket - its log
+// viewer - connect at all. The names come from the one map, so a renamed
+// cookie is renamed here too; the spec walks every role in that map, so a
+// role added without being read here fails instead of going quiet.
+const SOCKET_COOKIE_ORDER = [
+  ACCESS_COOKIE_BY_ROLE.user,
+  ACCESS_COOKIE_BY_ROLE.seller,
+  ACCESS_COOKIE_BY_ROLE.admin,
+] as const;
+
 
 export interface DecodedAccessToken {
   id: string;
@@ -29,7 +44,10 @@ export function verifyAccessToken(
 
   if (cookieHeader) {
     const cookies = parseCookies(cookieHeader);
-    token = cookies["access_token"] || cookies["seller_access_token"];
+    // Every name the app sets, not two of the three. With two literals a rename
+    // or a third role did not throw: the socket authenticated as nobody, so
+    // presence and delivery stopped for that role and nothing was logged.
+    token = SOCKET_COOKIE_ORDER.map((name) => cookies[name]).find(Boolean);
   }
 
   if (!token && authHeader?.startsWith("Bearer ")) {
