@@ -52,55 +52,30 @@ export const MetricsOverview: React.FC = () => {
       value: stats?.totalProducts || 0,
       description: "All products",
       icon: <Package className="h-5 w-5" />,
-      trend: {
-        value: 12.5,
-        label: "vs last month",
-        direction: "up" as const,
-      },
     },
     {
       title: "Active Listings",
       value: stats?.activeListings || 0,
       description: "In stock products",
       icon: <Store className="h-5 w-5" />,
-      trend: {
-        value: 8.2,
-        label: "vs last month",
-        direction: "up" as const,
-      },
     },
     {
       title: "Orders Today",
       value: stats?.ordersToday || 0,
       description: "Orders received",
       icon: <ShoppingCart className="h-5 w-5" />,
-      trend: {
-        value: -2.1,
-        label: "vs yesterday",
-        direction: "down" as const,
-      },
     },
     {
       title: "Total Revenue",
       value: formatEgp(stats?.totalRevenue || 0),
       description: "All time earnings",
       icon: <DollarSign className="h-5 w-5" />,
-      trend: {
-        value: 15.3,
-        label: "vs last month",
-        direction: "up" as const,
-      },
     },
     {
       title: "Conversion Rate",
       value: `${stats?.conversionRate || 0}%`,
       description: "Visitor to buyer",
       icon: <TrendingUp className="h-5 w-5" />,
-      trend: {
-        value: 2.1,
-        label: "vs last week",
-        direction: "up" as const,
-      },
     },
     {
       title: "Shop Rating",
@@ -109,11 +84,6 @@ export const MetricsOverview: React.FC = () => {
         : "N/A",
       description: "Average rating",
       icon: <Star className="h-5 w-5" />,
-      trend: {
-        value: 0.2,
-        label: "vs last month",
-        direction: "up" as const,
-      },
     },
   ];
 
@@ -126,7 +96,6 @@ export const MetricsOverview: React.FC = () => {
           value={metric.value}
           description={metric.description}
           icon={metric.icon}
-          trend={metric.trend}
           isLoading={isLoading}
         />
       ))}
