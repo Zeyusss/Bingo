@@ -107,6 +107,8 @@ That snapshot plus the previous image is the whole rollback. An additive release
 
 Additive first, code second, removal last. A release stopped halfway then still leaves the old image working.
 
+**One exception: the message index (row 383).** The unique index on `message (conversationId, clientMessageId)` cannot be built until every existing row carries a `clientMessageId`, and an old instance writes rows without one. For that release the order inverts: drain the old instances (3a), run `node scripts/backfill-message-client-ids.mjs`, then `npx prisma db push`, then start the new image. A rolling deploy that keeps old instances serving is not safe for this change. Prisma cannot create a sparse index, MongoDB indexes a missing field as null, so the first row an old instance writes in a conversation builds and the second one in the same conversation is refused with a duplicate key error - the sender is told their message could not be saved, for as long as the last old instance keeps writing. Not corrupt, but a refused send, and it lasts the length of the deploy rather than seconds.
+
 ## 2. Database
 
 If this release touches `prisma/schema.prisma`, do 1b first: it is the diff review and the snapshot, and the push below has no undo.
@@ -120,7 +122,7 @@ New indexes added (created automatically by the push, no data change): `orders.s
 
 One new column arrives with the same push: `orders.sweepAttemptedAt`, a nullable date the abandoned-order sweep selects and orders on to rotate its page. It is additive, so the push writes no existing row. Do not skip this push: the sweep queries that column, and a database without it throws inside the scheduled job rather than on a page, so the abandoned-order cleanup stops and the site looks fine.
 
-Three unique indexes fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied.
+Four unique indexes fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied.
 
 1. Check for duplicate seller phone numbers. The unique index on `sellers.phone_number` fails if two sellers share one. Fix the duplicates first.
 2. Check for duplicate orders per shop and session. Nothing in the code creates such a row today - the only `orders.create` always sets `sessionId` - so anything this finds is from an earlier version. Run:
@@ -140,6 +142,13 @@ Three unique indexes fail to build if old data already breaks them. Run this ste
        npx prisma db push                                  # now the index builds
 
    `--apply` writes every row it deletes to `dedupe-image-file-ids.<time>.json` with all its columns, so a merge can be undone by hand. It touches rows only, never an ImageKit file, and running it twice is safe. Do not run it against production before reading the dry run: a conflict is a file two owners both use, and the row it keeps decides whose picture stays.
+
+4. The message index, `message (conversationId, clientMessageId)`. Not a duplicate check but an ordering one: MongoDB treats a missing field as null in a unique index, so every message written before the field existed collides inside its own conversation. Drain the old instances first, then:
+
+       node scripts/backfill-message-client-ids.mjs     # sets legacy-<row id>; refuses a clean exit while any row is still missing one
+       npx prisma db push                               # now the index builds
+
+   If the push fails on a duplicate key for `message`, the pairs are duplicate `clientMessageId` values inside one conversation, not a connection problem: group by `{ conversationId, clientMessageId }`, delete the duplicates, and run the push again.
 
 ## 2a. Backfill legacy defaults
 

@@ -712,8 +712,20 @@ model message {
   // conversation and kept in the database, where an admin can still see it.
   deletedAt      DateTime?
   deletedBy      String?  @db.ObjectId
+  // Row 383: the id the sending client drew for its own bubble, and the
+  // idempotency key for the send. A retry after a lost ack carries the same id
+  // and must not store a second row. The server fills one in when a client sends
+  // none, so the index never sees a missing value - a Mongo unique index treats
+  // two missing fields as the same value and would refuse the second message.
+  // scripts/backfill-message-client-ids.mjs gives existing rows theirs, and has
+  // to run before `prisma db push` builds this index.
+  clientMessageId String  @default(uuid())
 
-  @@unique([conversationId, senderId, content, createdAt])
+  // Row 383 replaced [conversationId, senderId, content, createdAt]: that key
+  // merged two different sends made in the same millisecond (one bubble
+  // vanished on reload) and did not stop a retry, which arrives with a new
+  // createdAt and was stored twice.
+  @@unique([conversationId, clientMessageId])
 
   @@index([conversationId, createdAt])
 }
