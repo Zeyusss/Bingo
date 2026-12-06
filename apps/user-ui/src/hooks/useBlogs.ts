@@ -34,6 +34,9 @@ interface BlogAuthor {
   id: string;
   name: string;
   email: string;
+  // Set when the seller has been blocked. The public reads select it so the
+  // page can state that the seller is no longer active (row 354).
+  isBlocked?: boolean;
   shop?: {
     avatar?: {
       url: string;

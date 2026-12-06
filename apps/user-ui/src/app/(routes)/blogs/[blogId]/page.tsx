@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import SellerStatusNote from "apps/user-ui/src/shared/components/seller-status-note";
 import { useParams } from "next/navigation";
 import Image from "next/image";
 import {
@@ -285,6 +286,7 @@ const BlogDetailPage = () => {
                       <span className="text-xs text-gray-500">
                         Author
                       </span>
+                      <SellerStatusNote isBlocked={blog.author.isBlocked} />
                     </div>
                   </div>
                   <div className="h-4 w-px bg-gray-300"></div>
