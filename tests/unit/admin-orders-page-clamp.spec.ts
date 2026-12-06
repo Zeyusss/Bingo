@@ -10,7 +10,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { pageToClamp } from "../../apps/admin-ui/src/utils/list-page";
+import { clampPage, pageToClamp } from "../../packages/utils/list-page";
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -72,7 +72,31 @@ it("wires the clamp into both admin order screens on loaded data", () => {
   // fetched totalPages and not with its empty fallback, on both admin lists.
   for (const screen of ["dashboard/orders/page.tsx", "dashboard/payments/page.tsx"]) {
     const source = readFileSync(join(__dirname, "../../apps/admin-ui/src/app", screen), "utf8");
-    expect(source).toContain("pageToClamp(page, data?.totalPages)");
-    expect(source).not.toContain("pageToClamp(page, safeData");
+    expect(source).toContain("clampPage(page, data?.totalPages, setPage)");
+    expect(source).not.toContain("clampPage(page, safeData");
   }
+});
+
+describe("clampPage", () => {
+  it("sets the last page that exists when the loaded total shrinks under it", () => {
+    const set = jest.fn();
+    clampPage(3, 2, set);
+    expect(set).toHaveBeenCalledWith(2);
+  });
+
+  it("leaves a page inside the range, a page with no data yet, and an empty list alone", () => {
+    const set = jest.fn();
+    clampPage(2, 3, set);
+    clampPage(2, undefined, set);
+    clampPage(1, 0, set);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("takes a setter, so a pagination object can hold the page", () => {
+    let pagination = { currentPage: 4, totalPages: 4 };
+    clampPage(pagination.currentPage, 2, (next) => {
+      pagination = { ...pagination, currentPage: next };
+    });
+    expect(pagination.currentPage).toBe(2);
+  });
 });

@@ -1,9 +1,10 @@
 "use client";
 import toast from "react-hot-toast";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { clampPage } from "@packages/utils/list-page";
 import enhancedAxiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import {
   Bell,
@@ -107,6 +108,11 @@ const NotificationsPage = () => {
 
   const notifications = notificationData?.data || [];
   const meta = notificationData?.meta || { totalNotifications: 0, currentPage: 1, totalPages: 0, unreadCount: 0 };
+  // Deleting the last row on the last page, or "delete all read" while sitting
+  // there, leaves the screen past the end. Clamp on the fetched total only.
+  useEffect(() => {
+    clampPage(currentPage, notificationData?.meta?.totalPages, setCurrentPage);
+  }, [currentPage, notificationData?.meta?.totalPages]);
 
   const filteredNotifications = notifications.filter(notification => {
     const matchesSearch = searchQuery === "" || 

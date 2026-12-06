@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { pageToClamp } from "@packages/utils/list-page";
 import { ShoppingCart, Users, TrendingUp, Mail, X, Eye, Search, Filter, ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "react-hot-toast";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
@@ -88,12 +89,18 @@ export default function AbandonedCartsPage() {
 
       if (cartsData.success) {
         setAbandonedCarts(cartsData.data || []);
-        setPagination(prev => ({
-          ...prev,
-          totalPages: cartsData.totalPages || 1,
-          totalItems: cartsData.totalItems || 0,
-          currentPage: cartsData.currentPage || 1
-        }));
+        setPagination(prev => {
+          const totalPages = cartsData.totalPages || 1;
+          const currentPage = cartsData.currentPage || 1;
+          return {
+            ...prev,
+            totalPages,
+            totalItems: cartsData.totalItems || 0,
+            // A page past the end after the data shrank steps back to the last
+            // page that exists, instead of showing an empty list.
+            currentPage: pageToClamp(currentPage, totalPages) ?? currentPage,
+          };
+        });
       }
 
       if (statsData.success) {

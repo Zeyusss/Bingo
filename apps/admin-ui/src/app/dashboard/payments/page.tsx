@@ -1,6 +1,6 @@
 "use client";
 import React, { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
@@ -9,7 +9,7 @@ import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
-import { pageToClamp } from "@/utils/list-page";
+import { clampPage } from "@packages/utils/list-page";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -164,6 +164,12 @@ const PaymentsPage = () => {
       );
       return res.data;
     },
+    // The previous page stays on screen while the next one loads: without it a
+    // page change collapsed the table to one "Loading orders..." row, dropped
+    // the pager and printed "0 orders" for the length of the request. The rows
+    // shown are the previous page's for a few hundred ms and isLoading is false,
+    // which is the trade for not lying about the count.
+    placeholderData: keepPreviousData,
     staleTime: 1000 * 60 * 5,
   });
   const safeData: OrdersApiResponse =
@@ -178,8 +184,7 @@ const PaymentsPage = () => {
   // there is no data, and clamping against the empty fallback would cancel the
   // page change itself. See pageToClamp.
   useEffect(() => {
-    const target = pageToClamp(page, data?.totalPages);
-    if (target !== null) setPage(target);
+    clampPage(page, data?.totalPages, setPage);
   }, [page, data?.totalPages]);
   return (
     <div className="p-6 space-y-6">
