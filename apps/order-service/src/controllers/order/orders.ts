@@ -1914,6 +1914,15 @@ export const orderListSelect = () => ({
   ...ORDER_SESSION_VIEW,
 });
 
+// The admin order search's buyer and shop: the name the column prints and the
+// id that identifies the row for a follow-up, and nothing else. The user row
+// carries an email, a phone, a role, a token version and three flags; the shop
+// row carries its address, its seller id, its banner and its social links.
+// `omit: { password: true }` was the only guard, so every field added to the
+// user model later arrived on this search by default.
+const ORDER_ADMIN_BUYER_VIEW = { id: true, name: true } as const;
+const ORDER_ADMIN_SHOP_VIEW = { id: true, name: true } as const;
+
 // The buyer attached to an order on a staff list. Same rule one level down: the
 // select is built from this, and the response is picked through it, so widening
 // the select by a field cannot put it on every seller's list.
@@ -1921,6 +1930,9 @@ const ORDER_BUYER_VIEW = { id: true, name: true, email: true } as const;
 
 export const orderBuyerSelect = (withAvatar: boolean): Record<string, any> =>
   withAvatar ? { ...ORDER_BUYER_VIEW, avatar: { select: { url: true } } } : { ...ORDER_BUYER_VIEW };
+
+export const orderAdminBuyerSelect = (): Record<string, any> => ({ ...ORDER_ADMIN_BUYER_VIEW });
+export const orderAdminShopSelect = (): Record<string, any> => ({ ...ORDER_ADMIN_SHOP_VIEW });
 
 export const pickBuyer = (buyer: any, withAvatar: boolean) => {
   if (!buyer) return null;
@@ -2816,9 +2828,14 @@ export const getAdminOrders = async (
         where,
         skip,
         take: limit,
-        include: {
-          user: { omit: { password: true } },
-          shop: true,
+        // A projection, not the whole rows: this search used to `include` the
+        // buyer with `omit: password` and the shop whole, and return the rows as
+        // they came, so the admin order search carried the buyer's email, phone,
+        // role and flags and the shop's address, seller id and social links.
+        select: {
+          ...orderLineView("admin"),
+          user: { select: orderAdminBuyerSelect() },
+          shop: { select: orderAdminShopSelect() },
         },
         orderBy: {
           createdAt: "desc",
@@ -2829,7 +2846,11 @@ export const getAdminOrders = async (
     const totalPages = Math.ceil(total / limit);
     res.status(200).json({
       success: true,
-      orders,
+      orders: orders.map((order: any) => ({
+        ...pickFields(order, orderLineView("admin")),
+        user: order.user ? pickFields(order.user, ORDER_ADMIN_BUYER_VIEW) : null,
+        shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null,
+      })),
       currentPage: page,
       totalPages,
       total,
