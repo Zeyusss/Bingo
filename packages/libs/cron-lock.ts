@@ -1,25 +1,121 @@
+import { randomUUID } from "crypto";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 
 const logger = createLogger("cron");
 
+// Release only the claim this caller took. The value is a per-claim token, so
+// the compare is exact: a run whose TTL expired mid-flight no longer owns the
+// key, and an unconditional DEL there would clear the claim a later tick had
+// taken - the same bug as a lease released by whoever finishes last.
+export const RELEASE_IF_OURS = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+end
+return 0
+`;
+
+export type Lease = {
+  /** Give the lease back. Only clears it while this caller still holds it. */
+  release: () => Promise<void>;
+};
+
 /**
- * One replica runs each cron tick; the others see the lock and skip. The
- * lock expires on its own (shorter than the job's interval), so a crashed
- * run never blocks the next tick. Fail-open: with Redis down the job runs
- * anyway - a duplicate run beats a silently skipped job.
+ * Take a lease on `key` for `ttlMs`, or get null when someone else holds it.
+ *
+ * The TTL is the backstop for a process that dies holding the lease, not the
+ * normal way the lease ends: `release()` is. Keep the TTL long enough to cover
+ * a slow run, because a lease that expires while its run is still going lets a
+ * second replica start the same work.
+ *
+ * `failOpen` decides what a Redis error means. A cron claim runs the job
+ * anyway, because a duplicate run beats a silently skipped one. A claim that
+ * guards money does not, and passes nothing: the error reaches the caller and
+ * the work does not start.
+ */
+export async function claimLease(
+  key: string,
+  ttlMs: number,
+  options: { failOpen?: boolean } = {},
+): Promise<Lease | null> {
+  const token = randomUUID();
+  let got: string | null;
+  try {
+    got = await redis.set(key, token, "PX", ttlMs, "NX");
+  } catch (error) {
+    if (!options.failOpen) throw error;
+    logger.warning(`lease '${key}' could not be taken (${error}); running anyway`);
+    // Nothing was taken, so there is nothing to release - and releasing must
+    // never clear a lease this caller does not hold.
+    return { release: async () => undefined };
+  }
+  if (got !== "OK") return null;
+
+  let released = false;
+  return {
+    release: async () => {
+      if (released) return;
+      released = true;
+      try {
+        await redis.eval(RELEASE_IF_OURS, 1, key, token);
+      } catch (error) {
+        logger.warning(`lease '${key}' could not be released (${error}); it will expire`);
+      }
+    },
+  };
+}
+
+/**
+ * One replica runs each cron tick; the others see the claim and skip.
+ *
+ * Fail-open: with Redis down the job runs anyway - a duplicate run beats a
+ * silently skipped job. That means the claim is a duplicate reducer, not a
+ * guarantee; a job whose work must not happen twice needs its own per-row
+ * guard (a status-guarded update, a stamp before the side effect), because
+ * this claim cannot hold when Redis is the thing that is down.
+ */
+export const claimCronRun = (name: string, ttlMs: number): Promise<Lease | null> =>
+  claimLease(`cron-lock:${name}`, ttlMs, { failOpen: true });
+
+/**
+ * Run `run` while holding the named cron claim, and give the claim back
+ * whether the run finishes or throws. `ran: false` means another replica had
+ * it and nothing ran here.
+ *
+ * This changes what the claim means: "one run at a time" rather than "one run
+ * per interval". Every replica schedules its own tick, so a replica whose tick
+ * lands seconds after another finished takes the released claim and runs the
+ * same job again inside the same interval. That is harmless only when the work
+ * is safe to repeat - so a job that adopts this needs a per-row guard (a
+ * status-guarded update, a stamp before the side effect) rather than relying on
+ * the claim to make its work happen once.
+ */
+export async function withCronClaim<T>(
+  name: string,
+  ttlMs: number,
+  run: () => Promise<T>,
+): Promise<{ ran: true; result: T } | { ran: false }> {
+  const claim = await claimCronRun(name, ttlMs);
+  if (!claim) return { ran: false };
+  try {
+    return { ran: true, result: await run() };
+  } finally {
+    await claim.release();
+  }
+}
+
+/**
+ * Whether this replica may run the tick. Kept for the job files that have not
+ * moved to `withCronClaim` yet: it never gives the claim back, so the TTL is
+ * the only thing that frees it and the TTL has to stay under the interval
+ * until that job adopts the releasing form.
+ *
+ * @deprecated use `withCronClaim` (or `claimCronRun` where the run is not one
+ * call), so the claim ends with the run instead of with its TTL.
  */
 export async function acquireCronLock(
   name: string,
   ttlMs: number,
 ): Promise<boolean> {
-  try {
-    const got = await redis.set(`cron-lock:${name}`, "1", "PX", ttlMs, "NX");
-    return got === "OK";
-  } catch (error) {
-    logger.warning(
-      `cron lock '${name}' could not be taken (${error}); running anyway`,
-    );
-    return true;
-  }
+  return (await claimCronRun(name, ttlMs)) !== null;
 }
