@@ -173,6 +173,26 @@ describe("row 114: the seller inbox can reach messages older than the first page
     // third fetch that would come back empty.
     expect(screen.queryByText("Load Previous Messages")).toBeNull();
   });
+
+  it("does not load the same page twice when the pager is clicked twice", async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<SellerInbox />);
+    await settle();
+
+    const pager = await screen.findByText("Load Previous Messages");
+    // Two clicks before the first response lands: both would read the same page
+    // number and prepend the same page, so every older message shows twice.
+    fireEvent.click(pager);
+    fireEvent.click(pager);
+    await settle();
+
+    expect(
+      get.mock.calls.filter(([url]) => url === "/chatting/api/get-seller-messages/c1?page=2"),
+    ).toHaveLength(1);
+    expect(screen.getAllByText("message 4")).toHaveLength(1);
+    expect(screen.getAllByText("message 1")).toHaveLength(1);
+  });
 });
 
 describe("the visible stale state, on both inboxes", () => {
@@ -205,7 +225,9 @@ describe("the visible stale state, on both inboxes", () => {
       expect(screen.queryByText("Presence may be out of date")).toBeNull();
     });
 
-    it(`${side} refetches the open thread when the socket comes back after a close it saw`, async () => {
+    // The invalidation is the wiring this pins: react-query owns whether the
+    // refetch lands, and this page's job is to ask for it at the right moment.
+    it(`${side} asks for the open thread to be invalidated when the socket comes back after a close it saw`, async () => {
       socket.readyState = WebSocket.OPEN;
       // Ready on mount: a hard load must not refetch a thread it just fetched.
       context.wsReady = true;
