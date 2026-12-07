@@ -1,0 +1,22 @@
+// Two closures declared with the same name in one file, each holding the same
+// unguarded write. The name alone cannot say which one an entry means, which is
+// why the check qualifies a repeated name with its ordinal.
+export const cancelOrder = async (tx: any, orderId: string) => {
+  const claimAndRestock = async () => {
+    await tx.orders.updateMany({
+      where: { id: orderId, status: "pending" },
+      data: { status: "cancelled" },
+    });
+  };
+  return claimAndRestock();
+};
+
+export const adminCancelOrder = async (tx: any, orderId: string) => {
+  const claimAndRestock = async () => {
+    await tx.orders.updateMany({
+      where: { id: orderId, status: "pending" },
+      data: { status: "cancelled" },
+    });
+  };
+  return claimAndRestock();
+};
