@@ -3,11 +3,16 @@
 // The per-user limit used to be checked only against coupon_redemptions, which
 // are written when the money arrives, so several sessions could pass the same
 // check together and every one of them kept the discount. A claim is written
-// when the session is created and deleted on every way a session can end, so
-// the limit is checked against the uses that are actually in flight.
+// when the session is created and deleted on every way a session can end.
+//
+// A use is held while a claim row exists for it or a redemption row exists for
+// it. That is the one definition, and every reader counts with it
+// (countHeldCouponUses, countHeldCouponClaims): the seed of the allowance
+// document, the admission check below, and the coupon validation that the cart,
+// the checkout and the pricing re-check all answer through.
 //
 // usedCount is left alone. It keeps counting redemptions, and a claim is
-// counted against the global cap by adding the live claims to it: incrementing
+// counted against the global cap by adding the held claims to it: incrementing
 // usedCount at checkout would put a number there the usage reconcile cannot
 // explain, and that job would set it back down.
 
@@ -27,7 +32,84 @@ export type ClaimResult =
   | { ok: true; claimId: string; expiresAt: Date }
   | { ok: false; reason: ClaimRefusal };
 
-const liveBefore = (now: number) => ({ expiresAt: { gt: new Date(now) } });
+/**
+ * What a held use is, in one place.
+ *
+ * A buyer holds a use of a code while a claim row exists for it, or a redemption
+ * row exists for it. Every reader that decides whether a use is still held asks
+ * here, so the checkout, the order-cancel path, the refund path and an admin view
+ * cannot answer differently from each other or from the allowance.
+ *
+ * Every claim row counts, live or expired. A claim that expired before the sweep
+ * reached it is a row the give-back counts when it deletes it, so reading it as
+ * unheld here and counting it there leaves the stored allowance one low per row.
+ * All claims cannot count a use twice: completion deletes the claim as it writes
+ * the redemption, in one transaction (completeOrders in shared.ts).
+ *
+ * ownSessions is the buyer's own checkout, not an exception to the rule: the use
+ * the session in front of them is holding is the use being asked about, and
+ * counting it would refuse every checkout that already holds one.
+ */
+const heldUseWhere = ({
+  couponId,
+  userId,
+  ownSessions = [],
+}: {
+  couponId: string;
+  userId?: string;
+  ownSessions?: string[];
+}) => {
+  // Built field by field rather than with an undefined in it: Prisma drops an
+  // undefined field from a where clause, and a dropped userId would widen the
+  // count to every buyer's rows for the code.
+  const claims: Record<string, unknown> = { couponId };
+  if (userId) claims.userId = userId;
+  if (ownSessions.length) claims.NOT = { sessionId: { in: ownSessions } };
+  return {
+    claims,
+    redemptions: userId ? { couponId, userId } : { couponId },
+  };
+};
+
+/** The whole definition: the claim rows a buyer holds, plus their redemptions. */
+export const countHeldCouponUses = async ({
+  prisma,
+  couponId,
+  userId,
+  ownSessions,
+}: {
+  prisma: any;
+  couponId: string;
+  userId: string;
+  ownSessions?: string[];
+}): Promise<number> => {
+  const where = heldUseWhere({ couponId, userId, ownSessions });
+  const [redeemed, held] = await Promise.all([
+    prisma.coupon_redemptions.count({ where: where.redemptions }),
+    prisma.coupon_claims.count({ where: where.claims }),
+  ]);
+  return Number(redeemed) + Number(held);
+};
+
+/**
+ * The claim half alone, for a cap whose number already counts redemptions:
+ * usedCount is every redemption of the code, so adding them again would count
+ * them twice.
+ */
+export const countHeldCouponClaims = async ({
+  prisma,
+  couponId,
+  userId,
+  ownSessions,
+}: {
+  prisma: any;
+  couponId: string;
+  userId?: string;
+  ownSessions?: string[];
+}): Promise<number> => {
+  const where = heldUseWhere({ couponId, userId, ownSessions });
+  return Number(await prisma.coupon_claims.count({ where: where.claims }));
+};
 
 // Prisma reports the unique key as P2002; the raw Mongo error is 11000.
 const isDuplicateKey = (error: any) =>
@@ -79,7 +161,9 @@ const takeUserUse = async ({
  *
  * The seed is what the buyer already holds - their redemption rows plus every
  * claim row, live or expired - so a buyer with history is not handed a fresh
- * allowance the first time they claim after this ships.
+ * allowance the first time they claim after this ships. It is counted with
+ * countHeldCouponUses, the same function the admission check and the coupon
+ * validation use, so the stored count and the answers read from it agree.
  *
  * Every claim counts, not only the live ones, because the give-back counts every
  * row it deletes. A claim that expired before this seed never counted as live,
@@ -115,13 +199,10 @@ export const ensureCouponUsageDocument = async ({
   });
   if (existing) return;
 
-  const [redeemed, held] = await Promise.all([
-    prisma.coupon_redemptions.count({ where: { couponId, userId } }),
-    prisma.coupon_claims.count({ where: { couponId, userId } }),
-  ]);
+  const held = await countHeldCouponUses({ prisma, couponId, userId });
   try {
     await prisma.coupon_user_usage.create({
-      data: { couponId, userId, count: Number(redeemed) + Number(held) },
+      data: { couponId, userId, count: held },
     });
   } catch (error) {
     // The other checkout created it between the read and this insert. Its count
@@ -222,19 +303,23 @@ export const claimCouponForCheckout = async ({
   const ownSessions = [sessionId, replacedSessionId].filter(
     (id): id is string => Boolean(id),
   );
-  // Neither this session's own claim nor the replaced one's counts against the
-  // buyer: the first is the use being refreshed, the second is a checkout they
-  // are still the owner of.
-  const notOwnSessions = { sessionId: { in: ownSessions } };
-
   if (perUserLimit != null) {
-    const [redeemed, held] = await Promise.all([
-      prisma.coupon_redemptions.count({ where: { couponId, userId } }),
-      prisma.coupon_claims.count({
-        where: { couponId, userId, ...liveBefore(now), NOT: notOwnSessions },
-      }),
-    ]);
-    const used = Number(redeemed) + Number(held);
+    // Neither this session's own claim nor the replaced one's counts against the
+    // buyer: the first is the use being refreshed, the second is a checkout they
+    // are still the owner of.
+    //
+    // This is the same count the allowance document is seeded from and the
+    // coupon validation answers with. It used to count only live claims here
+    // while the seed counted every row, so the two disagreed about a buyer whose
+    // only use was an expired claim the sweep had not reached yet: this check
+    // admitted them and the allowance refused them, and after the document
+    // drifted it could be the other way round.
+    const used = await countHeldCouponUses({
+      prisma,
+      couponId,
+      userId,
+      ownSessions,
+    });
     if (used >= perUserLimit) {
       return { ok: false, reason: "per-user" };
     }
@@ -279,12 +364,12 @@ export const claimCouponForCheckout = async ({
   }
 
   if (maxUses != null) {
-    // The caller's own claims are excluded here too: a buyer replacing their
-    // own checkout must not be told the code is used up because of it.
-    const held = await prisma.coupon_claims.count({
-      where: { couponId, ...liveBefore(now), NOT: notOwnSessions },
-    });
-    if (Number(usedCount ?? 0) + Number(held) >= maxUses) {
+    // The claim half of the definition, not the redemptions: usedCount is
+    // already every redemption of the code. The caller's own claims are
+    // excluded here too: a buyer replacing their own checkout must not be told
+    // the code is used up because of it.
+    const held = await countHeldCouponClaims({ prisma, couponId, ownSessions });
+    if (Number(usedCount ?? 0) + held >= maxUses) {
       return { ok: false, reason: "cap" };
     }
   }

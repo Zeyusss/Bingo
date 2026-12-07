@@ -2,6 +2,7 @@ import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import type { ResolvedCartLine } from "./resolve-cart-pricing";
 import { sumLineAmounts, toPiastres } from "./money";
+import { countHeldCouponClaims, countHeldCouponUses } from "./coupon-claim";
 
 export interface ValidatedCoupon {
   code: string;
@@ -24,6 +25,7 @@ export async function resolveCouponFromDb(
   couponCode: string,
   resolvedCart: ResolvedCartLine[],
   userId?: string,
+  options?: { ownSessions?: string[] },
 ): Promise<ValidatedCoupon> {
   // The code is plain text from the request body. An object, array or huge
   // string is never a real coupon, so refuse it before it reaches the query.
@@ -51,8 +53,20 @@ export async function resolveCouponFromDb(
   }
 
   // Usage limits: without them a one-time code can be reused forever.
-  if (discount.maxUses != null && discount.usedCount >= discount.maxUses) {
-    throw new ValidationError("This coupon has been fully used.");
+  //
+  // usedCount is every redemption of the code. The uses a checkout in progress
+  // is holding are not in it yet, so they are added here from the same count the
+  // checkout's own admission check takes: a code the checkout would refuse is not
+  // offered to the buyer first.
+  if (discount.maxUses != null) {
+    const held = await countHeldCouponClaims({
+      prisma,
+      couponId: discount.id,
+      ownSessions: options?.ownSessions,
+    });
+    if (Number(discount.usedCount) + held >= discount.maxUses) {
+      throw new ValidationError("This coupon has been fully used.");
+    }
   }
   if (discount.perUserLimit != null) {
     // A per-user limit cannot be checked without knowing the user, and passing
@@ -62,8 +76,15 @@ export async function resolveCouponFromDb(
     if (!userId) {
       throw new ValidationError("Sign in to use this coupon.");
     }
-    const mine = await prisma.coupon_redemptions.count({
-      where: { couponId: discount.id, userId },
+    // The uses the buyer holds, not only the ones they have paid for: a claim
+    // taken by another checkout of theirs is a use, and it is what the allowance
+    // document counted when it was seeded. ownSessions is the buyer's own
+    // checkout, whose claim is the use they are asking about.
+    const mine = await countHeldCouponUses({
+      prisma,
+      couponId: discount.id,
+      userId,
+      ownSessions: options?.ownSessions,
     });
     if (mine >= discount.perUserLimit) {
       throw new ValidationError("You have already used this coupon.");
