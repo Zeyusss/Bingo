@@ -38,7 +38,7 @@ jest.mock("@packages/libs/prisma", () => ({
       count: jest.fn(),
     },
     shops: { update: jest.fn(), findUnique: jest.fn() },
-    products: { updateMany: jest.fn() },
+    products: { updateMany: jest.fn(), count: jest.fn() },
     productAnalytics: { findMany: jest.fn() },
     blog: { findMany: jest.fn() },
   },
@@ -287,6 +287,10 @@ describe("sellers", () => {
     db.sellers.update.mockResolvedValue(fullSeller({ isDeleted: false }));
     db.shops.update.mockResolvedValue({});
     db.products.updateMany.mockResolvedValue({ count: 1 });
+    // The restore reads how many products are still hidden after it, so the
+    // mock has to answer that query: without it the handler throws and this
+    // case would be asserting a status the code never reached.
+    db.products.count.mockResolvedValue(0);
     const res = makeRes();
     await restoreSeller({ params: { sellerId: fullSeller().id } } as any, res, jest.fn());
 
