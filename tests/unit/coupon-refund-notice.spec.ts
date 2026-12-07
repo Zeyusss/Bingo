@@ -74,7 +74,14 @@ it("refunds under the coupon's own key, tells the buyer why, and gives the use b
     "z@example.com",
     expect.any(String),
     "order-coupon-unavailable-refund",
-    expect.objectContaining({ coupon: "SAVE10", amount: "90.00" }),
+    expect.objectContaining({
+      coupon: "SAVE10",
+      amount: "90.00",
+      name: "Zeyad",
+      orderIds: ["o1"],
+      refunded: true,
+      refundLine: "Refunded to your card",
+    }),
   );
   expect(db.notifications.create).toHaveBeenCalledWith({
     data: expect.objectContaining({

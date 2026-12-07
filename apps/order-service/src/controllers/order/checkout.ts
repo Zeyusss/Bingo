@@ -224,8 +224,19 @@ export const confirmCashOnDelivery = async (
         // once the cap frees inside the claim's life: completeOrders would then
         // write a redemption for an order the buyer was told had been refused,
         // against an allowance already given back.
-        await redis.del(`payment-session:${sessionId}`);
-        await redis.del(`payment-session-user:${req.user.id}`);
+        try {
+          await redis.del(`payment-session:${sessionId}`);
+          await redis.del(`payment-session-user:${req.user.id}`);
+        } catch (error) {
+          // The refusal has already released the claim, so the state is right
+          // either way; this keeps "the refusal always answers 409" true rather
+          // than turning a cache error into a 500.
+          console.error(
+            "Could not delete the session keys of a refused COD session %s:",
+            sessionId,
+            error,
+          );
+        }
         return sendApiError(
           res,
           409,

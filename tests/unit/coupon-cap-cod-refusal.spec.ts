@@ -20,6 +20,12 @@ jest.mock("@packages/libs/prisma", () => ({
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     users: { findUnique: jest.fn() },
+    // releaseCouponClaim reads the claim and then deletes it. Without these the
+    // release throws into the route's catch, the 409 still comes back, and the
+    // test would be green while the only thing that happened is that the release
+    // did not.
+    coupon_claims: { findUnique: jest.fn(), deleteMany: jest.fn() },
+    coupon_user_usage: { updateMany: jest.fn() },
   },
 }));
 jest.mock("../../apps/order-service/src/utils/resolve-cart-pricing", () => ({
@@ -82,6 +88,9 @@ beforeEach(() => {
   ]);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.coupon_claims.findUnique.mockResolvedValue({ couponId: "d1", userId: "user-1" });
+  db.coupon_claims.deleteMany.mockResolvedValue({ count: 1 });
+  db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
 });
 
 it("refuses the order with a 409 when the coupon can no longer be applied", async () => {
@@ -95,6 +104,14 @@ it("refuses the order with a 409 when the coupon can no longer be applied", asyn
       message: "This coupon is no longer available. Remove it and check out again.",
     }),
   );
+  // The use goes back on this path, asserted on the mock rather than assumed
+  // from a green suite: the release is inside a try/catch, so a throw there
+  // would still answer 409.
+  expect(db.coupon_claims.deleteMany).toHaveBeenCalledWith({
+    where: { sessionId: "session-1" },
+  });
+  expect(cache.del).toHaveBeenCalledWith("payment-session:session-1");
+  expect(cache.del).toHaveBeenCalledWith("payment-session-user:user-1");
   // Nothing is confirmed, so nothing is charged and no order is placed.
   expect(db.orders.updateMany).not.toHaveBeenCalled();
   expect(next).not.toHaveBeenCalled();
