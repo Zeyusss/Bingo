@@ -114,6 +114,22 @@ it("does not count a write the server answered with n:1 and a writeErrors entry"
   expect(rows).toHaveLength(1);
 });
 
+it("counts a new visitor on an existing row, which is the shape the server refused", async () => {
+  // The conflict needs both halves at once: a row that already exists, so the write
+  // is an update, and a visitor row that is new, so `totalVisitors` is incremented.
+  // The other cases in this file have one half each - an existing row with no userId,
+  // a userId with no row - and neither can build the command the server refused, so
+  // putting `$setOnInsert: { totalVisitors: 0 }` back left all of them green.
+  rows.push({ shopId: SHOP, totalVisitors: 0, countryStats: {}, cityStats: {}, geoStats: {}, deviceStats: {}, updatedAt: new Date(1) });
+
+  await updateShopAnalytics(visit({ userId: "u1" }));
+
+  const command = commands[0].updates[0];
+  expect(command.upsert).toBe(false);
+  expect(command.u.$inc.totalVisitors).toBe(1);
+  expect(rows[0].totalVisitors).toBe(1);
+});
+
 it("keeps the cap conditions on the update for a row that exists, and never asks an upsert to apply them", async () => {
   // A full country map, so the new country has no room and the write carries a cap
   // condition. The fake refuses `$expr` in an upsert's predicate the way MongoDB
