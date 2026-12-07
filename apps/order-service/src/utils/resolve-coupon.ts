@@ -53,7 +53,14 @@ export async function resolveCouponFromDb(
   if (discount.maxUses != null && discount.usedCount >= discount.maxUses) {
     throw new ValidationError("This coupon has been fully used.");
   }
-  if (discount.perUserLimit != null && userId) {
+  if (discount.perUserLimit != null) {
+    // A per-user limit cannot be checked without knowing the user, and passing
+    // when there is no id is a limit that silently stops existing for whichever
+    // caller forgot one. Every caller passes a user today; this refuses rather
+    // than trusting that to stay true.
+    if (!userId) {
+      throw new ValidationError("Sign in to use this coupon.");
+    }
     const mine = await prisma.coupon_redemptions.count({
       where: { couponId: discount.id, userId },
     });
