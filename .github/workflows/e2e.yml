@@ -40,8 +40,17 @@ on:
 # sha: cancelling it because a second merge arrived would leave that sha untested
 # by this suite. So the expression, not `true`: those runs join the group and
 # wait, they never cancel anything.
+#
+# The expression alone did not hold: on 2026-12-07 the master run for 24b50c3d
+# started at 08:12:15 and was cancelled at 08:12:52, two seconds after the run
+# for 6ba4f9ec appeared, on a commit whose own copy of this file already carried
+# the guarded expression below. Rather than depend on the semantics being what
+# the expression says, a push run now gets a group of its own, keyed by its sha:
+# no push run can supersede another push run, whatever cancelled them before.
+# Pull requests keep one group per ref, so a superseded PR run still cancels -
+# keying those by sha too would stop #501's cancellation from working at all.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'shared' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
