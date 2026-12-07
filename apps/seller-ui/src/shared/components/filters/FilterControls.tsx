@@ -122,10 +122,18 @@ const FilterControls: React.FC<FilterControlsProps> = ({
           </div>
 
           {filters?.status && (
+            // Both this select and the delivery one below size to their own
+            // content instead of to a fixed width. A fixed width is a guess at
+            // how long the longest option will be, and it goes wrong the moment
+            // someone adds a status: "Waiting for payment" already needed more
+            // room than the 160px control had, and w-48 left it one pixel of
+            // slack. A select that sizes to its options cannot clip a label
+            // that exists, and the two stay in line because they share the row,
+            // not because they share a number.
             <select
               value={filters.status.value}
               onChange={(e) => filters.status!.onChange(e.target.value)}
-              className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-40"
+              className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-auto"
             >
               {filters.status.options.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -150,12 +158,13 @@ const FilterControls: React.FC<FilterControlsProps> = ({
           )}
 
           {filters?.deliveryStatus && (
-            // w-48, not the w-40 the other selects use: "All Delivery Status"
-            // clipped to "All Delivery Stat" at 1440 in a 160px control.
+            // w-auto for the same reason as the status select above: this one
+            // was widened to w-48 when "All Delivery Status" clipped, which
+            // fixed that string and not the next one.
             <select
               value={filters.deliveryStatus.value}
               onChange={(e) => filters.deliveryStatus!.onChange(e.target.value)}
-              className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-48"
+              className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-auto"
             >
               {filters.deliveryStatus.options.map((option) => (
                 <option key={option.value} value={option.value}>
