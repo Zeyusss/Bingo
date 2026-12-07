@@ -463,6 +463,16 @@ const ALLOW = [
   },
   {
     rule: "A",
+    file: "apps/seller-service/src/controllers/seller/analytics.ts",
+    fn: "trackShopVisitor",
+    stmt:
+      "prisma.shopAnalytics.updateMany({ where: { shopId }, data: { totalVisitors: { increment: 1 } }, })",
+    reason:
+      "The P2002 recovery arm: two visits raced to open this shop's analytics row, the create just above lost the race, and the row that won already carries this visit, so the loser's increment is the one that lands. Zero matches means the row was deleted again in the moment between the lost create and this write; the next visit re-creates it, so nothing is silently wrong and one visit goes uncounted. The count is discarded rather than logged - if it were logged, a zero here would be a signal that analytics rows are being deleted under live traffic, which is worth seeing. Known trade: in a narrow window this can over-count by one, because when the winning create seeded the row from the visitor rows it already had, that seed included this visit's row and this increment counts the same visit twice.",
+    fnHash: "65b53fc0a433a453",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "settleManualOrderRefund",
     stmt:

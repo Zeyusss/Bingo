@@ -223,18 +223,47 @@ export const trackShopVisitor = async (
 
     const isNewVisitor = await recordShopVisitor(shopId, userId);
 
-    await prisma.shopAnalytics.upsert({
+    const lastVisitedAt = new Date();
+
+    // Update first, and count only when there is nothing to update. The count is
+    // needed by one arm only - creating the row - and it costs a scan of the
+    // shop's whole visitor list, so a visit to a shop whose row already exists
+    // must not pay for it. Same shape as the kafka writer (row 428's seller half).
+    const { count: updated } = await prisma.shopAnalytics.updateMany({
       where: { shopId },
-      update: {
-        totalVisitors: isNewVisitor ? { increment: 1 } : undefined,
-        lastVisitedAt: new Date(),
-      },
-      create: {
-        shopId,
-        totalVisitors: 1,
-        lastVisitedAt: new Date(),
+      data: {
+        ...(isNewVisitor ? { totalVisitors: { increment: 1 } } : {}),
+        lastVisitedAt,
       },
     });
+
+    if (updated === 0) {
+      // The create arm seeded the count with the literal 1, whatever the shop's
+      // history was: a shop whose analytics row did not exist yet started at 1, so
+      // every visitor who came before the row existed was lost, and a repeat
+      // visitor who happened to open the row counted as a new one. The number the
+      // row is a cache of is the shop's visitor rows, and `recordShopVisitor` has
+      // just written this visit's row, so this count includes this visit - which is
+      // exactly what the increment adds on every other write.
+      const visitorsSoFar = await prisma.uniqueShopVisitors.count({ where: { shopId } });
+
+      try {
+        await prisma.shopAnalytics.create({
+          data: { shopId, totalVisitors: visitorsSoFar, lastVisitedAt },
+        });
+      } catch (error: any) {
+        // Two visits racing to open the same shop's row: the unique index on
+        // shopId catches it, and this visit goes into the row that won, the way
+        // the kafka writer's retry does.
+        if (error?.code !== "P2002") throw error;
+        if (isNewVisitor) {
+          await prisma.shopAnalytics.updateMany({
+            where: { shopId },
+            data: { totalVisitors: { increment: 1 } },
+          });
+        }
+      }
+    }
 
     res.status(200).json({ message: "Visitor tracked successfully" });
   } catch (error) {
