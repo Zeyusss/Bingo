@@ -68,6 +68,11 @@
 // definition: there is no guard to miss. So is raw SQL ($queryRaw and friends),
 // which has no count to read.
 //
+// One limit belongs here rather than only in the list below, because the next
+// person who sees an unlisted site will assume it is a defect - 24 of the first
+// 25 were. A count read into a variable on a following line is not seen, so a
+// flag means: read the next line before believing this.
+//
 // ---------------------------------------------------------------------------
 // The allow-list
 //
@@ -109,6 +114,10 @@
 //  - A write wrapped in a helper that swallows inside the helper is reported
 //    only where the helper is, not at its callers: this reader does not join a
 //    helper to the places it is called from.
+//  - A site reported twice is two sites, not one counted twice. Findings are
+//    keyed on `${index}:${method}` within a file, so identical statements in two
+//    places are a copied block reported once per copy - a duplicated site is a
+//    finding, not noise, and a fix applied to one copy will look applied to both.
 //  - `.d.ts` files and test fixtures are not scanned.
 "use strict";
 
