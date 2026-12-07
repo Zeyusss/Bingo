@@ -495,9 +495,13 @@ describe("what the buyer is told about a refund", () => {
     // Nothing watches a case refund after the decision, so the message says what
     // the provider did and never that a confirmation is on its way - and the
     // title matches: accepted, not "we are still confirming".
-    expect(notice.title).toBe("Your refund was accepted");
+    // This order is cash on delivery: no provider accepted this refund and no
+    // statement will ever show it, so the provider sentence was false here. The
+    // money is still owed and a person hands it over, which is what the buyer is
+    // told - and nothing watches a case refund, so no confirmation is promised.
+    expect(notice.title).toBe("Your refund is still owed");
     expect(notice.message).toBe(
-      "A refund of 80.00 EGP was agreed for this order. The refund has been accepted by the payment provider and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+      "A refund of 80.00 EGP was agreed for this order. You will still be refunded; our team has been told and will review it. The refund is handed over in cash, so there is no payment method to watch and nothing to wait for on a statement.",
     );
     expect(notice.message).not.toMatch(/still confirming|will tell you|We refunded/i);
   });
