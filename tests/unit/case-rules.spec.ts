@@ -261,3 +261,28 @@ describe("the clause that keeps a held order out of an unattended refund", () =>
     });
   });
 });
+
+// The flag on a help request says "a case answered this request". It says nothing
+// about the order, and an order can carry more than one request: a buyer who asks
+// twice gets a second request with no flag, and a route that reads only the
+// request opens a second case on an order that already has one.
+describe("a case is per order, not per request", () => {
+  const now = at("2026-03-05T09:00:00Z");
+  const order = { status: "Paid", refundStatus: null, fundsFrozenAt: null, estimatedDeliveryAt: null };
+  const unlockedRequest = { createdAt: at("2026-03-01T09:00:00Z"), type: "damaged", caseOpenedAt: null };
+
+  it("refuses a second case when the order already has one open", () => {
+    expect(caseEligibility({ order, helpRequest: unlockedRequest, now }).allowed).toBe(true);
+
+    const result = caseEligibility({ order, helpRequest: unlockedRequest, openCase: { id: "case-1" }, now });
+
+    expect(result).toEqual({ allowed: false, reason: "case_already_open" });
+  });
+
+  it("says the same thing as the request's own flag, because it is the same refusal", () => {
+    const byFlag = caseEligibility({ order, helpRequest: { ...unlockedRequest, caseOpenedAt: at("2026-03-02T09:00:00Z") }, now });
+    const byOrder = caseEligibility({ order, helpRequest: unlockedRequest, openCase: { id: "case-1" }, now });
+
+    expect(byOrder.reason).toBe(byFlag.reason);
+  });
+});

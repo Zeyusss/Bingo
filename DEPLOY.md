@@ -150,6 +150,13 @@ Four unique indexes fail to build if old data already breaks them. Run this step
 
    If the push fails on a duplicate key for `message`, the pairs are duplicate `clientMessageId` values inside one conversation, not a connection problem: group by `{ conversationId, clientMessageId }`, delete the duplicates, and run the push again.
 
+5. The open-case index, `order_cases (orderId)` unique over `open` and `awaiting_seller`. Prisma cannot declare a partial index, so a script creates it instead of the push, and MongoDB refuses to build it while one order already holds two open cases - a refused build leaves the release half applied. The check first:
+
+       node scripts/check-open-cases-per-order.mjs      # must exit 0; otherwise it lists the orders that block it
+       node scripts/create-open-case-index.mjs
+
+   Each blocking order is listed with its open cases, newest last: a person decides which case is the real one and closes the other, because closing the wrong one drops a buyer's claim. A case attaches to the newest help request on the order, by `createdAt` - the request the buyer's button was shown for - and that request is the one that carries `caseOpenedAt`. The filter covers the two open statuses only, so a decided or closed case leaves the index and a legitimate reopen returns to `open` and is covered again. Running the create twice is safe.
+
 ## 2a. Backfill legacy defaults
 
 Run this after any schema change that adds a required field with a default (and once for the current schema). A row written before the default existed has the field absent, and Prisma does not match an absent required field in a `where`, so those rows drop out of filters and counters. The script sets the default on rows where the field is absent or null, and leaves every row that already has a value alone:

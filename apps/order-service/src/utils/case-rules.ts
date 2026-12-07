@@ -163,6 +163,17 @@ export const caseEligibility = (input: {
     estimatedDeliveryAt?: Date | null;
   } | null;
   helpRequest?: { createdAt: Date; type: string; caseOpenedAt?: Date | null } | null;
+  /**
+   * A case on this order that is still open, read from order_cases by the caller.
+   *
+   * The flag on the help request only says "this request has been answered by a
+   * case". It says nothing about the order, and an order can carry more than one
+   * request: a buyer who asks twice gets a second request with no flag, and the
+   * route would open a second case on an order that already has one. The read is
+   * the caller's because this file is pure; what belongs here is the rule that an
+   * open case on the order refuses another, whatever the request says.
+   */
+  openCase?: { id: string } | null;
   now: Date;
 }): Eligibility => {
   const { order, helpRequest, now } = input;
@@ -170,6 +181,7 @@ export const caseEligibility = (input: {
   if (order?.status === "Cancelled") return { allowed: false, reason: "order_cancelled" };
   if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
   if (helpRequest.caseOpenedAt) return { allowed: false, reason: "case_already_open" };
+  if (input.openCase) return { allowed: false, reason: "case_already_open" };
   if (order?.fundsFrozenAt) return { allowed: false, reason: "funds_frozen" };
 
   const unlockAt = caseUnlockAt({

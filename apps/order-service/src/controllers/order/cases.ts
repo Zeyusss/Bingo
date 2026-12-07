@@ -138,10 +138,13 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
     });
     if (!helpRequest) return res.status(200).json({ helpRequest: null, unlockAt: null, canOpenCase: false });
 
-    const eligibility = caseEligibility({ order, helpRequest, now: new Date() });
+    // Read before the rule, not after: an open case on the order refuses another
+    // one whatever the request's own flag says, and the answer the buyer reads has
+    // to agree with the refusal the route would give.
     const openCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
+    const eligibility = caseEligibility({ order, helpRequest, openCase, now: new Date() });
     return res.status(200).json({
       helpRequest,
       openCase,
@@ -355,7 +358,13 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       where: { orderId: order.id },
       orderBy: { createdAt: "desc" },
     });
-    const eligibility = caseEligibility({ order, helpRequest, now: new Date() });
+    // The order, not the request: a second request on the same order has no flag
+    // on it, so reading only the request let a second case open on an order that
+    // already had one.
+    const openCase = await prisma.order_cases.findFirst({
+      where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
+    });
+    const eligibility = caseEligibility({ order, helpRequest, openCase, now: new Date() });
     if (!eligibility.allowed) {
       const messages: Record<string, string> = {
         no_help_request: "Message the seller first: a case opens 48 hours after you do.",
