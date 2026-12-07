@@ -282,6 +282,26 @@ jobs:
       - name: The unit suite runs on the pinned Node
         run: node scripts/check-node-version.js
 
+      # Nothing in CI compiled the spec tree. The jest transform runs with
+      # diagnostics off and isolatedModules on, so it transpiles each spec alone and
+      # reports nothing; the type-check job compiles 14 projects and not one spec
+      # file. This step is the ratchet rather than a plain run: the pinned config is
+      # tests/tsconfig.specs.json, tests/typecheck/spec-errors.baseline.json records
+      # the errors it reports today, and an error outside that record fails the step
+      # - as does a recorded entry that no longer happens, so the count can only come
+      # down in a commit that says so. The check never writes the baseline, because a
+      # baseline that updates when it runs is a rubber stamp.
+      #
+      # The heap cap is not decoration. Measured 2026-12-07 on a 2 GB box: at Node's
+      # default heap the compiler is killed after about half a minute with exit 134
+      # and prints no error at all, which reads as infrastructure rather than as a
+      # failure. 2048 MB completes the same check in 18-19s, and a 1400 MB cap was
+      # also measured to complete (39s). A 6 GB cap is worse than useless there: it
+      # was kernel-OOM-killed twice at exit 137. The number has to fit the runner and
+      # it has to be on the command line.
+      - name: The specs type-check against a recorded baseline
+        run: node --max-old-space-size=2048 scripts/typecheck-specs.js
+
       # The register: every script in scripts/ is wired above or declared in
       # scripts/guard-manifest.json with the reason it is not. A script that is
       # neither fails this step, which is the point - the check that stops the

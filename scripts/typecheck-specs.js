@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+// Type-check the spec tree against a recorded baseline of its own errors.
+//
+// No project in this repo compiles tests/unit. tsconfig.json is a solution file
+// with no files, scripts/typecheck.js covers every service and the two browser
+// packages, and apps/auth-service/tsconfig.spec.json covers that app's specs
+// inside src. The jest transform does not close the gap either: it runs ts-jest
+// with diagnostics off and isolatedModules on, so it transpiles each file alone
+// and reports nothing. A spec the parser rejects runs green.
+//
+// The config is pinned in tests/tsconfig.specs.json and is part of the claim, not
+// an implementation detail: the same tree reports a different number of errors
+// with allowJs on, so the options are what "the specs type-check" means here.
+//
+// The baseline is a record, not a cache. This script never writes it: it compares
+// against the file on disk and fails both ways - an error that is not in the
+// baseline, and a baseline entry that no longer happens. So the number can only go
+// down deliberately, in a commit that says so, which is the same shape as the
+// count guard's allow-list and for the same reason. A baseline that regenerates
+// itself is not a baseline; it is a rubber stamp.
+//
+//     node --max-old-space-size=2048 scripts/typecheck-specs.js [--list-outside]
+//
+// Errors outside tests/unit are counted, never compared: this config reads those
+// files without each app's own tsconfig, so what it says about them is not the
+// claim the type-check job makes. The count is printed and the list is behind
+// --list-outside, because 279 lines of context in every run is how a team learns to
+// scroll past the part of the log that matters. A gate people skip has stopped
+// working whatever its exit code says.
+//
+// The heap flag is not optional. At Node's default heap the compiler aborts with
+// exit 134 after about half a minute and prints no error at all, which reads as
+// infrastructure rather than as a failure. Measured on a 2 GB box: 32s to the
+// abort, 18-19s to the report with 2048 MB.
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const ROOT = path.join(__dirname, "..");
+const CONFIG = "tests/tsconfig.specs.json";
+const BASELINE = "tests/typecheck/spec-errors.baseline.json";
+const SCOPE = "tests/unit/";
+
+// Every error tsc reported, as file, code and message. The line and column are
+// deliberately not part of the identity: they move whenever anything above them
+// is edited, and a baseline keyed on them would go red for a comment.
+function parseErrors(output) {
+  const errors = [];
+  for (const line of output.split("\n")) {
+    const match = /^(.+?)\((\d+),(\d+)\): error (TS\d+): (.*)$/.exec(line);
+    if (match) errors.push({ file: match[1].split(path.sep).join("/"), line: Number(match[2]), code: match[4], message: match[5].trim() });
+  }
+  return errors;
+}
+
+// The identity is the triple, JSON-encoded rather than joined on a separator: tsc
+// messages contain "|" inside rendered union types, and a separator that can appear
+// in the message turns one entry into two and a passing run into a red one.
+// tsc prints an absolute path when the module it cannot resolve sits outside the
+// project: "../../scripts/check-route-guards" comes back as
+// "/home/runner/work/Bingo/Bingo/scripts/check-route-guards.js". That puts the
+// checkout directory inside the message and therefore inside the baseline key, so
+// the same commit recorded in one worktree failed in another. Everything under the
+// repo root is normalised back to a relative path, which is the form the message
+// takes when node_modules sits inside the repo as it does in CI.
+function normalise(message, rootDir) {
+  return message.split(`${rootDir}/`).join("");
+}
+
+const keyOf = (error) => JSON.stringify([error.file, error.code, error.message]);
+const partsOf = (key) => JSON.parse(key);
+
+function countByKey(errors) {
+  const counts = new Map();
+  for (const error of errors) counts.set(keyOf(error), (counts.get(keyOf(error)) ?? 0) + 1);
+  return counts;
+}
+
+// The comparison, in both directions. `new` is an error the baseline has never
+// seen; `fixed` is a baseline entry with fewer occurrences than it records, which
+// means the entry is stale and the number in the file is now a lie about the tree.
+function compare(current, baseline) {
+  const now = countByKey(current);
+  const was = new Map(baseline.errors.map((entry) => [keyOf(entry), entry.count]));
+  const added = [];
+  const fixed = [];
+  for (const [key, count] of now) {
+    const recorded = was.get(key) ?? 0;
+    if (count > recorded) {
+      const [file, code, message] = partsOf(key);
+      for (let i = 0; i < count - recorded; i++) added.push({ file, code, message });
+    }
+  }
+  for (const [key, count] of was) {
+    const current = now.get(key) ?? 0;
+    if (current < count) {
+      const [file, code, message] = partsOf(key);
+      fixed.push({ file, code, message, recorded: count, now: current });
+    }
+  }
+  return { added, fixed, total: current.length };
+}
+
+function runCompiler({ rootDir = ROOT } = {}) {
+  const tsc = path.join(rootDir, "node_modules/typescript/bin/tsc");
+  // The heap flag is passed down from this process, so the flag in the step is the
+  // flag the compiler gets rather than a note next to it.
+  const heap = process.execArgv.filter((arg) => arg.startsWith("--max-old-space-size"));
+  const result = spawnSync(process.execPath, [...heap, tsc, "-p", CONFIG, "--noEmit"], {
+    cwd: rootDir,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+}
+
+function audit({ rootDir = ROOT, output, status } = {}) {
+  const run = output === undefined ? runCompiler({ rootDir }) : { output, status };
+  const all = parseErrors(run.output).map((error) => ({ ...error, message: normalise(error.message, rootDir) }));
+  const inScope = all.filter((error) => error.file.startsWith(SCOPE));
+  const outside = all.length - inScope.length;
+  const baseline = JSON.parse(fs.readFileSync(path.join(rootDir, BASELINE), "utf8"));
+  const { added, fixed, total } = compare(inScope, baseline);
+  const findings = [
+    ...added.map((error) => ({ kind: "NEW_ERROR", ...error })),
+    ...fixed.map((error) => ({ kind: "STALE_BASELINE", ...error })),
+  ];
+  // A compiler that did not finish is a finding of its own: the abort prints no
+  // error, so "no errors parsed" must never be read as "no errors".
+  if (run.status !== 0 && run.status !== 2) {
+    findings.push({
+      kind: "COMPILER_DID_NOT_FINISH",
+      file: CONFIG,
+      detail: `tsc exited ${run.status} and reported ${all.length} error(s); a heap abort looks exactly like this`,
+    });
+  }
+  return {
+    total,
+    baseline: baseline.errors.reduce((sum, entry) => sum + entry.count, 0),
+    outside,
+    outsideErrors: all.filter((error) => !error.file.startsWith(SCOPE)),
+    findings,
+    status: run.status,
+  };
+}
+
+function report(result, { listOutside = false } = {}) {
+  console.log(`spec type-check: ${result.total} error(s) under ${SCOPE}, ${result.baseline} recorded in the baseline`);
+  if (result.outside > 0) {
+    console.log(
+      `${result.outside} error(s) outside ${SCOPE} were counted, not compared: this config reads those files without each app's own tsconfig, so the type-check job is what compares them. --list-outside prints them.`,
+    );
+    if (listOutside) {
+      for (const error of result.outsideErrors) console.log(`  outside  ${error.file}  ${error.code} ${error.message}`);
+    }
+  }
+  if (result.findings.length === 0) {
+    console.log("ok");
+    return 0;
+  }
+  console.log(`\n${result.findings.length} finding(s):`);
+  for (const finding of result.findings) {
+    if (finding.kind === "NEW_ERROR") console.log(`  NEW_ERROR  ${finding.file}  ${finding.code} ${finding.message}`);
+    else if (finding.kind === "STALE_BASELINE") console.log(`  STALE_BASELINE  ${finding.file}  ${finding.code} ${finding.message} (recorded ${finding.recorded}, now ${finding.now})`);
+    else console.log(`  ${finding.kind}  ${finding.file}  ${finding.detail}`);
+  }
+  return 1;
+}
+
+if (require.main === module) process.exit(report(audit(), { listOutside: process.argv.includes("--list-outside") }));
+
+module.exports = { parseErrors, compare, audit, report, keyOf, normalise };

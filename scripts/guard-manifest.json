@@ -1,5 +1,5 @@
 {
-  "$comment": "The register of scripts in scripts/: every one is either wired into a ci.yml step or declared with the reason it is not. scripts/check-guard-manifest.js enforces it and fails closed - a script with no entry is a finding, not a pass. Every guard also states what it covers and what it does not, because a gate's presence is not coverage: the unit suite is the clearest case, since ts-jest runs with diagnostics off and isolatedModules on and no tsconfig covers tests/unit, so a green unit suite is not evidence that the code under it compiles. tests/unit/guard-manifest.spec.ts proves the checker catches each way an entry can be wrong.",
+  "$comment": "The register of scripts in scripts/: every one is either wired into a ci.yml step or declared with the reason it is not. scripts/check-guard-manifest.js enforces it and fails closed - a script with no entry is a finding, not a pass. Every guard also states what it covers and what it does not, because a gate's presence is not coverage: the unit suite is the clearest case, since ts-jest runs with diagnostics off and isolatedModules on and only the spec type-check step compiles tests/unit, so a green unit suite is not by itself evidence that the code under it compiles. tests/unit/guard-manifest.spec.ts proves the checker catches each way an entry can be wrong.",
   "scripts": {
     "count-guard-check.js": {
       "kind": "guard",
@@ -16,8 +16,8 @@
     "lint-summary.mjs": {
       "kind": "guard",
       "step": "Lint",
-      "covers": "ESLint errors in the report, and a report smaller than 1160 files - it counts every file parsed, not every file with a problem, so the floor is a count of the tree. It is also the only step in CI that parses a spec file: the jest transform transpiles with diagnostics off and parses none, and the 469 suites jest collects on 5e889d96 are all in this report.",
-      "doesNotCover": "Warnings, which print and never fail, and types. For a spec file that leaves lint as the only parser in CI - the type-check job does not compile tests/unit - so a spec that parses is all this guarantees, not that it is well typed."
+      "covers": "ESLint errors in the report, and a report smaller than 1160 files - it counts every file parsed, not every file with a problem, so the floor is a count of the tree. The jest transform transpiles with diagnostics off and parses no spec file, so this report is where a spec file is read at all: the 469 suites jest collects on 5e889d96 are all in it, and that count is historical, measured on 5e889d96, not today's.",
+      "doesNotCover": "Warnings, which print and never fail, and types. Since the spec type-check step landed this is no longer the only thing in CI that reads a spec file, but a spec that parses is still all this step guarantees, not that it is well typed."
     },
     "check-route-guards.js": {
       "kind": "guard",
@@ -48,6 +48,12 @@
       "step": "The unit suite runs on the pinned Node",
       "covers": "The Node the unit suite runs on, as the prefix of npm run test:unit.",
       "doesNotCover": "npx jest, which walks past the prefix, and CI's own runs, which take the version from .nvmrc."
+    },
+    "typecheck-specs.js": {
+      "kind": "guard",
+      "step": "The specs type-check against a recorded baseline",
+      "covers": "Every .ts and .tsx file under tests/unit, compiled with the pinned tests/tsconfig.specs.json against tests/typecheck/spec-errors.baseline.json: an error the baseline does not record fails the step, and so does a recorded entry that no longer happens.",
+      "doesNotCover": "Types under apps/*/src and packages, which this config reads without each app's own tsconfig - those errors are counted and printed as a number, with the list behind --list-outside, and the type-check job is what compares them. It also does not cover whether a spec asserts the right thing, and the baseline records today's errors without calling them acceptable."
     },
     "check-guard-manifest.js": {
       "kind": "guard",
