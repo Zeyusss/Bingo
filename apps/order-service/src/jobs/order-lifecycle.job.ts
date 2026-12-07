@@ -30,7 +30,7 @@ import {
   recoveryEmailPage,
   RECOVERY_EMAIL_MAX_ATTEMPTS,
 } from '../utils/recovery-email-filters';
-import { buyerRefundCopy, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
+import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
 import { receiptSweepQuery } from '../utils/receipt-reminder-filters';
 import type { RefundIssuedAnswer, RefundProviderState } from '../utils/processRefund';
 import { adminRecipient } from '@packages/libs/notify/admins';
@@ -1031,7 +1031,13 @@ export const settlePendingRefund = async (
   // appear here.
   const notifyBuyer = async (state: BuyerRefundState) => {
     if (!order.userId) return;
-    const { title, message } = buyerRefundCopy[state]({ orderId: order.id });
+    // The method decides which words are true. A cash refund is handed over by a
+    // person: there is no provider to accept it and no statement it can appear on.
+    // Omitted, this call answers "card" for every order it sends.
+    const { title, message } = buyerRefundCopy[state]({
+      orderId: order.id,
+      method: refundMethodFor(order),
+    });
     try {
       await db.notifications.create({
         data: {

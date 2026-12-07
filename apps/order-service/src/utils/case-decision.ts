@@ -14,8 +14,7 @@
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
 import prisma from "@packages/libs/prisma";
-import { buyerRefundCopy } from "./buyer-refund-copy";
-import { isCashOnDelivery } from "./payment-method";
+import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
@@ -93,7 +92,7 @@ const tellBuyerAboutTheDecision = async (
       scope: "agreed",
       // A cash refund is handed over, so the closing line must not describe a
       // card statement.
-      method: isCashOnDelivery(paymentMethod) ? "cash" : "card",
+      method: refundMethodFor({ paymentMethod }),
     });
     title = copy.title;
     message = copy.message;
