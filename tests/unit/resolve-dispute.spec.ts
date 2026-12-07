@@ -100,6 +100,37 @@ describe("resolveDeliveryDispute", () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
+  it("tells nobody the refund happened when the write that records it failed", async () => {
+    // The refund-status write rejects. The record still says what it said before,
+    // so neither party may be told the money came back - and neither may be told
+    // nothing was paid, which is the opposite lie when the provider did issue the
+    // refund. "A person has to record this" is the only sentence true in both
+    // directions, which is what the admin alert is for.
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    db.orders.update.mockRejectedValueOnce(new Error("mongo went away"));
+
+    const { res } = await run("cancel-refund", {
+      ...disputed,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const notices = db.notifications.create.mock.calls.map((call: any[]) => call[0].data);
+    const buyer = notices.find((data: any) => data.receiverId === "buyer-1");
+    const seller = notices.find((data: any) => data.receiverId === "seller-1");
+    expect(buyer).toBeDefined();
+    expect(seller).toBeDefined();
+    for (const notice of [buyer, seller]) {
+      // Not "the money came back"...
+      expect(notice.message).not.toMatch(/payment was refunded|has been issued/);
+      // ...and not the opposite lie either.
+      expect(notice.message).not.toMatch(/nothing was paid|no payment was taken/i);
+    }
+    const admin = notices.find((data: any) => data.receiverId === "admin-1");
+    expect(admin?.title ?? "").toMatch(/refund/i);
+  });
+
   it("cancels with a manual refund when the admin rules for the buyer", async () => {
     await run("cancel-refund");
 
