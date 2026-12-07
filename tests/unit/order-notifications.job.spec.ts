@@ -322,7 +322,9 @@ describe("the admin alerts when there is no admin account", () => {
     // The recipient query still asks for the oldest admin rather than any one.
     expect(db.users.findFirst).toHaveBeenCalledWith({
       where: { role: "admin" },
-      select: { id: true },
+      // The flags are selected now, so an admin who was deleted or blocked can be
+      // skipped instead of winning the pick forever.
+      select: { id: true, isDeleted: true, isBlocked: true },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
   });

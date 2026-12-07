@@ -17,11 +17,33 @@
 // that also held a PrismaClient at import time would hand them a second
 // connection pool and make every test that imports it open a database.
 // `notify/admins` is the same rule plus the module client as its default.
+import { ADMIN_ROLE_WHERE, isActiveAdmin } from "./admin-active";
+
 export const adminRecipientId = async (db: any): Promise<string | null> => {
-  const admin = await db.users.findFirst({
-    where: { role: "admin" },
-    select: { id: true },
+  // The oldest admin decides, and the flags are read rather than filtered in the
+  // query: a Prisma predicate on a required field cannot match an admin row
+  // written before that field existed, so `isDeleted: false` would drop exactly
+  // the oldest rows this rule exists to pick (see isActiveAdmin).
+  //
+  // If the oldest one can still act, it is the answer and nothing else is read -
+  // there is nobody older for the filter to find. Only when it cannot act is the
+  // list read, and then the first row that survives the filter is the oldest
+  // admin who can receive the notification. A soft-deleted admin keeps its role,
+  // so without that second step it wins this pick forever and every admin alert
+  // lands in an inbox the admin list no longer unions.
+  const oldest = await db.users.findFirst({
+    where: ADMIN_ROLE_WHERE,
+    select: { id: true, isDeleted: true, isBlocked: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
-  return admin?.id ?? null;
+  if (!oldest) return null;
+  if (isActiveAdmin(oldest)) return oldest.id;
+
+  const admins = await db.users.findMany({
+    where: ADMIN_ROLE_WHERE,
+    select: { id: true, isDeleted: true, isBlocked: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const active = (admins ?? []).filter(isActiveAdmin);
+  return active[0]?.id ?? null;
 };

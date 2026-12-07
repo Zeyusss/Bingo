@@ -13,7 +13,7 @@
 // rows, so inverting the filter fails it. Neither models Prisma's semantics by
 // hand, which is how the previous version stayed green while filtering out the
 // wrong admin.
-import { ADMIN_ROLE_WHERE, isActiveAdmin } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
+import { ADMIN_ROLE_WHERE, isActiveAdmin } from '../../packages/libs/notify/admin-active';
 import {
   CARD_DELIVERY_ALERT_TITLE,
   CARD_DELIVERY_REMINDER_TITLE,

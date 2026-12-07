@@ -589,7 +589,9 @@ describe("an admin alert with no admin account to receive it", () => {
 
     expect((prismaMock as any).users.findFirst).toHaveBeenCalledWith({
       where: { role: "admin" },
-      select: { id: true },
+      // The flags are selected now, so an admin who was deleted or blocked can be
+      // skipped instead of winning the pick forever.
+      select: { id: true, isDeleted: true, isBlocked: true },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
   });
