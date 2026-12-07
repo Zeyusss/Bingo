@@ -23,11 +23,15 @@ jest.mock("@packages/libs/prisma", () => {
     },
     orders: {
       findUnique: jest.fn(async () => ({ ...state().order })),
-      updateMany: jest.fn(async () => ({ count: 0 })),
-      update: jest.fn(async ({ data }: any) => {
-        if (data.fundsFrozenAt && (global as any).__failFreeze) throw new Error("mongo down");
-        return Object.assign(state().order, data);
+      updateMany: jest.fn(async ({ data }: any) => {
+        // The freeze claims the order's mark through a guarded updateMany; the
+        // reopen's own refundStatus clear matches nothing in this scenario.
+        if (!data.fundsFrozenAt) return { count: 0 };
+        if ((global as any).__failFreeze) throw new Error("mongo down");
+        Object.assign(state().order, data);
+        return { count: 1 };
       }),
+      update: jest.fn(async ({ data }: any) => Object.assign(state().order, data)),
     },
     case_events: { create: jest.fn(async () => ({})) },
   });

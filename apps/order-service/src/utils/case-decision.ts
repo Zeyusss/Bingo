@@ -201,6 +201,14 @@ const claimKey = (caseId: string) => `case-decision:${caseId}`;
 
 const toMinor = (total: number): number => Math.round(total * 100);
 
+/** The order's mark belongs to another case, so this freeze did not take it. */
+export class CaseOrderHeld extends Error {
+  code = "CASE_ORDER_HELD";
+  constructor(orderId: string, caseId: string) {
+    super(`order ${orderId} is held by another open case, so case ${caseId} could not take its mark`);
+  }
+}
+
 /**
  * The one writer of the frozen state. orders.fundsFrozenAt is what the refund,
  * cancel and reconciliation paths read, and the case row keeps its own record, so
@@ -269,10 +277,17 @@ export const setFundsFrozen = async (input: {
         data: { fundsFrozenAt: now, fundsReleasedAt: null },
       });
     }
-    await tx.orders.update({
-      where: { id: input.orderId },
+    // The freeze takes the order's mark the way the open path claims it: only
+    // while it is unset or already this case's, with the count read. It used to
+    // write openCaseId by id alone, so reopening a decided case on an order that a
+    // newer case now held overwrote that case's mark and left two open cases on one
+    // order - two decisions and two refunds. Every caller inherits the claim. A miss
+    // throws, and inside the caller's transaction that rolls the case write back.
+    const claimed = await tx.orders.updateMany({
+      where: orderMarkClearWhere(input.orderId, input.caseId),
       data: { fundsFrozenAt: now, openCaseId: input.caseId },
     });
+    if (claimed?.count !== 1) throw new CaseOrderHeld(input.orderId, input.caseId);
     return true;
   };
   if (input.tx) return write(input.tx);

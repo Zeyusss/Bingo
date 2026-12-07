@@ -874,14 +874,26 @@ describe("a refunding decision refuses money that already moved outside the case
 
 describe("the freeze has one writer", () => {
   it("writes the order and the case together", async () => {
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
     await setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true });
     expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
       where: { id: "case-1" },
       data: expect.objectContaining({ fundsFrozenAt: expect.any(Date), fundsReleasedAt: null }),
     });
-    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    // The order's mark is taken through the claim: only while unset or this case's.
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: orderMarkClearWhere("order-1", "case-1"),
       data: expect.objectContaining({ fundsFrozenAt: expect.any(Date), openCaseId: "case-1" }),
+    });
+  });
+
+  it("refuses to take a mark that another case holds", async () => {
+    // The unguarded write this replaces overwrote openCaseId, leaving two open
+    // cases on one order (row B, found reviewing 573). The throw is what rolls the
+    // case write back inside the caller's transaction; this mock does not model that.
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true })).rejects.toMatchObject({
+      code: "CASE_ORDER_HELD",
     });
   });
 

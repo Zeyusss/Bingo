@@ -611,6 +611,14 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       if (String(error?.code) === "P2002") {
         return sendApiError(res, 409, "This order already has a case open.");
       }
+      // The freeze inside this transaction claims the order's mark, so this path
+      // can meet the same held-order refusal the reopen does. Unreachable in
+      // practice - the claim requires the mark unset and this transaction holds
+      // the document - but the decide path pins an interleaving on the same
+      // reasoning, and a 500 here would tell the buyer nothing at all.
+      if (error?.code === "CASE_ORDER_HELD") {
+        return sendApiError(res, 409, "This order already has a case open.");
+      }
       throw error;
     }
     return res.status(201).json({ case: created });
@@ -927,6 +935,13 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
         res,
         409,
         "The amount this case is holding could not be released from the order, so the case was not reopened. Check the order's refunded total before trying again.",
+      );
+    }
+    if (error?.code === "CASE_ORDER_HELD") {
+      return sendApiError(
+        res,
+        409,
+        "Another case is open on this order, so this case was not reopened and nothing was changed. Decide or close that case first.",
       );
     }
     if (error?.code === "CASE_MOVED") {
