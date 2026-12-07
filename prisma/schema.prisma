@@ -994,6 +994,11 @@ model order_cases {
   shopId            String    @db.ObjectId
   // open | awaiting_seller | decided | closed
   status            String    @default("open")
+  // The admin who follows this case, picked at random from the admins that exist
+  // when it opens and changed only by a reassignment. Accountability, never
+  // authority: nothing on the money path reads it, so handing a case over cannot
+  // produce a second release.
+  ownerAdminId      String?   @db.ObjectId
   // not_received | damaged | not_as_described | other
   type              String
   openedAt          DateTime  @default(now())
@@ -1100,7 +1105,7 @@ model case_events {
   // opened | admin_requested | seller_answered | decision | auto_decision |
   // escalated |
   // refund_issued | refund_failed | refund_attributed | refund_over_total |
-  // refund_settled | reservation_release_skipped | reopened | closed
+  // refund_settled | reservation_release_skipped | reopened | closed | reassigned
   kind       String
   fromStatus String?
   toStatus   String?

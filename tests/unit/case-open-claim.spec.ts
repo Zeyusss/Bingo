@@ -30,6 +30,10 @@ const prisma: any = {
   $transaction: jest.fn(async (fn: any) => fn(tx)),
 };
 prisma.__tx = tx;
+// The admin pool the case's owner is picked from, inside the same transaction.
+// One admin, so the pick is deterministic here; the picking itself is covered in
+// case-owner.spec.ts.
+(tx as any).users = { findMany: jest.fn(async () => [{ id: "admin-1" }]) };
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
 jest.mock("../../apps/order-service/src/utils/case-decision", () => ({

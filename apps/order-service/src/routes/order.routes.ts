@@ -38,6 +38,7 @@ import {
   requestSellerAnswer,
   decide,
   reopenCase,
+  reassignCase,
   settleRefund,
   clearUnattributedRefund,
   clearReconciliation,
@@ -162,6 +163,9 @@ router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, caseAdmin
 // strictest bucket of the set.
 router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, decide);
 router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, reopenCase);
+// Handing a case to another admin. Ownership is accountability: it changes who
+// follows the case and nothing about its money.
+router.post("/cases/:id/reassign", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, reassignCase);
 // A cash payout is confirmed by a person, and that is what writes its ledger row.
 router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, settleRefund);
 // An unattributed refund blocks every case on the payment until a person says

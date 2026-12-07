@@ -30,6 +30,7 @@ import {
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
+import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const logger = createLogger("order-service");
@@ -553,6 +554,10 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
             // so it cannot sit open waiting for staff. An admin asking again
             // resets the clock.
             status: "awaiting_seller",
+            // The admin who follows it, picked at open. A case is never opened
+            // without an owner unless there is no admin account at all, which
+            // pickCaseOwner logs.
+            ownerAdminId: await pickCaseOwner(tx),
             adminRequestAt: now,
             adminRequestDueAt: adminRequestDueAt(now),
             openedAt: now,
@@ -1095,3 +1100,64 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
 };
 
 export const __testing = { isCashOrder };
+
+/**
+ * Hand a case to another admin.
+ *
+ * The one field it writes is the owner. A case whose owner leaves or is on leave
+ * would otherwise sit open with nobody watching it, and its order's money stays
+ * frozen with it - so the hand-over exists. It deliberately does not touch the
+ * money: the release belongs to the case's decision, and the new owner gets no
+ * path to a second one.
+ */
+export const reassignCase = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const caseId = String(req.params.id);
+    const adminId = String(req.body?.adminId ?? "");
+    if (!adminId) return sendApiError(res, 400, "Name the admin this case should go to.");
+    // An id that is not an ObjectId makes prisma throw, and the catch would turn
+    // that into a 500. The route promises 400 for a missing name, 404 for an
+    // unknown case and 409 for a non-admin target, so it answers 400 here rather
+    // than letting a malformed value reach the query.
+    if (!/^[0-9a-f]{24}$/i.test(adminId)) {
+      return sendApiError(res, 400, "That is not an account id.");
+    }
+
+    const orderCase = await prisma.order_cases.findUnique({
+      where: { id: caseId },
+      select: { id: true, ownerAdminId: true, status: true },
+    });
+    if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
+
+    const target = await prisma.users.findFirst({
+      where: { id: adminId, role: "admin" },
+      select: { id: true },
+    });
+    if (!target) return sendApiError(res, 409, "That account is not an admin, so it cannot own a case.");
+
+    if (orderCase.ownerAdminId === adminId) {
+      return res.status(200).json({ reassigned: false, ownerAdminId: adminId });
+    }
+
+    const now = new Date();
+    const actorId = String((req as any).user?.id);
+    await prisma.$transaction(async (tx: any) => {
+      await tx.order_cases.update({ where: { id: caseId }, data: { ownerAdminId: adminId } });
+      await tx.case_events.create({
+        data: {
+          caseId,
+          at: now,
+          actorType: "admin",
+          actorId,
+          kind: "reassigned",
+          fromStatus: orderCase.status,
+          toStatus: orderCase.status,
+          note: `Owner changed from ${orderCase.ownerAdminId ?? "nobody"} to ${adminId}.`,
+        },
+      });
+    });
+    return res.status(200).json({ reassigned: true, ownerAdminId: adminId });
+  } catch (error) {
+    return next(error);
+  }
+};
