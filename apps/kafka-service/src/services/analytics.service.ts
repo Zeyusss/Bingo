@@ -91,7 +91,10 @@ export const updateProductAnalytics = async (event: any) => {
       },
     });
   } catch (error) {
+    // Row 137: a logged error is not a retry. The batch can only decide what a
+    // failed write costs if it sees one, and it sees nothing while this returns.
     console.error("Error updating product analytics:", error);
+    throw error;
   }
 };
 
@@ -213,7 +216,14 @@ export const updateShopAnalytics = async (event: any) => {
       try {
         isNewVisitor = await recordShopVisitor(event.shopId, event.userId);
       } catch (error) {
+        // Row 137: this used to log and carry on, so a visitor whose row could not
+        // be written was never recorded - and since the row is the increment's own
+        // guard, that buyer was counted again on their next visit. It throws now:
+        // the event is retried, the row lands, and the guard makes the second
+        // attempt's increment a no-op. The retry is safe because `isNewVisitor` is
+        // decided again by the create, not remembered.
         console.log("Error tracking unique visitor:", error);
+        throw error;
       }
     }
   }

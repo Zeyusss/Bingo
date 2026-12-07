@@ -1,9 +1,10 @@
-// The batch commits the newest offset per partition whether or not every event in it
-// was written, so an event whose write failed is committed past and Kafka never
-// delivers it again. That is the loss row 575 is about, and the log line is what
-// makes it recoverable: without the offset in it the record is gone and nobody can
-// say from where. So the assertion is that the line exists and carries the topic,
-// the partition and the offset that was committed past.
+// An event whose write keeps failing is retried on every pass and, at the bound, is
+// committed past and never delivered again. That is the loss row 575 is about, and
+// the log line is what makes it recoverable: without the offset in it the record is
+// gone and nobody can say from where. So the assertion is that the line exists and
+// carries the topic, the partition, the offset that was committed past, the number
+// of attempts, why the park failed and the reason. The bound is MAX_WRITE_ATTEMPTS
+// passes, so a case that expects a drop runs that many.
 const mockConsumer = {
   connect: jest.fn(async () => {}),
   subscribe: jest.fn(async () => {}),
@@ -12,10 +13,29 @@ const mockConsumer = {
   commitOffsets: jest.fn(async () => {}),
 };
 
+// The dead-letter producer fails. The drop line is the last resort for an event the
+// write refused AND the park could not take, so this spec holds the park down: a
+// park that lands is the other path and is pinned in user-events-write-retry.spec.ts.
+const mockProducer = {
+  connect: jest.fn(async () => {}),
+  disconnect: jest.fn(async () => {}),
+  send: jest.fn(async () => {
+    throw new Error("KafkaJSRequestTimeoutException: the broker did not answer");
+  }),
+};
+
 jest.mock("@packages/libs/kafka", () => ({
   __esModule: true,
   kafkaEnabled: false,
-  kafka: { consumer: () => mockConsumer },
+  kafka: {
+    consumer: () => mockConsumer,
+    producer: () => mockProducer,
+    admin: () => ({
+      connect: jest.fn(async () => {}),
+      disconnect: jest.fn(async () => {}),
+      createTopics: jest.fn(async () => true),
+    }),
+  },
 }));
 
 jest.mock("@packages/libs/lifecycle", () => ({
@@ -61,9 +81,25 @@ afterAll(() => {
   jest.useRealTimers();
 });
 
+// The bound in main.ts (MAX_WRITE_ATTEMPTS): four passes. A case that wants the drop runs them all.
+const PASSES_TO_DROP = 4;
+const drain = async (passes = PASSES_TO_DROP) => {
+  for (let pass = 0; pass < passes; pass += 1) await processQueue();
+};
+
+const failing = (message: string) => async () => {
+  throw new Error(message);
+};
+
 beforeEach(() => {
-  mockConsumer.commitOffsets.mockClear();
-  mockUpdateUserAnalytics.mockClear();
+  mockConsumer.commitOffsets.mockReset();
+  mockConsumer.commitOffsets.mockImplementation(async () => {});
+  mockUpdateUserAnalytics.mockReset();
+  mockUpdateUserAnalytics.mockImplementation(
+    failing(
+      "userAnalytics for user u1 was not written: 10 attempts each found the row changed by another write.",
+    ),
+  );
 });
 
 const queue = (offset: string, body: Record<string, unknown>) =>
@@ -80,10 +116,19 @@ it("names the offset it commits past when an event's write failed", async () => 
   });
 
   await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
-  await processQueue();
+
+  // Before the bound the event is retried, not dropped: nothing is committed and
+  // nothing is said to be lost.
+  await drain(PASSES_TO_DROP - 1);
+  expect(mockConsumer.commitOffsets).not.toHaveBeenCalled();
+  expect(lines.filter((line) => line.includes("[kafka-service] dropped"))).toHaveLength(0);
+
+  await drain(1);
 
   const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
   expect(dropped).toHaveLength(1);
+  expect(dropped[0]).toContain("attempts=4")
+  expect(dropped[0]).toContain("park-error=KafkaJSRequestTimeoutException");
   // The three things a person needs to find the record again.
   expect(dropped[0]).toContain(`${TOPIC}:0@7`);
   expect(dropped[0]).toContain("will not be redelivered");
@@ -127,25 +172,35 @@ const captureLines = () => {
   return { lines, spy };
 };
 
-it("names the committed offset, not the dropped one, when a later event in the batch succeeded", async () => {
-  // Offset 7 fails, offset 8 succeeds: the commit is 9 (8 + 1), so the record at 7 is
-  // committed past by the one at 8. One event cannot tell the two numbers apart.
-  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
-    throw new Error("userAnalytics for user u1 was not written: 10 attempts.");
+it("names the committed offset, not a later one, and holds the event behind it", async () => {
+  // Offset 7 keeps failing, offset 8 would succeed. 8 waits behind 7, so the drop
+  // commits 8 (7 + 1) and the line says @7 is committed past it. It must not say
+  // @8 or @9: those are the offsets a person would wrongly replay from. Then 8 is
+  // written and committed on the next pass, as 9.
+  mockUpdateUserAnalytics.mockImplementation(async (event: any) => {
+    if (event.userId === "u1") throw new Error("userAnalytics for user u1 was not written: 10 attempts.");
   });
-  mockUpdateUserAnalytics.mockImplementationOnce(async () => {});
   const { lines, spy } = captureLines();
 
   await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
   await queue("8", { action: "add_to_cart", userId: "u2", productId: "p2", shopId: "s1" });
-  await processQueue();
+  await drain();
 
   const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
   expect(dropped).toHaveLength(1);
   expect(dropped[0]).toContain(`dropped ${TOPIC}:0@7:`);
-  expect(dropped[0]).toContain(`${TOPIC}:0@8 is committed past it`);
+  expect(dropped[0]).toContain(`${TOPIC}:0@7 is committed past it`);
+  expect(dropped[0]).not.toContain("@8");
   expect(dropped[0]).not.toContain("@9");
-  expect(mockConsumer.commitOffsets).toHaveBeenCalledWith([
+  expect(mockConsumer.commitOffsets).toHaveBeenLastCalledWith([
+    { topic: TOPIC, partition: 0, offset: "8" },
+  ]);
+  // Not yet written: it waited behind the one that failed.
+  expect(mockUpdateUserAnalytics.mock.calls.filter(([e]: any[]) => e.userId === "u2")).toHaveLength(0);
+
+  await drain(1);
+  expect(mockUpdateUserAnalytics.mock.calls.filter(([e]: any[]) => e.userId === "u2")).toHaveLength(1);
+  expect(mockConsumer.commitOffsets).toHaveBeenLastCalledWith([
     { topic: TOPIC, partition: 0, offset: "9" },
   ]);
 
@@ -153,13 +208,13 @@ it("names the committed offset, not the dropped one, when a later event in the b
 });
 
 it("keeps the reason to one trimmed line, capped at 200 characters", async () => {
-  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+  mockUpdateUserAnalytics.mockImplementation(async () => {
     throw new Error(`${"x".repeat(300)}\nsecond line that must not appear`);
   });
   const { lines, spy } = captureLines();
 
   await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
-  await processQueue();
+  await drain();
 
   const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
   expect(dropped).toHaveLength(1);
@@ -172,13 +227,13 @@ it("keeps the reason to one trimmed line, capped at 200 characters", async () =>
 });
 
 it("says no message when the error has none", async () => {
-  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+  mockUpdateUserAnalytics.mockImplementation(async () => {
     throw new Error("");
   });
   const { lines, spy } = captureLines();
 
   await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
-  await processQueue();
+  await drain();
 
   const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
   expect(dropped).toHaveLength(1);
@@ -188,7 +243,7 @@ it("says no message when the error has none", async () => {
 });
 
 it("does not print a commit error, or lose the batch, when printing a drop line throws", async () => {
-  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+  mockUpdateUserAnalytics.mockImplementation(async () => {
     throw new Error("userAnalytics for user u1 was not written: 10 attempts.");
   });
   const lines: string[] = [];
@@ -199,6 +254,7 @@ it("does not print a commit error, or lose the batch, when printing a drop line 
   });
 
   await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
+  await drain(PASSES_TO_DROP - 1);
   await expect(processQueue()).resolves.toBeUndefined();
 
   expect(mockConsumer.commitOffsets).toHaveBeenCalledWith([
@@ -210,13 +266,13 @@ it("does not print a commit error, or lose the batch, when printing a drop line 
 });
 
 it("trims whitespace around the reason", async () => {
-  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+  mockUpdateUserAnalytics.mockImplementation(async () => {
     throw new Error("   padded message   ");
   });
   const { lines, spy } = captureLines();
 
   await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
-  await processQueue();
+  await drain();
 
   const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
   expect(dropped).toHaveLength(1);
