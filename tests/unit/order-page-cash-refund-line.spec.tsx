@@ -149,3 +149,17 @@ it("still prints the card sentence for a card order's own refund status", async 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
   expect(screen.getByText(/issued to your payment method/)).toBeTruthy();
 });
+
+// An open, undecided case carries no refund state, and a cash order can be cancelled
+// while one is open: the case form refuses a cancelled order and an order that
+// already has a refundStatus, but nothing stops the cancel after the case opens. So
+// the order row has to speak when the case row answers nothing.
+it("prints the order row's promise while an undecided case is open", async () => {
+  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "open", refundStatus: null });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.getByText(/You will still be refunded/)).toBeTruthy();
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+});

@@ -105,12 +105,13 @@ const page = () => {
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
   const cashRefundLine = cashOrder
-    ? // The case row describes the money when one exists. With no case row - the
-      // state a buyer is in right after cancelling a cash order, or after a dispute
-      // resolves - the order's own row carries "manual", and both sentences come
+    ? // The case row speaks when it answers; the order's own row speaks when it does
+      // not. Not "when there is no case row": an open, undecided case carries no
+      // refund state, and a cash order can be cancelled while one is open, so the
+      // buyer most likely to want the promise - a dispute in flight - is exactly
+      // where suppressing the order row would print nothing. Both sentences come
       // from the copy module so this page and the case page cannot drift.
-      caseCashRefundLineFor(orderCase?.refundStatus) ??
-      (orderCase ? null : orderCashRefundLineFor(order?.refundStatus))
+      caseCashRefundLineFor(orderCase?.refundStatus) ?? orderCashRefundLineFor(order?.refundStatus)
     : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and
