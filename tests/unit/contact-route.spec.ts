@@ -52,9 +52,14 @@ let keys: string[];
 
 // A fresh module per test: the route reads TRUST_PROXY when it loads, so the
 // ladder's answer has to be part of the load, not something set afterwards.
-const load = (trustProxy?: string): ((request: Request) => Promise<Response>) => {
+const load = (
+  trustProxy?: string,
+  inbox: string | null = "contact@bingo.test",
+): ((request: Request) => Promise<Response>) => {
   if (trustProxy === undefined) delete process.env.TRUST_PROXY;
   else process.env.TRUST_PROXY = trustProxy;
+  if (inbox === null) delete process.env.CONTACT_INBOX_EMAIL;
+  else process.env.CONTACT_INBOX_EMAIL = inbox;
   jest.resetModules();
   return require(ROUTE).POST;
 };
@@ -78,6 +83,7 @@ const post = (
 beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.TRUST_PROXY;
+  delete process.env.CONTACT_INBOX_EMAIL;
   counters = new Map();
   keys = [];
   incr.mockImplementation(async (key: string) => {
@@ -93,6 +99,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.TRUST_PROXY;
+  delete process.env.CONTACT_INBOX_EMAIL;
   jest.resetModules();
 });
 
@@ -111,6 +118,23 @@ it("sends the message through the product's own mail path", async () => {
     email: "buyer@example.com",
     message: "It has been a week.",
   });
+});
+
+it("sends to the configured inbox, not to a default", async () => {
+  await post(load(undefined, "contact@bingo.test"));
+
+  expect(sendEmail.mock.calls[0][0]).toBe("contact@bingo.test");
+});
+
+it("refuses to send when no inbox is configured, and delivers nowhere", async () => {
+  // Row 524: the route used to fall back to a personal address, so an unset
+  // variable delivered visitor mail to one person. Unset must refuse instead,
+  // and must not spend the caller's allowance on a request it will not send.
+  const res = await post(load(undefined, null));
+
+  expect(res.status).toBe(503);
+  expect(sendEmail).not.toHaveBeenCalled();
+  expect(keys).toEqual([]);
 });
 
 it("refuses a request with no message, and sends nothing", async () => {

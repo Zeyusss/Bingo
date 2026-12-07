@@ -11,7 +11,13 @@ import { forwardedClientAddress, parseTrustProxy } from "@packages/utils/trust-p
 // way. The keys are gone from the bundle: the page posts here and the server
 // sends, with the same credentials the rest of the product already uses.
 
-const INBOX = process.env.CONTACT_INBOX_EMAIL || "dght839@gmail.com";
+// The inbox this form relays into is configuration, not a default. It used to
+// fall back to a personal address, so an unset variable in any deployment
+// quietly delivered every visitor's message into one person's inbox - and a
+// default that works is exactly how that survives unnoticed. Unset now stops
+// the route: the form says it is not accepting messages, and nothing is sent
+// anywhere.
+const INBOX = (process.env.CONTACT_INBOX_EMAIL ?? "").trim();
 
 const INQUIRY_TYPES = new Set(["general", "order", "product", "seller", "technical", "other"]);
 
@@ -138,6 +144,15 @@ const text = (value: unknown, max: number): string =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 
 export async function POST(request: Request) {
+  // Before anything else: with no configured inbox there is nowhere to send to,
+  // and a form that answers as if it sent is worse than one that refuses.
+  if (!INBOX) {
+    return NextResponse.json(
+      { error: "The contact form is not accepting messages right now. Please email us directly." },
+      { status: 503 },
+    );
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
