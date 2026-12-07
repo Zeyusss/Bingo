@@ -364,7 +364,7 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
     });
 
-    await prisma.cart_items.updateMany({
+    const updated = await prisma.cart_items.updateMany({
       where: {
         userId,
         productId,
@@ -373,9 +373,29 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
       data: { quantity }
     });
 
+    // A zero here is not "nothing to do": this call asks for a line to change,
+    // so a miss means the buyer has no line of this product with that variant
+    // key - a stale key from another tab, or a line the prune above just removed
+    // because its product died. Answering "updated" over it showed the buyer a
+    // quantity the server never stored, and the next cart load put the old one
+    // back. The reads above are not a guard: the aggregate sums the buyer's
+    // other variant lines and the product read proves the product, not the line.
+    if (updated.count === 0) {
+      // 400 with a code, not a 404: 404 in this file already means "Product not
+      // found" at both of its uses, and this is a request the server understood
+      // and refused. The same code string the remove path answers, so a client
+      // branches on one spelling of the refusal (row 626).
+      return res.status(400).json({
+        success: false,
+        code: 'CART_LINE_NOT_FOUND',
+        message: 'That line is not in your cart, so nothing was changed'
+      });
+    }
+
     return res.json({
       success: true,
-      message: 'Cart item updated successfully'
+      message: 'Cart item updated successfully',
+      updated: updated.count
     });
   } catch (error: any) {
     console.error('Error updating cart item:', error);
