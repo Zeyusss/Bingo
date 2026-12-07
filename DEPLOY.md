@@ -274,6 +274,16 @@ It does not delete the body: the stored value is kept, unchanged, in
 thread. The inbox shows it as "This message can't be shown". Running it twice is
 safe, and it must report zero rows before the next step.
 
+**Retention note on `contentNonText`.** That field exists only on the document:
+it is not in `prisma/schema.prisma`, and nothing in `apps/`, `packages/` or
+`scripts/` names it, so no service can select it and none does. There is no
+display path for it and this change does not add one - the value is kept so the
+repair is not a delete, not so it can be read back through the app. It stays on
+the row until someone removes it deliberately, and it goes wherever the row goes
+if the collection is pruned or exported. `prisma db push` neither creates it nor
+drops it. Reading it means reading the collection directly, which is the same
+kind of access that made these rows possible in the first place.
+
 Then install the validator, which is what refuses a non-string `content` from
 any writer, raw ones included:
 
@@ -283,6 +293,12 @@ Prisma does not manage validators: `npx prisma db push` neither creates this one
 nor removes it. The script refuses to install it over rows the repair has not
 cleaned, refuses to overwrite a different validator already on the collection,
 and proves the rule is enforced with one probe write it then removes.
+
+The integration suite installs this same rule on its own scratch database and
+takes it off again, and it never runs either script above. That is deliberate:
+the suite has to pass on a database where this section has run and on one where
+it has not, so it owns the schema of the database it writes to instead of
+depending on the one it was pointed at.
 
 ## 2f. The first admin on an empty database
 
