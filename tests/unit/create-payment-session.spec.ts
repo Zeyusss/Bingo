@@ -491,6 +491,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(1),
       upsert: jest.fn(),
     };
