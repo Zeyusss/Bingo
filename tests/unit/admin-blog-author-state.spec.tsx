@@ -68,4 +68,27 @@ describe("admin blog queue: the author's state", () => {
     expect(text()).not.toContain("Author deleted");
     expect(text()).not.toContain("Author blocked");
   });
+
+  // The badge and the button have to agree. Once the row says the post cannot
+  // publish, an enabled green Accept beside it is an action the server refuses
+  // with a 409, and the badge is what makes that contradiction visible.
+  it("does not offer Accept for a deleted author, and says why in the tooltip", () => {
+    state.current = { blogs: [blog({ isDeleted: true })] };
+    render(<AdminBlogReviewPage />);
+    const accept = Array.from(document.querySelectorAll("button")).find((button) =>
+      (button.getAttribute("title") ?? "").startsWith("Accept is unavailable"),
+    ) as HTMLButtonElement | undefined;
+    expect(accept).toBeTruthy();
+    expect(accept!.disabled).toBe(true);
+    expect(accept!.getAttribute("title")).toMatch(/cannot publish/i);
+
+    cleanup();
+    state.current = { blogs: [blog({ isBlocked: true })] };
+    render(<AdminBlogReviewPage />);
+    const enabled = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.getAttribute("title") === "Accept blog",
+    ) as HTMLButtonElement | undefined;
+    expect(enabled).toBeTruthy();
+    expect(enabled!.disabled).toBe(false);
+  });
 });

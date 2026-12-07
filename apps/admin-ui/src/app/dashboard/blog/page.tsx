@@ -186,8 +186,8 @@ const AdminBlogReviewPage = () => {
                 {blogs && blogs.length > 0 ? (
                   blogs.map((blog) => (
                     <tr key={blog.id} className="hover:bg-gray-50">
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <div className="text-sm font-medium text-gray-900">
+                      <td className="px-6 py-4 align-top whitespace-normal max-w-[240px]">
+                        <div className="text-sm font-medium text-gray-900 break-words">
                           {blog.author?.name || "N/A"}
                         </div>
                         <div className="text-sm text-gray-500">
@@ -198,7 +198,7 @@ const AdminBlogReviewPage = () => {
                             <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800">
                               {authorStateOf(blog.author)!.label}
                             </span>
-                            <span className="ml-2 text-xs text-red-700">
+                            <span className="mt-1 block text-xs text-red-700 break-words">
                               {authorStateOf(blog.author)!.note}
                             </span>
                           </div>
@@ -243,9 +243,20 @@ const AdminBlogReviewPage = () => {
                           {blog.status !== "Accepted" && (
                             <button
                               onClick={() => handlePublish(blog.id)}
-                              disabled={isPublishing || isRejecting || isDeleting}
+                              disabled={
+                                isPublishing ||
+                                isRejecting ||
+                                isDeleting ||
+                                Boolean(blog.author?.isDeleted)
+                              }
                               className="text-green-600 hover:text-green-900 disabled:text-gray-400 p-1 rounded hover:bg-green-50"
-                              title={blog.status === "Rejected" ? "Approve again" : "Accept blog"}
+                              title={
+                                blog.author?.isDeleted
+                                  ? `Accept is unavailable: ${authorStateOf(blog.author)!.note}`
+                                  : blog.status === "Rejected"
+                                    ? "Approve again"
+                                    : "Accept blog"
+                              }
                             >
                               <Check className="h-4 w-4" />
                             </button>
@@ -359,7 +370,12 @@ const AdminBlogReviewPage = () => {
                 <>
                   <button
                     onClick={() => handlePublish(selectedBlog.id)}
-                    disabled={isPublishing}
+                    disabled={isPublishing || Boolean(selectedBlog.author?.isDeleted)}
+                    title={
+                      selectedBlog.author?.isDeleted
+                        ? `Accept is unavailable: ${authorStateOf(selectedBlog.author)!.note}`
+                        : undefined
+                    }
                     className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:bg-gray-300 transition-colors flex items-center"
                   >
                     <Check className="h-4 w-4 mr-1" />
