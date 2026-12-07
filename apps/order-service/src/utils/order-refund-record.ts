@@ -170,6 +170,13 @@ export const releaseRefundedMinor = async (input: {
  * held still (its status). A row that moved meanwhile loses the match and reports
  * a conflict, and the caller decides; nothing here can lower the field, because
  * the write is an increment or, on a row with no amount yet, the first value.
+ *
+ * A caller's guard and this helper's own condition are ANDed as two complete
+ * objects, never merged as sibling keys: a guard that carries its own `OR` (the
+ * absent-field arm a null status needs) is silently overwritten by the amount's
+ * own `OR` otherwise, and the guard then matches nothing while every test stays
+ * green. That is the shape this helper shipped with for one commit, which is why
+ * the merge below builds one object per condition and ANDs them.
  */
 export const raiseRefundedMinorToTotal = async (input: {
   tx: any;
