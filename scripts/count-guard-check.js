@@ -565,6 +565,14 @@ const ALLOW = [
 // reader can point at in the file.
 // ---------------------------------------------------------------------------
 
+// A name interpolated into a pattern has to be literal, so escape every
+// character a regex reads as syntax. `$` is the one that turns up in real
+// identifiers, but escaping the whole set is what keeps the interpolation from
+// ever meaning more than the name it came from.
+function escapeForRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function blankStrings(src) {
   const out = src.split("");
   let quote = null;
@@ -927,7 +935,7 @@ function returnedCountRead(masked, code, lines, at, close) {
     const name = arrow >= 0 ? arrowName(masked, arrow) : null;
     if (name) {
       const pattern = new RegExp(
-        "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + name.replace(/\$/g, "\\$") + "\\s*\\(",
+        "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + escapeForRegExp(name) + "\\s*\\(",
         "g"
       );
       let m;
@@ -986,7 +994,7 @@ function returnedCountRead(masked, code, lines, at, close) {
   const scope = enclosingFunction(masked, lines, lineIndex(code)(at) - 1, at);
   if (!receivers.length && scope.name && scope.name !== "<top level>") {
     const pattern = new RegExp(
-      "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + scope.name.replace(/\$/g, "\\$") + "\\s*\\(",
+      "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + escapeForRegExp(scope.name) + "\\s*\\(",
       "g"
     );
     let m;
