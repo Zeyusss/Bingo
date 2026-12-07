@@ -17,11 +17,22 @@
 # a filter matches query metadata and not result paths. So the exclusion is at
 # analysis scope, and this comment is where its size is recorded.
 #
-# Cost, measured rather than assumed: <MEASURED LINE>. On the first analysis under
-# this configuration a deliberately planted finding in tests/unit was reported /
-# not reported, which means no CodeQL rule covers tests/unit any more, not just
-# this one. Until that line carries a date and a result this file is an exclusion
-# without a recorded size, which is the thing it exists to prevent.
+# Cost, measured rather than assumed: this exclusion covers six findings, and they
+# are named. On PR #718's own analysis the rule reported js/missing-token-validation
+# six times in tests/unit - #500 admin-cancel-order.spec.ts:102, #501
+# admin-resend-route-limit.spec.ts:59, #502 admin-write-fresh-session.spec.ts:57,
+# #503 checkout-personalization-http.spec.ts:102, #504 checkout-route-limit.spec.ts:66,
+# #505 reconciliation-route-limit.spec.ts:59 - every one of them the harness mounting
+# a real router behind cookieParser. After this configuration landed and #718 merged,
+# the master analysis (run 47722819113, commit 0c0feab, 2026-12-07) reports eight
+# alerts for that rule and all eight are in apps/ production code; none is at a
+# tests/unit path. That is the measured effect. Two limits, stated because they are
+# the honest shape of it: it is a before-and-after of where the rule fires, not a
+# controlled re-run - a pull_request analysis is diff-informed, so a config-only
+# change cannot produce the control, and removing the exclusion on a branch measures
+# nothing. And the six PR-scoped alerts stay open on refs/pull/718/head after the
+# merge, because a later analysis of master does not close an alert attached to a
+# pull request ref; they are dismissed separately or not at all.
 #
 # Everything else is still analysed: apps/, packages/, prisma/, every route file,
 # every service and every UI caller.
