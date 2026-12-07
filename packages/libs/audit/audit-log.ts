@@ -47,6 +47,32 @@ export const safeAuditMetadata = (metadata?: Record<string, any> | null) => {
 };
 
 /**
+ * The sink for a failed audit write, and the only place one belongs.
+ *
+ * It cannot throw, and that is the whole point. The first version was a bare
+ * console.error inside the catch below, so a stderr that refused the write - an
+ * EPIPE on a pipe whose reader had gone - threw out of writeAuditLog. The seller
+ * routes call writeAuditLog from a `finish` listener with the promise discarded,
+ * so that throw became an unhandled rejection, which in Node ends the process,
+ * after the response had already said 200. An admin controller awaits the write
+ * before responding, so the same throw turned into a 500 for an action that had
+ * already happened.
+ *
+ * It stays local instead of going out through the log stream: the moment the
+ * trail is failing is the moment another service may be failing too, and a
+ * failure path that depends on the network is a failure path that can fail. If
+ * stderr itself is gone there is nowhere left to report to, and the guard's job
+ * is only that this stops there.
+ */
+export const reportAuditFailure = (label: string, action: string, error: unknown): void => {
+  try {
+    console.error(`${label} (${action}):`, error);
+  } catch {
+    // A sink that cannot be written to must not become the failure it reports.
+  }
+};
+
+/**
  * Write one audit row. Best effort: the action it describes already happened,
  * so a database hiccup here is logged and swallowed, never turned into a 500.
  */
@@ -66,7 +92,7 @@ export const writeAuditLog = async (entry: AuditEntry, db: any = prisma): Promis
       },
     });
   } catch (error) {
-    console.error(`Failed to write audit log (${entry.action}):`, error);
+    reportAuditFailure("Failed to write audit log", entry.action, error);
   }
 };
 
@@ -115,6 +141,10 @@ export const auditRoute =
         req.body && typeof req.body === "object" && !Array.isArray(req.body)
           ? Object.keys(req.body).filter((key) => FIELD_KEY.test(key)).slice(0, 40)
           : [];
+      // writeAuditLog is total - it reports its own failure and returns - so
+      // there is deliberately no catch here. This runs inside a `finish`
+      // listener, where nothing above it can catch, so if the write ever gains a
+      // throw path it needs one added here before it does.
       void writeAuditLog(
         {
           actorType: "seller",

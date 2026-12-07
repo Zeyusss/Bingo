@@ -31,6 +31,20 @@ describe("writeAuditLog", () => {
     jest.spyOn(console, "error").mockImplementation(() => {});
     await expect(writeAuditLog({ actorType: "seller", action: "x", targetType: "y" }, db)).resolves.toBeUndefined();
   });
+
+  it("does not let a dead sink turn a failed write into a rejection", async () => {
+    // The sink was a bare console.error, so a stderr that refused the write - an
+    // EPIPE on a pipe whose reader had gone - threw out of the catch. The seller
+    // routes call this from a `finish` listener with the promise discarded, so
+    // that throw was an unhandled rejection after a 200, and in Node an
+    // unhandled rejection ends the process.
+    const db = makeDb();
+    db.audit_logs.create.mockRejectedValue(new Error("db down"));
+    jest.spyOn(console, "error").mockImplementation(() => {
+      throw new Error("EPIPE");
+    });
+    await expect(writeAuditLog({ actorType: "seller", action: "x", targetType: "y" }, db)).resolves.toBeUndefined();
+  });
 });
 
 describe("auditRoute", () => {
@@ -90,6 +104,20 @@ describe("auditRoute", () => {
       { seller, params: { productId: "p1" }, body: {} }, 409, { message: "no" });
     await new Promise((r) => setImmediate(r));
     expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  it("survives a failed write and a dead sink in the finish listener", async () => {
+    // Jest fails a test on an unhandled rejection, so the proof here is that
+    // this case finishes at all: before the fix the throw escaped this listener,
+    // which has nothing above it to catch, and the 200 had already gone out.
+    const db = makeDb();
+    db.audit_logs.create.mockRejectedValue(new Error("db down"));
+    jest.spyOn(console, "error").mockImplementation(() => {
+      throw new Error("EPIPE");
+    });
+    run(auditRoute("shop.delete", "shop", {}, db), { seller, params: {}, body: {} }, 200, {});
+    await new Promise((r) => setImmediate(r));
+    expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
   });
 });
 
