@@ -238,7 +238,9 @@ jobs:
       #     and in the script;
       #   - the unlisted count at zero. Every run prints found / allow-listed /
       #     unlisted per rule, so the number to close is the one on the last run.
-      # The count reached zero: rule A 47 found, 47 allow-listed, 0 unlisted.
+      # The count reached zero on the day this step was made required: rule A 47
+      # found, 47 allow-listed, 0 unlisted. Those are that day's numbers, not
+      # today's - the run prints its own.
       # The two sites that were unlisted now have entries in the script -
       # case-decision.ts (row 693) and refund-obligations.ts:134 - and each entry
       # states what it covers and what it does not. --strict is on this line, so
@@ -255,6 +257,37 @@ jobs:
       # undocumented in either, and a mention inside a sentence does not count.
       - name: Required env vars are documented
         run: node scripts/env-required-check.js --strict
+
+      # The five steps below exist because these guards used to run only when a
+      # unit spec called them. A spec nobody has marked as a guard is one
+      # refactor from being deleted with nothing going red, so each one gets a
+      # wire of its own. The cost is seconds, and the spec stays where it is.
+      - name: Every route carries its guard
+        run: node scripts/check-route-guards.js
+
+      - name: Every caller of a guarded write sends the token
+        run: node scripts/check-csrf-callers.js
+
+      - name: Every fixed-hour job names its clock
+        run: node scripts/check-job-timezones.js
+
+      # This one reads the deploy environment, so the step hands it a valid one.
+      # What it proves here is that the rules still pass a configuration that is
+      # correct; the refusal direction is the boot guard's, which asserts the
+      # same predicate in api-gateway before the service serves a request, and
+      # tests/unit/deploy-env.spec.ts holds the table both of them read.
+      - name: The deploy cookie settings hold
+        run: COOKIE_SAME_SITE=lax REFRESH_TOKEN_SECRET=ci-placeholder node scripts/check-deploy-env.js
+
+      - name: The unit suite runs on the pinned Node
+        run: node scripts/check-node-version.js
+
+      # The register: every script in scripts/ is wired above or declared in
+      # scripts/guard-manifest.json with the reason it is not. A script that is
+      # neither fails this step, which is the point - the check that stops the
+      # next guard from being invisible is itself a step, not a spec.
+      - name: Every check script is wired or declared
+        run: node scripts/check-guard-manifest.js
 
       - uses: nrwl/nx-set-shas@v4
 
