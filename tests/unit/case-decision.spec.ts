@@ -1036,4 +1036,3 @@ describe("the decision clears the order's mark only while it is still this case'
     expect(row.fundsFrozenAt).toBeNull();
   });
 });
-});

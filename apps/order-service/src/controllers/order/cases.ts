@@ -744,7 +744,7 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // Reopening says the payout is not happening, so the reservation has to come
     // back off or the order can never refund that amount again. The release only
     // takes what is there, so reopening twice cannot take it twice.
-    let releaseRefused: string | null = null;
+    const releaseRefused: string | null = null;
     await prisma.$transaction(async (tx: any) => {
       // Money that has already gone back cannot be reopened into a second refund.
       // A reopen clears decidedAt and refundStatus and moves the generation, so the
