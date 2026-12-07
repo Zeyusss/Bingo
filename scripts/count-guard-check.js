@@ -578,7 +578,7 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { id: orderId }, data: { sweepAttemptedAt: new Date() }, })",
     reason:
-      "The write already sits in its own try/catch that logs a warning, so a thrown stamp cannot abort the sweep; this entry covers the other case, a write that matches zero rows and throws nothing. A persistent zero means the order is looked at first on every run for as long as it stays unprocessable, and nothing records that - the cost is repeated work on the same rows, not a wrong result, which is why it is accepted. Delete the entry if the sweep ever stops being a skip.",
+      "The write already sits in its own try/catch that logs a warning, so a thrown stamp cannot abort the sweep; this entry covers the other case, a write that matches zero rows and throws nothing. A zero match here needs the row to be gone between the read that produced orderId and this stamp, and a row that is gone has already left the sweep's own query, so the cost is bounded by that race rather than repeating on every run: the next run does not see the order at all. Nothing records the miss and nothing needs to, because there is no work left to repeat. Delete the entry if the sweep ever stops being a skip.",
     fnHash: "b686a666a5fb6052",
   },
   {
