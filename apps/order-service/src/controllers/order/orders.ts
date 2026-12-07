@@ -3155,7 +3155,7 @@ export const resolveDeliveryDispute = async (
     // toast: this order's refund could not be confirmed, and we keep checking.
     return res.status(200).json({
       success: true,
-      message: refundUnknown ? cancelledMessage("pending", order.id) : title,
+      message: refundUnknown ? cancelledMessage("pending", order.id, "buyer", refundMethodFor(order)) : title,
       resolution,
       // What the record says, not what this run meant to write: a failed write
       // leaves the order silent about the refund, and an API answer that reports
@@ -3964,11 +3964,18 @@ export const settleManualOrderRefund = async (
 // thing as their notification: "Order cancelled successfully" on an order whose
 // refund did not go through is the sentence that stops a person watching their
 // money.
+// Which way the money has to travel decides the words: a card refund appears on
+// a statement, a cash refund is handed over. A cash order told to watch a
+// statement is told to look for money that will never arrive there.
+const refundMethodFor = (order: { paymentMethod?: string | null }): "cash" | "card" =>
+  isCashOnDeliveryOrder(order.paymentMethod) ? "cash" : "card";
+
 const cancelledMessage = (
   refund: BuyerRefundState,
   orderId: string,
   by: "buyer" | "operator" = "buyer",
-): string => buyerRefundCopy[refund]({ orderId, by }).message;
+  method: "cash" | "card" = "card",
+): string => buyerRefundCopy[refund]({ orderId, by, method }).message;
 
 // A cancellation that stands has to reach both sides, whichever way the refund
 // went: the seller's dashboard, stock and payout all changed without a word
@@ -3980,7 +3987,7 @@ const cancelledMessage = (
 // automatic checking: the reconcile job only scans "pending", so a "manual"
 // order is never looked at again by any job.
 const notifyCancellation = async (
-  order: { id: string; shopId: string; userId: string; total: number },
+  order: { id: string; shopId: string; userId: string; total: number; paymentMethod?: string | null },
   creatorId: string,
   refund: BuyerRefundState,
   // Who cancelled. A seller who is told "the buyer cancelled" when an operator
@@ -4006,7 +4013,7 @@ const notifyCancellation = async (
   // path and the job both keep watching a pending refund, so it passes the
   // default follow-up: the confirmation notice the message promises is one the
   // sweep sends.
-  const buyerCopy = buyerRefundCopy[refund]({ orderId: order.id, by });
+  const buyerCopy = buyerRefundCopy[refund]({ orderId: order.id, by, method: refundMethodFor(order) });
 
 
   try {
@@ -4254,9 +4261,11 @@ export const cancelOrder = async (
                   refundStatus: "pending",
                   // Why it is pending, so a refund that gets stuck reaches the
                   // queue with a reason instead of a blank line.
-                  refundNote: opts.asAdmin
-                    ? `An operator cancelled this order: ${operatorReason}. The refund is with the payment provider and has not settled yet.`
-                    : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
+                  refundNote: isCashOnDeliveryOrder(order.paymentMethod)
+                    ? "The buyer paid in cash, so a person has to hand the cash back and record it."
+                    : opts.asAdmin
+                      ? `An operator cancelled this order: ${operatorReason}. The refund is with the payment provider and has not settled yet.`
+                      : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
                   // What a person would owe if the retries stop helping.
                   refundOwedMinor: Math.max(
                     0,
@@ -4438,7 +4447,7 @@ export const cancelOrder = async (
         return res.status(200).json({
           success: true,
           message:
-            cancelledMessage("pending", order.id, by),
+            cancelledMessage("pending", order.id, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
       } else if (
@@ -4459,7 +4468,7 @@ export const cancelOrder = async (
         return res.status(200).json({
           success: true,
           message:
-            cancelledMessage("pending", order.id, by),
+            cancelledMessage("pending", order.id, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
       } else if (refundAnswer === "not-issued") {
@@ -4620,7 +4629,7 @@ export const cancelOrder = async (
         await notifyCancellation(order, req.user.id, "pending", by);
         return res.status(200).json({
           success: true,
-          message: cancelledMessage("pending", order.id, by),
+          message: cancelledMessage("pending", order.id, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
       }
@@ -4633,8 +4642,15 @@ export const cancelOrder = async (
     // is "pending", which the reconcile job keeps checking, and only a refund
     // that was never attempted (no intent on record, or a method with no refund
     // implemented) is "manual".
-    const refundStatus = isCashOnDelivery || nothingWasPaid
-      ? null
+    // Cash that was collected is money a person hands back: it is a refund the
+    // shop owes, so it keeps a status the queue and the sweep read. Writing null
+    // here told the buyer there was nothing to refund and left refundOwedMinor
+    // set on a row no job looks at again - a debt with no owner. Cash that was
+    // never collected records nothing, which is what null is for.
+    const refundStatus = isCashOnDelivery
+      ? nothingWasPaid
+        ? null
+        : "manual"
       : refundResult?.refunded
         ? "refunded"
         : refundResult?.pending
@@ -4656,6 +4672,9 @@ export const cancelOrder = async (
           ? {
               refundStatus,
               refundedMinor: orderTotalMinor(order.total),
+              ...(isCashOnDelivery
+                ? { refundNote: "The buyer paid in cash, so a person has to hand the cash back and record it." }
+                : {}),
               // What a person still has to send, written with the status. This
               // is the path that puts a card refund in the queue every day, and
               // without it every new row lands with no amount recorded. A pending
@@ -4685,7 +4704,16 @@ export const cancelOrder = async (
     // A card (or any other provider) order that could not be refunded
     // automatically needs a person, and that person has to hear about it.
     if (refundStatus === "manual") {
-      await alertAdminsRefundNeedsManual(order, refundResult?.message);
+      // The provider's words are the reason for a card refund; for cash there is
+      // no provider answer to quote, and "COD order - no payment to refund" on a
+      // row where the cash was collected is the wrong reason for a person to act
+      // on.
+      await alertAdminsRefundNeedsManual(
+        order,
+        isCashOnDelivery
+          ? "The buyer paid in cash, so a person has to hand the cash back and record it."
+          : refundResult?.message,
+      );
     }
     // Cash on delivery records no refund status at all, so there is nothing this
     // write was supposed to say and no record to repair.
@@ -4748,7 +4776,7 @@ export const cancelOrder = async (
 
     return res.status(200).json({
       success: true,
-      message: cancelledMessage(outcome, order.id, by),
+      message: cancelledMessage(outcome, order.id, by, refundMethodFor(order)),
       refund: refundResult,
     });
   } catch (error) {
