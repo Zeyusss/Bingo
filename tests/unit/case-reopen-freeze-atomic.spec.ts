@@ -1,0 +1,95 @@
+// Row 573. A reopen writes the case back to "open" in one transaction and took the
+// funds mark in a second one after it. A reopen that committed and then failed to
+// freeze left an open case whose order carried no mark - the state the open path's
+// own freeze exists to prevent, so the refund and cancel paths, which read the
+// order's mark, could pay out a case an admin had just reopened. This drives the
+// real handler and the real setFundsFrozen against a store that applies a
+// transaction only if its callback finishes, and fails the freeze's order write.
+// The invariant asserted is the one the row names: the store never holds an open
+// case whose order has no mark.
+type Store = { case: any; order: any };
+
+const clone = (s: Store): Store => ({ case: { ...s.case }, order: { ...s.order } });
+
+jest.mock("@packages/libs/prisma", () => {
+  const build = (state: () => any) => ({
+    order_cases: {
+      update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        if (state().case.id !== where.id || state().case.status !== where.status) return { count: 0 };
+        Object.assign(state().case, data);
+        return { count: 1 };
+      }),
+    },
+    orders: {
+      findUnique: jest.fn(async () => ({ ...state().order })),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+      update: jest.fn(async ({ data }: any) => {
+        if (data.fundsFrozenAt && (global as any).__failFreeze) throw new Error("mongo down");
+        return Object.assign(state().order, data);
+      }),
+    },
+    case_events: { create: jest.fn(async () => ({})) },
+  });
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(async () => ({ ...(global as any).__committed.case })) },
+    $transaction: jest.fn(async (fn: any) => {
+      const staged = (global as any).__clone((global as any).__committed);
+      const result = await fn(build(() => staged));
+      (global as any).__committed = staged; // reached only if the callback finished
+      return result;
+    }),
+  };
+  return { __esModule: true, default: prisma };
+});
+jest.mock("@packages/error-handler/send-api-error", () => ({
+  sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
+}));
+
+const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
+
+const res = () => {
+  const r: any = { status: jest.fn(() => r), json: jest.fn(() => r) };
+  return r;
+};
+
+beforeEach(() => {
+  (global as any).__clone = clone;
+  (global as any).__committed = {
+    // A decided case that refunded nothing: its funds were released at decision.
+    case: { id: "case-1", orderId: "order-1", status: "decided", decidedAt: null, refundStatus: null, decisionAmountMinor: null, fundsFrozenAt: null },
+    order: { id: "order-1", fundsFrozenAt: null, openCaseId: null, refundStatus: null, refundedMinor: 0 },
+  };
+  (global as any).__failFreeze = false;
+});
+
+const reopen = async () => {
+  const next = jest.fn();
+  const r = res();
+  await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r, next);
+  return { r, next, state: (global as any).__committed as Store };
+};
+
+describe("a reopen and its funds mark are one unit", () => {
+  it("never leaves an open case whose order has no mark when the freeze fails", async () => {
+    (global as any).__failFreeze = true;
+    const { r, next, state } = await reopen();
+
+    // The reopen did not report success, and whichever way it went, the store
+    // never holds an open case with an unmarked order.
+    expect(r.json).not.toHaveBeenCalledWith(expect.objectContaining({ reopened: true }));
+    expect(next).toHaveBeenCalled();
+    expect(state.case.status === "open" && !state.order.fundsFrozenAt).toBe(false);
+    // The case is still the decided case the admin read.
+    expect(state.case.status).toBe("decided");
+  });
+
+  it("reopens the case and marks the order in the same commit when the freeze works", async () => {
+    const { r, state } = await reopen();
+
+    expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ reopened: true }));
+    expect(state.case.status).toBe("open");
+    expect(state.order.fundsFrozenAt).toBeInstanceOf(Date);
+    expect(state.order.openCaseId).toBe("case-1");
+  });
+});
