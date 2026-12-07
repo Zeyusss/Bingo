@@ -7,7 +7,7 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderAfterCancel, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
-import { caseCashRefundLineFor } from "@packages/utils/refund-copy";
+import { caseCashRefundLineFor, orderCashRefundLineFor } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
@@ -47,10 +47,11 @@ const page = () => {
   // request is the record of asking; the case, if one opens, comes later.
   const [helpRequest, setHelpRequest] = useState<any>(null);
   const [caseOpen, setCaseOpen] = useState<any>(null);
-  // A cash order's money is described on its case row and nowhere else:
-  // refundStatusOf answers null for a cash order on purpose, because the dispute
-  // cancel records a "manual" row on an order nothing was ever paid for. The case
-  // row is read alongside that guard rather than the guard being loosened.
+  // A cash order's money is described on its case row when there is one, and on the
+  // order's own row when there is not: refundStatusOf answers null for a cash order
+  // on purpose, and the cancel and dispute paths write "manual" only for cash that
+  // was collected, so the order row is money the seller holds and still owes. Both
+  // are read alongside that guard rather than the guard being loosened.
   const [orderCase, setOrderCase] = useState<any>(null);
   const [helpForm, setHelpForm] = useState<null | { type: string; message: string }>(null);
 
@@ -103,7 +104,14 @@ const page = () => {
   // The case row's state in the cash voice, for the order refundStatusOf
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
-  const cashRefundLine = cashOrder ? caseCashRefundLineFor(orderCase?.refundStatus) : null;
+  const cashRefundLine = cashOrder
+    ? // The case row describes the money when one exists. With no case row - the
+      // state a buyer is in right after cancelling a cash order, or after a dispute
+      // resolves - the order's own row carries "manual", and both sentences come
+      // from the copy module so this page and the case page cannot drift.
+      caseCashRefundLineFor(orderCase?.refundStatus) ??
+      (orderCase ? null : orderCashRefundLineFor(order?.refundStatus))
+    : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and
   // says nothing about money that never came back. It is a caveat under the line

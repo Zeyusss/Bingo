@@ -10,8 +10,9 @@
 // order whose case had been decided showed a total and no money line at all,
 // while the case page showed the case row's state in the cash voice.
 //
-// These cases pin both halves: the case row is read alongside the guard, and the
-// guard stays.
+// These cases pin three shapes: the case row speaks when there is one, the order's
+// own "manual" speaks when there is not, and the guard still stops a cash order from
+// borrowing the card's words.
 import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
@@ -100,17 +101,44 @@ it("prints no refund line for a cash order with no case", async () => {
   expect(screen.queryByText(/Refund:/)).toBeNull();
 });
 
-// The guard this row must not trade away: the dispute cancel records refundStatus
-// "manual" on the order itself for a cash order, and printing that would tell a
-// buyer a refund was issued against money they never sent.
-it("still prints no refund line for a cash order carrying the dispute cancel's manual row", async () => {
+// The state a buyer is in right after cancelling a cash order, or after a dispute
+// resolves: the order's own row carries "manual" and no case was ever opened. The
+// cancel path writes "manual" only for cash that was collected, and the dispute
+// path only for a paid order, so it is money the seller holds and still owes - the
+// same promise the manual_pending case state makes.
+it("prints the promise for a cash order whose own row says manual, with no case", async () => {
   route({ ...cashOrder, refundStatus: "manual" }, "missing");
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.getByText(/You will still be refunded/)).toBeTruthy();
+  // Not the card voice, and not the paid voice: the money has not been handed back.
+  expect(screen.queryByText(/statement/)).toBeNull();
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+});
+
+// The other half of that row: an order with no refundStatus and no case says
+// nothing about money, which is what it said before.
+it("prints no refund line for a cash order with no case and no refund status", async () => {
+  route({ ...cashOrder, refundStatus: null }, "missing");
 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
   expect(screen.queryByText(/Refund:/)).toBeNull();
-  expect(screen.queryByText(/could not be refunded automatically/)).toBeNull();
+});
+
+// With a case row the case speaks, even when the order's own row also says manual:
+// one definition of the money, and the case row is the newer one.
+it("keeps the case row's sentence when the order row also says manual", async () => {
+  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy());
+  expect(screen.getByText(/Refund:/)).toBeTruthy();
+  expect(screen.queryByText(/You will still be refunded/)).toBeNull();
 });
 
 it("still prints the card sentence for a card order's own refund status", async () => {
