@@ -114,7 +114,6 @@ describe("row 260: the totals are the shop's, not the five on screen", () => {
       refundsTotal: 0,
       totalSold: 0,
       productsWithSales: 0,
-      refundsTotal: 0,
     });
     expect(db.order_items.findMany).not.toHaveBeenCalled();
   });

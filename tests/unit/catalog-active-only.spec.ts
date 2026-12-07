@@ -4,7 +4,6 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     products: { findMany: jest.fn(), count: jest.fn() },
     sellers: { findMany: jest.fn() },
-    shops: { findMany: jest.fn() },
     order_items: { findMany: jest.fn() },
     shops: { findMany: jest.fn(), count: jest.fn() },
   },
