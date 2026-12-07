@@ -12,10 +12,12 @@ module.exports = {
   // wait on the mongod binary.
   testTimeout: 120000,
   transform: {
+    // The same transform as the unit config, for the same reason: an integration spec
+    // that does not parse must fail instead of running on a best-effort transpile.
+    // scripts/jest-syntactic-transform.js carries the explanation.
     "^.+\\.tsx?$": [
-      "ts-jest",
+      "<rootDir>/scripts/jest-syntactic-transform.js",
       {
-        diagnostics: false,
         tsconfig: { isolatedModules: true, importHelpers: false },
       },
     ],
