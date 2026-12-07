@@ -326,6 +326,81 @@ export const retakeCouponUse = async ({
   });
 };
 
+/**
+ * Deletes the expired rows it is given and hands back exactly the uses this call
+ * removed.
+ *
+ * The delete is what decides, not the read: the path that ends a session may get
+ * there first, and a use given back twice would hand the buyer an extra one.
+ */
+const releaseExpiredClaims = async ({
+  prisma,
+  expired,
+}: {
+  prisma: any;
+  expired: Array<{ sessionId: string; couponId: string; userId: string }>;
+}): Promise<number> => {
+  let removed = 0;
+  for (const claim of expired) {
+    const gone = await prisma.coupon_claims.deleteMany({
+      where: { sessionId: claim.sessionId },
+    });
+    if (Number(gone?.count ?? 0) === 0) continue;
+    removed += 1;
+    await giveBackCouponUse({
+      prisma,
+      couponId: claim.couponId,
+      userId: claim.userId,
+      claimRef: claim.sessionId,
+    });
+  }
+  return removed;
+};
+
+/**
+ * The sweep, narrowed to one buyer's claims for one code, for the claim path.
+ *
+ * The number that refuses a buyer is the stored count (takeUserUse), and it
+ * counts a claim row until that row is deleted: the seed counts every row and
+ * the give-back hands back exactly the rows it removes. An expired row nobody
+ * swept therefore holds a use the buyer no longer has. The only production
+ * caller of the sweep is a cron job, so entitlement would stop the moment that
+ * job did, and a stalled job refuses a buyer a code they are entitled to.
+ *
+ * Leaving expired rows out of the seed instead cannot work. The seed and the
+ * give-back have to agree on what a claim row is worth, and the sweep hands back
+ * every row it deletes: a seed that skipped expired rows would sit below the
+ * truth by one per row, and the sweep would then take the count under what the
+ * buyer actually holds - the limit failing open, which is the defect the ledger
+ * series was about. So the count keeps counting every row, and the claim path
+ * does this work instead of waiting for the cron.
+ *
+ * Called on the checkout transaction when the claim is: a rollback puts the rows
+ * and the uses back together, and a row the cron swept a moment earlier simply
+ * matches nothing here.
+ */
+export const sweepExpiredCouponClaimsForBuyer = async ({
+  prisma,
+  couponId,
+  userId,
+  now = Date.now(),
+}: {
+  prisma: any;
+  couponId: string;
+  userId: string;
+  now?: number;
+}): Promise<number> => {
+  // Same reason as everywhere else here: without a buyer the filter would widen
+  // to the coupon and hand back uses on other buyers' allowances.
+  if (!userId) return 0;
+  const expired = await prisma.coupon_claims.findMany({
+    where: { couponId, userId, expiresAt: { lte: new Date(now) } },
+    select: { sessionId: true, couponId: true, userId: true },
+  });
+  if (expired.length === 0) return 0;
+  return releaseExpiredClaims({ prisma, expired });
+};
+
 export const claimCouponForCheckout = async ({
   prisma,
   couponId,
@@ -367,6 +442,12 @@ export const claimCouponForCheckout = async ({
     (id): id is string => Boolean(id),
   );
   if (perUserLimit != null) {
+    // A buyer's expired claim is a use they no longer hold, and the count that
+    // decides below is the stored one. Waiting for the cron sweep would let a
+    // stalled job refuse them, so this checkout hands back what has expired for
+    // this buyer and this code before it counts anything.
+    await sweepExpiredCouponClaimsForBuyer({ prisma, couponId, userId, now });
+
     // Neither this session's own claim nor the replaced one's counts against the
     // buyer: the first is the use being refreshed, the second is a checkout they
     // are still the owner of.
@@ -494,22 +575,5 @@ export const sweepExpiredCouponClaims = async ({
     where: { expiresAt: { lte: new Date(now) } },
     select: { sessionId: true, couponId: true, userId: true },
   });
-  let removed = 0;
-  for (const claim of expired) {
-    // Delete first and give back only the row this call actually removed: the
-    // path that ends the session may have got there first, and a use given
-    // back twice would hand the buyer an extra one.
-    const gone = await prisma.coupon_claims.deleteMany({
-      where: { sessionId: claim.sessionId },
-    });
-    if (Number(gone?.count ?? 0) === 0) continue;
-    removed += 1;
-    await giveBackCouponUse({
-      prisma,
-      couponId: claim.couponId,
-      userId: claim.userId,
-      claimRef: claim.sessionId,
-    });
-  }
-  return removed;
+  return releaseExpiredClaims({ prisma, expired });
 };
