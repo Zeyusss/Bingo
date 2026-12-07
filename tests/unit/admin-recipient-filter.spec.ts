@@ -98,8 +98,8 @@ describe('admin digest recipients (rows 184, 13)', () => {
   it('says which digest it could not write when no live admin is left', async () => {
     const { db, notifications } = makeDb();
     db.users.findMany.mockResolvedValue([
-      { id: 'deleted-admin', role: 'admin', isDeleted: true },
-      { id: 'blocked-admin', role: 'admin', isBlocked: true },
+      { id: 'deleted-admin', role: 'admin', isDeleted: true, isBlocked: false },
+      { id: 'blocked-admin', role: 'admin', isDeleted: false, isBlocked: true },
     ]);
     const log = quietLog();
 
@@ -113,7 +113,7 @@ describe('admin digest recipients (rows 184, 13)', () => {
 
   it('says which digest it could not write for the card escalation', async () => {
     const { db, notifications } = makeDb();
-    db.users.findMany.mockResolvedValue([{ id: 'deleted-admin', role: 'admin', isDeleted: true }]);
+    db.users.findMany.mockResolvedValue([{ id: 'deleted-admin', role: 'admin', isDeleted: true, isBlocked: false }]);
     const log = quietLog();
 
     await reportUndeliveredCardOrders(db, log, now);

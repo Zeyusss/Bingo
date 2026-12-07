@@ -37,7 +37,7 @@ import {
 import { runCouponUsageReconcile } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
 const client = () => ({
-  users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+  users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }), findMany: jest.fn().mockResolvedValue([]) },
   notifications: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) },
 });
 const log = () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() });
