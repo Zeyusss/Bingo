@@ -6,12 +6,16 @@ requireEnv("DATABASE_URL", "INTERNAL_SERVICE_TOKEN");
 
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 import {
   updateUserAnalytics,
   updateShopAnalytics,
 } from "./services/analytics.service";
 
 const consumer = kafka.consumer({ groupId: "user-events-group" });
+// The admin loggers page reads this stream. A console line is not a place anyone
+// looks, and the drift this reports is a number nobody would otherwise see.
+const logger = createLogger("kafka-service");
 
 type QueuedEvent = {
   event: any;
@@ -244,6 +248,10 @@ const runBatch = async () => {
   // the end of the batch, which is the moment the loss becomes permanent, so the
   // line that names them is written there and not here.
   const dropped: { q: QueuedEvent; reason: string; parkError: string }[] = [];
+  // Events this batch gave up on and wrote to the dead-letter topic. With `dropped`
+  // they are the events whose analytics are low for good, which is what the count
+  // below reports.
+  let parked = 0;
 
   for (const q of queued) {
     const key = `${q.topic}:${q.partition}`;
@@ -272,6 +280,7 @@ const runBatch = async () => {
         });
         try {
           await parkEvent(q, attempts, reasonFrom(error));
+          parked += 1;
           console.error(
             `[kafka-service] parked ${key}@${q.offset} in ${DEAD_LETTER_TOPIC} after ${attempts} failed writes; its offset is committed past and the event can be read from that topic:`,
             error,
@@ -361,6 +370,30 @@ const runBatch = async () => {
       }
     } catch {
       // Nothing to do: the record of the drop is the thing that failed.
+    }
+
+    // How much this batch could not record, once, with an amount. Row 638: a failed
+    // write used to be one console line per event, which nobody reads and which
+    // leaves no way to know how much drifted; this is the count that says it. It is
+    // written after the commit because that is when the loss becomes permanent, and
+    // in its own try/catch for the same reason the drop lines have one: a log call
+    // must not be able to reach the commit catch and print a false commit failure.
+    //
+    // Retried events are not counted here. They are still in the queue and will be
+    // written, parked or dropped on a later pass, and counting them now would report
+    // a loss that has not happened.
+    const notRecorded = parked + dropped.length;
+    if (notRecorded > 0) {
+      try {
+        await logger.error(
+          `[kafka-service] ${notRecorded} of ${queued.length} user events in this batch were not recorded: ` +
+            `${parked} parked in ${DEAD_LETTER_TOPIC} (replayable from there), ` +
+            `${dropped.length} dropped with no park (named in the drop lines above). ` +
+            `The analytics for them are low by ${notRecorded} until those records are replayed.`,
+        );
+      } catch {
+        // Nothing to do: the count is the report, and the offsets are already committed.
+      }
     }
   } catch (error) {
     // The events are processed; a failed commit only means they are delivered
