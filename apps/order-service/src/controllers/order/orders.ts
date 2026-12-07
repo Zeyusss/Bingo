@@ -2936,10 +2936,21 @@ export const resolveDeliveryDispute = async (
               },
             });
             if (restored.count === 0) {
-              await tx.products.updateMany({
+              const stockOnly = await tx.products.updateMany({
                 where: { id: item.productId },
                 data: { stock: { increment: item.quantity } },
               });
+              // The guarded write above misses when the product holds less
+              // totalSales than this order took, which is why the fallback exists.
+              // Its own miss means the product row is gone: the units are then
+              // never put back and nothing retries, so it is said here rather than
+              // left to be inferred from a stock count nobody reads.
+              const restocked = Number(stockOnly?.count);
+              if (Number.isFinite(restocked) && restocked === 0) {
+                logger.error(
+                  `Order ${order.id}: product ${item.productId} was not there when its stock was going back, so ${item.quantity} unit(s) were never restored and nothing will retry it.`,
+                );
+              }
             }
           }
           // The coupon comes back too: a cancelled order must not burn the
@@ -4281,10 +4292,19 @@ export const cancelOrder = async (
             data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
           });
           if (restored.count === 0) {
-            await tx.products.updateMany({
+            const stockOnly = await tx.products.updateMany({
               where: { id: item.productId },
               data: { stock: { increment: item.quantity } },
             });
+            // Same as the dispute path: the guarded write missed because the
+            // counter had less than this order took, and this one missing means the
+            // product row is gone. The units never come back and nothing retries.
+            const restocked = Number(stockOnly?.count);
+            if (Number.isFinite(restocked) && restocked === 0) {
+              logger.error(
+                `Order ${order.id}: product ${item.productId} was not there when its stock was going back, so ${item.quantity} unit(s) were never restored and nothing will retry it.`,
+              );
+            }
           } else {
             // Remember it, so undoing this cancellation only gives totalSales
             // back on the products it actually took it from.

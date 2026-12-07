@@ -316,6 +316,27 @@ describe("cancelOrder", () => {
     });
   });
 
+  it("records the units it could not put back when the product row is gone", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    // Both product writes miss: the guarded restore because the counter has less
+    // than this order took, and the stock-only fallback because the row is gone.
+    // The units then never come back and nothing retries them, so the loss is
+    // named rather than left to be inferred from a stock count nobody reads.
+    // Two answers, both zero, and no persistent implementation: clearAllMocks
+    // does not undo a mockResolvedValue, so a blanket zero here would leak into
+    // every test after this one.
+    tx.products.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 0 });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    const said = (globalThis as any).__logger.error.mock.calls.map((call: any[]) => String(call[0])).join(" | ");
+    expect(said).toMatch(/product p1 was not there when its stock was going back/);
+    // How much did not come back, not only that something did not.
+    expect(said).toContain("2 unit(s)");
+  });
+
   it("leaves the counter alone but still re-takes the redemption when the code is at its last use", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("not-issued");

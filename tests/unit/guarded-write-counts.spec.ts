@@ -373,6 +373,24 @@ const runCancel = async () => {
   return { res, next };
 };
 
+describe("row 620: the restock fallback reads its count", () => {
+  it("names the units the dispute path could not put back when the product row is gone", async () => {
+    // The guarded restore misses because the product holds less totalSales than
+    // this order took, and the stock-only fallback then misses because the row is
+    // gone. A product whose stock did not come back sells out or oversells
+    // silently, so the fallback's own count is what says it happened.
+    db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+    // Two answers, both zero: the guarded restore and then the fallback. Set as
+    // one-shot answers so the zero cannot leak past this test.
+    db.products.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 0 });
+
+    await runDispute();
+
+    const said = ((sharedLogger as any).error as any).mock.calls.map((call: any[]) => String(call[0])).join(" | ");
+    expect(said).toMatch(/product p1 was not there when its stock was going back/);
+  });
+});
+
 describe("row 599: cancelOrder acts when the refund record cannot be written", () => {
   beforeEach(() => {
     db.orders.updateMany.mockResolvedValue({ count: 1 });
