@@ -210,6 +210,27 @@ describe("cash writes no ledger row until an admin settles it", () => {
     });
   });
 
+  // The status is a gate, not a label. A decided order that still owes a refund
+  // has to keep reading pending_payment, because that is the status the money
+  // path and the sweep key on: a decision that moved it would take the order out
+  // from under its own obligation, and the completion path would then answer 200
+  // for an order the case is still holding money against. Nothing here is broken
+  // today; this is the tripwire for the edit that would be.
+  it("leaves a decided order reading pending_payment while it still owes a refund", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null };
+    const write = prisma.__tx.orders.updateMany.mock.calls.at(-1)![0];
+    // No status in the decision's write at all: the order keeps the one it has.
+    expect(write.data).not.toHaveProperty("status");
+    Object.assign(orderRow, write.data);
+    expect(orderRow.status).toBe("pending_payment");
+    // And the obligation it does write is the amount the decision says is owed.
+    expect(orderRow.refundOwedMinor).toBe(result.amountMinor);
+    expect(orderRow.refundStatus).toBe("manual_pending");
+  });
+
   it("tells the buyer the refund is still owed and with the team, not that it is done", async () => {
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
