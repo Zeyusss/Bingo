@@ -129,10 +129,10 @@
 //    above renumbers the sites silently. The statement is still part of the key,
 //    which is what stops a renumbered entry from covering a write nobody read -
 //    so an entry keyed on the ordinal alone would reopen that hole.
-//  - A write whose call sits inside `${...}` is still not found: call sites are
-//    read off the mask that blanks the template whole, and only the decision
-//    about whether a count was read gets the mask that keeps expressions. The
-//    two masks answer different questions, and only one of them finds calls.
+//  - A call written inside a string is not found: every mask blanks string
+//    contents, so only a call in code or in a template expression is a site.
+//    A site inside `${...}` is read against the mask that keeps expressions,
+//    because the structural mask has blanked its parens and braces.
 //  - A `/` starts a regex in the read mask unless the character before it could
 //    end a value (a name, a digit, `)` or `]`). A regex written straight after a
 //    name would be read as division, which only costs the balance guard inside
@@ -677,10 +677,14 @@ function blankStringsKeepingExpressions(src) {
       continue;
     }
     if (quote) {
+      // The quote that closes the string stays, the way the structural mask
+      // leaves it: an offset that lands on a quote is a delimiter, not content.
+      if (c === quote) {
+        quote = null;
+        continue;
+      }
       blank(i);
-      if (c === "\\") {
-        if (i + 1 < src.length) blank(++i);
-      } else if (c === quote) quote = null;
+      if (c === "\\" && i + 1 < src.length) blank(++i);
       continue;
     }
     if (top.kind === "template") {
@@ -1515,22 +1519,26 @@ function scanFile(relative, source, findings, helpers = new Map()) {
   const lineOf = lineIndex(code);
   const aliases = collectAliases(masked);
 
-  for (const site of callSites(masked, code, aliases)) {
+  for (const site of callSites(readable, code, aliases)) {
     const { index: at, model, method, full } = site;
+    // A call inside `${...}` has no structure in the structural mask: its parens
+    // and braces are blanked there. That site is read against the mask that found
+    // it, and every other site is read exactly as before.
+    const view = readable[at] === masked[at] ? masked : readable;
     const open = at + full.length - 1;
-    const close = matching(masked, open, "(", ")");
+    const close = matching(view, open, "(", ")");
     if (close < 0) continue;
 
     const line = lineOf(at);
     const index = line - 1;
-    const scope = enclosingFunction(masked, lines, index, at);
+    const scope = enclosingFunction(view, lines, index, at);
     const statement = normalise(code.slice(at, close + 1));
 
     // The call's argument has to be an object literal before its where and data
     // can be read. When it is not, say so rather than skipping it.
     let arg = open + 1;
-    while (arg < masked.length && /\s/.test(masked[arg])) arg++;
-    if (masked[arg] !== "{") {
+    while (arg < view.length && /\s/.test(view[arg])) arg++;
+    if (view[arg] !== "{") {
       findings.push({
         rule: PLURAL.has(method) ? "A" : "B",
         file: relative,
@@ -1544,17 +1552,17 @@ function scanFile(relative, source, findings, helpers = new Map()) {
       continue;
     }
 
-    const entries = objectEntries(masked, code, arg);
+    const entries = objectEntries(view, code, arg);
     const whereEntry = entries.find((entry) => entry.key === "where");
     const dataEntry = entries.find((entry) => entry.key === "data");
 
     const where = !whereEntry
       ? { readable: true, guarded: false, unconditional: true }
-      : readShape(masked, code, whereEntry.valueAt, "where", helpers);
+      : readShape(view, code, whereEntry.valueAt, "where", helpers);
 
     const data = !dataEntry
       ? { readable: true, state: false }
-      : readShape(masked, code, dataEntry.valueAt, "data", helpers);
+      : readShape(view, code, dataEntry.valueAt, "data", helpers);
 
     // Rule A is in scope when the write sits under a guard in `where` or records
     // state; rule B only when the guard is in `where`. See the header.
@@ -1615,7 +1623,7 @@ function scanFile(relative, source, findings, helpers = new Map()) {
       // write's position, so the two cannot drift apart.
       if (arrayName && readsCount(readable, close + 1, scope.end, arrayName, false)) continue;
       if (readsCount(readable, close + 1, scope.end, varName, destructured)) continue;
-      if (!varName && !arrayName && !destructured && returnedCountRead(masked, readable, lines, at, close)) continue;
+      if (!varName && !arrayName && !destructured && returnedCountRead(view, readable, lines, at, close)) continue;
       findings.push({
         rule: "A",
         file: relative,
@@ -1627,7 +1635,7 @@ function scanFile(relative, source, findings, helpers = new Map()) {
         unreadable,
       });
     } else if (SINGULAR.has(method)) {
-      const caught = swallowingCatch(masked, code, lines, index, at, close);
+      const caught = swallowingCatch(view, code, lines, index, at, close);
       if (!caught) continue;
       findings.push({
         rule: "B",

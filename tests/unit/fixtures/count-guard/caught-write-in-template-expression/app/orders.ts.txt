@@ -1,0 +1,10 @@
+// The call sits inside a template expression, and an expression is code: this is
+// a real write whose count nobody looks at. It used to be invisible because call
+// sites were read off the mask that blanks the template whole.
+export const stampAndLabel = async (prisma: any, orderIds: string[]) => {
+  const label = `stamped ${await prisma.orders.updateMany({
+    where: { id: { in: orderIds }, status: "abandoned" },
+    data: { status: "cancelled" },
+  })}`;
+  return label;
+};
