@@ -19,6 +19,7 @@ import { isLine, lineKeyOf } from "apps/user-ui/src/utils/variant-key";
 import { cartLineTotal, cartSubtotal, cartUnitPrice } from "apps/user-ui/src/utils/cart-price";
 import {
   cartSignature,
+  couponAfterCheckoutRefusal,
   couponTransition,
   couponUncheckedMessage,
   reverifyCouponForCart,
@@ -412,9 +413,28 @@ const CartPage = () => {
       );
       router.push(`/checkout?sessionId=${res.data.sessionId}`);
     } catch (error: any) {
+      const said = error?.response?.data?.message;
+      // Row 847: when the refusal is about the coupon, the summary stops showing
+      // a discount this checkout will not give, and the buyer gets one sentence
+      // instead of a discount sitting beside a refusal. Any other refusal leaves
+      // the coupon where it is.
+      const refusal = couponAfterCheckoutRefusal(
+        { code: storedCouponCode, discountAmount, discountPercent, discountProductId },
+        error?.response?.status,
+        said
+      );
+      if (refusal) {
+        setStoredCouponCode(refusal.coupon.code);
+        setDiscountAmount(refusal.coupon.discountAmount);
+        setDiscountPercent(refusal.coupon.discountPercent);
+        setDiscountProductId(refusal.coupon.discountProductId);
+        setCouponCartSignature("");
+        setCouponNotice("");
+        setError(refusal.message);
+      }
       // Say what the server said. "Something went wrong" left the buyer with no
       // idea whether the address, the coupon or the stock was the problem.
-      toast.error(error?.response?.data?.message || "Could not start checkout. Please try again.");
+      toast.error(said || "Could not start checkout. Please try again.");
     } finally {
       setLoading(false);
     }

@@ -63,6 +63,59 @@ export function couponRemovedMessage(code: string, reason?: unknown): string {
   return `Coupon "${code}" no longer applies to your cart, so it was removed.`;
 }
 
+/**
+ * The sentences the checkout answers a refused coupon with.
+ *
+ * The response carries a status and a sentence and nothing machine-readable, so
+ * the client recognises a coupon refusal by the sentence the server itself
+ * throws - resolveCouponFromDb and the coupon claim in payment.ts. A rewording
+ * on the server side would silently stop this matching, which is why the list
+ * lives in one place and why the durable fix is a reason code in the response
+ * rather than a longer list here.
+ */
+const COUPON_REFUSALS = [
+  "You have already used this coupon.",
+  "This coupon has been fully used.",
+  "Sign in to use this coupon.",
+  "This coupon has expired.",
+  "Coupon code isn't valid!",
+  "No eligible product in cart for this coupon, or coupon does not belong to this shop.",
+  "Invalid coupon type.",
+  "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.",
+];
+
+/** Whether a checkout's refusal was about the coupon. */
+export function isCouponRefusal(status: unknown, message: unknown): boolean {
+  const code = typeof status === "number" ? status : Number(status);
+  // 409 is the claim refusal; 400 is the coupon resolver's own validation.
+  if (code !== 409 && code !== 400) return false;
+  const said = typeof message === "string" ? message.trim() : "";
+  if (!said) return false;
+  return COUPON_REFUSALS.includes(said);
+}
+
+/**
+ * What the summary shows after the checkout refuses.
+ *
+ * A refusal about the coupon is a verdict on it for this attempt: the summary
+ * may not keep subtracting a discount that checkout will not give, and the buyer
+ * gets one sentence rather than a discount beside a refusal. Any other refusal
+ * returns null and leaves the coupon exactly where it is - a stock collision is
+ * not a verdict on a code that is still valid.
+ */
+export function couponAfterCheckoutRefusal(
+  coupon: CouponOnScreen,
+  status: unknown,
+  message: unknown
+): { coupon: CouponOnScreen; message: string } | null {
+  if (!coupon.code) return null;
+  if (!isCouponRefusal(status, message)) return null;
+  return {
+    coupon: { code: "", discountAmount: 0, discountPercent: 0, discountProductId: "" },
+    message: couponRemovedMessage(coupon.code, message),
+  };
+}
+
 /** Told to the buyer when the re-check kept failing. The coupon stays applied. */
 export function couponUncheckedMessage(code: string): string {
   return `We could not re-check coupon "${code}" after your cart changed. It is still applied, and checkout will confirm it.`;
