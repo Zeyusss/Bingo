@@ -29,7 +29,7 @@ describe("address phone format", () => {
   });
   it("accepts a normal number, on add and on edit", () => {
     expect(checkAddressInput({ ...base, phone: "+201000000000" }, true)).toBeNull();
-    expect(checkAddressInput({ phone: "201068914750" }, false)).toBeNull();
+    expect(checkAddressInput({ phone: "201000000000" }, false)).toBeNull();
     expect(checkAddressInput({ phone: "12" }, false)).toBe("Invalid phone number format");
   });
 });
