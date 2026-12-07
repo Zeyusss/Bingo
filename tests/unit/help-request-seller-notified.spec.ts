@@ -18,6 +18,9 @@ jest.mock("@packages/libs/prisma", () => {
     notifications: { create: jest.fn() },
     help_requests: { update: jest.fn(), updateMany: jest.fn() },
     message: { create: jest.fn() },
+    // The answer can move an open case back to a person, in the same transaction.
+    order_cases: { findFirst: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
   };
   const prisma: any = {
     orders: { findUnique: jest.fn() },

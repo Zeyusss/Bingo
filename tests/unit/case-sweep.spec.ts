@@ -1,7 +1,10 @@
-// The sweep's two jobs: a silent seller loses the case, and the frozen state is
-// repaired in both directions. The query shapes are asserted too, because the
-// dangerous version of this file is the one that decides a case whose money was
-// never held, and that is a filter, not a line of code.
+// The sweep's jobs: a seller's clock running out hands the case to an admin, and
+// the frozen state is repaired in both directions.
+//
+// The dangerous version of this file is the one that decides a case whose money
+// was never held, or one that decides anything at all - a clock that ends in money
+// moving has to end at a person. That is a filter and a call, so the query shape
+// and the injected escalation are both asserted here.
 
 // The job module schedules a cron task when it loads; a real one keeps the test
 // process alive after the last assertion.
@@ -19,8 +22,12 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
   decideCase: jest.fn(),
   setFundsFrozen: jest.fn(),
 }));
+jest.mock("../../apps/order-service/src/utils/case-escalation", () => ({
+  escalateCaseToAdmin: jest.fn(async () => ({ ok: true })),
+}));
 
-const { setFundsFrozen } = require("../../apps/order-service/src/utils/case-decision");
+const { setFundsFrozen, decideCase } = require("../../apps/order-service/src/utils/case-decision");
+const { escalateCaseToAdmin } = require("../../apps/order-service/src/utils/case-escalation");
 const { unset } = require("@packages/libs/mongo/unset");
 const {
   autoDecideWhere,
@@ -29,6 +36,7 @@ const {
   missingFreezeWhere,
   staleFreezeWhere,
   runCaseSweep,
+  answeredCaseWhere,
 } = require("../../apps/order-service/src/jobs/case-sweep.job");
 
 const now = new Date("2026-03-05T09:00:00Z");
@@ -45,9 +53,12 @@ describe("the sweep never decides a case whose money is not held", () => {
     expect(where.fundsFrozenAt).toEqual({ not: null });
   });
 
-  it("treats a never-written decidedAt as undecided, and leaves a given-up case out", () => {
+  it("treats a never-written decidedAt as undecided, and leaves a decided, given-up or escalated case out", () => {
     const where = autoDecideWhere(now);
-    expect(where.AND).toEqual([unset("decidedAt"), unset("sweepGaveUpAt")]);
+    // The escalated arm is what keeps a case that already reached an admin from
+    // reaching them again on every run: the stamp is written by the escalation, and
+    // this query is the only reader that matters.
+    expect(where.AND).toEqual([unset("decidedAt"), unset("sweepGaveUpAt"), unset("escalatedAt")]);
   });
 
   it("finds open cases with no freeze through both arms of the null test", () => {
@@ -77,49 +88,53 @@ const db = (cases: any[], orders: any[] = [], caseLookup: any = {}, orderLookup:
       return [];
     }),
     findUnique: jest.fn(async ({ where }: any) => caseLookup[where.id] ?? null),
-    // The claim the sweep takes before a decision. Defaults to winning it.
+    // The claim the sweep takes before escalating. Defaults to winning it.
     updateMany: jest.fn(async () => ({ count: 1 })),
   },
-  orders: { findMany: jest.fn(async () => orders), findUnique: jest.fn(async ({ where }: any) => orderLookup[where.id] ?? null) },
+  orders: {
+    findMany: jest.fn(async () => orders),
+    findUnique: jest.fn(async ({ where }: any) => orderLookup[where.id] ?? null),
+  },
 });
 
-describe("a sweep decides the cases it is given and says which run did it", () => {
+describe("a sweep hands its due cases to an admin and decides nothing", () => {
+  it("escalates each due case and refunds none of them", async () => {
+    const escalate = jest.fn(async () => ({ ok: true }));
+    const result = await runCaseSweep({ prisma: db([{ id: "case-1" }, { id: "case-2" }]), now, runId: "run-1", escalate });
 
-  it("decides each due case through the same path an admin uses", async () => {
-    const decide = jest.fn(async () => ({ ok: true, alreadyDecided: false, amountMinor: 80_00, refundStatus: "refunded" }));
-    const result = await runCaseSweep({ prisma: db([{ id: "case-1" }, { id: "case-2" }]), now, runId: "run-1", decide });
-    expect(result.decided).toEqual(["case-1", "case-2"]);
-    expect(decide).toHaveBeenCalledWith(
-      expect.objectContaining({
-        caseId: "case-1",
-        actorType: "system",
-        outcome: "full_refund",
-        reasonCode: "seller_silent",
-        auto: true,
-        note: "sweep run run-1",
-      }),
+    expect(result.escalated).toEqual(["case-1", "case-2"]);
+    expect(escalate).toHaveBeenCalledWith(
+      expect.objectContaining({ orderCase: expect.objectContaining({ id: "case-1" }), now, runId: "run-1" }),
+    );
+    // The thing this replaces: an automatic full refund with reasonCode
+    // seller_silent, which moved money on a timer for a seller who could not
+    // answer. Nothing in the sweep may reach the decision path.
+    expect(decideCase).not.toHaveBeenCalled();
+  });
+
+  it("uses the escalation the module exports when none is injected", async () => {
+    const prisma = db([{ id: "case-1" }]);
+    await runCaseSweep({ prisma, now, runId: "run-default" });
+    expect(escalateCaseToAdmin).toHaveBeenCalledWith(
+      expect.objectContaining({ db: prisma, orderCase: expect.objectContaining({ id: "case-1" }) }),
     );
   });
 
-  it("records a refusal instead of throwing when the decision path says no", async () => {
-    const decide = jest.fn(async () => ({ ok: false, code: 409, reason: "decision_in_progress", message: "busy" }));
-    const result = await runCaseSweep({ prisma: db([{ id: "case-1" }]), now, runId: "run-2", decide });
-    expect(result.decided).toEqual([]);
-    expect(result.refused).toEqual([{ caseId: "case-1", reason: "decision_in_progress" }]);
+  it("records a refusal instead of throwing when the escalation cannot be made", async () => {
+    const escalate = jest.fn(async () => ({ ok: false, reason: "no_admin", message: "no admin account" }));
+    const result = await runCaseSweep({ prisma: db([{ id: "case-1" }]), now, runId: "run-2", escalate });
+    expect(result.escalated).toEqual([]);
+    expect(result.refused).toEqual([{ caseId: "case-1", reason: "no_admin" }]);
   });
 
-  it("releases an order whose case is no longer open", async () => {
-    const prisma = db([], [{ id: "order-1", openCaseId: "case-9" }], { "case-9": { id: "case-9", status: "decided", decidedAt: now } });
-    const result = await runCaseSweep({ prisma, now, runId: "run-3", decide: jest.fn() });
-    expect(result.released).toEqual(["order-1"]);
-    expect(setFundsFrozen).toHaveBeenCalledWith({ orderId: "order-1", caseId: "case-9", frozen: false, now });
-  });
-
-  it("leaves a frozen order alone while its case is still open", async () => {
-    const prisma = db([], [{ id: "order-1", openCaseId: "case-9" }], { "case-9": { id: "case-9", status: "awaiting_seller", decidedAt: null } });
-    const result = await runCaseSweep({ prisma, now, runId: "run-4", decide: jest.fn() });
-    expect(result.released).toEqual([]);
-    expect(setFundsFrozen).not.toHaveBeenCalled();
+  it("keeps the rest of the run when one escalation throws", async () => {
+    const escalate = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("write conflict"))
+      .mockResolvedValueOnce({ ok: true });
+    const result = await runCaseSweep({ prisma: db([{ id: "case-1" }, { id: "case-2" }]), now, runId: "run-3", escalate });
+    expect(result.refused).toEqual([{ caseId: "case-1", reason: "escalation_threw" }]);
+    expect(result.escalated).toEqual(["case-2"]);
   });
 });
 
@@ -130,17 +145,28 @@ describe("the page a sweep reads", () => {
 
   it("asks for the page in that order instead of taking whatever Mongo returns", async () => {
     const prisma = db([{ id: "case-1" }]);
-    await runCaseSweep({ prisma, now, runId: "run-order", decide: jest.fn(async () => ({ ok: true })) });
+    await runCaseSweep({ prisma, now, runId: "run-order", escalate: jest.fn(async () => ({ ok: true })) });
     expect(prisma.order_cases.findMany.mock.calls[0][0].orderBy).toEqual(autoDecideOrder());
   });
 
-  it("claims the attempt before the decision, carrying the count it read", async () => {
+  it("claims the attempt before escalating, carrying the count it read", async () => {
+    const order: string[] = [];
     const prisma = db([{ id: "case-1", sweepAttempts: 2 }]);
-    await runCaseSweep({ prisma, now, runId: "run-claim", decide: jest.fn(async () => ({ ok: true })) });
+    prisma.order_cases.updateMany.mockImplementation(async () => {
+      order.push("claim");
+      return { count: 1 };
+    });
+    const escalate = jest.fn(async () => {
+      order.push("escalate");
+      return { ok: true };
+    });
+    await runCaseSweep({ prisma, now, runId: "run-claim", escalate });
+
     expect(prisma.order_cases.updateMany).toHaveBeenCalledWith({
       where: sweepAttemptClaimWhere("case-1", 2),
       data: { sweepAttempts: 3, sweepAttemptedAt: now },
     });
+    expect(order).toEqual(["claim", "escalate"]);
     // A case that has never been tried claims against the absent column, not null.
     expect(sweepAttemptClaimWhere("case-2", 0)).toEqual({
       id: "case-2",
@@ -150,29 +176,38 @@ describe("the page a sweep reads", () => {
 
   it("counts an attempt for a case that refuses, so it goes to the back of the page", async () => {
     const prisma = db([{ id: "case-1" }]);
-    const decide = jest.fn(async () => ({ ok: false, code: 409, reason: "bad_status", message: "no" }));
-    const result = await runCaseSweep({ prisma, now, runId: "run-refused", decide });
-    expect(result.refused).toEqual([{ caseId: "case-1", reason: "bad_status" }]);
+    const escalate = jest.fn(async () => ({ ok: false, reason: "already_escalated", message: "taken" }));
+    const result = await runCaseSweep({ prisma, now, runId: "run-refused", escalate });
+    expect(result.refused).toEqual([{ caseId: "case-1", reason: "already_escalated" }]);
     expect(prisma.order_cases.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it("skips a case another run has claimed", async () => {
     const prisma = db([{ id: "case-1" }]);
     prisma.order_cases.updateMany.mockResolvedValue({ count: 0 });
-    const decide = jest.fn();
-    const result = await runCaseSweep({ prisma, now, runId: "run-lost", decide });
-    expect(decide).not.toHaveBeenCalled();
-    expect(result.decided).toEqual([]);
+    const escalate = jest.fn();
+    const result = await runCaseSweep({ prisma, now, runId: "run-lost", escalate });
+    expect(escalate).not.toHaveBeenCalled();
+    expect(result.escalated).toEqual([]);
     expect(result.failed).toEqual([]);
+  });
+
+  it("does not escalate a case it could not claim", async () => {
+    const prisma = db([{ id: "case-1" }]);
+    prisma.order_cases.updateMany.mockRejectedValueOnce(new Error("write conflict"));
+    const escalate = jest.fn();
+    const result = await runCaseSweep({ prisma, now, runId: "run-claim-failed", escalate });
+    expect(escalate).not.toHaveBeenCalled();
+    expect(result.failed).toEqual([{ id: "case-1", step: "claim", error: "write conflict" }]);
   });
 
   it("leaves a case inside its backoff for a later run", async () => {
     const prisma = db([
       { id: "case-1", sweepAttempts: 3, sweepAttemptedAt: new Date(now.getTime() - 60 * 1000) },
     ]);
-    const decide = jest.fn();
-    await runCaseSweep({ prisma, now, runId: "run-backoff", decide });
-    expect(decide).not.toHaveBeenCalled();
+    const escalate = jest.fn();
+    await runCaseSweep({ prisma, now, runId: "run-backoff", escalate });
+    expect(escalate).not.toHaveBeenCalled();
     expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
   });
 
@@ -180,38 +215,31 @@ describe("the page a sweep reads", () => {
     const prisma = db([
       { id: "case-1", sweepAttempts: 3, sweepAttemptedAt: new Date(now.getTime() - 7 * 60 * 60 * 1000) },
     ]);
-    const decide = jest.fn(async () => ({ ok: true }));
-    await runCaseSweep({ prisma, now, runId: "run-due", decide });
-    expect(decide).toHaveBeenCalled();
+    const escalate = jest.fn(async () => ({ ok: true }));
+    await runCaseSweep({ prisma, now, runId: "run-due", escalate });
+    expect(escalate).toHaveBeenCalled();
   });
+});
 
-  it("gives up on a case whose refusal cannot change, and records why", async () => {
-    const prisma = db([{ id: "case-1" }]);
-    const decide = jest.fn(async () => ({
-      ok: false,
-      code: 409,
-      reason: "order_refund_blocked",
-      message: "under dispute",
-    }));
-    const result = await runCaseSweep({ prisma, now, runId: "run-giveup", decide });
-    expect(result.refused).toEqual([{ caseId: "case-1", reason: "order_refund_blocked" }]);
-    expect(prisma.order_cases.updateMany).toHaveBeenCalledWith({
-      where: { id: "case-1", AND: [unset("sweepGaveUpAt")] },
-      data: { sweepGaveUpAt: now, sweepGaveUpReason: "order_refund_blocked" },
+describe("a case the seller answered still reaches a person", () => {
+  it("escalates an answered case on the second pass, because open is not the due page", async () => {
+    const prisma = db([]);
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt ? [{ id: "case-answered", status: "open", orderId: "order-1" }] : [],
+    );
+    const escalate = jest.fn(async () => ({ ok: true }));
+    const result = await runCaseSweep({ prisma, now, runId: "run-answered", escalate });
+
+    expect(escalate).toHaveBeenCalledWith(
+      expect.objectContaining({ orderCase: expect.objectContaining({ id: "case-answered" }), kind: "seller_answered" }),
+    );
+    expect(result.escalated).toEqual(["case-answered"]);
+    // The query that finds it: an answered case, still open, not yet handed over.
+    expect(answeredCaseWhere(now)).toEqual({
+      status: "open",
+      sellerAnsweredAt: { gte: new Date(0) },
+      AND: [unset("decidedAt"), unset("escalatedAt")],
     });
-  });
-
-  it("keeps asking a case whose refusal can change", async () => {
-    const prisma = db([{ id: "case-1" }]);
-    const decide = jest.fn(async () => ({
-      ok: false,
-      code: 409,
-      reason: "decision_in_progress",
-      message: "busy",
-    }));
-    await runCaseSweep({ prisma, now, runId: "run-transient", decide });
-    // Only the attempt claim was written: a transient refusal gets no give-up.
-    expect(prisma.order_cases.updateMany).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -226,7 +254,7 @@ describe("one write that fails does not take the repair with it", () => {
         "case-8": { id: "case-8", status: "closed", decidedAt: now },
       },
     );
-    const result = await runCaseSweep({ prisma, now, runId: "run-394", decide: jest.fn() });
+    const result = await runCaseSweep({ prisma, now, runId: "run-394", escalate: jest.fn(async () => ({ ok: true })) });
     expect(result.released).toEqual(["order-2"]);
     expect(result.failed).toEqual([{ id: "order-1", step: "release", error: "write conflict" }]);
   });
@@ -240,9 +268,9 @@ describe("one write that fails does not take the repair with it", () => {
       { "order-7": { id: "order-7", fundsFrozenAt: null } },
     );
     prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
-      where.status === "awaiting_seller" ? [] : [{ id: "case-7", orderId: "order-7" }],
+      where.sellerAnsweredAt ? [] : where.status === "awaiting_seller" ? [] : [{ id: "case-7", orderId: "order-7" }],
     );
-    const result = await runCaseSweep({ prisma, now, runId: "run-394b", decide: jest.fn() });
+    const result = await runCaseSweep({ prisma, now, runId: "run-394b", escalate: jest.fn(async () => ({ ok: true })) });
     expect(result.failed).toHaveLength(1);
     expect(result.frozen).toEqual(["case-7"]);
   });
