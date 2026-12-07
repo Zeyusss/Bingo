@@ -1,6 +1,6 @@
 "use client";
 import toast from "react-hot-toast";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Search,
@@ -62,7 +62,10 @@ const VerificationManagementPage = () => {
   const [reviewNotes, setReviewNotes] = useState("");
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [currentPage] = useState(1);
+  // The page number had no setter, so the query below always sent page 1 and the
+  // server's pagination meta was read only for its total. An operator with more
+  // than ten pending sellers could not reach the rest of them.
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Fetch pending verifications
   const {
@@ -74,6 +77,16 @@ const VerificationManagementPage = () => {
     queryFn: () => fetchPendingVerifications(currentPage, 10),
     staleTime: 1000 * 60 * 5,
   });
+
+  // A review takes the row it was on out of the list, so the last page can end
+  // up empty while the operator is still looking at it. Clamp back to the last
+  // page that exists rather than showing an empty screen.
+  useEffect(() => {
+    const totalPages = verifications?.pagination?.totalPages;
+    if (typeof totalPages === "number" && totalPages > 0 && currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [verifications?.pagination?.totalPages, currentPage]);
 
   // Fetch verification details
   const {
@@ -282,6 +295,38 @@ const VerificationManagementPage = () => {
                   ))
                 )}
               </div>
+
+              {/* Pager sits in the list card's footer, under the last row, so
+                  the details panel keeps its own column at every page count. */}
+              {((verifications?.pagination?.totalPages || 1) > 1) && (
+                <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-gray-200">
+                  <button
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                    className="px-3 py-1 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition disabled:bg-gray-100 disabled:text-gray-400 disabled:border-gray-200 disabled:cursor-not-allowed"
+                  >
+                    Previous
+                  </button>
+                  <span className="text-sm text-gray-600">
+                    Page {verifications?.pagination?.currentPage || currentPage}{" "}
+                    of {verifications?.pagination?.totalPages || 1}
+                  </span>
+                  <button
+                    onClick={() =>
+                      setCurrentPage((p) =>
+                        Math.min(
+                          verifications?.pagination?.totalPages || 1,
+                          p + 1
+                        )
+                      )
+                    }
+                    disabled={!verifications?.pagination?.hasMore}
+                    className="px-3 py-1 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition disabled:bg-gray-100 disabled:text-gray-400 disabled:border-gray-200 disabled:cursor-not-allowed"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
