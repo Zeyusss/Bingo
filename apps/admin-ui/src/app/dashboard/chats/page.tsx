@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { clampPage } from "@packages/utils/list-page";
+import { messageBody, UNSHOWABLE } from "@packages/utils/message-content";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 
@@ -10,17 +11,25 @@ type Chat = {
   customer: { id: string; name: string; email: string } | null;
   seller: { id: string; name: string; shopName: string | null } | null;
   messageCount: number;
-  lastMessage: { content: string | null; deleted: boolean; senderType: string; createdAt: string } | null;
+  // The read returns whatever was stored, which is not always text: rows written
+  // before the socket and consumer shape checks existed are still returned.
+  lastMessage: { content: unknown; deleted: boolean; senderType: string; createdAt: string } | null;
   updatedAt: string;
 };
 type Message = {
   id: string;
   senderType: string;
-  content: string | null;
+  content: unknown;
   attachments: string[];
   createdAt: string;
   deleted: boolean;
 };
+// The list preview. An empty body means the message was an attachment, and the
+// row says so; a body that is not text is not an attachment, and calling it one
+// would be a guess dressed as a fact.
+const previewLine = (content: unknown): string =>
+  typeof content === "string" ? content || "(attachment)" : UNSHOWABLE;
+
 type Pagination = { total: number; page: number; limit: number; totalPages: number };
 
 const ChatsPage = () => {
@@ -109,7 +118,7 @@ const ChatsPage = () => {
                   </TableCell>
                   <TableCell className="text-sm text-gray-900">{chat.seller?.shopName ?? chat.seller?.name ?? "Unknown shop"}</TableCell>
                   <TableCell className="text-sm text-gray-700 max-w-xs truncate">
-                    {chat.lastMessage ? (chat.lastMessage.deleted ? "(message taken back)" : chat.lastMessage.content || "(attachment)") : "No messages"}
+                    {chat.lastMessage ? (chat.lastMessage.deleted ? "(message taken back)" : previewLine(chat.lastMessage.content)) : "No messages"}
                   </TableCell>
                   <TableCell className="text-center">{chat.messageCount}</TableCell>
                   <TableCell className="text-center text-sm text-gray-700">{new Date(chat.updatedAt).toLocaleString()}</TableCell>
@@ -150,9 +159,12 @@ const ChatsPage = () => {
                       {m.senderType === "seller" ? "Seller" : "Customer"} · {new Date(m.createdAt).toLocaleString()}
                     </div>
                     {m.deleted ? (
-                      <span className="italic text-red-600">Taken back by the sender: {m.content}</span>
+                      <span className="italic text-red-600">
+                        Taken back by the sender
+                        {typeof m.content === "string" && m.content ? `: ${m.content}` : ""}
+                      </span>
                     ) : (
-                      <span>{m.content}</span>
+                      <span>{messageBody(m.content)}</span>
                     )}
                     {m.attachments?.length > 0 && <div className="text-xs text-gray-500 mt-1">{m.attachments.length} attachment(s)</div>}
                   </div>
