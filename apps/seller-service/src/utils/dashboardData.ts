@@ -475,6 +475,8 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
   if (!shopAnalytics) {
     return {
       totalVisitors: 0,
+      visits: 0,
+      cityVisits: 0,
       topCountry: null,
       topState: null,
       countries: [],
@@ -561,7 +563,15 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
     .sort((a, b) => b.visitors - a.visitors);
 
   return {
+    // Two populations, reported separately because the card shows both: the
+    // headline is distinct signed-in visitors (one uniqueShopVisitors row per shop
+    // and user), and every breakdown beneath it counts visits. A country row can
+    // therefore be larger than the visitor count without either being wrong - they
+    // answer different questions - so each share is reported with the number it is
+    // a share of (row 553).
     totalVisitors,
+    visits: actualCountryTotal,
+    cityVisits: locationTotal,
     topCountry: countries[0] || null,
     topState: locations[0] || null,
     countries: countries.slice(0, 5),
