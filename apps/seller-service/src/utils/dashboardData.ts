@@ -671,14 +671,18 @@ export type TopSellingProducts = {
   productsWithSales: number;
   // What went back on those same orders, so the card can name it beside the net
   // figure. Refunds live on the order (orders.refundedMinor), never on a line, so
-  // each line's share of them is allocated by line value - and the coupon is
-  // allocated the same way, so a discounted order reports its refunds and not its
-  // discount.
+  // the per-product rows allocate them by line value and the coupon the same way;
+  // this figure does not allocate anything - it is each order's total less what it
+  // still nets, so a discounted order reports its refunds and not its discount.
   refundsTotal: number;
   // The same lines before anything went back, so the card states the figure it
   // subtracted from instead of making the reader add the two numbers themselves -
   // and so this response carries the same pair the payments summary does (row 407).
   grossRevenue: number;
+  // An order in this card's set whose refund the row cannot attribute (row 827):
+  // it carries no refundedMinor, so the figure above cannot include it, and the
+  // card says so rather than printing a total that silently leaves it out.
+  refundsUnattributed: boolean;
 };
 
 const NO_TOP_SELLING: TopSellingProducts = {
@@ -688,6 +692,7 @@ const NO_TOP_SELLING: TopSellingProducts = {
   productsWithSales: 0,
   refundsTotal: 0,
   grossRevenue: 0,
+  refundsUnattributed: false,
 };
 
 export async function fetchShopTopSellingProducts(
@@ -723,6 +728,7 @@ export async function fetchShopTopSellingProducts(
   const orderItems = await prisma.order_items.findMany({
     where: { productId: { in: productIds }, order: saleOrderWhere() },
     select: {
+      id: true,
       productId: true,
       quantity: true,
       price: true,
@@ -742,15 +748,66 @@ export async function fetchShopTopSellingProducts(
   // value minus that shop's discount), so dividing by it makes a discounted line
   // report the price it was listed at, and the difference between that and the
   // net reads back as a refund that never happened.
+  //
+  // Every line of those orders, not only the lines of the shop's live products.
+  // The read above fetches products under withProductNotDeleted, so a product the
+  // seller has since deleted is missing from it while `orders.total` still counts
+  // its line. Built from the live lines alone, the denominator came out smaller
+  // than the order, both shares clamped at 1, and the refund on that order read as
+  // zero: the card overstated revenue by the deleted line's value and reported no
+  // refund on an order that refunded (row 827). The lines already fetched are kept
+  // as they are, and only the ones it could not see are added.
+  const orderIds = [
+    ...new Set(
+      orderItems
+        .map((item) => item.order?.id)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const linesAlreadyFetched = new Set(orderItems.map((item) => item.id));
+  const everyLineOfThoseOrders = orderIds.length
+    ? await prisma.order_items.findMany({
+        where: { orderId: { in: orderIds } },
+        select: { id: true, orderId: true, price: true, quantity: true },
+      })
+    : [];
   const orderLinesGross = new Map<string, number>();
-  for (const item of orderItems) {
-    const orderId = item.order?.id;
-    if (!orderId) continue;
+  const addLineValue = (orderId: string | undefined | null, price: unknown, quantity: unknown) => {
+    if (!orderId) return;
     orderLinesGross.set(
       orderId,
-      (orderLinesGross.get(orderId) ?? 0) + (item.price || 0) * (item.quantity || 0),
+      (orderLinesGross.get(orderId) ?? 0) + (Number(price) || 0) * (Number(quantity) || 0),
     );
+  };
+  for (const item of orderItems) addLineValue(item.order?.id, item.price, item.quantity);
+  for (const line of everyLineOfThoseOrders) {
+    if (linesAlreadyFetched.has(line.id)) continue;
+    addLineValue(line.orderId, line.price, line.quantity);
   }
+
+  // The shop's refunds, as the orders' own money: what each order was for, minus
+  // what netRevenueOf says came back. Summing refundedMinor raw was wrong in the
+  // two states where that column is a reservation and not money returned - a
+  // refundStatus of "pending" or "manual_pending" holds the order's full total
+  // while nothing has gone back yet - and it printed "net of refunds: 100" over
+  // "refunds: 100" on an order that had refunded nothing, with every row under it
+  // showing no refund. netRevenueOf is the definition the payments summary and the
+  // basis-reconciliation spec already use, so the figure and the rows agree.
+  const ordersOfTheLines = new Map<string, (typeof orderItems)[number]["order"]>();
+  for (const item of orderItems) {
+    if (item.order) ordersOfTheLines.set(item.order.id, item.order);
+  }
+  const refundsFromOrders = [...ordersOfTheLines.values()].reduce((sum, order) => {
+    if (!order) return sum;
+    // Left out and reported as unattributed instead: netRevenueOf refuses to call
+    // such an order revenue at all, so total minus it would read as a refund of
+    // the whole order, which is a worse claim than leaving it out of the figure.
+    if (order.refundUnattributedAt && order.refundedMinor == null) return sum;
+    return sum + (Number(order.total ?? 0) - netRevenueOf(order));
+  }, 0);
+  const refundsUnattributed = [...ordersOfTheLines.values()].some(
+    (order) => Boolean(order?.refundUnattributedAt) && order?.refundedMinor == null,
+  );
 
   // A line's share of one of its order's figures, as a fraction of the order's
   // line value. Every figure on the card is a share of that value, so an order
@@ -808,7 +865,8 @@ export async function fetchShopTopSellingProducts(
     totalRevenue: sold.reduce((sum, product) => sum + product.revenue, 0),
     totalSold: sold.reduce((sum, product) => sum + product.totalSold, 0),
     productsWithSales: sold.length,
-    refundsTotal: sold.reduce((sum, product) => sum + product.refunded, 0),
+    refundsTotal: refundsFromOrders,
+    refundsUnattributed,
     grossRevenue: sold.reduce((sum, product) => sum + product.revenue + product.refunded, 0),
   };
 }

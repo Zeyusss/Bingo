@@ -20,11 +20,14 @@ import { formatEgp } from "@packages/utils/currency";
 // answers `refundsTotal` with the part it took out.
 //
 // The shop's own refund figure gets a line of its own beneath the net total (row
-// 721): over the whole shop that number is measured - it is the sum of the
-// orders' refundedMinor - so printing it is not a claim about an allocation.
+// 721): over the whole shop that number is measured, not allocated - it is the
+// orders' own money, each order's total less what it still nets - so printing it
+// is not a claim about an allocation.
 // The per-product rows are the allocated ones, so no refund figure sits beside
-// them; the words "allocated by line value" say what their split is, and a reader
-// who wants the exact refund can open the order. When nothing went back the
+// them; the basis above says what the figure is, and a reader
+// who wants the exact refund can open the order. The figure itself is the orders'
+// own money (row 827), not a sum of those allocations, so nothing on the card
+// calls it allocated. When nothing went back the
 // label says only "paid orders": naming a refund of zero would be its own claim
 // about money that never moved.
 //
@@ -33,7 +36,7 @@ import { formatEgp } from "@packages/utils/currency";
 // figure cannot end up describing the same number two ways.
 const basisFor = (refundsTotal: number) =>
   refundsTotal > 0
-    ? "paid orders, net of refunds allocated by line value"
+    ? "paid orders, net of refunds"
     : "paid orders";
 
 // The per-product figures are the one place on this card where a number is not
@@ -137,6 +140,11 @@ export default function TopSellingProducts() {
   const totalRevenue = data?.totalRevenue ?? 0;
   const totalSold = data?.totalSold ?? 0;
   const refundsTotal = data?.refundsTotal ?? 0;
+  // An order in this card's set whose refund the row cannot attribute carries no
+  // amount, so the figure beside this card is short by whatever it was. The card
+  // says the word rather than the number: a total that silently leaves money out
+  // is the one thing a refunds line must not do.
+  const refundsUnattributed = data?.refundsUnattributed ?? false;
   const basis = basisFor(refundsTotal);
 
   return (
@@ -188,9 +196,13 @@ export default function TopSellingProducts() {
                   it, so the seller reads the pair instead of adding it up. Only
                   when something went back - a zero here would be a claim about
                   money that never moved. */}
-              {refundsTotal > 0 && (
+              {(refundsTotal > 0 || refundsUnattributed) && (
                 <div className="mt-1 text-sm text-orange-800">
-                  Refunds allocated by line value: {formatEgp(refundsTotal)}
+                  Refunds on these orders: {formatEgp(refundsTotal)}
+                  {refundsUnattributed
+                    ? ". An order whose refund could not be attributed to it is left out of both figures here: neither its revenue nor its refund is counted."
+
+                    : ""}
                 </div>
               )}
             </div>

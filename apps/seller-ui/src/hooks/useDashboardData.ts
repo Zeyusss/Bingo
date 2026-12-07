@@ -66,6 +66,10 @@ export interface TopSellingResult {
   // always sends both, so they are required rather than optional.
   refundsTotal: number;
   grossRevenue: number;
+  // Row 827: true when an order behind the refunds figure carries a refund the
+  // platform never attributed to an order, so the card says so instead of
+  // presenting the figure as if it covered every refund.
+  refundsUnattributed: boolean;
 }
 
 export interface ShopStatsData {

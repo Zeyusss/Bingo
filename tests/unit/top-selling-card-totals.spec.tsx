@@ -103,7 +103,7 @@ describe("TopSellingProducts, the refunds line", () => {
     const body = text();
     expect(body).toContain("42,000.00 EGP");
     const net = body.indexOf("42,000.00 EGP");
-    const refunds = body.indexOf("Refunds allocated by line value: 4,000.00 EGP");
+    const refunds = body.indexOf("Refunds on these orders: 4,000.00 EGP");
     expect(refunds).toBeGreaterThan(-1);
     // Beneath, not beside: the net figure is read first.
     expect(refunds).toBeGreaterThan(net);
@@ -112,6 +112,6 @@ describe("TopSellingProducts, the refunds line", () => {
   it("prints no refunds line when nothing went back", () => {
     render(<TopSellingProducts />);
 
-    expect(text()).not.toContain("Refunds allocated by line value");
+    expect(text()).not.toContain("Refunds on these orders:");
   });
 });
