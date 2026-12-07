@@ -20,6 +20,7 @@ import {
   entryProblems,
   carriesLimiter,
   gatewayLimiterMounts,
+  limiterBucketProblems,
   LIMITER_BASELINE,
   ALLOWED,
   MOUNT,
@@ -734,6 +735,35 @@ describe("every state-changing route carries a limiter", () => {
     const on = (prefix: string) => mounts.filter((m) => m.prefix === prefix).map((m) => m.limiter);
     expect(on("/product")).toEqual(["apiBackstopLimiter", "apiRouteLimiters.product"]);
     expect(on("/order")).toEqual(["apiBackstopLimiter"]);
+  });
+
+  it("fails a mount that keeps the group backstop and loses its own bucket", () => {
+    // The reader seeing the bucket is not the same as the check requiring it: with
+    // only the reader, deleting the bucket takes the mount count from 24 to 23 and
+    // the run still exits 0.
+    const problems = limiterBucketProblems(fixture("limiter-mount-no-bucket"));
+    // Two rules fire, and both are true of this tree: the mount lost its bucket,
+    // and the bucket the group still defines now spends nothing.
+    expect(problems.map((problem: any) => problem.rule)).toEqual([
+      "limiter-mount-bucket",
+      "limiter-bucket-unmounted",
+    ]);
+    expect(problems[0].route.path).toBe("/order");
+  });
+
+  it("fails a wrapper exemption whose call is gone", () => {
+    // /api applies its bucket inside authRouteLimiter, so it is registered as an
+    // exemption. An exemption that is only written down is the hole again, so the
+    // text that applies the bucket is checked too.
+    const problems = limiterBucketProblems(fixture("limiter-wrapper-stale"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-exemption-stale"]);
+    expect(problems[0].message).toContain("/api");
+  });
+
+  it("holds the gateway it ships with to both of those", () => {
+    // On the real tree the rule has to be silent, and every bucket the file
+    // defines has to be mounted or registered.
+    expect(limiterBucketProblems()).toEqual([]);
   });
 
   it("holds every entry in the register it ships with to the edge basis", () => {

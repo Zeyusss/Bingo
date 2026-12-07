@@ -1,0 +1,18 @@
+// The same group mounted twice. The first mount keeps its own bucket; the second
+// keeps the group backstop and has lost its bucket, so one busy service refuses
+// the other again. The reader reports two mounts either way - what has to fail is
+// the rule, not the count. The auth-api bucket and its wrapper are here so this
+// tree differs from a healthy one in exactly the one place under test.
+const apiRouteLimiters = {
+  product: createApiRouteLimiter("product", HEALTH_PATHS),
+  order: createApiRouteLimiter("order", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/product", apiBackstopLimiter, apiRouteLimiters.product, proxy(services.product, makeProxyOptions("/product")));
+app.use("/order", apiBackstopLimiter, proxy(services.order, makeProxyOptions("/order")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));
