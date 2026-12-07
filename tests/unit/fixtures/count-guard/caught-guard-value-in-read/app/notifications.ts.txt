@@ -1,0 +1,14 @@
+// A guard value in the read that decides which rows the write touches. The
+// statement key cannot see it: the updateMany below is byte-identical whichever
+// role the read asks for. Neither could the function hash while string contents
+// were blanked, and that is the hole this tree is here to close.
+export const markAllNotificationsAsRead = async (db: any) => {
+  const admins = await db.users.findMany({
+    where: { role: "admin" },
+    select: { id: true },
+  });
+  await db.notifications.updateMany({
+    where: { receiverId: { in: admins.map((admin: any) => admin.id) }, status: "Unread" },
+    data: { status: "Read" },
+  });
+};
