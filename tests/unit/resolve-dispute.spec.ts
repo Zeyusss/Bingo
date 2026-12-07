@@ -126,9 +126,19 @@ describe("resolveDeliveryDispute", () => {
       expect(notice.message).not.toMatch(/payment was refunded|has been issued/);
       // ...and not the opposite lie either.
       expect(notice.message).not.toMatch(/nothing was paid|no payment was taken/i);
+      // Positive, not only two negatives: the sentence that is true in both
+      // directions has to be the one that is there. A reworded claim ("the refund
+      // was processed by the payment provider") passes both negatives above.
+      expect(notice.message).toMatch(/a person has to check it and record it/);
     }
     const admin = notices.find((data: any) => data.receiverId === "admin-1");
-    expect(admin?.title ?? "").toMatch(/refund/i);
+    // Pinned, not /refund/: an admin notice that the refund went through would
+    // pass a loose match.
+    expect(admin?.title ?? "").toMatch(/could not be recorded/);
+    // The answer is read by the API, not only by the two people: it must not
+    // report a refund status the record does not carry.
+    const body = res.json.mock.calls[0][0];
+    expect(body.refundStatus).toBeUndefined();
   });
 
   it("cancels with a manual refund when the admin rules for the buyer", async () => {

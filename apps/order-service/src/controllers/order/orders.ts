@@ -3126,7 +3126,10 @@ export const resolveDeliveryDispute = async (
       success: true,
       message: refundUnknown ? cancelledMessage("pending", order.id) : title,
       resolution,
-      ...(refundOutcome ? { refundStatus: refundOutcome } : {}),
+      // What the record says, not what this run meant to write: a failed write
+      // leaves the order silent about the refund, and an API answer that reports
+      // one is the same lie the notices used to tell.
+      ...(refundOutcome && refundRecorded ? { refundStatus: refundOutcome } : {}),
     });
   } catch (error) {
     return next(error);
