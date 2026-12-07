@@ -57,14 +57,22 @@ export const notDeletedOptional = {
 // scripts/backfill-legacy-defaults.mjs); that has not been run.
 export const notDeletedRequired = { isDeleted: { not: true } };
 
+// A seller who still exists and can act: not blocked, not deleted, whatever their
+// verification state. The admin's verification queue is made of sellers who are not
+// verified yet, so it needs this arm pair without `isVerified` (row 424); written
+// here once so the blocked arm is not spelled by hand in another module.
+export const liveSellerIs = {
+  isBlocked: false,
+  ...notDeletedRequired,
+};
+
 // A seller a buyer may see: verified, not blocked, not deleted. Spread it into
 // `sellers: { is: { ...liveVerifiedSellerIs } }`. One definition because the same
 // three arms were written out by hand at four sites and one of them used an
 // equality.
 export const liveVerifiedSellerIs = {
   isVerified: true,
-  isBlocked: false,
-  ...notDeletedRequired,
+  ...liveSellerIs,
 };
 
 // Adds the not-deleted clause to a where, for any model whose isDeleted is

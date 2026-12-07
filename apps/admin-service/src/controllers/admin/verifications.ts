@@ -6,6 +6,21 @@ import { ConflictError, ValidationError } from "@packages/error-handler";
 import { sendEmail } from "@packages/mail";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { pathParam } from "@packages/middleware/params";
+import { liveSellerIs } from "@packages/libs/mongo/unset";
+
+// The admin's review queue: sellers awaiting a decision (Pending) or awaiting a
+// new submission (RequiresResubmission), who still exist and can be approved.
+// A deleted seller is gone, and approving a blocked one is refused by
+// reviewVerification, so neither belongs in the list or in its count (row 424).
+// One definition for the page and the number it shows.
+const queueExists = { ...liveSellerIs };
+const queueWhere = {
+  ...queueExists,
+  OR: [
+    { verificationStatus: "Pending" },
+    { verificationStatus: "RequiresResubmission" },
+  ],
+};
 
 // Get pending verifications
 export const getPendingVerifications = async (
@@ -22,12 +37,7 @@ export const getPendingVerifications = async (
     const skip = (pageNum - 1) * limitNum;
 
     const pendingVerifications = await prisma.sellers.findMany({
-      where: {
-        OR: [
-          { verificationStatus: "Pending" },
-          { verificationStatus: "RequiresResubmission" },
-        ],
-      },
+      where: queueWhere,
       select: {
         id: true,
         name: true,
@@ -52,17 +62,24 @@ export const getPendingVerifications = async (
     });
 
     const totalCount = await prisma.sellers.count({
-      where: {
-        OR: [
-          { verificationStatus: "Pending" },
-          { verificationStatus: "RequiresResubmission" },
-        ],
-      },
+      where: queueWhere,
     });
+
+    // The queue holds two states under one heading; say how it splits so the
+    // page does not call a seller who must resubmit "pending".
+    const [pendingCount, resubmissionCount] = await Promise.all([
+      prisma.sellers.count({
+        where: { ...queueExists, verificationStatus: "Pending" },
+      }),
+      prisma.sellers.count({
+        where: { ...queueExists, verificationStatus: "RequiresResubmission" },
+      }),
+    ]);
 
     res.status(200).json({
       success: true,
       verifications: pendingVerifications,
+      counts: { pending: pendingCount, requiresResubmission: resubmissionCount },
       pagination: {
         currentPage: pageNum,
         totalPages: Math.ceil(totalCount / limitNum),

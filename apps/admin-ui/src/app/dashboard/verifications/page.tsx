@@ -188,7 +188,9 @@ const VerificationManagementPage = () => {
           <div className="flex items-center gap-2 bg-blue-50 px-4 py-2 rounded-lg">
             <Clock className="text-blue-600" size={20} />
             <span className="text-blue-700 font-medium">
-              {verifications?.pagination?.totalCount || 0} Pending Reviews
+              {verifications?.counts?.pending ?? 0} Pending Reviews
+              {(verifications?.counts?.requiresResubmission ?? 0) > 0 &&
+                ` · ${verifications.counts.requiresResubmission} awaiting resubmission`}
             </span>
           </div>
         </div>
