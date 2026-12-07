@@ -39,6 +39,24 @@ export const MAX_MERGE_ATTEMPTS = 10;
 // array past the bound and kept it there.
 export const MAX_STORED_ACTIONS = 100;
 
+// The array carries one fact under two names. The order service used to write
+// `timeStamp: Date.now()` - an epoch number, capital S - where everything else writes
+// `timestamp: Date`. Nothing in apps/ or packages/ reads either key, so nothing breaks
+// today, but a consumer outside this repo would see both shapes for the same fact.
+// The rewrite happens here, on the write path, because every write already walks the
+// whole array to apply the cap: one write leaves the array uniform, with no migration
+// script and no change to any read.
+const normalise = (actions: any[]): any[] =>
+  actions.map((entry) => {
+    if (!entry || typeof entry !== "object") return entry;
+    if (!("timeStamp" in entry)) return entry;
+    const { timeStamp, ...rest } = entry;
+    return {
+      ...rest,
+      timestamp: rest.timestamp ?? new Date(timeStamp as number | string),
+    };
+  });
+
 const capped = (actions: any[]): any[] =>
   actions.length > MAX_STORED_ACTIONS
     ? actions.slice(actions.length - MAX_STORED_ACTIONS)
@@ -52,7 +70,7 @@ export const mergeAnalyticsAction = (
   incoming: AnalyticsAction,
   at: Date,
 ): any[] => {
-  const updatedActions = [...stored];
+  const updatedActions = normalise([...stored]);
   const actionExists = updatedActions.some(
     (entry: any) =>
       entry.productId === incoming.productId && entry.action === incoming.action,
@@ -175,6 +193,19 @@ export const mergeUserAnalyticsAction = async (
       }
     }
 
+    // Two arms, and they are not equal partners. `updatedAt` is the one that
+    // carries the guard: Prisma bumps it on every `updateMany` that changes the row,
+    // so a write landing between this read and this write makes the filter miss.
+    // That is a dependency on Prisma's behaviour rather than on anything this code
+    // says, and its failure is silent - the day `@updatedAt` stops being applied
+    // inside `updateMany`, this guard stops guarding and every test still passes.
+    // The concurrency specs and analytics-guard-arms are what would go red, which is
+    // the only reason the dependency is safe to have.
+    //
+    // The `equals` arm is belt and braces on top of it: dropping it and keeping
+    // `updatedAt` still passes every spec in the tree (measured, 4 runs, 4 passes),
+    // and its only independent value is a write in the same millisecond as the read,
+    // which no test creates. It costs nothing and it is not load-bearing.
     const guard: Record<string, any> = {
       userId: input.userId,
       updatedAt: existing.updatedAt,

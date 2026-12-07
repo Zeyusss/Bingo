@@ -112,3 +112,28 @@ it("removes only the cart entry the event names", () => {
     "product_view:p1",
   ]);
 });
+
+// The order service used to stamp a purchase with `timeStamp: Date.now()`. Nothing
+// reads either key, so a row written before the merge carries one shape and every row
+// written after carries the other, and any consumer outside this repo would see both.
+// The next write normalises what it carries, which is why this is a property of the
+// merge and not of a migration.
+it("rewrites a legacy timeStamp entry as timestamp on the next write", () => {
+  const legacy = {
+    productId: "p1",
+    shopId: "s1",
+    action: "product_view",
+    timeStamp: 1700000000000,
+  };
+
+  const next = mergeAnalyticsAction(
+    [legacy],
+    { action: "add_to_cart", productId: "p2", shopId: "s1" },
+    at,
+  );
+
+  expect(next).toHaveLength(2);
+  expect("timeStamp" in next[0]).toBe(false);
+  expect(next[0].timestamp).toEqual(new Date(1700000000000));
+  expect(next[1].timestamp).toEqual(at);
+});
