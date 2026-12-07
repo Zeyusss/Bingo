@@ -70,12 +70,35 @@ export type BuyerRefundCopyOptions = {
    * provider took the money.
    */
   method?: "card" | "cash";
+  /**
+   * What the buyer was actually paid, in minor units, for the paths where a
+   * person records the payout: the amount on the ledger row, which can be less
+   * than the order's total. A refund message without it leaves a buyer unable to
+   * tell a partial settlement from a full one.
+   */
+  amountMinor?: number;
 };
 
 const openingClause = ({ orderId, by, lead }: BuyerRefundCopyOptions): string => {
   if (lead) return lead;
   if (!orderId) return "This order was cancelled";
   return by === "operator" ? `Our team cancelled order ${orderId}` : `Order ${orderId} was cancelled`;
+};
+
+// A hand payout is cash handed over: no payment method took this money, no
+// statement will show it, and there is no provider timeline to wait out. It also
+// keeps the agreed/whole distinction - an agreed amount may be less than the
+// payment, so "the payment was refunded" is only true for the whole-order path -
+// and it says the amount the payout recorded when the caller knows it.
+const cashRefundSentence = (options: BuyerRefundCopyOptions): string => {
+  if (options.scope === "agreed") {
+    return "The refund was handed back to you in cash, so there is nothing to wait for on a statement.";
+  }
+  const paid =
+    typeof options.amountMinor === "number" && options.amountMinor > 0
+      ? `${(options.amountMinor / 100).toFixed(2)} EGP was`
+      : "the money was";
+  return `The payment was refunded: ${paid} handed back to you in cash, so there is nothing to wait for on a statement.`;
 };
 
 // Typed as a total map over the states: a new state fails the build here rather
@@ -88,8 +111,15 @@ export const buyerRefundCopy: Record<
     title: "Your refund was issued",
     // Issued, not "on its way": the provider has a refund, which is not the same
     // claim as the money arriving.
+    //
+    // A hand payout is not a provider refund and must not borrow its sentence: no
+    // payment method took this money, no statement will show it, and there is no
+    // provider timeline to wait out. The amount is the one the payout recorded,
+    // which can be less than the order's total.
     message:
-      options.scope === "agreed"
+      options.method === "cash"
+        ? `${openingClause(options)}. ${cashRefundSentence(options)}`
+        : options.scope === "agreed"
         ? `${openingClause(options)}. The refund has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
         : `${openingClause(options)}. The payment was refunded: the money has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
   }),

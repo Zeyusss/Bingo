@@ -3812,6 +3812,37 @@ export const settleManualOrderRefund = async (
         `Admin ${req.user?.id ?? "unknown"} settled order ${orderId} with nothing recorded as owed; no ledger row was written.`
       );
     }
+    // The payout went out by hand and the buyer used to hear nothing at all: the
+    // ledger row recorded the money, the person clicking got a 200, and the order
+    // simply said refunded. Same module and voice as the provider-settled arm
+    // above, with "cash" because this money was handed over, and the amount the
+    // payout recorded rather than the order's total, so a partial settlement does
+    // not read as a full one.
+    try {
+      if (order.userId) {
+        const copy = buyerRefundCopy.refunded({
+          lead: `Order ${orderId} was refunded`,
+          scope: "order",
+          method: "cash",
+          amountMinor: owedMinor,
+        });
+        await prisma.notifications.create({
+          data: {
+            title: copy.title,
+            message: copy.message,
+            creatorId: order.userId,
+            receiverId: order.userId,
+            redirect_link: `/order/${orderId}`,
+          },
+        });
+      }
+    } catch (notifyError) {
+      // The payout is recorded; a notice that failed is not a reason to report the
+      // settlement as failed and have a person pay the buyer a second time.
+      logger.error(
+        `Could not tell user ${order.userId} that order ${orderId} was refunded by hand: ${(notifyError as Error)?.message}`
+      );
+    }
     logger.info(
       `Admin ${req.user?.id ?? "unknown"} marked order ${orderId} refunded by hand (${owedMinor} minor units)${probeAnswer}.`
     );
