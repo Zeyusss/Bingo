@@ -663,8 +663,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               // off the books and payable again - the worse failure by far.
               // Over-recording only blocks a future refund and a person can correct
               // it; under-recording lets the same money go out twice. A cash refund
-              // has not left yet (an admin settles it later, and settleManualRefund
-              // caps and records it there), so the exception does not apply to it.
+              // has not left yet, so the cap does apply to it here: this call
+              // records the amount as a reservation, and `moneyMoved: false` is what
+              // makes it refuse when the order has no room left. The settle that
+              // follows does not record an amount - it verifies this reservation and
+              // refuses with `not_reserved` when it is gone (settleManualRefund) -
+              // so a write there would count the same payout twice.
               moneyMoved: refundStatus !== "manual_pending",
             });
             if (!recorded.ok) {
