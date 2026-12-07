@@ -4616,12 +4616,19 @@ export const cancelOrder = async (
     // a card order with no intent on record still had a payment attempted from
     // the buyer's side, and a person is settling it, so it is not "nothing was
     // paid".
+    // A write that did not land leaves the row saying what the cancellation claim
+    // wrote - "pending", with its note - so that is what the buyer hears. Telling
+    // them the payment was refunded when the order does not record it is the one
+    // sentence that stops a person watching their money, and the admin alert above
+    // is what gets the record repaired. A cash on delivery row records no status at
+    // all, so a failed write there still says "nothing was paid".
+    const recordedStatus = refundRecorded || !refundStatus ? refundStatus : "pending";
     const outcome: "refunded" | "pending" | "manual" | "none" =
-      refundStatus === "refunded"
+      recordedStatus === "refunded"
         ? "refunded"
-        : refundStatus === "pending"
+        : recordedStatus === "pending"
           ? "pending"
-          : refundStatus === "manual"
+          : recordedStatus === "manual"
             ? "manual"
             : "none";
 
