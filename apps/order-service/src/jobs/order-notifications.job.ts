@@ -393,16 +393,25 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
     try {
       const ok = await notifyGroup(deps, group);
       if (ok) {
-        await deps.prisma.orders.updateMany({
+        const stamped = await deps.prisma.orders.updateMany({
           where: { id: { in: ids } },
           data: { notifiedAt: new Date(), lastNotifyError: null, notifyLeaseUntil: null },
         });
         sent += 1;
+        // The buyer has their confirmation. Whether the record says so is a
+        // second question, and the count is the only answer to it: an order that
+        // was not stamped stays queued, so once its lease runs out the sweep
+        // sends the same confirmation to the same buyer again.
+        if (stamped.count !== ids.length) {
+          deps.logger.error(
+            `[order-notify] Order ${orderIdOf(group)}: the confirmation was sent, but ${ids.length - stamped.count} of ${ids.length} orders were not marked notified. Those stay queued and are mailed again when their lease expires.`,
+          );
+        }
       } else {
         failed += 1;
         const attempts = attemptsSoFar + 1;
         const givingUp = attempts >= MAX_ATTEMPTS;
-        await deps.prisma.orders.updateMany({
+        const counted = await deps.prisma.orders.updateMany({
           where: { id: { in: ids } },
           data: {
             notifyAttempts: { increment: 1 },
@@ -410,7 +419,17 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
             notifyLeaseUntil: null,
           },
         });
-        if (givingUp) {
+        // The cap is only reached if the counter moved. giveUp() writes on a
+        // notifyAttempts >= MAX_ATTEMPTS filter, so an increment that did not
+        // land on every order leaves those rows below the cap: giveUp() would
+        // match nothing and report that a resend cleared the attempts, and the
+        // order would be retried past MAX_ATTEMPTS for ever. The count is what
+        // separates the two, and each one is said out loud.
+        if (counted.count !== ids.length) {
+          deps.logger.error(
+            `[order-notify] Order ${orderIdOf(group)}: this failed attempt was not counted on ${ids.length - counted.count} of ${ids.length} orders, so those will be retried past ${MAX_ATTEMPTS} attempts.`,
+          );
+        } else if (givingUp) {
           exhausted += 1;
           await giveUp(deps, group, attempts, new Date());
         }
@@ -419,16 +438,30 @@ export const runOrderNotifications = async (deps: NotifyDeps) => {
       failed += 1;
       const attempts = attemptsSoFar + 1;
       const givingUp = attempts >= MAX_ATTEMPTS;
-      await deps.prisma.orders.updateMany({
-        where: { id: { in: ids } },
-        data: {
-          notifyAttempts: { increment: 1 },
-          lastNotifyError: String(error).slice(0, 500),
-          notifyLeaseUntil: null,
-        },
-      });
+      const counted = await deps.prisma.orders
+        .updateMany({
+          where: { id: { in: ids } },
+          data: {
+            notifyAttempts: { increment: 1 },
+            lastNotifyError: String(error).slice(0, 500),
+            notifyLeaseUntil: null,
+          },
+        })
+        // This write is the only record of the failure, and it runs on a path
+        // that is already handling one error: a throw here would lose the log
+        // line below as well, so it is reported rather than raised.
+        .catch((countError: any) => {
+          deps.logger.error(
+            `[order-notify] Order ${orderIdOf(group)}: this failed attempt could not be recorded (${countError}), so it will be retried past ${MAX_ATTEMPTS} attempts.`,
+          );
+          return null;
+        });
       deps.logger.error(`[order-notify] Order ${orderIdOf(group)} failed to notify: ${error}`);
-      if (givingUp) {
+      if (counted && counted.count !== ids.length) {
+        deps.logger.error(
+          `[order-notify] Order ${orderIdOf(group)}: this failed attempt was not counted on ${ids.length - counted.count} of ${ids.length} orders, so those will be retried past ${MAX_ATTEMPTS} attempts.`,
+        );
+      } else if (counted && givingUp) {
         exhausted += 1;
         await giveUp(deps, group, attempts, new Date());
       }

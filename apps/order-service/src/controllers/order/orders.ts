@@ -1590,11 +1590,21 @@ export const createOrder = async (
           // order had room for any of it, or the orders record less than the
           // charge says moved and the plan cannot close the gap. A case on these
           // orders must not decide a refund of its own until a person has looked.
-          markedUnattributed = true;
-          await prisma.orders.updateMany({
+          const marked = await prisma.orders.updateMany({
             where: { paymentIntentId: intentId, isDeleted: false },
             data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
           });
+          // The count is the only thing that says the mark exists, and it is what
+          // the sentence below claims and what holds a case on these orders. The
+          // orders were read a moment ago; one can be soft-deleted between that
+          // read and this write, so the flag follows the write rather than the
+          // decision to write.
+          markedUnattributed = marked.count > 0;
+          if (!markedUnattributed) {
+            logger.error(
+              `[stripe] Charge ${charge.id} (payment ${intentId}): the refund money could not be placed on any order and the orders could not be marked unattributed either - no live order matches this payment now. Nothing holds a case on it and ${unplacedMinor} minor units are unaccounted for. Needs reconciliation.`
+            );
+          }
         } else if (!writeConflict && toWrite.length === 0 && plan) {
           // The plan placed the money and every order already records it: a
           // replayed event, or a refund this platform issued, whose amount was
@@ -1683,7 +1693,9 @@ export const createOrder = async (
           ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedSentence}${markedUnattributed ? " The payment is marked unattributed, so a case on it is on hold until someone clears the mark." : ""}`
           : recordAhead
             ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). The orders on it already record more than that, so nothing new was recorded and every case on them is on hold until someone checks the difference in Stripe.`
-            : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, so the orders are marked and every case on them is on hold; settle it in Stripe and clear the mark from the case.`;
+            : markedUnattributed
+              ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, so the orders are marked and every case on them is on hold; settle it in Stripe and clear the mark from the case.`
+              : `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). Nothing says which order it belonged to, and the orders could not be marked either, so nothing holds a case on this payment: settle it in Stripe and check these orders by hand.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
 
@@ -3009,9 +3021,17 @@ export const resolveDeliveryDispute = async (
       // reconciliation job keeps watching it, and only a settled or a hand
       // refund reaches this write. The note therefore has one non-manual case,
       // which is that there is nothing to explain.
+      // The row is what every other reader acts on - the order page, the refund
+      // queue, and a case deciding a refund of its own - so a write that did not
+      // land is not a log line. The provider's answer is unchanged either way;
+      // what changes is whether the order says it. A failure here means money
+      // moved and the record does not say so, which is the one state where a
+      // person has to write it down before anything else decides a refund on this
+      // order.
+      let refundRecorded = true;
       if (refundOutcome !== "pending") {
-        await prisma.orders
-          .update({
+        try {
+          await prisma.orders.update({
             where: { id: orderId },
             data: {
               refundStatus: refundOutcome,
@@ -3028,16 +3048,22 @@ export const resolveDeliveryDispute = async (
                       orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
                     ),
             },
-          })
-          .catch((e: any) =>
-            logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
+          });
+        } catch (recordError: any) {
+          refundRecorded = false;
+          logger.error(
+            `Could not record the refund status of order ${order.id}: ${recordError?.message}. The refund is ${refundOutcome} at the provider and the order does not say so.`,
           );
+        }
       }
       if (refundOutcome === "manual") {
         // The reconcile job only selects "pending", so a "manual" refund is
         // never looked at again. The buyer and the seller were just told a person
         // is settling it, and without this alert that person is never told.
         await alertAdminsRefundNeedsManual(order, refundMessage);
+      }
+      if (!refundRecorded) {
+        await alertAdminsRefundNotRecorded(order, refundOutcome);
       }
     }
 
@@ -3968,6 +3994,46 @@ const alertAdminsRefundNeedsManual = async (
   }
 };
 
+// A refund the provider answered but the order does not record. Every reader of
+// the order - its page, the refund queue, a case deciding a refund of its own -
+// acts on the row, and the row says nothing happened. This is the one refund
+// alert that is not about paying the buyer: the money moved and a person has to
+// write it down before a case reads the order as still owed. The reconcile job
+// only scans "pending", so a record that never landed is not picked up by it.
+const alertAdminsRefundNotRecorded = async (
+  order: { id: string; total: number; paymentMethod?: string | null },
+  state: "refunded" | "pending" | "manual",
+) => {
+  const words =
+    state === "refunded"
+      ? "a refund the provider has issued"
+      : state === "pending"
+        ? "a refund the provider accepted and is still settling"
+        : "a refund nothing at the provider has issued";
+  try {
+    const adminUser = await adminRecipient(logger);
+    if (!adminUser) {
+      logger.error(
+        `Order ${order.id}: it has ${words} but the order could not be updated to say so, and no admin account exists to tell. A case on it can decide a second refund.`,
+      );
+      return;
+    }
+    await prisma.notifications.create({
+      data: {
+        title: "Order refund could not be recorded",
+        message: `Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) has ${words}, but the order could not be updated to say so. Until it is, the order reads as though nothing was refunded and a case on it can decide a refund of its own. Record it from Orders.`,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/orders`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(
+      `Order ${order.id} has ${words} and the order could not be updated, and the admin was not notified: ${(notifyError as Error)?.message}`,
+    );
+  }
+};
+
 // cancel order
 export const cancelOrder = async (
   req: any,
@@ -4493,8 +4559,15 @@ export const cancelOrder = async (
         : refundResult?.pending
           ? "pending"
           : "manual";
-    await prisma.orders
-      .update({
+    // The row is what the buyer's page, the refund queue and a case all read, so
+    // a write that did not land is not a log line: the money moved and the order
+    // says nothing about it, and a case on this order can still decide a refund
+    // of its own. The outcome itself is unchanged - it is what the provider did,
+    // not what the row says - so the notices below still go out; what is added is
+    // a person who has to write the record down.
+    let refundRecorded = true;
+    try {
+      await prisma.orders.update({
         where: { id: orderId },
         // A cash on delivery order records nothing: nothing was ever taken, so a
         // refundedMinor on it would read as money committed that never existed.
@@ -4516,15 +4589,23 @@ export const cancelOrder = async (
                   : null,
             }
           : { refundStatus },
-      })
-      .catch((e: any) =>
-        logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
+      });
+    } catch (recordError: any) {
+      refundRecorded = false;
+      logger.error(
+        `Could not record the refund status of order ${order.id}: ${recordError?.message}. The refund is ${refundStatus ?? "not recorded"} at the provider and the order does not say so.`,
       );
+    }
 
     // A card (or any other provider) order that could not be refunded
     // automatically needs a person, and that person has to hear about it.
     if (refundStatus === "manual") {
       await alertAdminsRefundNeedsManual(order, refundResult?.message);
+    }
+    // Cash on delivery records no refund status at all, so there is nothing this
+    // write was supposed to say and no record to repair.
+    if (!refundRecorded && refundStatus) {
+      await alertAdminsRefundNotRecorded(order, refundStatus);
     }
 
     // What happened to the money decides both what is recorded above and what

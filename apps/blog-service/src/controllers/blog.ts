@@ -441,11 +441,32 @@ export const deleteCommentByAdmin = async (
       data: { isDeleted: true, deletedAt: new Date() },
     });
 
-    // Any open reports about it are settled by the removal.
-    await prisma.blogCommentReport.updateMany({
-      where: { commentId, status: "PENDING" },
-      data: { status: "REVIEWED", reviewedBy: adminId, reviewedAt: new Date() },
-    });
+    // Any open reports about it are settled by the removal. The count is read
+    // because a failure here used to be invisible in the worst way: the comment
+    // was already deleted, the handler answered 500, and the admin's retry found
+    // no comment (404) - so the reports stayed PENDING for good and the queue
+    // kept showing reports about a comment that no longer exists. The removal is
+    // what happened, so it is reported as such, and a failed settle is said out
+    // loud rather than turned into an error about the delete.
+    const settledReports = await prisma.blogCommentReport
+      .updateMany({
+        where: { commentId, status: "PENDING" },
+        data: { status: "REVIEWED", reviewedBy: adminId, reviewedAt: new Date() },
+      })
+      .catch((settleError: any) => {
+        console.error(
+          `Comment ${commentId} was deleted, but its open reports could not be settled, so they stay PENDING in the moderation queue: ${settleError}`
+        );
+        return null;
+      });
+    if (settledReports && settledReports.count > 0) {
+      // The removal decided these reports without anyone reading them, which is
+      // what the queue's record should say.
+      await req.logger?.logUserAction("Settled comment reports by deletion", adminId, {
+        commentId,
+        reports: settledReports.count,
+      });
+    }
 
     await req.logger?.logUserAction("Deleted comment (admin)", adminId, {
       commentId,
