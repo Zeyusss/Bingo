@@ -93,7 +93,7 @@ export const handlePaidOrderCannotComplete = async (details: {
   // nothing, so the money went back with no order closed, no refundStatus and
   // no word to the buyer.
   statuses?: string[];
-}) => {
+}): Promise<"refunded" | "held" | "unread"> => {
   const { processRefund } = require("../../utils/processRefund");
   const statuses = details.statuses?.length ? details.statuses : ["pending_payment"];
   const couponUnavailable = details.reason === "coupon-unavailable";
@@ -155,7 +155,10 @@ export const handlePaidOrderCannotComplete = async (details: {
       productId: details.productId,
       couponCode: details.couponCode,
     });
-    return;
+    // Nothing was refunded and nothing was closed: the case owns the money.
+    // The caller needs to know, or it marks the Stripe event processed and the
+    // redelivery that would have revisited this session never comes.
+    return "held";
   }
 
   // The order already records that its money went back: refundRecord writes
@@ -194,7 +197,7 @@ export const handlePaidOrderCannotComplete = async (details: {
     logger.info(
       `Payment captured but the order cannot complete (${refundKey}), already settled on the order: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Every order on this session records its money as back, so nothing was refunded again.`,
     );
-    return;
+    return "refunded";
   }
 
   // A redelivery more than a day later finds these orders already closed, so the
@@ -221,13 +224,17 @@ export const handlePaidOrderCannotComplete = async (details: {
       logger.error(
         `Payment captured but the order cannot complete (${refundKey}), and the payment could not be read before refunding: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Nothing was refunded. ${error?.message ?? ""}`,
       );
-      return;
+      // Not "refunded": nothing was refunded, nothing was closed, and nothing
+      // was queued. The caller must not ack this either, or the redelivery it
+      // depends on never comes. A third state rather than "held" because the
+      // reason is different and a reader should see which one it was.
+      return "unread";
     }
     if (intentTotalMinor > 0 && alreadyRefundedMinor >= intentTotalMinor) {
       logger.info(
         `Payment captured but the order cannot complete (${refundKey}), already refunded: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. ${alreadyRefundedMinor} of ${intentTotalMinor} minor units are back, so nothing was refunded again.`,
       );
-      return;
+      return "refunded";
     }
   }
 
@@ -286,7 +293,7 @@ export const handlePaidOrderCannotComplete = async (details: {
 
   // A repeated webhook finds nothing left to close, so it does not write a
   // second notification or send a second email.
-  if (closedCount === 0) return;
+  if (closedCount === 0) return "refunded";
 
   // The session is over without a sale, so the use its checkout held goes back.
   // Nothing else gives it back on this path: the claim would sit against the
@@ -320,6 +327,7 @@ export const handlePaidOrderCannotComplete = async (details: {
       ? { reason: "coupon-unavailable" as const, template: "order-coupon-unavailable-refund" }
       : {}),
   });
+  return "refunded";
 };
 
 // The stock is gone and the money cannot be handed back from this path, because
