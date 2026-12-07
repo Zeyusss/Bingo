@@ -1,0 +1,8 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+const hour = process.env.CLEANUP_HOUR ?? "3";
+
+// The cron is built at runtime, so the scan cannot read it and has to say so.
+export const interpolatedJob = scheduleJob("demo-interpolated", `0 ${hour} * * *`, async () => {
+  return undefined;
+});

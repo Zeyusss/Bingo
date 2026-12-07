@@ -1,0 +1,5 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+export const stepJob = scheduleJob("demo-step", "0 14 */3 * *", async () => {
+  return undefined;
+});

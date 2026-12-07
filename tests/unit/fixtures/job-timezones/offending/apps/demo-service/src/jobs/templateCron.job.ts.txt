@@ -1,0 +1,6 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// A cron in a template literal names no clock either.
+export const templateJob = scheduleJob("demo-template", `0 3 * * *`, async () => {
+  return undefined;
+});

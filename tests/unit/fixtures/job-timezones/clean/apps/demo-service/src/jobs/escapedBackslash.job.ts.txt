@@ -1,0 +1,7 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// A string ending in a backslash: read one character behind, its closing quote
+// looks escaped and the options object vanishes.
+export const escapedJob = scheduleJob("demo-escaped", "0 7 * * *", async () => {
+  return undefined;
+}, { note: "C:\\", timezone: "UTC" });

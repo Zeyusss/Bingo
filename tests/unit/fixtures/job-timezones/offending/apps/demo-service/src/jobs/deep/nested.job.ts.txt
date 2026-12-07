@@ -1,0 +1,6 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// A job that lives one directory down: a one-level read never sees it.
+export const nestedJob = scheduleJob("demo-nested", "0 5 * * *", async () => {
+  return undefined;
+});

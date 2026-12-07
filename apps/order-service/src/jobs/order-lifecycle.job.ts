@@ -1326,7 +1326,15 @@ export const cleanupAbandonedOrders = async () => {
   }
 };
 
-const cleanupAbandonedOrdersJob = scheduleJob('order-cleanup-abandoned', '0 3 * * *', trackedRun('order_cleanup_abandoned', cleanupAbandonedOrders));
+// The hour is a wall clock, so it says which one: the cart jobs pass "UTC" and
+// this one used to inherit the container's timezone, which nothing in the repo
+// pins (row 403).
+const cleanupAbandonedOrdersJob = scheduleJob(
+  'order-cleanup-abandoned',
+  '0 3 * * *',
+  trackedRun('order_cleanup_abandoned', cleanupAbandonedOrders),
+  { timezone: 'UTC' },
+);
 
 
 // ─── Job 5: Take reviews off orders that stopped standing ────────────────────
