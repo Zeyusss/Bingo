@@ -91,6 +91,18 @@ describe("the caller scan", () => {
     expect(reported).toContain("urlInVariable.ts");
   });
 
+  it("does not treat a call inside a block-bodied wrapper as carrying the token", () => {
+    // The wrapper's token reaches a single-expression arrow body. Inside a block
+    // body the call's result goes wherever the block sends it, and the scan has
+    // not observed that it is the wrapper's return value.
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).toContain("blockWrapped.ts");
+  });
+
   it("lists a target it cannot resolve at all as undecided", () => {
     const result = scanCsrfCallers(tree);
 

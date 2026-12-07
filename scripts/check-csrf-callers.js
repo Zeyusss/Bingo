@@ -269,7 +269,14 @@ const enclosingTokenSource = (text, callIndex) => {
     else if (ch === "(") {
       if (depth === 0) {
         const before = text.slice(Math.max(0, i - 40), i);
-        return /(withCsrfRetry|csrfFetch|csrfHeadersFor)\s*$/.test(before);
+        if (!/(withCsrfRetry|csrfFetch|csrfHeadersFor)\s*$/.test(before)) return false;
+        // Only a single-expression arrow body is the wrapper's argument. Inside a
+        // block body the call's result may go anywhere, and counting it as
+        // wrapped was a check reporting on something it never observed.
+        const body = text.slice(i + 1, callIndex);
+        const arrow = body.lastIndexOf("=>");
+        if (arrow === -1) return false;
+        return !body.slice(arrow + 2).includes("{");
       }
       depth -= 1;
     } else if (ch === ";" && depth === 0) {
