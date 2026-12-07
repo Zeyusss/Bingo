@@ -529,7 +529,7 @@ describe("cleanupAbandonedOrders", () => {
         status: "abandoned",
         createdAt: { lt: expect.any(Date) },
         isDeleted: false,
-        AND: [unset("paymentIntentId")],
+        AND: [unset("paymentIntentId"), refundDecidedAtAll],
       },
       data: { isDeleted: true, deletedAt: expect.any(Date) },
     });
@@ -561,6 +561,8 @@ const matchesWhere = (row: Record<string, any>, where: any): boolean => {
       }
       if (value.isSet === false) return field === undefined;
       if (value.isSet === true) return field !== undefined;
+      if (Array.isArray(value.in)) return field !== undefined && value.in.includes(field);
+      if (value.lt !== undefined) return field !== undefined && new Date(field).getTime() < new Date(value.lt).getTime();
     }
     return field === value;
   });
@@ -625,5 +627,57 @@ describe("the claim that closes a charged order whose refund is already decided"
     expect(appliedCancels()[0].data).toEqual(
       expect.objectContaining({ status: "Cancelled", refundStatus: "pending" }),
     );
+  });
+});
+
+// Row 815: the soft delete is the last place a stuck order's money record can
+// vanish. An order nobody ever closed - still pending_payment, or abandoned -
+// with a refund queued on it, paid back, paid by hand or under a bank dispute,
+// reaches the thirty day cleanup with that question recorded on the row and
+// nowhere else. The delete takes the row out of every isDeleted-filtered read,
+// the refund and reconcile paths included, so the payout is made and no record
+// of it survives.
+describe("row 815: the cleanup keeps an order that carries a refund record", () => {
+  const orders = (prisma as any).orders;
+  const abandonedRow = (extra: Record<string, any> = {}) => ({
+    id: "order-9",
+    status: "abandoned",
+    createdAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
+    isDeleted: false,
+    ...extra,
+  });
+  // The rows the store would delete, from the where the code passes. A mock that
+  // answers the count whatever the filter says would pass with no clause at all.
+  const deletedIds = async (rows: any[]) => {
+    orders.updateMany.mockClear();
+    orders.updateMany.mockResolvedValue({ count: 0 });
+    await cleanupAbandonedOrders();
+    const where = orders.updateMany.mock.calls[0][0].where;
+    return rows.filter((row) => matchesWhere(row, where)).map((row) => row.id);
+  };
+
+  beforeEach(() => {
+    orders.findMany.mockResolvedValue([]);
+    orders.count.mockResolvedValue(0);
+  });
+
+  it("still deletes an abandoned order with no refund on it", async () => {
+    // The control: a clause that kept every row would pass the case below.
+    expect(await deletedIds([abandonedRow({ id: "plain" })])).toEqual(["plain"]);
+  });
+
+  it("keeps the row when the refund is queued, already back, or paid by hand", async () => {
+    // "pending" is the arm that separates this from the drain's filter, and the
+    // reason the cleanup does not reuse it: refundNotDecided lets a pending
+    // refund through on purpose, because in the drain that refund still has a
+    // move to make. Here the row is the only record that it is owed.
+    expect(
+      await deletedIds([
+        abandonedRow({ id: "queued", refundStatus: "pending" }),
+        abandonedRow({ id: "back", refundStatus: "refunded" }),
+        abandonedRow({ id: "hand", refundStatus: "manual" }),
+        abandonedRow({ id: "bank", refundStatus: "disputed" }),
+      ]),
+    ).toEqual([]);
   });
 });
