@@ -15,6 +15,7 @@ import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { withoutUnread } from "@packages/utils/chat-badge";
+import { isImageMessage, messageBody, messageText, UNSHOWABLE } from "@packages/utils/message-content";
 import {
   incomingMessageKeys,
   seenMessageKeys,
@@ -346,7 +347,7 @@ const Page = () => {
         setChats((prevChats) =>
           prevChats.map((chat) =>
             chat.conversationId === newMsg.conversationId
-              ? { ...chat, lastMessage: newMsg.content }
+              ? { ...chat, lastMessage: messageText(newMsg.content) }
               : chat
           )
         );
@@ -757,7 +758,10 @@ const Page = () => {
     scrollToBottom();
   };
 
-  const getLastMessage = (chat: any) => chat?.lastMessage || "";
+  // The preview is written from a live frame as well as from the read, so it is
+  // guarded here too: a frame carrying an object body used to reach the sidebar
+  // and take it down before the thread rendered at all.
+  const getLastMessage = (chat: any) => messageText(chat?.lastMessage);
   return (
     <div className="min-h-screen bg-slate-50">
       <div className="max-w-7xl mx-auto p-6">
@@ -979,7 +983,7 @@ const Page = () => {
                         data-message-kind="system"
                         className="mx-auto my-1 max-w-[85%] rounded-full bg-slate-100 px-4 py-2 text-center text-xs text-slate-600"
                       >
-                        {msg.content}
+                        {messageText(msg.content)}
                       </div>
                     ) : (
                     <div
@@ -1000,15 +1004,15 @@ const Page = () => {
                           msg.senderType === "user"
                             ? "bg-blue-600 text-white shadow-md"
                             : "bg-white text-slate-900 border border-slate-200 shadow-sm"
-                        } ${(msg.content && msg.content.match(/\.(jpeg|jpg|gif|png|webp)$/i)) ? "p-2" : "px-4 py-3"} rounded-2xl max-w-full break-words`}
+                        } ${isImageMessage(msg.content) ? "p-2" : "px-4 py-3"} rounded-2xl max-w-full break-words`}
                       >
-                        {(msg.content && msg.content.match(/\.(jpeg|jpg|gif|png|webp)$/i)) ? (
+                        {isImageMessage(msg.content) ? (
                           <div className="relative">
                             <img
-                              src={msg.text || msg.content}
+                              src={messageText(msg.text) || messageText(msg.content)}
                               alt="Shared image"
                               className="max-w-full max-h-64 rounded-xl object-cover cursor-pointer hover:opacity-90 transition-opacity"
-                              onClick={() => window.open(msg.text || msg.content, '_blank')}
+                              onClick={() => window.open(messageText(msg.text) || messageText(msg.content), '_blank')}
                               onError={(e) => {
                                 const target = e.target as HTMLImageElement;
                                 target.style.display = 'none';
@@ -1020,8 +1024,12 @@ const Page = () => {
                             />
                           </div>
                         ) : (
-                          <p className="text-sm leading-relaxed">
-                            {msg.text || msg.content}
+                          <p
+                            className={`text-sm leading-relaxed ${
+                              messageBody(msg.text, msg.content) === UNSHOWABLE ? "italic text-slate-400" : ""
+                            }`}
+                          >
+                            {messageBody(msg.text, msg.content)}
                           </p>
                         )}
                       </div>

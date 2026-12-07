@@ -8,6 +8,7 @@ import useSeller from "apps/seller-ui/src/hooks/useSeller";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { withoutUnread } from "@packages/utils/chat-badge";
+import { isImageMessage, messageBody, messageText, UNSHOWABLE } from "@packages/utils/message-content";
 import {
   incomingMessageKeys,
   seenMessageKeys,
@@ -88,6 +89,11 @@ const ChatPageInner = () => {
   );
 
   const [chats, setChats] = useState<any[]>([]);
+  // The sidebar reads what the server stored, so it guards here rather than
+  // trusting every writer: a lastMessage that is not text would otherwise throw
+  // in the render and take the whole inbox down. The buyer page has the same
+  // guard in the same place.
+  const getLastMessage = (chat: any) => messageText(chat?.lastMessage);
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
@@ -509,7 +515,7 @@ const ChatPageInner = () => {
         setChats((prevChats) =>
           prevChats.map((chat) =>
             chat.conversationId === newMsg.conversationId
-              ? { ...chat, lastMessage: newMsg.content || newMsg.messageBody }
+              ? { ...chat, lastMessage: messageText(newMsg.content || newMsg.messageBody) }
               : chat
           )
         );
@@ -784,7 +790,7 @@ const ChatPageInner = () => {
                           <p className={`text-xs truncate ${
                             isActive ? "text-blue-700" : "text-slate-500"
                           }`}>
-                            {chat.lastMessage || "No messages yet"}
+                            {getLastMessage(chat) || "No messages yet"}
                           </p>
                         </div>
                       </div>
@@ -915,7 +921,7 @@ const ChatPageInner = () => {
                         data-message-kind="system"
                         className="mx-auto my-1 max-w-[85%] rounded-full bg-slate-100 px-4 py-2 text-center text-xs text-slate-600"
                       >
-                        {msg.content}
+                        {messageText(msg.content)}
                       </div>
                     ) : (
                     <div
@@ -940,13 +946,14 @@ const ChatPageInner = () => {
                             : "bg-white text-slate-900 border border-slate-200 shadow-sm"
                         } ${msg.messageType === "image" ? "p-2" : "px-4 py-3"} rounded-2xl max-w-full break-words`}
                       >
-                        {msg.messageType === "image" || (msg.content && msg.content.match(/\.(jpeg|jpg|gif|png|webp)$/i)) ? (
+                        {msg.messageType === "image" || isImageMessage(msg.content) ? (
+                          isImageMessage(messageText(msg.content)) || isImageMessage(messageText(msg.text)) ? (
                           <div className="relative">
                             <img
-                              src={msg.text || msg.content}
+                              src={messageText(msg.text) || messageText(msg.content)}
                               alt="Shared image"
                               className="max-w-full max-h-64 rounded-xl object-cover cursor-pointer hover:opacity-90 transition-opacity"
-                              onClick={() => window.open(msg.text || msg.content, '_blank')}
+                              onClick={() => window.open(messageText(msg.text) || messageText(msg.content), '_blank')}
                               onError={(e) => {
                                 const target = e.target as HTMLImageElement;
                                 target.style.display = 'none';
@@ -957,9 +964,16 @@ const ChatPageInner = () => {
                               }}
                             />
                           </div>
+                          ) : (
+                            <p className="text-sm italic text-slate-400 leading-relaxed">{UNSHOWABLE}</p>
+                          )
                         ) : (
-                          <p className="text-sm leading-relaxed">
-                            {msg.text || msg.content}
+                          <p
+                            className={`text-sm leading-relaxed ${
+                              messageBody(msg.text, msg.content) === UNSHOWABLE ? "italic text-slate-400" : ""
+                            }`}
+                          >
+                            {messageBody(msg.text, msg.content)}
                           </p>
                         )}
                       </div>
