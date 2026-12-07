@@ -1,5 +1,4 @@
 "use client";
-import { Phone } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { CURRENCY } from "@packages/utils/currency";
@@ -40,11 +39,6 @@ const TopBar = () => {
 
 
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 font-medium">
-            <Phone size={16} />
-            <span>(686) 492-1044</span>
-          </div>
-          <span className="text-gray-300">|</span>
           <Link
             href="/contact"
             className="flex items-center gap-2 hover:text-orange-500 transition-colors font-medium"
