@@ -24,12 +24,21 @@ const tx = {
 };
 const prisma: any = {
   orders: { findUnique: jest.fn() },
+  // A working users.findMany on the outer client, answering with a different admin
+  // than the transaction's pool does. The owner assertions below then fail on two
+  // counts if the pick is moved out of the transaction, instead of passing because
+  // this double happened to be missing the method.
+  users: { findMany: jest.fn(async () => [{ id: "outer-admin" }]) },
   order_cases: { findFirst: jest.fn(), create: jest.fn() },
   help_requests: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
   $transaction: jest.fn(async (fn: any) => fn(tx)),
 };
 prisma.__tx = tx;
+// The admin pool the case's owner is picked from, inside the same transaction.
+// One admin, so the pick is deterministic here; the picking itself is covered in
+// case-owner.spec.ts.
+(tx as any).users = { findMany: jest.fn(async () => [{ id: "admin-1" }]) };
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
 jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
@@ -102,11 +111,23 @@ it("opens the case and claims the request with it", async () => {
   // The claim and the case row both go through the transaction client.
   expect(tx.help_requests.updateMany).toHaveBeenCalledTimes(1);
   expect(tx.order_cases.create).toHaveBeenCalledTimes(1);
+  // The owner is written by the same create, so the row cannot exist without one.
+  // Delete the ownerAdminId line from the create and this assertion fails; make the
+  // pick read prisma.users instead of tx.users and it fails too, because the pick
+  // throws, the catch answers null, and the case opens unowned.
+  expect(tx.order_cases.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ ownerAdminId: "admin-1" }),
+  });
   // And the outer client writes none of it: with any of these moved out of the
   // callback, the line below it fails.
   expect(prisma.help_requests.updateMany).not.toHaveBeenCalled();
   expect(prisma.order_cases.create).not.toHaveBeenCalled();
   expect(prisma.case_events.create).not.toHaveBeenCalled();
+  // The pool is read through the transaction client too. Asserted by name rather
+  // than inferred from the outer fake lacking users.findMany: with the pick moved
+  // onto prisma, this read is the thing that changed.
+  expect((tx as any).users.findMany).toHaveBeenCalledTimes(1);
+  expect(prisma.users.findMany).not.toHaveBeenCalled();
   // The freeze is inside the same transaction, so an open case cannot exist
   // without the order marked.
   expect(setFundsFrozen).toHaveBeenCalledTimes(1);

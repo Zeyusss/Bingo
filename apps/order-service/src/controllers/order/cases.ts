@@ -30,6 +30,7 @@ import {
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
+import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const logger = createLogger("order-service");
@@ -553,6 +554,10 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
             // so it cannot sit open waiting for staff. An admin asking again
             // resets the clock.
             status: "awaiting_seller",
+            // The admin who follows it, picked at open. A case is never opened
+            // without an owner unless there is no admin account at all, which
+            // pickCaseOwner logs.
+            ownerAdminId: await pickCaseOwner(tx),
             adminRequestAt: now,
             adminRequestDueAt: adminRequestDueAt(now),
             openedAt: now,
@@ -1095,3 +1100,113 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
 };
 
 export const __testing = { isCashOrder };
+
+/**
+ * Hand a case to another admin.
+ *
+ * The one field it writes is the owner. A case whose owner leaves or is on leave
+ * would otherwise sit open with nobody watching it, and its order's money stays
+ * frozen with it - so the hand-over exists. It deliberately does not touch the
+ * money: the release belongs to the case's decision, and the new owner gets no
+ * path to a second one.
+ */
+export const reassignCase = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const caseId = String(req.params.id);
+    const adminId = String(req.body?.adminId ?? "");
+    if (!adminId) return sendApiError(res, 400, "Name the admin this case should go to.");
+    // An id that is not an ObjectId makes prisma throw, and the catch would turn
+    // that into a 500. Both ids the route takes are checked here for that reason,
+    // and the case id was the one that could still reach findUnique unchecked.
+    if (!/^[0-9a-f]{24}$/i.test(caseId)) {
+      return sendApiError(res, 400, "That is not a case id.");
+    }
+    if (!/^[0-9a-f]{24}$/i.test(adminId)) {
+      return sendApiError(res, 400, "That is not an account id.");
+    }
+
+    const now = new Date();
+    const actorId = String((req as any).user?.id);
+    // Both reads this decides on happen inside the transaction that writes, for
+    // the same reason the owner is picked inside the open's transaction: a target
+    // read on the outer client can be blocked or deleted between the check and
+    // the write, and the case is then handed to an admin who cannot sign in - a
+    // silent version of "nobody owns it", which is the failure the filter exists
+    // to prevent.
+    const outcome = await prisma.$transaction(async (tx: any) => {
+      const orderCase = await tx.order_cases.findUnique({
+        where: { id: caseId },
+        select: { id: true, ownerAdminId: true, status: true },
+      });
+      if (!orderCase) return { kind: "missing" as const };
+
+      // The owner is who follows the case while it is live. Once it is decided the
+      // money is settled and nobody is following anything, so a reassignment there
+      // is a change with no reader - refused rather than recorded.
+      if (orderCase.status !== "open" && orderCase.status !== "awaiting_seller") {
+        return { kind: "settled" as const };
+      }
+
+      const target = await tx.users.findFirst({
+        // The same rule the pool uses, and judged the same way: the role is the
+        // filter and the flags are read here, so an admin row whose isDeleted or
+        // isBlocked is absent - written before the column existed - counts as live
+        // rather than being silently refused as not an admin.
+        where: { id: adminId, role: "admin" },
+        select: { id: true, isDeleted: true, isBlocked: true },
+      });
+      if (!target || target.isDeleted === true || target.isBlocked === true) {
+        return { kind: "notAdmin" as const };
+      }
+
+      if (orderCase.ownerAdminId === adminId) {
+        return { kind: "unchanged" as const, ownerAdminId: adminId };
+      }
+
+      // A claim, not a blind write: the update only lands if the owner is still
+      // the one this request read. Two admins reassigning the same case from A to
+      // B and to C would otherwise both succeed, the last commit would win, and
+      // both case events would say "from A" - an audit trail of a handover that
+      // never happened. The loser answers 409 and writes no event.
+      const claim = orderCase.ownerAdminId
+        ? { id: caseId, ownerAdminId: orderCase.ownerAdminId }
+        : { id: caseId, AND: [unset("ownerAdminId")] };
+      const claimed = await tx.order_cases.updateMany({
+        where: claim,
+        data: { ownerAdminId: adminId },
+      });
+      if (claimed.count === 0) return { kind: "conflict" as const };
+
+      await tx.case_events.create({
+        data: {
+          caseId,
+          at: now,
+          actorType: "admin",
+          actorId,
+          kind: "reassigned",
+          fromStatus: orderCase.status,
+          toStatus: orderCase.status,
+          note: `Owner changed from ${orderCase.ownerAdminId ?? "nobody"} to ${adminId}.`,
+        },
+      });
+      return { kind: "reassigned" as const, ownerAdminId: adminId };
+    });
+
+    if (outcome.kind === "missing") return sendApiError(res, 404, "That case does not exist.");
+    if (outcome.kind === "settled") {
+      return sendApiError(res, 409, "That case is already decided or closed, so its owner does not change.");
+    }
+    if (outcome.kind === "notAdmin") {
+      return sendApiError(res, 409, "That account is not an admin, so it cannot own a case.");
+    }
+    if (outcome.kind === "conflict") {
+      return sendApiError(res, 409, "Another admin changed this case's owner while you were reassigning it.");
+    }
+    if (outcome.kind === "unchanged") {
+      return res.status(200).json({ reassigned: false, ownerAdminId: outcome.ownerAdminId });
+    }
+    return res.status(200).json({ reassigned: true, ownerAdminId: outcome.ownerAdminId });
+  } catch (error) {
+    return next(error);
+  }
+};

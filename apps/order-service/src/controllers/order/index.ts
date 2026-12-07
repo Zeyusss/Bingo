@@ -36,6 +36,7 @@ export {
   requestSellerAnswer,
   decide,
   reopenCase,
+  reassignCase,
   settleRefund,
   clearUnattributedRefund,
 } from "./cases";

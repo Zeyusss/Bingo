@@ -19,6 +19,13 @@ export const ADMIN_CASE_LIMIT = {
   windowMs: 60 * 1000,
   max: 20,
   /**
+   * The case routes' words for a refused request. It lives here, not in the
+   * routes file, so the two limiters' messages cannot drift into one another:
+   * the refund queue answers in its own words even though it spends the same
+   * allowance.
+   */
+  message: 'Too many case actions. Please wait a minute before trying again.',
+  /**
    * The key both count on: the signed-in account, after isAuthenticated. The IP
    * fallback goes through express-rate-limit's own ipKeyGenerator, which is what
    * keeps a v6 address from counting as several: a raw `req.ip` there is the same
@@ -176,16 +183,8 @@ export const caseSellerRateLimiter = createRateLimiter({
 // the file that registers the route, so importing it from here read as no
 // limiter at all.
 
-// The admin's case routes, including the two that move money: a decision and a
-// cash settlement each reach a payment provider, and an authenticated loop must
-// not be able to hammer them. Per admin account, because that is who is looping.
-export const caseAdminRateLimiter = createRateLimiter({
-  windowMs: ADMIN_CASE_LIMIT.windowMs,
-  maxRequests: ADMIN_CASE_LIMIT.max,
-  message: 'Too many case actions. Please wait a minute before trying again.',
-  // The prefix and the key both come from ADMIN_CASE_LIMIT, so this limiter and
-  // the refund queue's count one allowance instead of one each. No `byUser`: the
-  // key generator governs the key, and leaving both would suggest two switches.
-  prefix: ADMIN_CASE_LIMIT.prefix,
-  keyGenerator: ADMIN_CASE_LIMIT.key,
-});
+// The admin's case routes' limiter lives in routes/order.routes.ts, beside the
+// seven routes that use it, for the same reason the refund queue's does: static
+// analysis only recognises a limiter constructed in the file that registers the
+// route. It reads its window, limit, prefix, key and message from ADMIN_CASE_LIMIT
+// above, so the two still spend one allowance and answer in their own words.
