@@ -589,7 +589,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: stale.id, status: 'abandoned', AND: [notAwaitingReconciliation()] }, data: { paymentIntentId: null }, })",
     reason:
       "Clears an intent on a stale abandoned order so the same charge cannot be attached twice. A miss leaves the intent, which is the safe direction.",
-    fnHash: "3aba90532af098c9",
+    fnHash: "a73d5ad2ac6f74db",
   },
   {
     rule: "A",
