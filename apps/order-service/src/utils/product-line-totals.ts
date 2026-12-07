@@ -38,6 +38,27 @@ import prisma from "@packages/libs/prisma";
 // per product, so materialising it is not a new memory cost: it is the payload
 // the dashboard was always going to receive.
 
+// The figure this returns is a LINE SUM and not the order's money. `order.total`
+// is what the buyer was charged, rounded once for the whole order; this adds up
+// `price * quantity` per line and the dashboard rounds each product on its own
+// afterwards (analytics.ts). For a whole-cent price the two agree. For a price
+// with more than two decimals - the item row stores the raw price, which is what
+// row 501 is about - the card and the charge can differ by up to half a piaster
+// per product row, in EITHER direction: lines that round up separately make the
+// card read high (10.005 and 0.005), lines that round down separately make it
+// read low (10.004 and 0.004). It is not a per-order figure either: the card
+// aggregates a shop's whole history per product, and each product row carries
+// its own rounding, so four 0.005 lines in four products give a card of 0.04
+// against a charge of 0.02.
+//
+// Making the two agree is not a rounding tweak in here. A per-product figure can
+// only sum to the order's total if the order's rounding is allocated across its
+// lines, and that needs a rule for which line absorbs the piaster - a product
+// decision, filed separately. 501 removes the residue at source, by making the
+// stored price a cash amount. The order email and the notification print
+// `items.price` on purpose, because the buyer should see the price they agreed
+// to: they are the correct model here and this card is the one that drifted.
+
 export type ProductLineTotals = { quantity: number; revenue: number };
 
 // The group key is an ObjectId (order_items.productId is @db.ObjectId), which the
