@@ -202,14 +202,23 @@ export const STOCK_RECONCILE_ALERT_TITLE = 'Reserved stock reconcile stopped wit
 // the coupon alert, once an hour while it keeps stopping.
 export const alertStockReconcileStopped = async (db: any, log: any, message: string) => {
   try {
-    const adminUser = await db.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
+    // The same rule as the coupon alert and the digests: the oldest admin who can
+    // still act. A bare findFirst({ role: 'admin' }) answered with whichever
+    // document Mongo returned first, which could be a soft-deleted admin whose
+    // inbox the admin list no longer unions - the alert wrote, and nobody who
+    // could act on it saw it.
+    const adminId = await adminRecipientId(db);
+    if (!adminId) {
+      // No live admin to tell is not the same as nothing to say: a stock
+      // reconcile that stopped needs someone to look, so the line is the trace.
+      log.warning(
+        `[order-lifecycle] ${STOCK_RECONCILE_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      return;
+    }
     const alreadyTold = await db.notifications.findFirst({
       where: {
-        receiverId: adminUser.id,
+        receiverId: adminId,
         title: STOCK_RECONCILE_ALERT_TITLE,
         createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
       },
@@ -220,8 +229,8 @@ export const alertStockReconcileStopped = async (db: any, log: any, message: str
       data: {
         title: STOCK_RECONCILE_ALERT_TITLE,
         message,
-        creatorId: adminUser.id,
-        receiverId: adminUser.id,
+        creatorId: adminId,
+        receiverId: adminId,
         redirect_link: `/dashboard/cron-jobs`,
       },
     });
