@@ -85,7 +85,7 @@ export const MetricsOverview: React.FC = () => {
     {
       title: "Total Users",
       value: stats?.totalUsers || 0,
-      description: "Registered users",
+      description: "Registered users, deleted accounts excluded",
       icon: <Users className="h-5 w-5" />,
     },
     {
