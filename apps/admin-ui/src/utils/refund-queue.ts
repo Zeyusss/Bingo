@@ -19,6 +19,14 @@ export interface RefundQueueRow {
    * always, "pending" once the retry job has stopped, never a case's row.
    */
   canSettle?: boolean | null;
+  /**
+   * True when the row is here because a case owns the refund, not because of what
+   * the order says. The provider's own refund can leave the order reading
+   * "refunded" while the case is still decided + manual_pending, and only the
+   * case route can close it - so the row must send the person to the case rather
+   * than offer a settle button that is not there.
+   */
+  settleThroughCase?: boolean | null;
   refundAttempts?: number | null;
   refundLastAttemptAt?: string | null;
   refundedMinor?: number | null;
@@ -41,6 +49,11 @@ export const settleConfirmText = (refundStatus?: string | null): string =>
 
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
+  // The provider's event writes "refunded" on the order, so the switch below has
+  // no state to read: what needs a person is the case, not the money.
+  if (order.settleThroughCase) {
+    return "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.";
+  }
   switch (order.refundStatus) {
     case "manual_pending":
       return "A hand refund was started and has not been finished. Finish it, or record where the money went.";

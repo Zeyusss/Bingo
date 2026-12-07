@@ -12,6 +12,9 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
     orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    // The queue reads the cases directly: an order a case decided can read
+    // "refunded" and still owe the refund, so the order row alone cannot answer.
+    order_cases: { findMany: jest.fn() },
     ledger_entries: { create: jest.fn() },
     notifications: { create: jest.fn() },
   };
@@ -61,6 +64,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);
+  db.order_cases.findMany.mockResolvedValue([]);
   // The provider reports no refund on the order unless a test says otherwise.
   (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
 });
@@ -90,6 +94,57 @@ describe("getRefundsNeedingAttention", () => {
     // first one it will never retry. A queue that waits for 5 lists a refund
     // nobody is working on.
     expect(REFUND_QUEUE_STUCK_ATTEMPTS).toBe(4);
+  });
+
+  it("holds an order whose case is still waiting for a person, after the provider's refund moved the row", async () => {
+    // Row 633. A hand refund is decided on a case, then the provider's own
+    // charge.refunded lands and marks the order "refunded" - on purpose, the money
+    // is back. The case stays decided + manual_pending and only the case route can
+    // settle it. Asked only about the order row, the queue said nothing was owed,
+    // and no other list holds a decided case.
+    db.order_cases.findMany.mockResolvedValue([{ orderId: "order-1" }]);
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-1",
+        status: "Paid",
+        paymentMethod: "card",
+        total: 500,
+        refundStatus: "refunded",
+        refundNote: null,
+        refundOwedMinor: null,
+        refundAttempts: 0,
+        refundedMinor: 500_00,
+      },
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    // The case is asked directly, because the order row cannot say it any more.
+    expect(db.order_cases.findMany.mock.calls[0][0].where).toEqual({
+      refundStatus: "manual_pending",
+      status: "decided",
+    });
+    expect(db.orders.findMany.mock.calls[0][0].where.OR).toContainEqual({
+      id: { in: ["order-1"] },
+    });
+    const row = body(res).orders[0];
+    expect(row.id).toBe("order-1");
+    // It is here for the case's reason, not the row's.
+    expect(row.settleThroughCase).toBe(true);
+    // And it cannot be settled from this route: the case owns it, and settling it
+    // here would flip the order and leave the case waiting with no ledger row.
+    expect(row.canSettle).toBe(false);
+  });
+
+  it("names an order once when two open cases point at it", async () => {
+    db.order_cases.findMany.mockResolvedValue([{ orderId: "order-1" }, { orderId: "order-1" }]);
+
+    await call();
+
+    expect(db.orders.findMany.mock.calls[0][0].where.OR).toContainEqual({
+      id: { in: ["order-1"] },
+    });
   });
 
   it("returns what a person working the queue needs, and not the whole order", async () => {
@@ -196,6 +251,27 @@ import {
 } from "../../apps/admin-ui/src/utils/refund-queue";
 
 describe("refundReason", () => {
+  it("sends a person to the case when the provider paid a hand refund", () => {
+    // Row 633. The order reads "refunded" because the provider sent the money, and
+    // the case is still decided + manual_pending. Reading only the order's state,
+    // the row said "This order has a refund that needs a person" and priced it at
+    // nothing - a queue row contradicting the reason it is in the queue.
+    const row = {
+      id: "order-1",
+      status: "Paid",
+      total: 500,
+      refundStatus: "refunded",
+      refundedMinor: 500_00,
+      refundOwedMinor: null,
+      settleThroughCase: true,
+    };
+    expect(refundReason(row)).toBe(
+      "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it."
+    );
+    // Nothing left to send: the provider paid it. What is open is the case.
+    expect(refundOutstanding(row)).toBe(0);
+  });
+
   it("says what has to happen, per state", () => {
     expect(refundReason({ id: "o", refundStatus: "manual" })).toBe(
       "The payment provider could not send this refund, so it has to be sent by hand."

@@ -10,6 +10,7 @@ jest.mock("@packages/libs/prisma", () => {
   const client: any = {
     orders: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    order_cases: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
   };
   client.$transaction = jest.fn((fn: any) => fn(client));
@@ -90,6 +91,7 @@ beforeEach(() => {
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   db.notifications.create.mockResolvedValue({});
+  db.order_cases.findMany.mockResolvedValue([]);
   // The payload never carries `refunds`; the handler reads the charge once with
   // `expand: ['refunds']`. Tests that care about the list set it here.
   charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
@@ -163,6 +165,56 @@ describe("charge.refunded", () => {
     const statusWrite = writes.find((w: any) => w.data?.refundStatus === "refunded");
     expect(statusWrite).toBeTruthy();
     expect(statusWrite.data.refundedMinor).toBeUndefined();
+  });
+
+  it("says a case is still open when the provider's refund lands on a hand decision", async () => {
+    // Row 633. The case was decided as a hand refund, so it stays manual_pending
+    // until a person settles it through the case route - and the provider's own
+    // refund marks the order "refunded" first. A notice that says only "marked
+    // refunded and blocked from shipping" reads as finished, and the person who
+    // reads it has no reason to go looking for the case behind it.
+    db.order_cases.findMany.mockResolvedValue([{ orderId: "o1" }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    expect(db.order_cases.findMany.mock.calls[0][0].where).toEqual({
+      orderId: { in: ["o1"] },
+      refundStatus: "manual_pending",
+      status: "decided",
+    });
+    const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
+    expect(message).toContain("marked refunded");
+    expect(message).toMatch(/1 case\(s\) on these orders are still open/);
+    // Only the admin's copy: a seller cannot settle a case, so telling them one is
+    // open gives them a task they cannot do.
+    const sellerCopy = db.notifications.create.mock.calls
+      .filter((c: any) => c[0].data.receiverId === "seller-1")
+      .map((c: any) => c[0].data.message)
+      .join(" ");
+    expect(sellerCopy).toContain("marked refunded");
+    expect(sellerCopy).not.toMatch(/still open/);
+  });
+
+  it("still records the refund when the case read fails, and logs what it could not read", async () => {
+    // The refund record is worth more than the sentence describing it.
+    db.order_cases.findMany.mockRejectedValue(new Error("mongo gone"));
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
+    expect(message).toContain("marked refunded");
+    expect(message).not.toMatch(/still open/);
+    expect(db.orders.updateMany).toHaveBeenCalled();
+    const warnings = (logger as any).warning.mock.calls.map((c: any) => String(c[0])).join(" ");
+    expect(warnings).toMatch(/could not read the cases waiting on a settle/);
   });
 
   it("does not mark the orders refunded while the refund on the charge is still pending", async () => {
