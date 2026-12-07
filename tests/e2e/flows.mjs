@@ -773,6 +773,52 @@ await check("two cancels at once end in one cancel, stock back once, no 5xx", as
   expect(p.stock === 2, `stock after cancel race is ${p.stock}, expected 2`);
 });
 
+// ---------- what a cash on delivery cancel owes, and what it does not ----------
+// Nothing is collected until the buyer hands over the cash, so an order cancelled
+// while Pending owes no refund at all, and one cancelled after the cash was
+// collected owes the whole total back to a person rather than to a provider. The
+// double-cancel above asserts the stock and the status codes and never looks at
+// the refund fields, so a cancel that wrote a refund on an unpaid order - or
+// forgot one on a paid order - would have passed it.
+await check("a COD cancel before the cash was collected writes no refund", async () => {
+  const { sessionId, order } = await makeOrder(state.productA, 1);
+  const c = await call("POST", "/order/api/confirm-cod-order", { jar: userJar, body: { sessionId } });
+  expectStatus(c, [201], "confirm the COD order");
+  const cancel = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(cancel, [200], "cancel the COD order before the cash was collected");
+  const after = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(after.status === "Cancelled", `the order is ${after.status}`);
+  expect(
+    after.refundStatus == null,
+    `a cancel before the cash was collected wrote refundStatus ${after.refundStatus}`,
+  );
+  expect(
+    after.refundOwedMinor == null,
+    `a cancel before the cash was collected wrote refundOwedMinor ${after.refundOwedMinor}`,
+  );
+  expect(after.refundNote == null, `a cancel before the cash was collected wrote refundNote ${after.refundNote}`);
+});
+
+await check("a COD cancel after the cash was collected owes the total to a person", async () => {
+  const order = await seedConfirmationOrder("cod-cancel-paid");
+  const totalMinor = Math.round(order.total * 100);
+  const cancel = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
+  expectStatus(cancel, [200], "cancel the paid COD order");
+  const after = await prisma.orders.findUnique({ where: { id: order.id } });
+  expect(after.status === "Cancelled", `the order is ${after.status}`);
+  // "manual", not "pending": the pending written inside the cancellation
+  // transaction is the claim, and the handler computes the final status after the
+  // provider step - for collected cash that is manual, because a person hands it
+  // back. The lifecycle sweep only reads "pending", so it never touches a cash
+  // row: manual is the end state, not a stage on the way to one.
+  expect(after.refundStatus === "manual", `a paid COD cancel wrote refundStatus ${after.refundStatus}`);
+  expect(
+    after.refundOwedMinor === totalMinor,
+    `the owed amount is ${after.refundOwedMinor}, expected ${totalMinor}`,
+  );
+  expect(/cash/i.test(String(after.refundNote ?? "")), `the reason line is ${after.refundNote}`);
+});
+
 // ---------- the card path, once, end to end ----------
 // Nothing created a real intent, paid it and delivered the signed event through
 // the real webhook, so "a buyer can pay by card" was an assumption. This runs
