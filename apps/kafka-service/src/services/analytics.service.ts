@@ -146,6 +146,19 @@ export const MAX_PAIRS_TOTAL = 2000;
 // visit would grow the document without bound. 200 distinct labels is far more
 // than a real shop sees and keeps the document small (row 428).
 export const MAX_DEVICES = 200;
+// Row 867. The cap above bounds how many device keys a shop has. Nothing bounded
+// how long one is, and the key is stored as a field name, so one visit carrying a
+// megabyte label wrote a megabyte field - and two hundred of those is the 16 MB
+// ceiling this map was capped to stay under. The label the platform's own client
+// sends is built by useDeviceTracking.ts as "<device type> - <os name> <version> -
+// <browser name> <version>" (apps/user-ui/src/hooks/useDeviceTracking.ts), which is
+// 85 characters at the outside; 120 covers every label that client can produce with
+// room to spare, and a label past it is not one we ship. A long label is cut rather
+// than filed under "Unknown", because the device card classifies a key by the words
+// in it and the device type is the first word: cutting keeps "mobile" and drops the
+// tail. Two long labels that agree in their first 120 characters count together,
+// which is the price of the bound.
+export const MAX_DEVICE_LABEL = 120;
 // How many times the write may re-read the row and try again before it says the
 // event was not counted. The retry used to be a hard-coded single attempt at one
 // cap boundary; this is the bound the caller and the specs read (row 428).
@@ -202,6 +215,25 @@ const pathKey = (value: string) => {
   return stripped && !stripped.startsWith("$") ? stripped : "Unknown";
 };
 
+// Cut at the bound without splitting a surrogate pair: half a character is not a
+// label, and Mongo would store it as a different key from the one counted here.
+const boundedLabel = (value: string) => {
+  if (value.length <= MAX_DEVICE_LABEL) return value;
+  const cut = value.slice(0, MAX_DEVICE_LABEL);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+};
+
+// Row 867. The label as it arrives and the label as it may be stored. The unbounded
+// one is kept because a key the map already holds is incremented as it is stored:
+// nothing rewrites the keys already in a document, so a key stored before this
+// bound existed stays in the row at the count it had and keeps counting when its
+// label arrives again, instead of splitting into a cut copy of itself.
+const deviceKeys = (value: string) => ({
+  raw: pathKey(value),
+  bounded: pathKey(boundedLabel(value)),
+});
+
 const hasKey = (stats: unknown, key: string) =>
   Boolean(
     stats &&
@@ -252,7 +284,7 @@ const planStats = (
   row: { countryStats?: unknown; cityStats?: unknown; geoStats?: unknown; deviceStats?: unknown } | null,
   rawCountry: string | null,
   rawCity: string | null,
-  device: string | null,
+  device: { raw: string; bounded: string } | null,
 ) => {
   const increments: Increment[] = [];
   const conditions: Record<string, any>[] = [];
@@ -292,7 +324,12 @@ const planStats = (
     // sending a new label each visit wrote a new key every time (row 428). The
     // spill key stays unconditioned, because it is the escape hatch that keeps a
     // visit counted once the map is full.
-    const key = capKey(row?.deviceStats, device, MAX_DEVICES);
+    // A key the map already holds is used as stored, whatever its length (row
+    // 867): the bound applies to keys this event would create, so an over-long
+    // label that is already in the row keeps adding to its own count.
+    const key = hasKey(row?.deviceStats, device.raw)
+      ? device.raw
+      : capKey(row?.deviceStats, device.bounded, MAX_DEVICES);
     increments.push({ path: "deviceStats", key });
     if (key !== "Other" && !hasKey(row?.deviceStats, key)) {
       conditions.push(roomFor("deviceStats", key, MAX_DEVICES));
@@ -445,7 +482,7 @@ const incrementStats = async (
 const writeShopStats = async (event: any, isNewVisitor: boolean) => {
   const rawCountry = placeKey(event.country);
   const rawCity = placeKey(event.city);
-  const device = typeof event.device === "string" ? pathKey(event.device) : null;
+  const device = typeof event.device === "string" ? deviceKeys(event.device) : null;
 
   const readRow = () =>
     prisma.shopAnalytics.findUnique({
