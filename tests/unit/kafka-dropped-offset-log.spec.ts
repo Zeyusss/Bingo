@@ -38,6 +38,13 @@ jest.mock("@packages/libs/kafka", () => ({
   },
 }));
 
+// main.ts builds a logger at import time, and the logger module constructs a Kafka
+// producer the moment it is loaded. Neither is under test here.
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  __esModule: true,
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
 jest.mock("@packages/libs/lifecycle", () => ({
   __esModule: true,
   installGracefulShutdown: jest.fn(),
