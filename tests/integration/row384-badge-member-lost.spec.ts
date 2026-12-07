@@ -5,7 +5,9 @@
  * The row claims two failures: a redis error is published as "0 unread", and the
  * badge member for the message is lost. The first half was fixed on master
  * (1b9ea1bb: an unknown read is not a value, so no badge frame is published). This
- * spec measures what is left.
+ * spec measures what is left, and it asserts the fixed behaviour: the send redis
+ * could not count publishes no badge frame, and nothing rebuilds the lost member
+ * afterwards.
  */
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
@@ -177,15 +179,17 @@ describeLive("a redis failure at send time", () => {
     expect(bubblesDuring).toBe(2);
     expect(healthyBadge).toBe(1);
     expect(emptyAfterRead).toBe(0);
-    if (process.env.ROW384_EXPECT === "fixed") {
-      // With the fix: the send whose member redis refused publishes no badge at
-      // all, instead of publishing a confident 0 that leaves this message out.
-      expect(framesDuring).toEqual([1]);
-    } else {
-      // What the row claims on master: a message arrives, and the reader is told
-      // 0 unread.
-      expect(framesDuring.slice(-1)[0]).toBe(0);
-    }
+    // The send whose member redis refused publishes no badge at all, instead of
+    // publishing a confident 0 that leaves this message out.
+    //
+    // This assertion used to sit behind ROW384_EXPECT=fixed, and with the
+    // variable unset the else branch asserted the opposite - a final frame of 0,
+    // which is the pre-fix behaviour this branch removes. Nothing ever set the
+    // variable, so the spec's default encoded the bug: the day anything set
+    // REDIS_TEST_BIN in CI it would have gone red for being correct, and been
+    // repaired by restoring the old expectation. There is one behaviour to
+    // assert now, and it is the fixed one.
+    expect(framesDuring).toEqual([1]);
     // And nothing rebuilds the lost member once redis can write again.
     expect(afterRecovery).toBe(0);
 
