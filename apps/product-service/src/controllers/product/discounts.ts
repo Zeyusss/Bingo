@@ -11,6 +11,7 @@ import {
 import {
   MAX_ACTIVE_DISCOUNT_CODES,
   canCreateDiscountCode,
+  summarizeDiscountCodes,
 } from "@packages/utils/discount-code";
 
 // create discount code
@@ -79,9 +80,10 @@ export const createDiscountCodes = async (
       );
     }
 
-    let discount_code;
-    try {
-      const existingCodes = await prisma.discount_codes.findMany({
+    // The count the cap is decided on, read at two points: before the create and
+    // again after it. One read, so the two questions cannot drift apart.
+    const liveCodes = () =>
+      prisma.discount_codes.findMany({
         where: {
           sellerId: req.seller.id,
           // A code with no expiry is the normal case: the create omits the
@@ -97,7 +99,10 @@ export const createDiscountCodes = async (
         },
         select: { discountType: true, expiresAt: true, maxUses: true, usedCount: true },
       });
-      if (!canCreateDiscountCode(existingCodes)) {
+
+    let discount_code;
+    try {
+      if (!canCreateDiscountCode(await liveCodes())) {
         return next(
           new ValidationError(
             `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
@@ -129,6 +134,28 @@ export const createDiscountCodes = async (
           );
         }
         throw error;
+      }
+
+      // Row 447, the half the lease cannot cover. The claim is a lease, so a
+      // create that outlives it can still land after a later request took the
+      // claim and counted a shop that did not have this code yet - both creates
+      // succeed and the shop ends at nine, which is the same burst, just slower.
+      // Counting again here is what makes the cap hold whatever the lease does,
+      // instead of the lease having to be long enough to guess how slow a create
+      // can be, and it also covers two claims both getting in, which the unique
+      // index is supposed to prevent and the cap should not rely on.
+      //
+      // Over the cap, not at it: the code just created is one of the codes this
+      // count returns, so eight is the seller's eighth and correct, while nine is
+      // this create having gone past it - and the code it just wrote is the one
+      // that has to come back out.
+      if (summarizeDiscountCodes(await liveCodes()).activeCodes > MAX_ACTIVE_DISCOUNT_CODES) {
+        await prisma.discount_codes.deleteMany({ where: { id: discount_code.id } });
+        return next(
+          new ValidationError(
+            `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
+          ),
+        );
       }
     } finally {
       // Released whichever way the create went, so a refused or failed create

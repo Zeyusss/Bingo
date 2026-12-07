@@ -4,7 +4,12 @@
 // cannot also hold. These cases drive the handler twice with the claim answering as
 // it would in a real overlap.
 jest.mock("@packages/libs/prisma", () => {
-  const discount_codes = { findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() };
+  const discount_codes = {
+    findUnique: jest.fn(),
+    findMany: jest.fn(),
+    create: jest.fn(),
+    deleteMany: jest.fn(),
+  };
   const discountCodeClaims = {
     create: jest.fn(),
     findUnique: jest.fn(),
@@ -55,7 +60,10 @@ const call = (discountCode: string) => {
 };
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  // resetAllMocks, not clearAllMocks: clearing calls leaves a queued
+  // mockResolvedValueOnce behind, so one case's unused answer becomes the next
+  // case's first read and the file's results depend on its order.
+  jest.resetAllMocks();
   codes.findUnique.mockResolvedValue(null);
   codes.findMany.mockResolvedValue(SEVEN_LIVE);
   codes.create.mockImplementation(async ({ data }: any) => ({ id: `code-${data.discountCode}` }));
@@ -120,5 +128,40 @@ describe("two creates for one shop that overlap", () => {
 
     expect(next).toHaveBeenCalled();
     expect(claims.deleteMany).toHaveBeenCalled();
+  });
+
+  it("takes its own code back out when the create outlived the claim and the shop is over the cap", async () => {
+    // The lease expired while this create was running: a second request took the
+    // claim, counted a shop that did not have this code yet, and its create landed
+    // first. Both creates succeed, so the only place the ninth code is visible is
+    // the count after the create - and the code this request wrote is the one that
+    // has to come back out.
+    codes.findMany
+      .mockResolvedValueOnce(SEVEN_LIVE)
+      .mockResolvedValueOnce([...SEVEN_LIVE, ...SEVEN_LIVE]);
+
+    const { req, res, next } = call("SPRING6");
+    await createDiscountCodes(req, res, next);
+
+    expect(codes.create).toHaveBeenCalledTimes(1);
+    expect(codes.deleteMany).toHaveBeenCalledWith({ where: { id: "code-SPRING6" } });
+    expect(res.statusCode).toBe(0);
+    expect(String(next.mock.calls[0][0]?.message)).toMatch(/up to 8 discount codes/i);
+    // The claim still comes back, or the seller waits for it to go stale.
+    expect(claims.deleteMany).toHaveBeenCalled();
+  });
+
+  it("keeps the code when the count after the create is exactly at the cap", async () => {
+    // Eight is the seller's eighth code, not the ninth: the check must not take
+    // back a create that landed inside the cap.
+    codes.findMany
+      .mockResolvedValueOnce(SEVEN_LIVE)
+      .mockResolvedValueOnce([...SEVEN_LIVE, SEVEN_LIVE[0]]);
+
+    const { req, res, next } = call("SPRING8");
+    await createDiscountCodes(req, res, next);
+
+    expect(codes.deleteMany).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(201);
   });
 });
