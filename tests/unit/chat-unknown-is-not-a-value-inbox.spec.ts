@@ -16,7 +16,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     conversationGroup: { findMany: jest.fn() },
     participant: { findMany: jest.fn() },
-    message: { findMany: jest.fn() },
+    message: { findMany: jest.fn(), aggregateRaw: jest.fn() },
     sellers: { findMany: jest.fn() },
     users: { findMany: jest.fn() },
   },
@@ -48,6 +48,7 @@ jest.mock("@packages/error-handler", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { storedContentAnswer } from "../support/message-content-fake";
 import { getUnseenCount } from "@packages/libs/redis/message.redis";
 import { isIdentityOnline } from "../../apps/chatting-service/src/presence-lease";
 import {
@@ -87,9 +88,18 @@ beforeEach(() => {
   db.conversationGroup.findMany.mockResolvedValue([
     { id: "c1", participantIds: ["u1", "s1"], updatedAt: new Date("2026-12-06T09:00:00Z") },
   ]);
-  db.message.findMany.mockResolvedValue([
-    { conversationId: "c1", content: "hello", createdAt: new Date("2026-12-06T09:01:00Z") },
-  ]);
+  // Row 119: the read takes the body from the raw document, so the fake answers
+  // the same pipeline message-read.ts sends, over the same rows.
+  const messages = [
+    {
+      id: "64b7f0f0f0f0f0f0f0f0f0c01",
+      conversationId: "c1",
+      content: "hello",
+      createdAt: new Date("2026-12-06T09:01:00Z"),
+    },
+  ];
+  db.message.findMany.mockResolvedValue(messages);
+  db.message.aggregateRaw.mockImplementation(storedContentAnswer(messages));
   db.sellers.findMany.mockResolvedValue([
     { id: "s1", shop: { name: "Shop", avatar: null } },
   ]);

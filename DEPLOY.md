@@ -110,6 +110,8 @@ Additive first, code second, removal last. A release stopped halfway then still 
 
 **One exception: the message index (row 383).** The unique index on `message (conversationId, clientMessageId)` cannot be built until every existing row carries a `clientMessageId`, and an old instance writes rows without one. For that release the order inverts: drain the old instances (3a), run `node scripts/backfill-message-client-ids.mjs`, then `npx prisma db push`, then start the new image. A rolling deploy that keeps old instances serving is not safe for this change. Prisma cannot create a sparse index, MongoDB indexes a missing field as null, so the first row an old instance writes in a conversation builds and the second one in the same conversation is refused with a duplicate key error - the sender is told their message could not be saved, for as long as the last old instance keeps writing. Not corrupt, but a refused send, and it lasts the length of the deploy rather than seconds.
 
+Run `npx prisma generate` before that script if you are working from a checkout rather than the image. The image's build generates the client; a fresh checkout has not, and the script then fails on a field the schema does have - the error names the argument, not the missing client, and reads like a schema problem at three in the morning when it is not one.
+
 ## 2. Database
 
 If this release touches `prisma/schema.prisma`, do 1b first: it is the diff review and the snapshot, and the push below has no undo.
@@ -146,6 +148,7 @@ Four unique indexes fail to build if old data already breaks them. Run this step
 
 4. The message index, `message (conversationId, clientMessageId)`. Not a duplicate check but an ordering one: MongoDB treats a missing field as null in a unique index, so every message written before the field existed collides inside its own conversation. Drain the old instances first, then:
 
+       npx prisma generate                              # a fresh checkout has no client; the image's build has one
        node scripts/backfill-message-client-ids.mjs     # sets legacy-<row id>; refuses a clean exit while any row is still missing one
        npx prisma db push                               # now the index builds
 
@@ -256,7 +259,52 @@ unless `--apply` is passed:
 This is for looking, and for a deliberate repair after an incident. Do not edit
 `usedCount` by hand: the next run puts it back to the counted rows anyway.
 
-## 2e. The first admin on an empty database
+## 2e. Message bodies that are not text (row 119)
+
+`message.content` is `String?` in the schema and MongoDB enforces nothing, so a
+raw write can store an object or a number there. Prisma cannot read such a row
+back - it throws P2023 while deserializing the page - and one of them used to
+take a buyer's or a seller's whole inbox down with it. The read no longer asks
+Prisma for that field, so the inbox works with such a row in place; these two
+steps clean it up and stop new ones.
+
+Run the repair first, read what it prints, then apply:
+
+    node scripts/backfill-message-content.mjs            # dry run, lists the rows it found
+    node scripts/backfill-message-content.mjs --apply    # moves the body to contentNonText, sets content null
+
+It does not delete the body: the stored value is kept, unchanged, in
+`contentNonText`, and the row keeps its id, sender, time and place in the
+thread. The inbox shows it as "This message can't be shown". Running it twice is
+safe, and it must report zero rows before the next step.
+
+**Retention note on `contentNonText`.** That field exists only on the document:
+it is not in `prisma/schema.prisma`, and nothing in `apps/`, `packages/` or
+`scripts/` names it, so no service can select it and none does. There is no
+display path for it and this change does not add one - the value is kept so the
+repair is not a delete, not so it can be read back through the app. It stays on
+the row until someone removes it deliberately, and it goes wherever the row goes
+if the collection is pruned or exported. `prisma db push` neither creates it nor
+drops it. Reading it means reading the collection directly, which is the same
+kind of access that made these rows possible in the first place.
+
+Then install the validator, which is what refuses a non-string `content` from
+any writer, raw ones included:
+
+    node scripts/create-message-content-validator.mjs
+
+Prisma does not manage validators: `npx prisma db push` neither creates this one
+nor removes it. The script refuses to install it over rows the repair has not
+cleaned, refuses to overwrite a different validator already on the collection,
+and proves the rule is enforced with one probe write it then removes.
+
+The integration suite installs this same rule on its own scratch database and
+takes it off again, and it never runs either script above. That is deliberate:
+the suite has to pass on a database where this section has run and on one where
+it has not, so it owns the schema of the database it writes to instead of
+depending on the one it was pointed at.
+
+## 2f. The first admin on an empty database
 
 Nothing seeds a staff account. The one thing that writes on boot is the
 gateway's `initializeSiteConfig`, which creates the `site_config` singleton and

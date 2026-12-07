@@ -88,6 +88,9 @@ describe("deleteMessage", () => {
 
     expect(db.message.update).toHaveBeenCalledWith({
       where: { id: messageId },
+      // Row 119: the update names the field it wants back, so the row it returns
+      // is not deserialized with a body that may not be text.
+      select: { id: true },
       data: { deletedAt: expect.any(Date), deletedBy: "user-1" },
     });
     expect(res.status).toHaveBeenCalledWith(200);
@@ -164,6 +167,9 @@ describe("deleteMessage", () => {
 
     expect(db.message.update).toHaveBeenCalledWith({
       where: { id: messageId },
+      // Row 119: the update names the field it wants back, so the row it returns
+      // is not deserialized with a body that may not be text.
+      select: { id: true },
       data: { deletedAt: expect.any(Date), deletedBy: "seller-1" },
     });
     expect(res.status).toHaveBeenCalledWith(200);

@@ -18,7 +18,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     conversationGroup: { findMany: jest.fn() },
     participant: { findMany: jest.fn() },
-    message: { findMany: jest.fn() },
+    message: { findMany: jest.fn(), aggregateRaw: jest.fn() },
     sellers: { findMany: jest.fn() },
     users: { findMany: jest.fn() },
   },
@@ -50,6 +50,7 @@ jest.mock("@packages/error-handler", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { storedContentAnswer } from "../support/message-content-fake";
 import {
   getSellerConversations,
   getUserConversations,
@@ -106,6 +107,9 @@ const answerWith = (rows: any[]) => {
     const sorted = ordered(rows, orderBy);
     return distinct ? distinctBy(sorted, distinct) : sorted;
   });
+  // Row 119: the body comes from the raw document, read with the pipeline
+  // message-read.ts sends, over the same rows.
+  db.message.aggregateRaw.mockImplementation(storedContentAnswer(rows));
 };
 
 const makeRes = () => {
