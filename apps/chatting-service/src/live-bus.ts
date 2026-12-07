@@ -16,12 +16,17 @@
 // refetch what they may have missed. A Redis outage therefore means no instant
 // cross-replica delivery; that is the accepted trade, and the fallback below
 // keeps a single replica delivering to its own sockets.
-import { randomUUID } from "crypto";
 import redis from "@packages/libs/redis";
+import {
+  chatLiveChannel,
+  chatLiveEvent,
+  isChatLiveEvent,
+  type ChatLiveEvent as LiveEvent,
+} from "@packages/libs/redis/chat-live-bus";
 
-const channel = () => `${process.env.CHAT_BUS_NAMESPACE || "bingo"}:chat:live`;
-
-export type LiveEvent = { v: 1; id: string; keys: string[]; payload: string };
+// The channel and the envelope are defined in packages/libs/redis/chat-live-bus,
+// so this process and the order service publish the same shape (row 493).
+const channel = () => chatLiveChannel();
 
 type Deliver = (key: string, payload: string) => void;
 
@@ -59,7 +64,7 @@ export const onBusReconcile = (listener: () => void) => {
 // its own sockets itself, because no subscriber will.
 export const publishLive = async (keys: string[], payload: string): Promise<boolean> => {
   if (!active || keys.length === 0) return false;
-  const event: LiveEvent = { v: 1, id: randomUUID(), keys, payload };
+  const event: LiveEvent = chatLiveEvent(keys, payload);
   try {
     await redis.publish(channel(), JSON.stringify(event));
     return true;
@@ -107,7 +112,7 @@ export const startLiveBus = async () => {
       } catch {
         return;
       }
-      if (event?.v !== 1 || !Array.isArray(event.keys) || typeof event.payload !== "string") return;
+      if (!isChatLiveEvent(event)) return;
       deliverLocal(
         event.keys.filter((key) => typeof key === "string"),
         event.payload,

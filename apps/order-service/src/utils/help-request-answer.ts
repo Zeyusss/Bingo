@@ -9,6 +9,8 @@
 //
 // The line is one string that both sides read, so it is written in the third
 // person. "You agreed" would be wrong on one side of the same row.
+import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
+import { publishChatLive } from "@packages/libs/redis/chat-live-bus";
 import { HELP_TYPE_LABELS } from "./help-request-notify";
 
 /** The senderType of a line the platform wrote. No client may send it. */
@@ -180,4 +182,70 @@ export async function recordHelpAnswer(
   });
 
   return { conversationId: conversation.id, messageId: message?.id ?? "" };
+}
+
+/**
+ * Tell the buyer, live, that the line landed.
+ *
+ * Called after the answer's transaction commits, never inside it: a publish that
+ * fails must not roll back an answer the seller gave. The seller's action is the
+ * fact; this is the telling of it.
+ *
+ * Two things the buyer's screen needs, and both were missing while the answer was
+ * written straight into the collection (row 493):
+ *
+ * - the frame, so a reader with the conversation open draws the line instead of
+ *   learning about it on the next refetch;
+ * - the unseen member, so a reader who is elsewhere sees a count. Without it the
+ *   notice the transaction writes depends on the buyer noticing a bubble in a
+ *   list they had no reason to open.
+ *
+ * The key is the one both inboxes build from the row (packages/utils/
+ * chat-seen-keys): the sender of a system line is nobody, so both sides compute
+ * the same string from the zero id and the row's own timestamp.
+ *
+ * Best effort throughout: a failure here costs a live update, not the answer, and
+ * the row is already committed.
+ */
+export async function announceHelpAnswer(input: {
+  userId: string;
+  conversationId: string;
+  messageId: string;
+  content: string;
+  createdAt: Date;
+}): Promise<void> {
+  const createdAt = input.createdAt.toISOString();
+
+  try {
+    await incrementUnseenCount(
+      "user",
+      input.conversationId,
+      unseenMessageKey(SYSTEM_SENDER_TYPE, SYSTEM_SENDER_ID, createdAt),
+    );
+  } catch (error) {
+    console.error(`Help answer ${input.messageId}: the buyer's badge was not counted:`, error);
+  }
+
+  try {
+    await publishChatLive(
+      [`user_${input.userId}`],
+      JSON.stringify({
+        type: "NEW_MESSAGE",
+        payload: {
+          id: input.messageId,
+          conversationId: input.conversationId,
+          senderId: SYSTEM_SENDER_ID,
+          senderType: SYSTEM_SENDER_TYPE,
+          // The inboxes draw a line as a system line when either the kind or the
+          // sender type says so, so a frame carrying only the sender type still
+          // renders as the platform's sentence rather than the seller's.
+          kind: "system",
+          content: input.content,
+          createdAt,
+        },
+      }),
+    );
+  } catch (error) {
+    console.error(`Help answer ${input.messageId}: the buyer's live frame was not published:`, error);
+  }
 }

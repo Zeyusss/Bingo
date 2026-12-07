@@ -25,6 +25,8 @@ import {
   orderRef,
   readAnswerState,
   recordHelpAnswer,
+  announceHelpAnswer,
+  helpAnswerLine,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
@@ -413,6 +415,21 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     logger.info(
       `Help request ${helpRequest.id} on order ${helpRequest.orderId}: seller ${sellerId} answered "${answer}".`,
     );
+
+    // The line is committed, so the buyer is told after the commit rather than
+    // during it: a publish that fails must never roll back an answer the seller
+    // gave. Best effort - the row is stored either way (row 493).
+    await announceHelpAnswer({
+      userId: helpRequest.userId,
+      conversationId: written.conversationId,
+      messageId: written.messageId,
+      content: helpAnswerLine({
+        orderId: helpRequest.orderId,
+        type: helpRequest.type,
+        answer,
+      }),
+      createdAt: now,
+    });
 
     // The case left awaiting_seller, so somebody has to be told it needs them.
     // After the commit, deliberately: a notice that cannot be written must not
