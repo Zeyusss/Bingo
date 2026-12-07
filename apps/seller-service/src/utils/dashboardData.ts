@@ -226,6 +226,7 @@ export async function fetchShopStats(sellerId: string) {
       activeListings: 0,
       ordersToday: 0,
       totalRevenue: 0,
+      refundsTotal: 0,
       conversionRate: 0,
       shopHiddenReason: null,
     };
@@ -318,11 +319,20 @@ export async function fetchShopStats(sellerId: string) {
     select: { ratings: true },
   });
 
+  const totalRevenue = revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+  // The refunds behind the gap between what the shop took and what it kept. The
+  // card leads with the net figure, which is what the seller is paid on; this is
+  // the cause of it being lower than the money that passed through, and the card
+  // names it rather than leaving a smaller number unexplained (row 407).
+  const refundsTotal =
+    revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0) - totalRevenue;
+
   return {
     totalProducts,
     activeListings,
     ordersToday,
-    totalRevenue: revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0),
+    totalRevenue,
+    refundsTotal,
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,
     shopHiddenReason: hiddenReason,
