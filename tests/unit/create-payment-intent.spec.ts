@@ -411,6 +411,77 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
 
+  // The where is the session and pending_payment, so an order a webhook or an
+  // earlier sweep took out of pending_payment answers zero while Redis still
+  // holds the session. The TTL is extended by then, so a handler that ignored
+  // the count would hand out a form for an order the sweep will abandon while
+  // the buyer is paying, and the money would have to be given back. The count is
+  // the only evidence the hold moved, so a zero has to be the refusal.
+  it("refuses to start a payment when the order's hold was not moved", async () => {
+    db.orders.updateMany.mockResolvedValueOnce({ count: 0 });
+    db.orders.findFirst.mockResolvedValue(null);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "This checkout is no longer open, so nothing has been charged. Please start again from your cart.",
+      code: "checkout_session_gone",
+    });
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  // The same zero on the verify call: the page asks whether its window is still
+  // open, and the answer is no. Handing the session back as 200 is the page
+  // being told the window moved when the database hold did not, which is the
+  // false statement about money the failure states exist to prevent.
+  it("does not hand a payment form back when the order's hold was not moved", async () => {
+    db.orders.updateMany.mockResolvedValueOnce({ count: 0 });
+    db.orders.findFirst.mockResolvedValue(null);
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "checkout_session_gone" }),
+    );
+    expect(res.json).not.toHaveBeenCalledWith(
+      expect.objectContaining({ success: true }),
+    );
+  });
+
+  // The other side of the same read: a hold that did move is handed back with
+  // the expiry the sweep will read, so the guard above cannot be satisfied by
+  // refusing every checkout.
+  it("hands the session back when the hold moved, with the expiry on the order", async () => {
+    db.orders.updateMany.mockResolvedValueOnce({ count: 1 });
+    const res = makeRes();
+    const next = jest.fn();
+
+    await verifyingPaymentSession(
+      { query: { sessionId: "session-1" }, user: { id: "user-1" } } as any,
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ success: true, session });
+    const write = db.orders.updateMany.mock.calls.at(-1)[0];
+    expect(write.where).toEqual({ sessionId: "session-1", status: "pending_payment" });
+    expect(write.data.checkoutExpiresAt).toBeInstanceOf(Date);
+    expect(write.data.checkoutExpiresAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
   // EXPIRE answers 0, not an error, for a key that is already gone: the session
   // expired or was evicted between the read at the top and this call. There is
   // no hold left to slide and nothing left to pay for, so this is terminal: the

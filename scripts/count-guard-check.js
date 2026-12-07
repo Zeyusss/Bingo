@@ -480,15 +480,6 @@ const ALLOW = [
   {
     rule: "A",
     file: "apps/order-service/src/controllers/order/payment.ts",
-    fn: "slideCheckoutWindow",
-    stmt:
-      "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\" }, data: { checkoutExpiresAt: new Date(Date.now() + remainingMs) }, })",
-    reason:
-      "Extends the checkout window. A miss leaves the old window, which is the safe direction.",
-  },
-  {
-    rule: "A",
-    file: "apps/order-service/src/controllers/order/payment.ts",
     fn: "recordPlatformFee",
     stmt:
       "prisma.orders.updateMany({ where: { id: share.id, status: \"pending_payment\" }, data: { platformFeeMinor: share.feeMinor }, })",
