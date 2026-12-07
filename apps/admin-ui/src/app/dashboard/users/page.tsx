@@ -858,36 +858,46 @@ const UsersPage = () => {
               placeholder="User email"
             />
           </div>
-          {/* In the edit modal, update the role dropdown: */}
-          <select
-            value={editFormData.role || ""}
-            onChange={(e) =>
-              setEditFormData((prev: any) => ({
-                ...prev,
-                role: e.target.value as any,
-              }))
-            }
-            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="" disabled>
-              Select the role
-            </option>
-            {/* User: can only promote to admin */}
-            {selectedEntity?.role === "user" && (
-              <option value="admin">Admin</option>
-            )}
-            {/* Admin: can only demote to user */}
-            {selectedEntity?.role === "admin" && (
-              <option value="user">User</option>
-            )}
-            {/* Seller: can be demoted to user or promoted to admin */}
-            {isSellerRow(selectedEntity) && (
-              <>
-                <option value="user">User</option>
+          <div>
+            <label
+              htmlFor="edit-user-role"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
+              Role
+            </label>
+            {/* The label is bound to the control, so what this dropdown sets
+                is named for a screen reader as well as for the eye. */}
+            <select
+              id="edit-user-role"
+              value={editFormData.role || ""}
+              onChange={(e) =>
+                setEditFormData((prev: any) => ({
+                  ...prev,
+                  role: e.target.value as any,
+                }))
+              }
+              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="" disabled>
+                Select the role
+              </option>
+              {/* User: can only promote to admin */}
+              {selectedEntity?.role === "user" && (
                 <option value="admin">Admin</option>
-              </>
-            )}
-          </select>
+              )}
+              {/* Admin: can only demote to user */}
+              {selectedEntity?.role === "admin" && (
+                <option value="user">User</option>
+              )}
+              {/* Seller: can be demoted to user or promoted to admin */}
+              {isSellerRow(selectedEntity) && (
+                <>
+                  <option value="user">User</option>
+                  <option value="admin">Admin</option>
+                </>
+              )}
+            </select>
+          </div>
           {/* Remove all UI/logic for promoting user to seller (no phone/country fields, no promote-to-seller mutation) */}
           <div className="flex justify-end space-x-3 pt-4">
             <Button
