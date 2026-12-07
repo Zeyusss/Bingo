@@ -10,6 +10,7 @@
 // this field: the release is the case decision's and the order's refund record's,
 // so handing a case to another admin cannot produce a second release.
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { liveAdminIs } from "@packages/libs/mongo/unset";
 
 const logger = createLogger("order-service");
 
@@ -19,7 +20,7 @@ export const adminPool = async (db: any): Promise<string[]> => {
     // An admin who cannot sign in cannot follow a case, and nothing would surface
     // it: the case would sit with an owner who never sees it. Deleted and blocked
     // accounts are out of the pool for the same reason they are out of the queue.
-    where: { role: "admin", isDeleted: false, isBlocked: false },
+    where: { ...liveAdminIs },
     select: { id: true },
     orderBy: { id: "asc" },
   });

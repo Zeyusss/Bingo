@@ -24,6 +24,11 @@ const tx = {
 };
 const prisma: any = {
   orders: { findUnique: jest.fn() },
+  // A working users.findMany on the outer client, answering with a different admin
+  // than the transaction's pool does. The owner assertions below then fail on two
+  // counts if the pick is moved out of the transaction, instead of passing because
+  // this double happened to be missing the method.
+  users: { findMany: jest.fn(async () => [{ id: "outer-admin" }]) },
   order_cases: { findFirst: jest.fn(), create: jest.fn() },
   help_requests: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
@@ -118,6 +123,11 @@ it("opens the case and claims the request with it", async () => {
   expect(prisma.help_requests.updateMany).not.toHaveBeenCalled();
   expect(prisma.order_cases.create).not.toHaveBeenCalled();
   expect(prisma.case_events.create).not.toHaveBeenCalled();
+  // The pool is read through the transaction client too. Asserted by name rather
+  // than inferred from the outer fake lacking users.findMany: with the pick moved
+  // onto prisma, this read is the thing that changed.
+  expect((tx as any).users.findMany).toHaveBeenCalledTimes(1);
+  expect(prisma.users.findMany).not.toHaveBeenCalled();
   // The freeze is inside the same transaction, so an open case cannot exist
   // without the order marked.
   expect(setFundsFrozen).toHaveBeenCalledTimes(1);

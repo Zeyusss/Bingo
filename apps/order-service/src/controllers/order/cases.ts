@@ -16,7 +16,7 @@ import {
   canTransition,
 } from "../../utils/case-rules";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { unset } from "@packages/libs/mongo/unset";
+import { liveAdminIs, unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
@@ -1123,27 +1123,34 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
       return sendApiError(res, 400, "That is not an account id.");
     }
 
-    const orderCase = await prisma.order_cases.findUnique({
-      where: { id: caseId },
-      select: { id: true, ownerAdminId: true, status: true },
-    });
-    if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
-
-    const target = await prisma.users.findFirst({
-      // The same filter the pool uses: an admin who cannot sign in cannot follow
-      // the case, so handing it to one is a silent version of "nobody owns it".
-      where: { id: adminId, role: "admin", isDeleted: false, isBlocked: false },
-      select: { id: true },
-    });
-    if (!target) return sendApiError(res, 409, "That account is not an admin, so it cannot own a case.");
-
-    if (orderCase.ownerAdminId === adminId) {
-      return res.status(200).json({ reassigned: false, ownerAdminId: adminId });
-    }
-
     const now = new Date();
     const actorId = String((req as any).user?.id);
-    await prisma.$transaction(async (tx: any) => {
+    // Both reads this decides on happen inside the transaction that writes, for
+    // the same reason the owner is picked inside the open's transaction: a target
+    // read on the outer client can be blocked or deleted between the check and
+    // the write, and the case is then handed to an admin who cannot sign in - a
+    // silent version of "nobody owns it", which is the failure the filter exists
+    // to prevent. The case row is read in there for the same reason: the owner it
+    // reports changing from has to be the one the update replaces.
+    const outcome = await prisma.$transaction(async (tx: any) => {
+      const orderCase = await tx.order_cases.findUnique({
+        where: { id: caseId },
+        select: { id: true, ownerAdminId: true, status: true },
+      });
+      if (!orderCase) return { kind: "missing" as const };
+
+      const target = await tx.users.findFirst({
+        // The same filter the pool uses: an admin who cannot sign in cannot follow
+        // the case, so handing it to one is a silent version of "nobody owns it".
+        where: { id: adminId, ...liveAdminIs },
+        select: { id: true },
+      });
+      if (!target) return { kind: "notAdmin" as const };
+
+      if (orderCase.ownerAdminId === adminId) {
+        return { kind: "unchanged" as const, ownerAdminId: adminId };
+      }
+
       await tx.order_cases.update({ where: { id: caseId }, data: { ownerAdminId: adminId } });
       await tx.case_events.create({
         data: {
@@ -1157,8 +1164,17 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
           note: `Owner changed from ${orderCase.ownerAdminId ?? "nobody"} to ${adminId}.`,
         },
       });
+      return { kind: "reassigned" as const, ownerAdminId: adminId };
     });
-    return res.status(200).json({ reassigned: true, ownerAdminId: adminId });
+
+    if (outcome.kind === "missing") return sendApiError(res, 404, "That case does not exist.");
+    if (outcome.kind === "notAdmin") {
+      return sendApiError(res, 409, "That account is not an admin, so it cannot own a case.");
+    }
+    if (outcome.kind === "unchanged") {
+      return res.status(200).json({ reassigned: false, ownerAdminId: outcome.ownerAdminId });
+    }
+    return res.status(200).json({ reassigned: true, ownerAdminId: outcome.ownerAdminId });
   } catch (error) {
     return next(error);
   }

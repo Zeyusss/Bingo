@@ -66,6 +66,17 @@ export const liveSellerIs = {
   ...notDeletedRequired,
 };
 
+// An admin who can still sign in: not blocked, not deleted. The case-owner pool
+// and the reassign target both need this pair (row 693), and the seller-clause
+// guard in tests/unit/seller-not-deleted-absent.spec.ts refuses a hand-spelled
+// `isBlocked: false` outside this module - the same rule it applies to sellers,
+// for the same reason: one definition, spread in, so the arms cannot drift.
+export const liveAdminIs = {
+  role: "admin",
+  isBlocked: false,
+  ...notDeletedRequired,
+};
+
 // A seller a buyer may see: verified, not blocked, not deleted. Spread it into
 // `sellers: { is: { ...liveVerifiedSellerIs } }`. One definition because the same
 // three arms were written out by hand at four sites and one of them used an

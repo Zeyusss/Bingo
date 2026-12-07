@@ -10,12 +10,16 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn() },
+    order_cases: { findUnique: jest.fn(), update: jest.fn() },
+    users: { findFirst: jest.fn() },
     case_events: { create: jest.fn() },
   };
+  // The outer client answers every read as if it were the transaction, and the
+  // tests assert it is never asked: a read moved back out of the callback still
+  // gets a plausible row here, so only the "not called" assertions catch it.
   const prisma: any = {
-    order_cases: { findUnique: jest.fn() },
-    users: { findFirst: jest.fn() },
+    order_cases: { findUnique: jest.fn(async () => ({ id: "outer", ownerAdminId: "outer", status: "open" })) },
+    users: { findFirst: jest.fn(async (args: any) => ({ id: args?.where?.id ?? "outer-admin" })) },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
@@ -36,10 +40,10 @@ beforeEach(() => {
   // is asked cannot tell a filtered query from an unfiltered one, so this one
   // only returns a row when the where carries the filter - dropping it from the
   // query makes the happy path fail for the right reason.
-  prisma.users.findFirst.mockImplementation(async (args: any) =>
+  prisma.__tx.users.findFirst.mockImplementation(async (args: any) =>
     args?.where?.role === "admin" &&
     args?.where?.id &&
-    args?.where?.isDeleted === false &&
+    args?.where?.isDeleted?.not === true &&
     args?.where?.isBlocked === false
       ? { id: args.where.id }
       : null,
@@ -51,7 +55,7 @@ const adminDb = (rows: Array<{ id: string }>) => ({
   users: {
     findMany: jest.fn(async (args: any) =>
       args?.where?.role === "admin" &&
-      args?.where?.isDeleted === false &&
+      args?.where?.isDeleted?.not === true &&
       args?.where?.isBlocked === false
         ? rows
         : [],
@@ -90,7 +94,7 @@ describe("reassigning a case", () => {
   const BUYER = "d".repeat(24);
 
   const call = async (body: any, caseRow: any = { id: CASE_ID, ownerAdminId: OWNER, status: "open" }) => {
-    prisma.order_cases.findUnique.mockResolvedValue(caseRow);
+    prisma.__tx.order_cases.findUnique.mockResolvedValue(caseRow);
     const r = res();
     await reassignCase({ params: { id: CASE_ID }, body, user: { id: OTHER } } as any, r, jest.fn());
     return r;
@@ -117,16 +121,17 @@ describe("reassigning a case", () => {
   });
 
   it("refuses an account that is not an admin", async () => {
-    prisma.users.findFirst.mockResolvedValue(null);
+    prisma.__tx.users.findFirst.mockResolvedValue(null);
 
     const r = await call({ adminId: BUYER });
 
     expect(r.status).toHaveBeenCalledWith(409);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
   });
 
   it("refuses a case that does not exist", async () => {
-    prisma.order_cases.findUnique.mockResolvedValue(null);
+    prisma.__tx.order_cases.findUnique.mockResolvedValue(null);
     const r = res();
     await reassignCase({ params: { id: CASE_ID }, body: { adminId: OTHER }, user: { id: OWNER } } as any, r, jest.fn());
 
@@ -137,15 +142,42 @@ describe("reassigning a case", () => {
     const r = await call({ adminId: OWNER }, { id: CASE_ID, ownerAdminId: OWNER, status: "open" });
 
     expect(r.json).toHaveBeenCalledWith({ reassigned: false, ownerAdminId: OWNER });
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
   });
 
   it("answers 400 for an id that is not an account id", async () => {
     const r = await call({ adminId: "not-an-object-id" });
 
     expect(r.status).toHaveBeenCalledWith(400);
-    expect(prisma.order_cases.findUnique).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("reads the case and the target inside the transaction, never on the outer client", async () => {
+    // The outer client here answers every read with a plausible row, so a read
+    // moved back out of the callback would still produce a 200 and the two
+    // assertions below are what notice. This is the race the per-case owner model
+    // exists to close: a target checked outside the transaction can be blocked or
+    // deleted between the check and the write.
+    const r = await call({ adminId: OTHER });
+
+    expect(r.status).toHaveBeenCalledWith(200);
+    expect(prisma.__tx.order_cases.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.__tx.users.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.order_cases.findUnique).not.toHaveBeenCalled();
+    expect(prisma.users.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("accepts a 24-character hex id in either case", async () => {
+    // The pattern is case-insensitive on purpose: an ObjectId pasted from anywhere
+    // that upper-cases it is still the same account. Dropping the flag turns this
+    // into a 400, which is why the case is asserted here rather than left to the
+    // lower-case ids the other tests happen to use.
+    const upper = "A".repeat(24);
+    const r = await call({ adminId: upper });
+
+    expect(r.status).toHaveBeenCalledWith(200);
+    expect(r.json).toHaveBeenCalledWith({ reassigned: true, ownerAdminId: upper });
   });
 });
 
@@ -158,13 +190,18 @@ describe("the pool is only admins who can still sign in", () => {
     await pickCaseOwner(db, () => 0);
     expect(db.users.findMany.mock.calls[0][0].where).toEqual({
       role: "admin",
-      isDeleted: false,
       isBlocked: false,
+      isDeleted: { not: true },
     });
+    // The pool is read in id order, so the pick is a function of the admins that
+    // exist rather than of whatever order the database returns them in: without
+    // it the same random draw can land on a different admin between two runs and
+    // nothing here would notice.
+    expect(db.users.findMany.mock.calls[0][0].orderBy).toEqual({ id: "asc" });
   });
 
   it("refuses to hand a case to an admin who cannot sign in", async () => {
-    prisma.order_cases.findUnique.mockResolvedValue({
+    prisma.__tx.order_cases.findUnique.mockResolvedValue({
       id: "a".repeat(24),
       ownerAdminId: null,
       status: "open",
@@ -183,11 +220,11 @@ describe("the pool is only admins who can still sign in", () => {
     // The target lookup has to carry the same filter as the pool. Dropping either
     // flag from the query leaves an admin who cannot sign in eligible, and nothing
     // would surface it: the case would sit with an owner who never sees it.
-    expect(prisma.users.findFirst.mock.calls[0][0].where).toEqual({
+    expect(prisma.__tx.users.findFirst.mock.calls[0][0].where).toEqual({
       id: "e".repeat(24),
       role: "admin",
-      isDeleted: false,
       isBlocked: false,
+      isDeleted: { not: true },
     });
     expect(next).not.toHaveBeenCalled();
   });
