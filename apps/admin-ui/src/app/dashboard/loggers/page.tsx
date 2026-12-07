@@ -149,6 +149,14 @@ const LogViewer = () => {
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const pendingLogsRef = useRef<LogMessage[]>([]);
+  // Read from inside the socket handlers rather than closed over. With isPaused
+  // in the effect's dependency list, Pause tore the stream down and opened a new
+  // socket just to stop reading it.
+  const isPausedRef = useRef(isPaused);
+
+  useEffect(() => {
+    isPausedRef.current = isPaused;
+  }, [isPaused]);
 
   const availableSources = useMemo(() => {
     const sources = new Set(logs.map(log => log.source));
@@ -187,19 +195,28 @@ const LogViewer = () => {
   }, [logs, searchTerm, selectedLevels, selectedSources, timeRange]);
 
   useEffect(() => {
+    // One flag for the whole effect. A reconnect timer that fires after unmount
+    // builds a socket on a component that is gone, and its handlers then log
+    // from a page nobody is looking at; closing the socket is not enough on its
+    // own, because the close itself schedules the reconnect.
+    let closed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
     const connectWebSocket = () => {
+      if (closed) return;
       try {
         const socket = new WebSocket(process.env.NEXT_PUBLIC_SOCKET_URI!);
         socketRef.current = socket;
 
         socket.onopen = () => {
+          if (closed) return;
           setIsConnected(true);
           console.log('[LogViewer] Connected to log stream');
         };
 
         socket.onmessage = (event) => {
-          if (isPaused) {
-            return; 
+          if (isPausedRef.current) {
+            return;
           }
 
           try {
@@ -219,32 +236,46 @@ const LogViewer = () => {
           }
         };
 
-        socket.onclose = () => {
+        socket.onclose = (event) => {
+          if (closed) return;
+          // The close is where the reason lives, and it is not an error by
+          // itself: warn, so the browser check (which records console errors as
+          // issues) does not read every close as one.
+          console.warn(
+            `[LogViewer] WebSocket closed: url=${socket.url} code=${event?.code ?? 'none'} readyState=${socket.readyState}`,
+          );
           setIsConnected(false);
-
-
-          setTimeout(connectWebSocket, 3000);
+          reconnectTimer = setTimeout(connectWebSocket, 3000);
         };
 
-        socket.onerror = (error) => {
-          console.error('[LogViewer] WebSocket error:', error);
+        socket.onerror = () => {
+          // The event object serialises to {} - an ErrorEvent keeps its fields on
+          // the prototype - so this line used to say nothing at all, which is why
+          // the refused socket took weeks to find. A refused connect fires error
+          // before close, so there is no close code yet; what is worth printing is
+          // which socket to which address failed, and the close handler prints why.
+          console.error(
+            `[LogViewer] WebSocket error: url=${socket.url} readyState=${socket.readyState}`,
+          );
           setIsConnected(false);
         };
       } catch (error) {
         console.error('[LogViewer] Failed to connect:', error);
         setIsConnected(false);
-        setTimeout(connectWebSocket, 5000);
+        if (!closed) reconnectTimer = setTimeout(connectWebSocket, 5000);
       }
     };
 
     connectWebSocket();
 
     return () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (socketRef.current) {
         socketRef.current.close();
       }
     };
-  }, [isPaused]);
+  }, []);
 
   useEffect(() => {
     const interval = setInterval(() => {
