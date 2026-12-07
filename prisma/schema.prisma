@@ -683,6 +683,9 @@ model shopAnalytics {
 
   countryStats Json?
   cityStats    Json?
+  // { [country]: { [city]: visits } }: the city kept with its country. Rows
+  // written before this field have none and stay unattributable (rows 413, 428).
+  geoStats     Json?
   deviceStats  Json?
 
   lastVisitedAt DateTime

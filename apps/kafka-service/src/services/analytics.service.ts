@@ -116,6 +116,23 @@ const bumpKey = (stats: unknown, key: string) => {
   return next;
 };
 
+// Row 413 / 428. cityStats is keyed by city alone, so a city can never be traced
+// back to its country ("Cairo" the city and "Cairo" elsewhere collide, and the
+// reader cannot say which country a city belongs to). A visit that carries both
+// is also recorded as a pair, geoStats: { [country]: { [city]: visits } }. Old rows
+// have no pairs and stay unattributable; the reader says "Unknown" for them.
+const bumpPair = (stats: unknown, country: string, city: string) => {
+  const source =
+    stats && typeof stats === "object" && !Array.isArray(stats)
+      ? (stats as Record<string, Record<string, number>>)
+      : {};
+  const inner = source[country] && typeof source[country] === "object" ? source[country] : {};
+  return {
+    ...source,
+    [country]: { ...inner, [city]: (Number(inner[city]) || 0) + 1 },
+  };
+};
+
 const writeShopStats = async (event: any, isNewVisitor: boolean) => {
   const country = typeof event.country === "string" ? event.country : null;
   const city = typeof event.city === "string" ? event.city : null;
@@ -127,6 +144,7 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
       select: {
         countryStats: true,
         cityStats: true,
+        geoStats: true,
         deviceStats: true,
         updatedAt: true,
       },
@@ -144,6 +162,9 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
     if (city) {
       data.cityStats = bumpKey(existing?.cityStats, city);
     }
+    if (country && city) {
+      data.geoStats = bumpPair(existing?.geoStats, country, city);
+    }
     if (device) {
       data.deviceStats = bumpKey(existing?.deviceStats, device);
     }
@@ -157,6 +178,7 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
             lastVisitedAt,
             countryStats: country ? { [country]: 1 } : {},
             cityStats: city ? { [city]: 1 } : {},
+            geoStats: country && city ? { [country]: { [city]: 1 } } : {},
             deviceStats: device ? { [device]: 1 } : {},
           },
         });
@@ -186,6 +208,9 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
     }
     if (existing.cityStats != null) {
       guard.cityStats = { equals: existing.cityStats };
+    }
+    if (existing.geoStats != null) {
+      guard.geoStats = { equals: existing.geoStats };
     }
     if (existing.deviceStats != null) {
       guard.deviceStats = { equals: existing.deviceStats };
