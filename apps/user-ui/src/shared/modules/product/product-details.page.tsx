@@ -652,20 +652,22 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                     <span>Chat Now</span>
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-4 text-center border-t pt-4">
-                  <div>
+                {/* shops.ratings is the stored average of the shop's standing
+                    reviews, out of 5 (packages/libs/ratings/standing-reviews.ts:118),
+                    and 0 when nobody has rated the shop. It is printed as it is
+                    stored, and the cell is left out at 0: a shop nobody has rated
+                    yet shows no rating rather than a 0 or a number nobody measured.
+                    The two figures that used to sit beside it - ship on time and
+                    chat response - were typed-in literals with no metric anywhere
+                    in the tree, so they could not have been bound to anything. */}
+                {productDetails?.Shop?.ratings > 0 && (
+                  <div className="text-center border-t pt-4">
                     <p className="text-xs text-gray-500">Seller Rating</p>
-                    <p className="font-semibold">88%</p>
+                    <p className="font-semibold">
+                      {Number(productDetails.Shop.ratings).toFixed(1)} / 5
+                    </p>
                   </div>
-                  <div>
-                    <p className="text-xs text-gray-500">Ship on Time</p>
-                    <p className="font-semibold">100%</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-500">Chat Response</p>
-                    <p className="font-semibold">100%</p>
-                  </div>
-                </div>
+                )}
                 <div className="text-center mt-4 border-t pt-4">
                   <Link
                     href={`/shop/${productDetails?.Shop.id}`}
