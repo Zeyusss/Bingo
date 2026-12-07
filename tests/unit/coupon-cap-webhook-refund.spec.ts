@@ -92,6 +92,9 @@ beforeEach(() => {
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
+  // The completion path's own answer, in the type it returns: this run settled
+  // the money, so the webhook may ack the event.
+  handlePaidOrderCannotComplete.mockResolvedValue("refunded");
 });
 
 it("refunds the paid session instead of completing it at the full price", async () => {
@@ -111,4 +114,37 @@ it("refunds the paid session instead of completing it at the full price", async 
   // Answered 200 so the provider stops redelivering an event this run settled.
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json).toHaveBeenCalledWith({ received: true });
+});
+
+// The one ending that must not be acked. A case holds the order's money, so
+// nothing was refunded and nothing was closed; marking the event processed would
+// tell Stripe to stop retrying a charged card with no path back to it.
+it("does not acknowledge a session a case holds, and hands the event claim back", async () => {
+  completeOrders.mockRejectedValue(new CouponCapReachedError("SAVE10", "o1", "cap"));
+  handlePaidOrderCannotComplete.mockResolvedValue("held");
+
+  const { res } = await run();
+
+  expect(handlePaidOrderCannotComplete).toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({ received: false });
+  expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  // Handed back on purpose: the retry that follows within the minute would
+  // otherwise read a live claim and be answered 200, which is the same loss.
+  expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
+});
+
+// The provider could not be read before refunding, so nothing was sent on a
+// guess and nothing was queued. Acknowledging this would drop the redelivery the
+// branch depends on, exactly like the held case.
+it("does not acknowledge a session whose payment could not be read", async () => {
+  completeOrders.mockRejectedValue(new CouponCapReachedError("SAVE10", "o1", "cap"));
+  handlePaidOrderCannotComplete.mockResolvedValue("unread");
+
+  const { res } = await run();
+
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(res.json).toHaveBeenCalledWith({ received: false });
+  expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+  expect(cache.del).toHaveBeenCalledWith("stripe-event:evt_1");
 });
