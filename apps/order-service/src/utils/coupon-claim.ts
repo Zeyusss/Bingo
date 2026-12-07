@@ -19,7 +19,9 @@ export const CLAIM_TTL_MS = 20 * 60 * 1000;
 // checkout it belongs to can still be paid.
 export const CLAIM_GRACE_MS = 5 * 60 * 1000;
 
-export type ClaimRefusal = "per-user" | "cap";
+// "no-user" is not a limit being hit: the claim cannot be attributed to a
+// buyer at all. It is a separate answer so the checkout can say what is true.
+export type ClaimRefusal = "per-user" | "cap" | "no-user";
 
 export type ClaimResult =
   | { ok: true; claimId: string; expiresAt: Date }
@@ -56,6 +58,10 @@ const takeUserUse = async ({
   userId: string;
   perUserLimit: number;
 }): Promise<boolean> => {
+  // Prisma drops an undefined field from a where clause, so this update would
+  // not filter on nothing - it would filter on the coupon alone and move every
+  // buyer's allowance for that code. Refuse instead.
+  if (!userId) return false;
   const taken = await prisma.coupon_user_usage.updateMany({
     where: { couponId, userId, count: { lt: perUserLimit } },
     data: { count: { increment: 1 } },
@@ -91,7 +97,7 @@ export const ensureCouponUsageDocument = async ({
   ownSessions?: string[];
   now?: number;
 }): Promise<void> => {
-  if (perUserLimit == null) return;
+  if (perUserLimit == null || !userId) return;
   const existing = await prisma.coupon_user_usage.findUnique({
     where: { couponId_userId: { couponId, userId } },
     select: { id: true },
@@ -136,6 +142,9 @@ export const giveBackCouponUse = async ({
   couponId: string;
   userId: string;
 }) => {
+  // Same reason as takeUserUse: without a user id this where clause matches the
+  // coupon alone and would hand back a use on every buyer's allowance for it.
+  if (!userId) return;
   await prisma.coupon_user_usage.updateMany({
     where: { couponId, userId, count: { gt: 0 } },
     data: { count: { decrement: 1 } },
@@ -160,6 +169,7 @@ export const retakeCouponUse = async ({
   couponId: string;
   userId: string;
 }) => {
+  if (!userId) return;
   await prisma.coupon_user_usage.updateMany({
     where: { couponId, userId },
     data: { count: { increment: 1 } },
@@ -197,6 +207,11 @@ export const claimCouponForCheckout = async ({
   expiresAt?: Date;
   now?: number;
 }): Promise<ClaimResult> => {
+  // A claim belongs to one buyer: the row it writes carries userId, and every
+  // filter below narrows on it. Without one, Prisma drops the field and the
+  // filters widen to the whole coupon, so there is nothing safe to do here.
+  if (!userId) return { ok: false, reason: "no-user" };
+
   const expiresAt = expiresAtInput ?? new Date(now + CLAIM_TTL_MS);
   const ownSessions = [sessionId, replacedSessionId].filter(
     (id): id is string => Boolean(id),

@@ -6,7 +6,9 @@ import {
   claimCouponForCheckout,
   convertCouponClaim,
   ensureCouponUsageDocument,
+  giveBackCouponUse,
   releaseCouponClaim,
+  retakeCouponUse,
   sweepExpiredCouponClaims,
 } from "../../apps/order-service/src/utils/coupon-claim";
 
@@ -517,5 +519,42 @@ describe("a counter that is already at the limit", () => {
 
     expect(claim).toEqual({ ok: false, reason: "per-user" });
     expect(prisma.coupon_user_usage.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("a coupon use with no buyer attached", () => {
+  it("refuses the claim instead of filtering on the coupon alone", async () => {
+    // Prisma drops an undefined field from a where clause, so every filter in
+    // here would have narrowed to the coupon and moved every buyer's allowance
+    // for it. Nothing is written and the answer is not a limit being hit.
+    const { prisma, store } = makePrisma({});
+
+    const result = await claimCouponForCheckout({
+      prisma,
+      couponId: "c1",
+      userId: undefined as any,
+      sessionId: "s1",
+      perUserLimit: 1,
+    });
+
+    expect(result).toEqual({ ok: false, reason: "no-user" });
+    expect(prisma.coupon_user_usage.updateMany).not.toHaveBeenCalled();
+    expect(prisma.coupon_claims.upsert).not.toHaveBeenCalled();
+    expect(store.claims).toHaveLength(0);
+  });
+
+  it("does not give a use back, or take one, when there is no user to move it for", async () => {
+    const { prisma, store } = makePrisma({
+      claims: [
+        { id: "claim-1", couponId: "c1", userId: "u1", sessionId: "s1", expiresAt: new Date(Date.now() + 60000) },
+      ],
+    });
+    store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
+
+    await giveBackCouponUse({ prisma, couponId: "c1", userId: undefined as any });
+    await retakeCouponUse({ prisma, couponId: "c1", userId: undefined as any });
+
+    expect(prisma.coupon_user_usage.updateMany).not.toHaveBeenCalled();
+    expect(store.usages).toEqual([{ couponId: "c1", userId: "u1", count: 1 }]);
   });
 });
