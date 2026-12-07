@@ -113,6 +113,32 @@ const bumpKey = (stats: unknown, key: string) => {
   return next;
 };
 
+// Row 428. country and city arrive from the browser, and they become KEYS in one
+// Mongo document per shop. A client that sends a new random string each time grows
+// that document without bound until it hits the 16 MB ceiling, and the shop's
+// analytics stop being writable. So a key must look like a place name (letters,
+// marks, spaces, apostrophes, hyphens, at most 64 characters; dots are dropped
+// because a dot in a field name is a path in Mongo), and the number of distinct
+// keys is capped. Anything that fails either test is counted under "Unknown", or
+// "Other" once the cap is full, so the visit still counts and the document stays
+// bounded. The value is the place's name as the client's geolocation reports it
+// (a country name, not an ISO code), so the shape check is on characters.
+export const MAX_COUNTRIES = 250;
+export const MAX_CITIES_PER_COUNTRY = 500;
+export const MAX_CITIES_TOTAL = 2000;
+const PLACE_NAME = /^[\p{L}\p{M}][\p{L}\p{M} '\-]{0,63}$/u;
+
+export const placeKey = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/\./g, "").replace(/\s+/g, " ").trim();
+  return PLACE_NAME.test(trimmed) ? trimmed : "Unknown";
+};
+
+const capKey = (stats: unknown, key: string, max: number) => {
+  const source = stats && typeof stats === "object" && !Array.isArray(stats) ? (stats as object) : {};
+  return key in source || Object.keys(source).length < max ? key : "Other";
+};
+
 // Row 413 / 428. cityStats is keyed by city alone, so a city can never be traced
 // back to its country ("Cairo" the city and "Cairo" elsewhere collide, and the
 // reader cannot say which country a city belongs to). A visit that carries both
@@ -131,8 +157,8 @@ const bumpPair = (stats: unknown, country: string, city: string) => {
 };
 
 const writeShopStats = async (event: any, isNewVisitor: boolean) => {
-  const country = typeof event.country === "string" ? event.country : null;
-  const city = typeof event.city === "string" ? event.city : null;
+  const rawCountry = placeKey(event.country);
+  const rawCity = placeKey(event.city);
   const device = typeof event.device === "string" ? event.device : null;
 
   for (let attempt = 1; attempt <= MAX_STATS_ATTEMPTS; attempt++) {
@@ -147,6 +173,8 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
       },
     });
 
+    const country = rawCountry ? capKey(existing?.countryStats, rawCountry, MAX_COUNTRIES) : null;
+    const city = rawCity ? capKey(existing?.cityStats, rawCity, MAX_CITIES_TOTAL) : null;
     const lastVisitedAt = new Date();
     const data: Record<string, any> = { lastVisitedAt };
 
@@ -160,7 +188,10 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
       data.cityStats = bumpKey(existing?.cityStats, city);
     }
     if (country && city) {
-      data.geoStats = bumpPair(existing?.geoStats, country, city);
+      const geo = existing?.geoStats as Record<string, Record<string, number>> | null | undefined;
+      const pairCountry = capKey(geo, country, MAX_COUNTRIES);
+      const pairCity = capKey(geo?.[pairCountry], city, MAX_CITIES_PER_COUNTRY);
+      data.geoStats = bumpPair(geo, pairCountry, pairCity);
     }
     if (device) {
       data.deviceStats = bumpKey(existing?.deviceStats, device);
