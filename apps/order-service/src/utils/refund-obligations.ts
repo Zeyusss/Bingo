@@ -210,6 +210,10 @@ export const drainRefundObligationBySession = async (
   // money that has already gone back is not paid a second time.
   const refundStatusOf = (id: string) =>
     (candidates ?? []).find((row: any) => row.id === id)?.refundStatus;
+  // Which write a row is offered to, decided from the read. The write's own where
+  // decides what it may actually touch (row 820): a row whose state changed since
+  // the read is refused by the write it was offered to, and the other write's
+  // clause is what picks it up.
   const statusOnly = toClose.filter((id) => CLOSED_BY_STATUS_ONLY.includes(refundStatusOf(id)));
   const toQueue = toClose.filter((id) => !statusOnly.includes(id));
   // One clause per write, because the two answer different questions. Both keep
@@ -225,10 +229,14 @@ export const drainRefundObligationBySession = async (
 
   const queued = toQueue.length
     ? await db.orders.updateMany({
-        // An order whose refund started between the read and this write must not
-        // be rewritten as owed, so the queuing write asks the drain's own
-        // question: no refund decision on the row at all.
-        where: closeWhere(toQueue, refundNotDecided),
+        // No refund decision on the row at all, asked here rather than inherited
+        // from the read above (row 820). The read has to let a pending order
+        // through so the status-only write can close it, and the queuing write
+        // used the same clause - so an order whose refund started between the two
+        // still matched, and a refund that was already moving was queued a second
+        // time with a note saying this drain queued it. The write is where the
+        // state is decided, so the write asks its own question.
+        where: closeWhere(toQueue, refundDecidedAtAll),
         data: {
           status: "Cancelled",
           refundStatus: "pending",
@@ -237,11 +245,16 @@ export const drainRefundObligationBySession = async (
         },
       })
     : { count: 0 };
-  const cancelledOnly = statusOnly.length
+  const cancelledOnly = toClose.length
     ? await db.orders.updateMany({
-        // And this one names the two states it may close, so a refund that became
-        // a hand payout or a bank dispute since the read is left where it is.
-        where: closeWhere(statusOnly, refundInClosedState),
+        // Every candidate, not only the ones the read saw in one of these two
+        // states: a row whose refund started after the read was refused by the
+        // write above and has to be closed by one of the two, or it is left in
+        // pending_payment with a refund queued and nothing that selects it
+        // (settle-pending-refund.cli.ts:30 wants Cancelled). This clause names the
+        // two states it may close, so a row that became a hand payout or a bank
+        // dispute since the read is still left where it is.
+        where: closeWhere(toClose, refundInClosedState),
         data: { status: "Cancelled", updatedAt: now },
       })
     : { count: 0 };
