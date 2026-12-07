@@ -4092,14 +4092,25 @@ const notifyCancellation = async (
   // did it acts on something false: they read it as the buyer changing their
   // mind, not as the platform closing the order.
   by: "buyer" | "operator" = "buyer",
+  // The write that records the refund on the order failed, so the order says
+  // nothing about it. The outcome is what the provider did, and the notices still
+  // go out; what the seller must not read is "the payment was refunded" about a
+  // record that does not carry it. The dispute path already refuses to say that
+  // for the same condition, in the same words.
+  refundRecorded = true,
 ) => {
   const byOperator = by === "operator";
   const sellerTitle = byOperator ? "Order cancelled by our team" : "Order cancelled by the buyer";
   const sellerByLine = byOperator
     ? "was cancelled by our team, not by the buyer."
     : "was cancelled by the buyer.";
-  const sellerRefundLine =
-    refund === "refunded"
+  // Only where a refund was actually owed. On an order where nothing was paid the
+  // failed write has no refund to record, and sending the seller to record one
+  // would hand them a task that does not exist - the same condition the admin
+  // alert uses.
+  const sellerRefundLine = !refundRecorded && refund !== "none"
+    ? "The refund has not been recorded on the order yet, so a person has to check it and record it."
+    : refund === "refunded"
       ? "The payment was refunded."
       : refund === "pending"
         ? "Its refund has not been confirmed yet."
@@ -4111,7 +4122,15 @@ const notifyCancellation = async (
   // path and the job both keep watching a pending refund, so it passes the
   // default follow-up: the confirmation notice the message promises is one the
   // sweep sends.
-  const buyerCopy = buyerRefundCopy[refund]({ orderId: order.id, by, method: refundMethodFor(order) });
+  // The buyer reads one sentence and has no way to check it, so the flag goes to
+  // their copy too: a refund the order does not record is money nothing is
+  // tracking, and telling them it is done is the one thing this must not say.
+  const buyerCopy = buyerRefundCopy[refund]({
+    orderId: order.id,
+    by,
+    method: refundMethodFor(order),
+    unrecorded: !refundRecorded,
+  });
 
 
   try {
@@ -4887,7 +4906,7 @@ export const cancelOrder = async (
 
     // The seller finds out from the buyer's notification, not from us: their
     // dashboard, their stock and their payout all change without a word.
-    await notifyCancellation(order, actorId, outcome, by);
+    await notifyCancellation(order, actorId, outcome, by, refundRecorded);
 
     // The operator's action is recorded as an admin action, with the id of the
     // order and what the money did. The reason itself stays on the order: the
