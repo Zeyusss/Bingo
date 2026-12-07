@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { resolveCouponFromDb } from "./resolve-coupon";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { resolveVariant } from "./variant-key";
+import { sumLineAmounts } from "./money";
 
 export interface CartLineInput {
   id: string;
@@ -225,10 +226,10 @@ export async function resolveCartFromDb(
     }
   }
 
-  const subtotal = resolved.reduce(
-    (sum, line) => sum + line.quantity * line.sale_price,
-    0,
-  );
+  // The raw sum, unrounded: the session total rounds it once (row 500), and the
+  // order rows round the same sums per shop, so the rounding stays with the site
+  // that knows which of the two it is.
+  const subtotal = sumLineAmounts(resolved);
 
   return { cart: resolved, subtotal };
 }
