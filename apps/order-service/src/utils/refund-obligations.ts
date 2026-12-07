@@ -131,7 +131,7 @@ export const drainRefundObligation = async (
     : closed?.count > 0
       ? "drained"
       : "nothing_owed";
-  await tx.refund_obligations.updateMany({
+  const stamped = await tx.refund_obligations.updateMany({
     where: { id: obligation.id },
     // A row that is waiting again must not read as though it was drained by
     // someone: the stamps come off with the status.
@@ -139,5 +139,18 @@ export const drainRefundObligation = async (
       ? { status: "held", drainOutcome: outcome, drainedAt: null, drainedByCaseId: null }
       : { status: "drained", drainOutcome: outcome },
   });
+  // The claim's count is read above and so is this one. The row was read and
+  // claimed inside this transaction, and nothing in this file or in its one
+  // caller deletes a refund_obligations row, so a stamp that matches nothing
+  // means the row went between the claim and here. Unread, that closed the
+  // session's orders and left the outcome unrecorded: a drain that reported
+  // success over a row that no longer existed. Throwing rolls the transaction
+  // back, so the caller retries or fails with the reason rather than recording a
+  // drain that never landed.
+  if (stamped?.count !== 1) {
+    throw new Error(
+      `The refund obligation for session ${order.sessionId} was claimed and then could not be stamped: the row is gone. The drain wrote nothing.`,
+    );
+  }
   return { outcome, sessionId: order.sessionId };
 };
