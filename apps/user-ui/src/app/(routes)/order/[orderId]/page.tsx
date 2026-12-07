@@ -9,6 +9,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { orderAfterCancel, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
+import { discountReason } from "apps/user-ui/src/shared/order-discount";
 
 // The status words live in packages/utils/order-status.ts, where the seller's
 // screens read the same map. Only Paid is green: an order that has not been
@@ -55,6 +56,9 @@ const page = () => {
   // on status === "Paid" rather than on pending_payment, so a status added later
   // cannot start claiming it was paid.
   const paid = order?.status === "Paid";
+  // One figure and the reason it can be smaller than the coupon's face value.
+  // The applied amount is printed with the currency; this is the note beside it.
+  const discountNote = order ? discountReason(order.discountAmount, order.couponCode) : null;
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -462,11 +466,8 @@ const page = () => {
           <p>
             <span className="font-semibold">Discount Applied :</span>{" "}
             <span className="text-green-700">
-              -{formatEgp(order.discountAmount)}(
-              {order.couponCode?.discountType === "percentage"
-                ? `${order.couponCode.discountValue}`
-                : `${order.couponCode.discountValue} EGP`}{" "}
-              off )
+              -{formatEgp(order.discountAmount)}
+              {discountNote ? ` (${discountNote})` : ""}
             </span>
           </p>
         )}
