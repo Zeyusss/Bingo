@@ -241,7 +241,7 @@ export default function VisitorAnalytics() {
                   {topCountry.country}
                 </div>
                 <div className="text-sm text-gray-700 mb-2">
-                  {topCountry.visitors.toLocaleString()} visitors
+                  {topCountry.visitors.toLocaleString()} visits
                 </div>
                 <div className="flex items-center gap-4 text-xs text-gray-500">
                   {typeof topCountry.states === "number" && (
@@ -278,7 +278,7 @@ export default function VisitorAnalytics() {
                   {topState.state}
                 </div>
                 <div className="text-sm text-gray-700 mb-2">
-                  {topState.visitors.toLocaleString()} visitors
+                  {topState.visitors.toLocaleString()} visits
                 </div>
                 {topState.country !== "Unknown" && (
                   <div className="text-xs text-gray-500">{topState.country}</div>
@@ -292,7 +292,7 @@ export default function VisitorAnalytics() {
               <div className="flex items-center gap-2">
                 <BarChart3 className="h-4 w-4 text-gray-600" />
                 <h4 className="font-semibold text-gray-900">
-                  Countries by Visitors
+                  Countries by Visits
                 </h4>
               </div>
               {countries.map((country, index) => (
@@ -314,7 +314,7 @@ export default function VisitorAnalytics() {
                         {country.country}
                       </div>
                       <div className="text-sm text-gray-500">
-                        {country.visitors.toLocaleString()} visitors
+                        {country.visitors.toLocaleString()} visits
                         {Array.isArray(country.cities) &&
                           ` • ${getCityCount(country.cities)} cities`}
                       </div>
@@ -359,7 +359,7 @@ export default function VisitorAnalytics() {
                       <div className="text-sm text-gray-500">
                         {location.country !== "Unknown" &&
                           `${location.country} • `}
-                        {location.visitors.toLocaleString()} visitors
+                        {location.visitors.toLocaleString()} visits
                       </div>
                     </div>
                   </div>
