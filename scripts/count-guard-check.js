@@ -509,7 +509,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
       "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
-    fnHash: "66f2cb099e42a6d9",
+    fnHash: "3fce240ad5f0789e",
   },
   {
     rule: "A",
