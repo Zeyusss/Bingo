@@ -128,7 +128,25 @@ export const drainRefundObligationBySession = async (
       ...(input.caseId ? { drainedByCaseId: input.caseId } : {}),
     },
   });
-  if (claimed?.count !== 1) return { outcome: "nothing_owed" };
+  if (claimed?.count !== 1) {
+    // A zero here is three different things and only two of them are success:
+    // the row was already drained, another drain took it at the same moment, or
+    // the row this drain read is not there any more. The first two leave nothing
+    // for this caller to do. The third means the session has lost its record, and
+    // answering nothing_owed would report that as done. One read says which: the
+    // row's status tells the two successes apart from nothing at all, so the
+    // common path pays nothing and the rare one is not swallowed.
+    const after = await db.refund_obligations.findUnique({
+      where: { id: obligation.id },
+      select: { status: true },
+    });
+    if (!after) {
+      throw new Error(
+        `The refund obligation for session ${input.sessionId} was read as held and then could not be claimed: the row is gone. Nothing was closed.`,
+      );
+    }
+    return { outcome: "nothing_owed" };
+  }
 
   // What this drain may close: the session's orders no case holds, minus the one
   // this decision decided, minus any order a case has ever been opened on. A
