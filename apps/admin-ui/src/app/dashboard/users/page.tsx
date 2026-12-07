@@ -614,6 +614,13 @@ const UsersPage = () => {
         </div>
       </div>
 
+      {/* Both boxes narrow the list to one kind of row rather than adding a kind
+          to it: deleted accounts are hidden until "Only Deleted" is ticked, and
+          blocked accounts are already in the default list (the API does not
+          filter them out, and the Status column shows them), so ticking "Only
+          Blocked" is how an admin asks "who is blocked?". The labels say "Only"
+          because "Show" read as "add these to the list", which is not what
+          either box does. */}
       <div className="flex items-center gap-4 mb-2">
         <div className="flex items-center gap-2">
           <input
@@ -623,7 +630,7 @@ const UsersPage = () => {
             id="show-deleted-toggle"
           />
           <label htmlFor="show-deleted-toggle" className="text-sm">
-            Show Deleted
+            Only Deleted
           </label>
         </div>
         <div className="flex items-center gap-2">
@@ -634,7 +641,7 @@ const UsersPage = () => {
             id="show-blocked-toggle"
           />
           <label htmlFor="show-blocked-toggle" className="text-sm">
-            Show Blocked
+            Only Blocked
           </label>
         </div>
       </div>
