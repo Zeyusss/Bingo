@@ -59,6 +59,37 @@ const ensureConnected = () => {
   return connecting;
 };
 
+// Row 886. An event that never reaches the topic is the same loss rows 575, 679 and
+// 878 are about, one hop earlier in the pipeline, and it left no trace at all: this
+// handler answered 200 and said nothing on either path, and the kafkajs client is
+// built with logLevel NOTHING (packages/libs/kafka/index.ts), so nothing underneath
+// said anything either.
+//
+// The page must never break, so both paths still answer 200. What changes is that both
+// now say what was lost, and a lost-event line is only worth having if it says which
+// shop lost what - so it carries the action and the shop or product the event was
+// about.
+const eventCoordinates = (event: Record<string, string>) =>
+  [
+    `action=${event.action}`,
+    event.shopId ? `shop=${event.shopId}` : null,
+    event.productId ? `product=${event.productId}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+// The disabled path discards every event, so it says so once per process: a line per
+// event would bury the first one under the same sentence. The event it noticed is
+// named in it, so the line still answers "which shop lost what".
+let saidKafkaDisabled = false;
+const noteKafkaDisabled = (event: Record<string, string>) => {
+  if (saidKafkaDisabled) return;
+  saidKafkaDisabled = true;
+  console.warn(
+    `[product-service] analytics events are being discarded: Kafka is disabled for this deployment (KAFKA_ENABLED=false, or no KAFKA_API_KEY), so no storefront event is being recorded. The first one discarded was ${eventCoordinates(event)}.`,
+  );
+};
+
 /**
  * Records a storefront event for the logged-in user. The user id always comes
  * from the verified session, never from the request body, so nobody can add
@@ -164,7 +195,10 @@ export const trackEvent = async (req: any, res: Response) => {
     }
   }
 
-  if (!kafkaEnabled) return res.status(200).json({ status: "ok" });
+  if (!kafkaEnabled) {
+    noteKafkaDisabled(event);
+    return res.status(200).json({ status: "ok" });
+  }
   try {
     await ensureConnected();
     await producer.send({
@@ -172,8 +206,13 @@ export const trackEvent = async (req: any, res: Response) => {
       messages: [{ value: JSON.stringify(event) }],
     });
     return res.status(200).json({ status: "ok" });
-  } catch {
-    // Analytics must never break the page.
+  } catch (error) {
+    // Analytics must never break the page. A dropped event is still a loss, and this
+    // is the only place that can say so.
+    console.warn(
+      `[product-service] the ${eventCoordinates(event)} event was not published to users-events and is lost:`,
+      error,
+    );
     return res.status(200).json({ status: "ok" });
   }
 };
