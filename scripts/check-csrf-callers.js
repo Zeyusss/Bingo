@@ -483,9 +483,10 @@ const splitAllowlisted = (root, undecided) => {
           candidate.file === call.file &&
           typeof candidate.call === "string" &&
           normalise(candidate.call) === normalise(call.text) &&
-          // A file can hold two identically worded calls; the line is what tells
-          // them apart, and an entry that names one does not clear the other.
-          (candidate.line === undefined || candidate.line === call.line),
+          // A file can hold two identically worded calls, and the line is the only
+          // thing that tells them apart. An entry with no line cleared every one of
+          // them, so the line is required and an entry without it clears nothing.
+          candidate.line === call.line,
       );
     if (hit.length === 1) {
       matches[hit[0].position] += 1;
@@ -502,12 +503,22 @@ const splitAllowlisted = (root, undecided) => {
   // guards.js already fails on an entry that matches no route; the same rule here.
   const unused = entries
     .map((entry, position) => ({ entry, position }))
-    .filter(({ position }) => matches[position] === 0)
+    .filter(({ entry, position }) => Number.isInteger(entry.line) && matches[position] === 0)
     .map(({ entry }) => `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" matches no call`);
+  // An entry without a line is reported on its own, because the defect is the
+  // missing key rather than a stale entry: it clears every call in the file
+  // worded the same way, which is a review of none of them.
+  const unkeyed = entries
+    .filter((entry) => !Number.isInteger(entry.line))
+    .map(
+      (entry) =>
+        `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" has no line, so it would clear every call worded the same way in that file`,
+    );
   return {
     undecided: open,
     allowedUndecided: allowed,
     unusedAllowlist: unused,
+    unkeyedAllowlist: unkeyed,
     undecidedRaw: undecided,
   };
 };
@@ -537,7 +548,18 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${result.unusedAllowlist.length} allowlist entr(ies) match no call, so they clear nothing and are not a review:`);
     for (const entry of result.unusedAllowlist) err(`  ! ${entry}`);
   }
-  if (result.violations.length || result.undecided.length || result.unusedAllowlist.length) return 1;
+  if (result.unkeyedAllowlist.length) {
+    err(`${result.unkeyedAllowlist.length} allowlist entr(ies) carry no line, so they are not a review of any one call:`);
+    for (const entry of result.unkeyedAllowlist) err(`  ! ${entry}`);
+  }
+  if (
+    result.violations.length ||
+    result.undecided.length ||
+    result.unusedAllowlist.length ||
+    result.unkeyedAllowlist.length
+  ) {
+    return 1;
+  }
   out("every caller of a guarded write sends a token");
   return 0;
 };

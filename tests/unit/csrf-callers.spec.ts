@@ -100,17 +100,50 @@ describe("the caller scan", () => {
     fs.writeFileSync(
       path.join(root, "scripts/csrf-callers-allowlist.json"),
       JSON.stringify([
-        { file: "apps/demo-ui/src/opaqueTarget.ts", call: "someOtherCall()", reason: "stale entry" },
+        { file: "apps/demo-ui/src/opaqueTarget.ts", call: "someOtherCall()", line: 999, reason: "stale entry" },
       ]),
     );
 
     const result = scanCsrfCallers(root);
-    const codes: number[] = [];
     const code = report(root, () => undefined, () => undefined);
 
     expect(result.unusedAllowlist.length).toBe(1);
     expect(code).toBe(1);
-    codes.length = 0;
+  });
+
+  it("fails an allowlist entry with no line, which would clear every call worded the same", () => {
+    // Two identically worded calls in one file, and one entry without a line: it
+    // cleared both and the run passed, so one review answered for two calls - and
+    // for every other call someone words the same way later.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-unkeyed-"));
+    materialise(FIXTURES, root);
+    fs.writeFileSync(
+      path.join(root, "apps/demo-ui/src/twinCalls.ts"),
+      [
+        'export const pokeA = (url: string) => fetch(`${url}/poke`, { method: "POST" });',
+        'export const pokeB = (url: string) => fetch(`${url}/poke`, { method: "POST" });',
+        "",
+      ].join("\n"),
+    );
+
+    // The text the scan records for the call, so the entry is worded exactly as a
+    // reviewer would copy it.
+    const first = scanCsrfCallers(root);
+    const call = first.undecidedRaw[0].text;
+
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([{ file: "apps/demo-ui/src/twinCalls.ts", call, reason: "reviewed as safe" }]),
+    );
+
+    const result = scanCsrfCallers(root);
+    const code = report(root, () => undefined, () => undefined);
+
+    expect(result.unkeyedAllowlist.length).toBe(1);
+    expect(result.allowedUndecided).toEqual([]);
+    expect(result.undecided.length).toBe(2);
+    expect(code).toBe(1);
   });
 
   it("counts a block-bodied wrapper only when the call forwards its parameter", () => {
