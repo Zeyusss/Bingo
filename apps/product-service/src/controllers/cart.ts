@@ -486,6 +486,38 @@ export const removeFromCart = async (req: Request, res: Response) => {
     // on screen. So the refusal is only for a click whose line was already gone
     // when the request arrived.
     if (!removed?.count && lineWhenItArrived.length === 0) {
+      // The line the request named was not there when the request arrived. The
+      // product may still be in the cart under a different key: a buyer who holds
+      // it as the no-options line and asks to remove the "M" line gets a refusal
+      // for a product that is on their cart page, and nothing tells the client
+      // what to reconcile. One more read, for this user and this product with no
+      // key filter, says which keys are there.
+      //
+      // The userId in that filter is load-bearing. Without it the answer would
+      // name another buyer's keys, and a key is a line in a cart.
+      //
+      // No key given means the delete above already covered every key of the
+      // product, so a zero count there means the product is not in the cart at
+      // all and this read would come back empty: skipped, not paid for.
+      const otherLines = variantKey === undefined
+        ? []
+        : await prisma.cart_items.findMany({
+            where: { userId, productId },
+            select: { variantKey: true }
+          });
+
+      if (otherLines.length > 0) {
+        // 409, not 400: the request was well formed and the line really is gone,
+        // but the product is present under keys the request did not name, and the
+        // client can only act on that if the answer names them.
+        return res.status(409).json({
+          success: false,
+          code: 'CART_LINE_UNDER_OTHER_KEY',
+          message: 'That line is not in your cart, but this product is, under another option',
+          variantKeys: otherLines.map((line: any) => line.variantKey ?? '')
+        });
+      }
+
       // 400 with a code, not a 404: 404 in this file already means "Product not
       // found" at both of its uses, and this is a request the server understood
       // and refused, the same shape as the INVALID_OPTIONS refusal above.
@@ -496,9 +528,13 @@ export const removeFromCart = async (req: Request, res: Response) => {
       });
     }
 
+    // The count goes back with the success: zero here means the prune above took
+    // the line the buyer clicked, so the client can tell "the line you clicked was
+    // already gone" from "a line was removed" instead of inferring it.
     return res.json({
       success: true,
-      message: 'Item removed from cart successfully'
+      message: 'Item removed from cart successfully',
+      removed: removed?.count ?? 0
     });
   } catch (error: any) {
     console.error('Error removing from cart:', error);
