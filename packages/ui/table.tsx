@@ -5,7 +5,26 @@ const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement>
 >(({ className, ...props }, ref) => (
-  <div className="relative w-full overflow-auto">
+  // The shadows are the only thing that says a table scrolls sideways: they are
+  // drawn at the content edges (background-attachment: local) and covered by the
+  // container edges (scroll), so a shadow appears only on a side that actually
+  // has more table past it. Without them a wide table looks like a table that
+  // simply ends at the card's edge.
+  <div
+    className="relative w-full overflow-auto"
+    style={{
+      backgroundImage: [
+        "linear-gradient(to right, rgba(0,0,0,0.10), rgba(0,0,0,0))",
+        "linear-gradient(to left, rgba(0,0,0,0.10), rgba(0,0,0,0))",
+        "radial-gradient(farthest-side at 0 50%, rgba(0,0,0,0.16), rgba(0,0,0,0))",
+        "radial-gradient(farthest-side at 100% 50%, rgba(0,0,0,0.16), rgba(0,0,0,0))",
+      ].join(", "),
+      backgroundPosition: "0 0, 100% 0, 0 0, 100% 0",
+      backgroundRepeat: "no-repeat",
+      backgroundSize: "40px 100%, 40px 100%, 14px 100%, 14px 100%",
+      backgroundAttachment: "local, local, scroll, scroll",
+    }}
+  >
     <table
       ref={ref}
       className={cn("w-full caption-bottom text-sm", className)}
