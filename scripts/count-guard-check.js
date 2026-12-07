@@ -3,20 +3,34 @@
 //
 // Two rules, because Prisma's plural and singular writes fail differently:
 //
-//  A. updateMany / deleteMany return a count. Under a state guard a zero match
-//     is a silent no-op: the write did nothing and the code carries on as if it
-//     had. Row 584's second half was exactly this - a case settle wrote the
-//     order where refundStatus "manual_pending", never read the count, and
-//     recorded the ledger and the case status anyway.
+//  A. updateMany / deleteMany return a count. Under a state guard or not, a
+//     zero match is a silent no-op: the write did nothing and the code carries
+//     on as if it had. Row 584's second half was exactly this - a case settle
+//     wrote the order where refundStatus "manual_pending", never read the
+//     count, and recorded the ledger and the case status anyway. The "or not"
+//     is deliberate and was argued for: an unconditional increment whose count
+//     is dropped drifts with nothing to show for it, and that is the shape this
+//     rule exists to find. Narrowing rule A to writes guarded in `where` would
+//     have switched off the finding on retakeCouponUse, which is a real bug.
 //
 //  B. update / delete return the row, or throw P2025 when nothing matches,
 //     which aborts the transaction. The count is not the guard and there is
 //     nothing to read. The silent version of that shape is a P2025 caught and
-//     swallowed, so rule B looks for a singular write under a state guard
-//     inside a try whose catch does not rethrow. `return next(error)` in an
-//     Express handler propagates the error exactly as `throw` does, and it is
-//     the form most of this repo's controllers use; a catch that only logs, or
-//     answers with a status of its own, is the swallowed one.
+//     swallowed, so rule B looks for a singular write under a state guard in
+//     its `where` clause, inside a try whose catch does not rethrow.
+//     `return next(error)` in an Express handler propagates the error exactly
+//     as `throw` does, and it is the form most of this repo's controllers use;
+//     a catch that only logs, or answers with a status of its own, is the
+//     swallowed one.
+//
+//     The guard has to be in `where`, and that is the whole of the rule. `data`
+//     is what the write does, not what it requires: a selector-only where plus a
+//     state write is an unguarded write that happens to set state, and a P2025
+//     on it means the row is gone rather than that it was in another state. This
+//     reader used to accept `data` as the guard, which made it wider than this
+//     paragraph and produced two findings on orders.ts that nobody could act on
+//     - the class of finding that gets dismissed in bulk. Rule A keeps the wider
+//     reading; see above.
 //
 // Advisory by default: prints what it finds and exits 0. `--strict` exits 1
 // when an unlisted finding is present. A broken allow-list - an entry that
@@ -462,24 +476,6 @@ const ALLOW = [
     reason:
       "Marks this seller's unread notifications read. A miss means there were none.",
   },
-  {
-    rule: "B",
-    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
-    fn: "runShopDeletion",
-    stmt:
-      "tx.sellers.update({ where: { id: shop.sellerId }, data: { isDeleted: true, deletedAt: now } })",
-    reason:
-      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run; the catch is the batch's, not a swallow.",
-  },
-  {
-    rule: "B",
-    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
-    fn: "runShopDeletion",
-    stmt:
-      "tx.shops.update({ where: { id: shop.id }, data: { isDeleted: true } })",
-    reason:
-      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run.",
-  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -917,7 +913,13 @@ function scanFile(relative, source, findings) {
         ? readData(masked, code, dataEntry.valueAt)
         : { readable: false, state: true };
 
-    if (!where.guarded && !data.state) continue;
+    // Rule A is in scope when the write sits under a guard in `where` or records
+    // state; rule B only when the guard is in `where`. See the header.
+    if (PLURAL.has(method)) {
+      if (!where.guarded && !data.state) continue;
+    } else if (!where.guarded) {
+      continue;
+    }
 
     // The variable the result lands in. It is not always the nearest text: a
     // ternary (`const r = cond ? { count: 0 } : await prisma.x.updateMany(...)`)

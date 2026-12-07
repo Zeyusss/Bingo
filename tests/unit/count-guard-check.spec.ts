@@ -55,7 +55,7 @@ describe("the guarded-write check", () => {
   it("does not let a log line stand in for reading the count", () => {
     const { findings } = run("caught-count-in-log");
     expect(findings).toHaveLength(1);
-    expect(findings[0].line).toBe(4);
+    expect(findings[0].fn).toBe("stampAbandoned");
   });
 
   it("scopes the count to the call's own result, not the rest of the file", () => {
@@ -95,6 +95,10 @@ describe("the guarded-write check", () => {
     const { findings } = run("caught-stamp-write");
     expect(findings).toHaveLength(1);
     expect(findings[0].rule).toBe("A");
+  });
+
+  it("leaves a singular write whose only state is in its data out of rule B", () => {
+    expect(run("out-of-scope-rule-b-data-only").findings).toHaveLength(0);
   });
 
   it("leaves a selector-only write that records no state out of scope", () => {
