@@ -659,6 +659,25 @@ describe("every state-changing route carries a limiter", () => {
     expect(checkRouteGuards(fixture("limiter-present"), [], []).violations).toEqual([]);
   });
 
+  it("does not read an apostrophe in a comment as an opening quote", () => {
+    // The registration here is correct; the only difference from the tree above is
+    // a prose comment inside it. Read raw, "seller's" opens a string that never
+    // closes, every paren after it is skipped, and this route is reported as
+    // unclosed - so a comment, not the code, decided the verdict.
+    expect(checkRouteGuards(fixture("comment-apostrophe"), [], []).violations).toEqual([]);
+  });
+
+  it("still refuses a registration that is genuinely unclosed", () => {
+    // The same file, one paren short. Ignoring apostrophes must not turn this
+    // into a pass: the reason it fails has to be the missing paren, at the line
+    // that is missing it, not the comment above it.
+    const [violation] = checkRouteGuards(fixture("comment-apostrophe-unclosed"), [], []).violations;
+    expect(violation.rule).toBe("unsupported-construct");
+    expect(violation.message).toBe("post() is not closed on a line this reader can follow");
+    expect(violation.route.file).toBe("apps/order-service/src/routes/order.routes.ts");
+    expect(violation.route.line).toBe(11);
+  });
+
   it("accepts a write on the register while the edge limits its mount", () => {
     expect(rulesWith("missing-limiter", exemption("/order/api/limiter-probe"))).toEqual([]);
   });

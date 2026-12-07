@@ -721,6 +721,16 @@ function routerImportsOf(src, file, root) {
 function readFile(file, prefix, root = ROOT) {
   const src = fs.readFileSync(file, "utf8");
   const rel = path.relative(root, file).split(path.sep).join("/");
+  // Comments are blanked before any of this is read. A comment is not code, and
+  // this reader walks text: an apostrophe in a prose comment opened a string that
+  // never closed, so every paren after it was skipped and a correct registration
+  // was reported as unclosed - the same shape that would let a commented-out
+  // registration be read as real. The stripped source keeps the file's length and
+  // line numbers, so every index below still names the line it named, and string
+  // literals are left alone. It goes through stripForFile rather than
+  // stripComments so a .tsx file keeps the treatment the rest of this check gives
+  // it.
+  const code = stripForFile(rel, src);
   const rows = [];
   const unsupported = [];
   const routerImports = routerImportsOf(src, file, root);
@@ -730,14 +740,14 @@ function readFile(file, prefix, root = ROOT) {
   const localRouters = new Set();
   const built = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:express\s*\.\s*)?Router\s*\(/g;
   let builtMatch;
-  while ((builtMatch = built.exec(src))) localRouters.add(builtMatch[1]);
+  while ((builtMatch = built.exec(code))) localRouters.add(builtMatch[1]);
 
   // `router.route("/x").get(h).post(h2)` registers routes the scan below never
   // sees, and a chain is exactly where a guard goes missing, so the file is
   // refused instead of half-read.
   const chain = /\.route\s*\(/g;
   let chained;
-  while ((chained = chain.exec(src))) {
+  while ((chained = chain.exec(code))) {
     unsupported.push({
       file: rel,
       line: lineOf(src, chained.index),
@@ -750,7 +760,7 @@ function readFile(file, prefix, root = ROOT) {
   // missing while the file still looks read.
   const bracket = /\b(router|app)\s*\[\s*["'`]([A-Za-z]+)["'`]\s*\]\s*\(/g;
   let bracketed;
-  while ((bracketed = bracket.exec(src))) {
+  while ((bracketed = bracket.exec(code))) {
     unsupported.push({
       file: rel,
       line: lineOf(src, bracketed.index),
@@ -760,14 +770,14 @@ function readFile(file, prefix, root = ROOT) {
 
   const re = new RegExp(`\\b(router|app)\\.(${METHODS.join("|")})\\s*\\(`, "g");
   let m;
-  while ((m = re.exec(src))) {
+  while ((m = re.exec(code))) {
     const open = m.index + m[0].length - 1;
-    const close = matchParen(src, open);
+    const close = matchParen(code, open);
     if (close < 0) {
       unsupported.push({ file: rel, line: lineOf(src, m.index), message: `${m[2]}() is not closed on a line this reader can follow` });
       continue;
     }
-    const args = splitTopLevel(src.slice(open + 1, close - 1));
+    const args = splitTopLevel(code.slice(open + 1, close - 1));
     if (args.length === 0) continue;
     const pathLit = /^["'`]([^"'`]*)["'`]$/.exec(args[0]);
     if (!pathLit) {
