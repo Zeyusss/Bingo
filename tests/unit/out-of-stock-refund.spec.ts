@@ -84,6 +84,9 @@ describe("handlePaidOrderCannotComplete", () => {
         status: "Cancelled",
         refundStatus: "refunded",
         refundedMinor: 120_00,
+        // Settled: the reservation and its note do not outlive the refund.
+        refundOwedMinor: null,
+        refundNote: null,
         paymentIntentId: "pi_1",
       },
     });
@@ -93,6 +96,9 @@ describe("handlePaidOrderCannotComplete", () => {
         status: "Cancelled",
         refundStatus: "refunded",
         refundedMinor: 80_00,
+        // Settled: the reservation and its note do not outlive the refund.
+        refundOwedMinor: null,
+        refundNote: null,
         paymentIntentId: "pi_1",
       },
     });

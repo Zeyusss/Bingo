@@ -26,14 +26,29 @@ describe("orderTotalMinor", () => {
 });
 
 describe("refundRecord", () => {
-  it("records a settled refund with its amount", () => {
-    expect(refundRecord(true, 120)).toEqual({ refundStatus: "refunded", refundedMinor: 120_00 });
+  it("records a settled refund with its amount, and ends the reservation and the note", () => {
+    // A row that a case or the queue had marked with a committed amount and a note
+    // about why the refund was waiting must not keep either once the money is back:
+    // the amount reads as still owed and the note is operator copy that can name a
+    // provider error.
+    expect(refundRecord(true, 120)).toEqual({
+      refundStatus: "refunded",
+      refundedMinor: 120_00,
+      refundOwedMinor: null,
+      refundNote: null,
+    });
   });
 
-  it("records a refund the provider accepted but has not settled as pending, with its amount", () => {
-    // The amount is committed either way: the reconciliation job will finish it,
-    // and a case must not decide it again on top.
+  it("leaves a pending row's committed amount and note where they are", () => {
+    // A pending row is still in the refund queue, where refundOwedMinor is the
+    // amount a person pays and refundNote is why the row is there. Clearing them on
+    // this arm would change what a settle click pays out.
+    //
+    // The amount is committed either way: the reconciliation job will finish it, and
+    // a case must not decide it again on top.
     expect(refundRecord(false, 120)).toEqual({ refundStatus: "pending", refundedMinor: 120_00 });
+    expect(refundRecord(false, 120)).not.toHaveProperty("refundOwedMinor");
+    expect(refundRecord(false, 120)).not.toHaveProperty("refundNote");
   });
 });
 
