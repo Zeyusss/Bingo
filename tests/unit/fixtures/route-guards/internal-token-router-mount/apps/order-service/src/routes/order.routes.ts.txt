@@ -1,0 +1,5 @@
+import express from "express";
+const router = express.Router();
+router.use(checkInternalToken);
+router.get("/internal-widgets", listWidgets);
+export default router;
