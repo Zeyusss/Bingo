@@ -235,10 +235,24 @@ export const mergeUserAnalyticsAction = async (
     // The concurrency specs and analytics-guard-arms are what would go red, which is
     // the only reason the dependency is safe to have.
     //
-    // The `equals` arm is belt and braces on top of it: dropping it and keeping
-    // `updatedAt` still passes every spec in the tree (measured, 4 runs, 4 passes),
-    // and its only independent value is a write in the same millisecond as the read,
-    // which no test creates. It costs nothing and it is not load-bearing.
+    // The `equals` arm is what separates two writes stamped the same millisecond,
+    // and the host decides whether that happens. On a 1ms clock it does not: the
+    // write path floor measured about 2ms (300 sequential guarded writes, smallest
+    // gap 2ms), so the write that set the snapshot, the loser's read and the
+    // winner's write do not fit inside one tick. A host whose clock ticks at 10-15ms
+    // - ordinary on Windows and on some VMs - stamps writes several milliseconds
+    // apart identically, and then the state is routine. That is the class this arm
+    // is for, and tests/unit/user-analytics-same-millisecond.spec.ts pins it:
+    // dropping the arm fails that case.
+    //
+    // Neither arm subsumes the other. The timestamp sees a write that leaves
+    // `actions` alone - the recommendation handler's `recommendations`/`lastTrained`
+    // write (apps/recommendation-service/src/controllers/recommendation.ts:141)
+    // bumps `updatedAt` and does not touch the array, which an `equals` on the array
+    // cannot see. This arm sees two writes whose timestamps are identical, which the
+    // timestamp cannot. There is no upsert on this path either: the row is written
+    // by `create` (P2002 means another writer created it, and the attempt retries)
+    // and by `updateMany`, nothing else.
     const guard: Record<string, any> = {
       userId: input.userId,
       updatedAt: existing.updatedAt,
