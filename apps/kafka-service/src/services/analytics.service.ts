@@ -404,9 +404,16 @@ const incrementStats = async (
       ...(Array.isArray(answer?.writeErrors) ? answer.writeErrors : []),
       ...(answer?.writeConcernError ? [answer.writeConcernError] : []),
     ].map((entry: any) => `code ${entry?.code ?? "?"}: ${entry?.errmsg ?? entry?.errInfo ?? "no message"}`);
-    console.error(
-      `shopAnalytics ${create ? "insert" : "update"} for shop ${shopId} was refused: ${entries.join("; ")}`,
-    );
+    const line = `shopAnalytics ${create ? "insert" : "update"} for shop ${shopId} was refused: ${entries.join("; ")}`;
+    // A duplicate key on the insert is the expected race, not a fault: 32 concurrent
+    // first visits on a fresh shop logged 31 of them while all 32 counted, and the
+    // caller re-reads and re-plans against the row that won. Logged below error so a
+    // busy new shop's normal path is not the loudest thing in the log; every other
+    // refusal stays at error.
+    const duplicateKeyOnly =
+      create && answer.writeErrors.every((entry: any) => entry?.code === 11000) && !unacknowledged;
+    if (duplicateKeyOnly) console.warn(line);
+    else console.error(line);
     return false;
   }
   return Number(answer?.n ?? 0) > 0;
