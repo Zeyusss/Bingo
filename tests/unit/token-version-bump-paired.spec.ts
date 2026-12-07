@@ -37,9 +37,15 @@ const tree = (): Source[] =>
     text: fs.readFileSync(file, "utf8"),
   }));
 
-// The write that moves an account's session generation, in both spellings the
-// codebase can use: read-then-write, and Prisma's own increment.
-const BUMP = /tokenVersion:\s*(?:\{\s*increment:\s*1\s*\}|[^,}\n]*\+\s*1)/g;
+// The write that moves an account's session generation, in every spelling the
+// codebase can use: read-then-write, Prisma's own increment, and the shared helper
+// the four password paths call. The helper is not accepted on its name: the
+// capture is the row it is handed, which is the account the revoke has to name, so
+// a call to a helper that moves something else fails the same checks a bump does.
+// What this cannot see is a bump that was removed altogether - there is nothing to
+// match - which is why the first test pins the exact list of sites.
+const BUMP =
+  /tokenVersion:\s*(?:\{\s*increment:\s*1\s*\}|tokenVersionBump\(\s*([A-Za-z0-9_]+)\s*\)|([^,}\n]*)\+\s*1)/g;
 // A top-level declaration. Anything nested belongs to the declaration above it,
 // which is the unit that has to be paired: the handler or the helper. Nested
 // function bodies are not separate units - see the known limit in the PR body.
@@ -104,7 +110,9 @@ const audit = (sources: Source[]): Audit => {
       // What the write targets: the account row it bumped, and the id in its
       // where clause when there is one. A revoke for any other account leaves
       // this one's session alive, so it does not count.
-      const accountVar = ACCOUNT_VAR.exec(bump[0]);
+      const accountVar = bump[1]
+        ? [bump[1], bump[1]]
+        : ACCOUNT_VAR.exec(bump[2] ?? bump[0]);
       const update = [...before.matchAll(UPDATE)].pop();
       const whereId = update ? WHERE_ID.exec(text.slice(start + (update.index as number), at)) : null;
       const targets = new Set<string>();
@@ -187,6 +195,61 @@ export const changeIt = async (user: { id: string; tokenVersion?: number }, user
     const result = audit(fixture(paired('await endAllSessionsOrFail("user", userId);', "{ increment: 1 }")));
     expect(result.sites).toEqual(["fixture.ts:changeIt"]);
     expect(result.unpaired).toEqual([]);
+  });
+
+  it("accepts the helper spelling when it is paired", () => {
+    const result = audit(fixture(paired('await endAllSessionsOrFail("user", userId);', "tokenVersionBump(user)")));
+    expect(result.sites).toEqual(["fixture.ts:changeIt"]);
+    expect(result.unpaired).toEqual([]);
+  });
+
+  it("flags the helper spelling when the revoke is missing", () => {
+    // The new spelling gets the same scrutiny as the old one, not a pass for
+    // matching: a helper call with no revoke in front of it is still unpaired.
+    const result = audit(fixture(paired("// no revoke here", "tokenVersionBump(user)")));
+    expect(result.unpaired).toEqual(["fixture.ts:changeIt"]);
+  });
+
+  it("flags the helper spelling when the revoke names another account", () => {
+    // And it is paired against the row the helper is handed, not against whatever
+    // id happens to be in scope: a revoke for another account leaves this one's
+    // session alive.
+    const result = audit(fixture(paired('await endAllSessionsOrFail("user", other.id);', "tokenVersionBump(user)")));
+    expect(result.unpaired).toEqual(["fixture.ts:changeIt"]);
+  });
+
+  it("does not count a write that leaves the version alone", () => {
+    // A dropped bump is invisible to the pairing check - there is nothing to pair
+    // - so it is caught by the site list the first two tests pin. A scanner that
+    // quietly stopped matching here would report a clean tree and catch nothing,
+    // which is why this case exists rather than a comment saying it does.
+    const text = `
+export const changeIt = async (user: { id: string; tokenVersion?: number }, userId: string) => {
+  await endAllSessionsOrFail("user", userId);
+  await prisma.users.update({
+    where: { id: userId },
+    data: { password: "x" },
+  });
+  await endStraySessionsAfterWrite("user", userId);
+};
+`;
+    expect(audit(fixture(text)).sites).toEqual([]);
+  });
+
+  it("does not accept a helper by its name alone", () => {
+    // `tokenVersionGuard` is the compare-and-set logout uses. It is a guard, not a
+    // bump, and a call to it must not be read as one.
+    const text = `
+export const changeIt = async (user: { id: string; tokenVersion?: number }, userId: string) => {
+  await endAllSessionsOrFail("user", userId);
+  await prisma.users.update({
+    where: { id: userId },
+    data: { password: "x", tokenVersion: tokenVersionGuard(user, 0) },
+  });
+  await endStraySessionsAfterWrite("user", userId);
+};
+`;
+    expect(audit(fixture(text)).sites).toEqual([]);
   });
 
   it("flags a bump with no revoke in front of it", () => {

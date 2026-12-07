@@ -8,6 +8,7 @@ import {
 } from "../../utils/end-sessions";
 import bcrypt from "bcryptjs";
 import { hashPassword } from "../../utils/password-hash";
+import { tokenVersionBump } from "../../utils/token-version-guard";
 
 // user forget password
 export const userForgetPassword = async (
@@ -73,7 +74,7 @@ export const userResetPassword = async (
     await consumePasswordResetGrant("user", email);
     await prisma.users.update({
       where: { email },
-      data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
+      data: { password: hashedPassword, tokenVersion: tokenVersionBump(user) },
     });
     // a login that landed between the revoke and this write has issued a refresh
     // key the scan already passed: end it, best effort
@@ -152,7 +153,7 @@ export const sellerResetPassword = async (
     await consumePasswordResetGrant("seller", email);
     await prisma.sellers.update({
       where: { email },
-      data: { password: hashedPassword, tokenVersion: (seller.tokenVersion ?? 0) + 1 },
+      data: { password: hashedPassword, tokenVersion: tokenVersionBump(seller) },
     });
     // a login that landed between the revoke and this write has issued a refresh
     // key the scan already passed: end it, best effort
@@ -224,7 +225,7 @@ export const updateUserPassword = async (
     await endAllSessionsOrFail("user", userId);
     await prisma.users.update({
       where: { id: userId },
-      data: { password: hashedPassword, tokenVersion: (user.tokenVersion ?? 0) + 1 },
+      data: { password: hashedPassword, tokenVersion: tokenVersionBump(user) },
     });
     // a login that landed between the revoke and this write has issued a refresh
     // key the scan already passed: end it, best effort
@@ -301,7 +302,7 @@ export const updateSellerPassword = async (
       where: { id: sellerId },
       data: {
         password: hashedPassword,
-        tokenVersion: (seller.tokenVersion ?? 0) + 1,
+        tokenVersion: tokenVersionBump(seller),
       },
     });
     // a login that landed between the revoke and this write has issued a refresh

@@ -80,17 +80,19 @@ it("userResetPassword ends all user sessions", async () => {
   );
   expect(rds.scan).toHaveBeenCalledWith("0", "MATCH", "refresh:user:u1:*", "COUNT", 100);
   expect(liveKeys.size).toBe(0);
-  // the token version goes up by one (0 when the account never had one)
-  expect(db.users.update.mock.calls[0][0].data.tokenVersion).toBe(1);
+  // the bump is the store's increment, so it cannot be lost between two changes
+  // that read the same row; the effect on the stored number and on a live session
+  // is driven end to end in token-version-bump-atomic.spec.ts
+  expect(db.users.update.mock.calls[0][0].data.tokenVersion).toEqual({ increment: 1 });
 });
 
-it("a reset or change raises an existing token version by one", async () => {
+it("a reset or change asks the store for the next version rather than computing it", async () => {
   db.users.findUnique.mockResolvedValue({ id: "u1", password: "old", tokenVersion: 4 });
   await userResetPassword({ body: { email: "e@x.com", newPassword: "N3wpass!!" } } as any, makeRes(), next);
-  expect(db.users.update.mock.calls[0][0].data.tokenVersion).toBe(5);
+  expect(db.users.update.mock.calls[0][0].data.tokenVersion).toEqual({ increment: 1 });
   db.sellers.findUnique.mockResolvedValue({ id: "s1", password: "old", tokenVersion: 1 });
   await sellerResetPassword({ body: { email: "s@x.com", newPassword: "N3wpass!!" } } as any, makeRes(), next);
-  expect(db.sellers.update.mock.calls[0][0].data.tokenVersion).toBe(2);
+  expect(db.sellers.update.mock.calls[0][0].data.tokenVersion).toEqual({ increment: 1 });
 });
 
 it("sellerResetPassword ends all seller sessions", async () => {
