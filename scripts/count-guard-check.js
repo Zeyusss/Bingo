@@ -553,16 +553,6 @@ const ALLOW = [
   },
   {
     rule: "A",
-    file: "apps/order-service/src/controllers/order/payment.ts",
-    fn: "createPaymentSession",
-    stmt:
-      "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"needsReconciliationAt\")], }, data: { recoveryEmailSentAt: new Date(), updatedAt: new Date() }, })",
-    reason:
-      "Stamps the recovery email. A miss means it was already sent or the order moved; nothing money-bearing follows.",
-    fnHash: "6d845f6517f25a9f",
-  },
-  {
-    rule: "A",
     file: "apps/order-service/src/jobs/case-sweep.job.ts",
     fn: "retryHelpRequestNotifications",
     stmt:
