@@ -383,9 +383,13 @@ const LogViewer = () => {
     <div className="flex flex-col h-screen bg-gray-50">
       {/* Header */}
       <div className="bg-white border-b border-gray-200 p-6">
-        <div className="flex items-center justify-between">
+        {/* flex-wrap, not a single nowrap row: at 1024 the title and the four
+            controls together are wider than the header, so the title wrapped
+            onto two lines and "How Logging Works" was clipped off the right
+            edge. Wrapping drops the controls to their own line instead. */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-4">
-            <h1 className="text-2xl font-semibold text-gray-900">Application Logs</h1>
+            <h1 className="whitespace-nowrap text-2xl font-semibold text-gray-900">Application Logs</h1>
             <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-sm ${
               isConnected ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
             }`}>
@@ -396,7 +400,7 @@ const LogViewer = () => {
             </div>
           </div>
           
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant={isPaused ? "default" : "outline"}
               size="sm"
