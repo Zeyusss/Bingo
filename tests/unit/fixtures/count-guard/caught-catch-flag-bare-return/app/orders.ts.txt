@@ -1,0 +1,16 @@
+// Rule B: the branch reads the flag and returns, which hands the caller the
+// success the write did not earn.
+export const settle = async (prisma: any, logger: any, orderId: string) => {
+  let ok = true;
+  try {
+    await prisma.orders.update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    });
+  } catch (error) {
+    ok = false;
+    logger.error(`could not settle order ${orderId}: ${error}`);
+  }
+  if (!ok) return;
+  return "settled";
+};

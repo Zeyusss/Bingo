@@ -153,6 +153,24 @@ describe("the guarded-write check", () => {
     expect(state[0].unprovable).toContain("computed");
   });
 
+  it("reports a branch that resets the flag it reads", () => {
+    expect(run("caught-catch-flag-reset").findings).toHaveLength(1);
+  });
+
+  it("reports a branch that returns instead of recording", () => {
+    expect(run("caught-catch-flag-bare-return").findings).toHaveLength(1);
+  });
+
+  it("reports a branch that resets the flag and returns it", () => {
+    const { findings } = run("caught-catch-flag-reset-return");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("B");
+  });
+
+  it("still passes a branch that alerts a person, so the rule reports what is real", () => {
+    expect(run("out-of-scope-catch-flag-alert").findings).toHaveLength(0);
+  });
+
   it("fails an allow entry that matches no write", () => {
     const { problems } = run("inheritable-copy", [
       { rule: "A", file: "app/orders.ts", fn: "gone", stmt: "prisma.orders.updateMany({})", reason: "x" },

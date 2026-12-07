@@ -397,7 +397,7 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { id: orderId }, data: { sweepAttemptedAt: new Date() }, })",
     reason:
-      "A stamp that fails must not take the run with it: the order was skipped correctly, the page moves on the other rows, and the next run tries the stamp again. Throwing would abort the sweep over a write that only decides who gets looked at first.",
+      "The write already sits in its own try/catch that logs a warning, so a thrown stamp cannot abort the sweep; this entry covers the other case, a write that matches zero rows and throws nothing. A persistent zero means the order is looked at first on every run for as long as it stays unprocessable, and nothing records that - the cost is repeated work on the same rows, not a wrong result, which is why it is accepted. Delete the entry if the sweep ever stops being a skip.",
   },
   {
     rule: "A",
@@ -568,7 +568,7 @@ const ALLOW = [
     stmt:
       "prisma.cart_items.updateMany({ where: { userId, productId, variantKey, quantity: { lte: room - quantity } }, data: { quantity: { increment: quantity } } })",
     reason:
-      "bumpExistingLine is a one-line helper and both of its call sites read the count: bumped.count > 0 at cart.ts:234, and retried.count === 0 at cart.ts:268, which turns a miss into a 400. A miss therefore means another request filled the room and the buyer is told so. This reader does not follow a promise into a variable, which is the only reason the site is reported. Delete this entry if it learns to.",
+      "This entry covers the write and nothing else. bumpExistingLine is a one-line helper, and the load-bearing part is at its call sites, which this check does not read: the caller compares the count and turns a miss into a 400, and if that comparison is ever removed the buyer is told the item was added when it was not. The entry cannot verify that. Delete it if the reader learns to follow a promise into a variable, or replace it with a check that reads the call site.",
   },
   {
     rule: "A",
@@ -943,15 +943,25 @@ const RETHROW = /(?:\bthrow\b|\bnext\s*\(|\bPromise\s*\.\s*reject\b)/;
 const LOG_ONLY = /^(?:[\w$]+\.)*(?:logger|log|console)(?:\.[\w$]+)*\s*\(/;
 const ASSIGNMENT = /^([\w$]+(?:\.[\w$]+)*)\s*(?:\+|-|\|\||&&)?=(?![=>])/;
 
-// A branch that only logs is still a log line standing where the record should
-// be: `if (!ok) logger.error(...)` reads the flag and tells nobody who can act.
-function branchRecords(branch) {
+// A branch records the failure only if it does something that is neither a log
+// call nor a write to the flag itself. Three shapes that look like handling and
+// are not: a log line where the record should be (`if (!ok) logger.error(...)`),
+// the flag reset inside the branch that reads it (`if (!ok) { ok = true; }` -
+// un-recording the failure, and the cheapest way to turn a red finding green),
+// and a bare return that hands the caller the success the write did not earn.
+function branchRecords(branch, flag) {
   const statements = branch
     .trim()
     .split(";")
     .map((part) => part.trim())
     .filter((part) => part.length > 0 && part !== "}");
-  return statements.some((statement) => !LOG_ONLY.test(statement));
+  const reset = new RegExp(`^${flag}\\s*(?:\\+|-|\\|\\||&&)?=(?![=>])`);
+  return statements.some((statement) => {
+    if (LOG_ONLY.test(statement)) return false;
+    if (reset.test(statement)) return false;
+    if (/^return\b/.test(statement)) return false;
+    return true;
+  });
 }
 
 // Is the flag acted on after the catch? Only a condition counts - if, while, a
@@ -977,7 +987,7 @@ function flagActedOn(code, from, to, flag) {
       const end = tail.indexOf(";", at);
       branch = tail.slice(at, end < 0 ? undefined : end);
     }
-    if (branchRecords(branch)) return true;
+    if (branchRecords(branch, flag)) return true;
   }
   // A ternary whose condition reads the flag: `status: failed === 0 ? "Success"
   // : "Failed"` records the failure in the row it writes. Judge the statement
@@ -995,7 +1005,7 @@ function flagActedOn(code, from, to, flag) {
     if (!word.test(condition)) continue;
     const end = tail.indexOf(";", m.index);
     const statement = tail.slice(start + 1, end < 0 ? undefined : end);
-    if (!LOG_ONLY.test(statement.trim())) return true;
+    if (!LOG_ONLY.test(statement.trim()) && !/^return\b/.test(statement.trim())) return true;
   }
   return false;
 }
