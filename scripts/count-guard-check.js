@@ -1,0 +1,1129 @@
+#!/usr/bin/env node
+// Guarded writes whose failure nobody notices.
+//
+// Two rules, because Prisma's plural and singular writes fail differently:
+//
+//  A. updateMany / deleteMany return a count. Under a state guard a zero match
+//     is a silent no-op: the write did nothing and the code carries on as if it
+//     had. Row 584's second half was exactly this - a case settle wrote the
+//     order where refundStatus "manual_pending", never read the count, and
+//     recorded the ledger and the case status anyway.
+//
+//  B. update / delete return the row, or throw P2025 when nothing matches,
+//     which aborts the transaction. The count is not the guard and there is
+//     nothing to read. The silent version of that shape is a P2025 caught and
+//     swallowed, so rule B looks for a singular write under a state guard
+//     inside a try whose catch does not rethrow. `return next(error)` in an
+//     Express handler propagates the error exactly as `throw` does, and it is
+//     the form most of this repo's controllers use; a catch that only logs, or
+//     answers with a status of its own, is the swallowed one.
+//
+// Advisory by default: prints what it finds and exits 0. `--strict` exits 1
+// when an unlisted finding is present. A broken allow-list - an entry that
+// matches nothing, or one that matches more than one write - exits 1 either
+// way, because that is a configuration error rather than a finding.
+//
+// Run from the repo root: node scripts/count-guard-check.js [--strict] [--json]
+//
+// ---------------------------------------------------------------------------
+// What counts as a state guard
+//
+// Not a list of field names. A where clause has two kinds of condition:
+//
+//   selectors - which rows this is about: the id, a foreign key, a unique key
+//               (sessionId, variantKey, couponCode, email, slug). A miss on a
+//               selector means the row is gone.
+//   guards    - what state those rows must be in: a status, a version, a
+//               compare-and-swap value, a timestamp bound, a counter, a lease,
+//               a flag. A miss on a guard means the row is there in another
+//               state, and the write silently did nothing.
+//
+// So the where side is read structurally: anything that is not a selector is a
+// guard. That is what makes version, lockedAt, password (a compare-and-swap
+// hash), stock: { gte: 1 } and deleteMany({ where: { expiresAt: { lt } } })
+// visible without naming any of them. Comparisons on a selector - id: { in:
+// ids }, productId: { in: purged } - stay selectors: they still only say which
+// rows.
+//
+// The data side has no structure to read, so it is the one place a name is
+// used: a write is a state write when its data sets a field named like state
+// (status, refund, attempt, version, lock, lease, flag, stock, balance, count,
+// an *At stamp) or holds a value that can only be state (a Date, null, a
+// boolean, a number, an increment/decrement). A write that changes no state -
+// updateMany({ where: { id }, data: { name } }) - is out of scope: a miss
+// there leaves a field unchanged rather than a transition unrecorded.
+//
+// ---------------------------------------------------------------------------
+// Scope
+//
+// Every service's source: apps/*/src and packages. Repo-wide on purpose. The
+// first cut scanned only order-service, payment-service and packages/libs, and
+// that scope hid both of rule B's real sites and the one write outside it with
+// a state consequence (blog-service/controllers/blog.ts, where a deleted
+// comment's reports stay PENDING). A gate that cannot see a service is a gate
+// with a hole in it; if the rule is worth enforcing it is worth enforcing
+// everywhere, and the entries below carry the reasons for the exceptions.
+//
+// Unconditional writes - no where, or an empty one - are out of scope by
+// definition: there is no guard to miss. So is raw SQL ($queryRaw and friends),
+// which has no count to read.
+//
+// ---------------------------------------------------------------------------
+// The allow-list
+//
+// An entry is a deliberate discard of the count, with the reason a reviewer
+// needs to tell it from an oversight. Each one is keyed on the file, the
+// enclosing function and the exact normalised statement - not on a fragment of
+// the where clause. A fragment can be copied: append the same `where` to a new
+// call and it inherited the permission, which the review measured. A statement
+// plus its function cannot be inherited by a new call at a different site, and
+// if the write itself changes the entry stops matching and the check says so
+// rather than quietly covering the new shape.
+//
+// An entry that matches no finding is a dead entry: it reassures a reader about
+// a write that is gone, or was never there. An entry that matches two findings
+// is ambiguous: one of them is being covered without being read. Both fail the
+// run.
+//
+// ---------------------------------------------------------------------------
+// Known limits, so they are not silent
+//
+//  - A client that arrives under a name this file does not know (a parameter
+//    called `store`, a `const { prisma: p } = deps`) is not followed. `tx` is
+//    followed because the transaction callback names it that, and `db` because
+//    this repo assigns it from deps.prisma.
+//  - A where built into a variable first (`const where = {...}; tx.orders
+//    .updateMany({ where })`) is reported as unreadable rather than guessed at,
+//    and an unreadable where counts as an unlisted finding.
+//  - A count handed to a helper (`if (claimedReminder(stamped))`) counts as read:
+//    the result leaves the function and this reader does not follow it. So does
+//    `const { count } = await ...`. A write inside a one-line helper whose
+//    callers read the result (`const bump = () => prisma.x.updateMany(...)`) is
+//    still reported, because the read happens at a call site this reader does
+//    not join.
+//  - A state write whose field name and value both look like plain data (a
+//    string on a field called `note`) is invisible on the data side. The where
+//    side does not depend on names.
+//  - A client reached through a method alias declared and used on the same line
+//    is not followed; one alias per line is.
+//  - A write wrapped in a helper that swallows inside the helper is reported
+//    only where the helper is, not at its callers: this reader does not join a
+//    helper to the places it is called from.
+//  - `.d.ts` files and test fixtures are not scanned.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { stripComments } = require("./lib/strip-comments");
+
+// Every service's source, plus the shared packages. See "Scope" above.
+function defaultRoots() {
+  const roots = [];
+  if (fs.existsSync("apps")) {
+    for (const entry of fs.readdirSync("apps", { withFileTypes: true })) {
+      if (entry.isDirectory() && fs.existsSync(path.join("apps", entry.name, "src"))) {
+        roots.push(path.join("apps", entry.name, "src"));
+      }
+    }
+  }
+  if (fs.existsSync("packages")) roots.push("packages");
+  return roots;
+}
+
+const PLURAL = new Set(["updateMany", "deleteMany"]);
+const SINGULAR = new Set(["update", "delete"]);
+
+// The names a Prisma client is called in this repo. `tx` is the transaction
+// callback's parameter; `db` is what the jobs assign deps.prisma to.
+const CLIENT_NAMES = new Set(["prisma", "prismadb", "tx", "db"]);
+
+// Keys that say which rows, not what state they are in. A foreign key ends in
+// Id or _id (userId, productId, file_id); these are the rest.
+const SELECTOR_KEY = /^(?:id|_id|.*Id|.*_id|variantKey|couponCode|discountCode|email|phone|slug|sku)$/;
+
+// The data side's one name-based notion. See "What counts as a state guard".
+const STATE_NAME =
+  /(?:status|state|stage|refund|attempt|version|lock|lease|flag|frozen|owed|reserved|stock|balance|count|minor|total|amount|price|paid|pending|deleted|default|expires|confirmed|cancelled|canceled|settled|reopened|answered|escalated|decided|sent|seen|hidden|read|unread|active|verified|disabled|enabled)/i;
+
+// Deliberate discards. See "The allow-list" above for what an entry may say.
+const ALLOW = [
+  {
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/notifications.ts",
+    fn: "markAllNotificationsAsRead",
+    stmt:
+      "prisma.notifications.updateMany({ where: { receiverId: { in: adminUsers.map((admin) => admin.id) }, status: \"Unread\", }, data: { status: \"Read\" }, })",
+    reason:
+      "Marks every admin's unread notifications read. Zero matches means there were none; the response says the same either way.",
+  },
+  {
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/notifications.ts",
+    fn: "markAllUserNotificationsAsRead",
+    stmt:
+      "prisma.notifications.updateMany({ where: { receiverId: req.user.id, status: \"Unread\", }, data: { status: \"Read\", }, })",
+    reason:
+      "Marks this admin's unread notifications read. A miss means there were none.",
+  },
+  {
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/notifications.ts",
+    fn: "deleteAllReadUserNotifications",
+    stmt:
+      "prisma.notifications.deleteMany({ where: { receiverId: req.user.id, status: \"Read\", }, })",
+    reason:
+      "Deletes this admin's read notifications. A miss means there were none.",
+  },
+  {
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/notifications.ts",
+    fn: "deleteAllReadAdminNotifications",
+    stmt:
+      "prisma.notifications.deleteMany({ where: { receiverId: { in: adminIds }, status: \"Read\", }, })",
+    reason:
+      "Deletes the read notifications of every admin. A miss means there were none.",
+  },
+  {
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/reviews.ts",
+    fn: "resolveReports",
+    stmt:
+      "prisma.reviewReports.updateMany({ where: { reviewId, reviewType, AND: [unset(\"resolvedAt\")] }, data: { resolvedAt: new Date(), resolvedAction: action }, })",
+    reason:
+      "Resolves the open reports on a review, guarded on resolvedAt unset. A miss means they are already resolved, which is the end state this wants.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/controllers/auth/addresses.ts",
+    fn: "addUserAddress",
+    stmt:
+      "tx.address.updateMany({ where: { userId, }, data: { isDefault: false, }, })",
+    reason:
+      "Clears the account's previous default before the new address is created in the same transaction. A miss means no other address was the default.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/controllers/auth/addresses.ts",
+    fn: "editUserAddress",
+    stmt:
+      "tx.address.updateMany({ where: { userId }, data: { isDefault: false }, })",
+    reason:
+      "Clears the previous default before the edited address is written in the same transaction. A miss means no other address was the default.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/controllers/auth/addresses.ts",
+    fn: "setDefaultUserAddress",
+    stmt:
+      "prisma.address.updateMany({ where: { userId }, data: { isDefault: false }, })",
+    reason:
+      "Clears the previous default before the new one is written in the same transaction. A miss means no other address was the default.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/controllers/auth/admin.ts",
+    fn: "loginAdmin",
+    stmt:
+      "prisma.users.updateMany({ where: { id: user.id, password: storedHash }, data: { password: hashed }, })",
+    reason:
+      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between, and writing the old hash back would undo it.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/controllers/auth/seller.ts",
+    fn: "loginSeller",
+    stmt:
+      "prisma.sellers.updateMany({ where: { id: seller.id, password: storedHash }, data: { password: hashed }, })",
+    reason:
+      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/controllers/auth/user-auth.ts",
+    fn: "userLogin",
+    stmt:
+      "prisma.users.updateMany({ where: { id: user.id, password: storedHash }, data: { password: hashed }, })",
+    reason:
+      "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/utils/logout-sessions.ts",
+    fn: "bumpTokenVersionFromCookies",
+    stmt:
+      "prisma.sellers.updateMany({ where: { id: payload.id, ...guard }, data })",
+    reason:
+      "Bumps the token version only if it still holds the version this request read. A miss means the session was already ended or the password changed, and the session it was asked to end is dead either way.",
+  },
+  {
+    rule: "A",
+    file: "apps/auth-service/src/utils/logout-sessions.ts",
+    fn: "bumpTokenVersionFromCookies",
+    stmt:
+      "prisma.users.updateMany({ where: { id: payload.id, ...guard }, data })",
+    reason:
+      "Bumps the token version only if it still holds the version this request read. A miss means the session was already ended or the password changed.",
+  },
+  {
+    rule: "A",
+    file: "apps/blog-service/src/controllers/blog.ts",
+    fn: "deleteBlogImage",
+    stmt:
+      "prisma.images.deleteMany({ where: { file_id: fileId, OR: [{ shopId }, { products: { shopId } }], }, })",
+    reason:
+      "Deletes this shop's records for a file already deleted at ImageKit. A miss means the row is already gone.",
+  },
+  {
+    rule: "A",
+    file: "apps/chatting-service/src/websocket.ts",
+    fn: "createWebSocketServer",
+    stmt:
+      "prisma.participant.updateMany({ where: { sellerId: person.id }, data: { lastSeenAt: new Date() }, })",
+    reason:
+      "Presence stamp on the seller's participant rows. A miss means there are none.",
+  },
+  {
+    rule: "A",
+    file: "apps/chatting-service/src/websocket.ts",
+    fn: "createWebSocketServer",
+    stmt:
+      "prisma.participant.updateMany({ where: { userId: person.id }, data: { lastSeenAt: new Date() }, })",
+    reason:
+      "Presence stamp on the user's participant rows. A miss means there are none.",
+  },
+  {
+    rule: "A",
+    file: "apps/chatting-service/src/websocket.ts",
+    fn: "createWebSocketServer",
+    stmt:
+      "prisma.participant.updateMany({ where: { sellerId: rawUserId }, data: { lastSeenAt: new Date() }, })",
+    reason:
+      "Presence stamp when the seller goes offline. A miss means there are no participant rows for them.",
+  },
+  {
+    rule: "A",
+    file: "apps/chatting-service/src/websocket.ts",
+    fn: "createWebSocketServer",
+    stmt:
+      "prisma.participant.updateMany({ where: { userId: rawUserId }, data: { lastSeenAt: new Date() }, })",
+    reason:
+      "Presence stamp when the user goes offline. A miss means there are no participant rows for them.",
+  },
+  {
+    rule: "A",
+    file: "apps/kafka-service/src/services/analytics.service.ts",
+    fn: "updateProductAnalytics",
+    stmt:
+      "prisma.productAnalytics.updateMany({ where: { productId: event.productId, cartAdds: { gt: 0 } }, data: { cartAdds: { decrement: 1 }, lastViewedAt: new Date() }, })",
+    reason:
+      "Takes one off the cart-add counter, guarded on it being above zero. A miss means it is already zero, and it must not go negative.",
+  },
+  {
+    rule: "A",
+    file: "apps/kafka-service/src/services/analytics.service.ts",
+    fn: "updateProductAnalytics",
+    stmt:
+      "prisma.productAnalytics.updateMany({ where: { productId: event.productId, wishListAdds: { gt: 0 } }, data: { wishListAdds: { decrement: 1 }, lastViewedAt: new Date() }, })",
+    reason:
+      "Takes one off the wishlist counter, guarded on it being above zero. A miss means it is already zero, and it must not go negative.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "createOrder",
+    stmt:
+      "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
+    reason:
+      "Deliberate: a stamped order belongs to the person reconciling it, not to this handler, and the comment says so. The refund did happen; the order's books are the person's to close.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/payment.ts",
+    fn: "slideCheckoutWindow",
+    stmt:
+      "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\" }, data: { checkoutExpiresAt: new Date(Date.now() + remainingMs) }, })",
+    reason:
+      "Extends the checkout window. A miss leaves the old window, which is the safe direction.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/payment.ts",
+    fn: "recordPlatformFee",
+    stmt:
+      "prisma.orders.updateMany({ where: { id: share.id, status: \"pending_payment\" }, data: { platformFeeMinor: share.feeMinor }, })",
+    reason:
+      "Writes the per-order fee share. A miss means the order completed or vanished between read and write; the intent-level fee is still recorded by recordPlatformFee and the admin list prints feeRecorded:false, so the gap is visible rather than silent.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/payment.ts",
+    fn: "createPaymentIntent",
+    stmt:
+      "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"paymentIntentId\")] }, data: { paymentIntentId: paymentIntent.id }, })",
+    reason:
+      "Attaches the intent once. A miss means the orders already carry one or are no longer pending, both correct.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/payment.ts",
+    fn: "createPaymentSession",
+    stmt:
+      "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"needsReconciliationAt\")], }, data: { recoveryEmailSentAt: new Date(), updatedAt: new Date() }, })",
+    reason:
+      "Stamps the recovery email. A miss means it was already sent or the order moved; nothing money-bearing follows.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/jobs/case-sweep.job.ts",
+    fn: "retryHelpRequestNotifications",
+    stmt:
+      "prisma.help_requests.updateMany({ where: { id: request.id, sellerNotifyLeaseUntil: lease }, data: { sellerNotifyLeaseUntil: null }, })",
+    reason:
+      "Hands the claim back, conditioned on the lease this run set. A miss means another sweep took the lease in the meantime, and clearing that run's lease is exactly what must not happen.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/jobs/order-lifecycle.job.ts",
+    fn: "queueLostWebhookRefund",
+    stmt:
+      "db.orders.updateMany({ where: { id: order.id, status: 'abandoned', AND: [unset('paidIntentSeenAt'), notAwaitingReconciliation()], }, data: { paidIntentSeenAt: new Date() }, })",
+    reason:
+      "Stamps the first sighting of a charge. The function returns false either way, so a miss delays the cancel rather than allowing one.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/jobs/order-lifecycle.job.ts",
+    fn: "markSweepAttempt",
+    stmt:
+      "prisma.orders.updateMany({ where: { id: orderId }, data: { sweepAttemptedAt: new Date() }, })",
+    reason:
+      "A stamp that fails must not take the run with it: the order was skipped correctly, the page moves on the other rows, and the next run tries the stamp again. Throwing would abort the sweep over a write that only decides who gets looked at first.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/jobs/order-lifecycle.job.ts",
+    fn: "sweepAbandonedOrders",
+    stmt:
+      "prisma.orders.updateMany({ where: { id: stale.id, status: 'abandoned', AND: [notAwaitingReconciliation()] }, data: { paymentIntentId: null }, })",
+    reason:
+      "Clears an intent on a stale abandoned order so the same charge cannot be attached twice. A miss leaves the intent, which is the safe direction.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/jobs/order-lifecycle.job.ts",
+    fn: "settlePendingRefund",
+    stmt:
+      "db.orders .updateMany({ where: { id: order.id, refundStatus: 'pending' }, data: { refundNote: `The last refund attempt failed: ${String((error as any)?.message ?? error)}` }, })",
+    reason:
+      "Records the provider's answer on the order after a failed refund attempt. A miss means another writer moved the order off pending; the attempt was already counted and the note is a convenience for whoever reads the order next.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/controllers/product/images.ts",
+    fn: "deleteProductImage",
+    stmt:
+      "prisma.images.deleteMany({ where: { file_id: fileId, OR: [{ shopId }, { products: { shopId } }], }, })",
+    reason:
+      "Deletes this shop's records for a file already deleted at ImageKit. A miss means the row is already gone.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/jobs/product-cron.job.ts",
+    fn: "purgeDoomedProducts",
+    stmt:
+      "tx.stock_reservations.deleteMany({ where: { productId: { in: purged }, state: { in: [\"released\", \"committed\"] }, }, })",
+    reason:
+      "Removes terminal reservation rows for products this run just hard-deleted. A miss means there are none, or the product came back and its rows are kept.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/services/abandoned-cart.service.ts",
+    fn: "removeAbandonedCartRecord",
+    stmt:
+      "prisma.abandoned_carts.deleteMany({ where: { userId, emailOptOut: false }, })",
+    reason:
+      "Deletes the reminder record of a buyer who has not opted out. A miss means there is no record to delete.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/services/abandoned-cart.service.ts",
+    fn: "removeAbandonedCartRecord",
+    stmt:
+      "prisma.abandoned_carts.updateMany({ where: { userId, emailOptOut: true }, data: { emailSentAt: null, emailCount: 0 }, })",
+    reason:
+      "Resets the reminder history on the opt-out row, which is kept. A miss means there is no opt-out row.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/services/abandoned-cart.service.ts",
+    fn: "releaseAbandonedCartClaim",
+    stmt:
+      "prisma.abandoned_carts.updateMany({ where: { userId, emailLeaseUntil: lease }, data: { emailLeaseUntil: null }, })",
+    reason:
+      "Releases the email lease only if it still holds the lease this run took. A miss means another run owns it now, and clearing that run's lease is what this must not do.",
+  },
+  {
+    rule: "A",
+    file: "apps/seller-service/src/controllers/seller/notifications.ts",
+    fn: "markAllSellerNotificationsAsRead",
+    stmt:
+      "prisma.notifications.updateMany({ where: { receiverId: sellerId, status: \"Unread\", }, data: { status: \"Read\" }, })",
+    reason:
+      "Marks this seller's unread notifications read. A miss means there were none.",
+  },
+  {
+    rule: "B",
+    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
+    fn: "runShopDeletion",
+    stmt:
+      "tx.sellers.update({ where: { id: shop.sellerId }, data: { isDeleted: true, deletedAt: now } })",
+    reason:
+      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run; the catch is the batch's, not a swallow.",
+  },
+  {
+    rule: "B",
+    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
+    fn: "runShopDeletion",
+    stmt:
+      "tx.shops.update({ where: { id: shop.id }, data: { isDeleted: true } })",
+    reason:
+      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run.",
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Text helpers. Every one of them preserves length and line numbers: the code
+// is blanked, never cut, so an offset found in the masked copy is the offset a
+// reader can point at in the file.
+// ---------------------------------------------------------------------------
+
+function blankStrings(src) {
+  const out = src.split("");
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === "\\") {
+        out[i] = " ";
+        if (i + 1 < src.length) {
+          out[i + 1] = " ";
+          i++;
+        }
+        continue;
+      }
+      if (c === quote) {
+        quote = null;
+        continue;
+      }
+      if (c !== "\n") out[i] = " ";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+  }
+  return out.join("");
+}
+
+function lineIndex(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+  return (offset) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+function lineOffset(lines, index) {
+  let offset = 0;
+  for (let i = 0; i < index; i++) offset += lines[i].length + 1;
+  return offset;
+}
+
+// The spans of each top-level entry inside the bracket at `open`. Masked text,
+// so a comma in a string or a nested call cannot split an entry.
+function topLevelSpans(masked, open) {
+  const spans = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "{" || c === "[" || c === "(") depth++;
+    else if (c === "}" || c === "]" || c === ")") {
+      depth--;
+      if (depth === 0) {
+        spans.push([start, i]);
+        return spans;
+      }
+    } else if (c === "," && depth === 1) {
+      spans.push([start, i]);
+      start = i + 1;
+    }
+  }
+  return spans;
+}
+
+function matching(masked, open, openChar, closeChar) {
+  let depth = 0;
+  for (let i = open; i < masked.length; i++) {
+    if (masked[i] === openChar) depth++;
+    else if (masked[i] === closeChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+// The entries of an object literal as { key, value, valueAt }. `key` is null
+// for a spread or anything else this reader cannot name; `valueAt` is the
+// offset the value starts at, so the caller can read a nested object.
+function objectEntries(masked, code, open) {
+  const entries = [];
+  for (const [start, end] of topLevelSpans(masked, open)) {
+    const text = code.slice(start, end).trim();
+    const view = masked.slice(start, end).trim();
+    if (!text) continue;
+    const trimmedAt = start + (masked.slice(start, end).length - masked.slice(start, end).trimStart().length);
+    if (view.startsWith("...")) {
+      entries.push({ key: null, value: text.slice(3).trim(), valueAt: -1 });
+      continue;
+    }
+    const m = view.match(/^(["']?)([\w$]+)\1\s*:/);
+    if (!m) {
+      const shorthand = /^[\w$]+$/.test(view);
+      entries.push({ key: shorthand ? view : null, value: text, valueAt: shorthand ? trimmedAt : -1 });
+      continue;
+    }
+    let valueAt = trimmedAt + m[0].length;
+    while (valueAt < masked.length && /\s/.test(masked[valueAt])) valueAt++;
+    entries.push({ key: m[2], value: text.slice(m[0].length).trim(), valueAt });
+  }
+  return entries;
+}
+
+function normalise(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+// ---------------------------------------------------------------------------
+// What the write is
+// ---------------------------------------------------------------------------
+
+// A where that is only selectors cannot be in the wrong state; anything else
+// can. readable is false when the where is not an object literal.
+function readWhere(masked, code, open) {
+  const entries = objectEntries(masked, code, open);
+  if (entries.length === 0) return { readable: true, guarded: false, unconditional: true };
+  for (const entry of entries) {
+    if (entry.key === null) return { readable: false, guarded: true };
+    if (/^(AND|OR|NOT)$/.test(entry.key)) return { readable: true, guarded: true };
+    // A selector says which rows, whatever it is compared with: id: { in: ids }
+    // and productId: { in: purged } are still only a list of rows.
+    if (SELECTOR_KEY.test(entry.key)) continue;
+    return { readable: true, guarded: true };
+  }
+  return { readable: true, guarded: false };
+}
+
+function readData(masked, code, open) {
+  const entries = objectEntries(masked, code, open);
+  if (entries.length === 0) return { readable: true, state: false };
+  for (const entry of entries) {
+    if (entry.key === null) return { readable: false, state: true };
+    if (STATE_NAME.test(entry.key)) return { readable: true, state: true };
+    if (/^\{\s*(?:increment|decrement|multiply|divide)\b/.test(entry.value)) {
+      return { readable: true, state: true };
+    }
+  }
+  return { readable: true, state: false };
+}
+
+// The file-level aliases this reader can follow: other names for a client, a
+// destructured model, a method pulled off a model. Collected before any call is
+// read, because a call may use an alias declared above it.
+function collectAliases(masked) {
+  const clients = new Set(CLIENT_NAMES);
+  const models = new Map();
+  const methods = new Map();
+
+  for (const line of masked.split("\n")) {
+    let m = line.match(/^\s*(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*;?\s*$/);
+    if (m && clients.has(m[2])) {
+      clients.add(m[1]);
+      continue;
+    }
+    m = line.match(/^\s*(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([\w$]+)\s*;?\s*$/);
+    if (m && clients.has(m[2])) {
+      for (const part of m[1].split(",")) {
+        const pair = part.split(":").map((item) => item.trim());
+        if (!pair[0]) continue;
+        models.set(pair[1] || pair[0], pair[0]);
+      }
+      continue;
+    }
+    m = line.match(
+      /^\s*(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*(?:\.\s*([\w$]+)|\[\s*["']([\w$]+)["']\s*\])\s*\.\s*(updateMany|deleteMany|update|delete)\s*;?\s*$/
+    );
+    if (m && clients.has(m[2])) methods.set(m[1], { model: m[3] || m[4], method: m[5] });
+  }
+  return { clients, models, methods };
+}
+
+// The function a line sits in, and where that function's body ends. The nearest
+// enclosing declaration wins, so a write inside a helper is keyed to the helper
+// and not to the route that calls it.
+const FUNCTION_PATTERNS = [
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([\w$]+)/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function\b|\()/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?[\w$]+\s*=>/,
+  // A job is a name assigned to a scheduler call that takes the worker as its
+  // last argument: const x = scheduleJob("name", "cron", trackedRun("y", async () => {.
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*[\w$.]+\s*\(/,
+  /^\s*([\w$]+)\s*=\s*(?:async\s*)?(?:function\b|\()/,
+];
+
+const NOT_A_NAME = /^(?:if|for|while|switch|catch|return|await|typeof|new)$/;
+
+function enclosingFunction(masked, lines, index, offset) {
+  for (let i = index; i >= 0; i--) {
+    for (const pattern of FUNCTION_PATTERNS) {
+      const m = lines[i].match(pattern);
+      if (!m || !m[1] || NOT_A_NAME.test(m[1])) continue;
+      const start = lineOffset(lines, i);
+      // The body's brace, not the first brace: a destructured parameter list
+      // opens one of its own, and `=> {` is the body while `({ a }) =>` is not.
+      // The body has to belong to this declaration: stop at the end of its
+      // statement, so an arrow with an expression body does not borrow the next
+      // block's brace and answer for a write it does not contain.
+      // The end of this declaration's own statement: the first `;` outside every
+      // bracket, so a parameter's type literal (which uses semicolons) does not
+      // cut the probe before the body.
+      let limit = Math.min(masked.length, start + 1200);
+      let depth = 0;
+      for (let k = start; k < limit; k++) {
+        const c = masked[k];
+        if (c === "(" || c === "[" || c === "{") depth++;
+        else if (c === ")" || c === "]" || c === "}") depth--;
+        else if (c === ";" && depth <= 0) {
+          limit = k;
+          break;
+        }
+      }
+      const probe = masked.slice(start, limit);
+      const arrow = probe.match(/=>\s*\{/);
+      const paren = probe.match(/\)\s*\{/);
+      let open = -1;
+      if (arrow && (!paren || arrow.index < paren.index)) open = start + arrow.index + arrow[0].length - 1;
+      else if (paren) open = start + paren.index + paren[0].length - 1;
+      if (open < 0) continue;
+      // A declaration whose body does not contain the write is not the write's
+      // function: an arrow with an expression body has no brace of its own, and
+      // the next function's brace is not it.
+      if (open < 0 || open > offset) continue;
+      const close = matching(masked, open, "{", "}");
+      if (close < 0) return { name: m[1], start, end: masked.length };
+      if (offset > close) continue;
+      return { name: m[1], start, end: close };
+    }
+  }
+  return { name: "<top level>", start: 0, end: masked.length };
+}
+
+// Is the count of the call's own result read? Scoped to the variable the call
+// was assigned to and to the function it sits in, so an unrelated `result.count`
+// further down the file cannot answer for it; and a line that only logs the
+// count does not count as reading it, because a log records the miss instead of
+// acting on it.
+const LOG_STATEMENT =
+  /(?:^|[^\w$])(?:console|logger|log|deps\s*\.\s*logger|req\s*\.\s*logger)\s*\.\s*[\w$]+\s*\(/;
+
+function readsCount(code, from, to, varName, destructured) {
+  if (destructured) return true;
+  // `(await prisma.x.updateMany(...)).count` reads the result it was not
+  // assigned to, so the parentheses between the call and the property are part
+  // of the same read.
+  if (/^\s*\)?\s*\.\s*count\b/.test(code.slice(from, from + 64))) return true;
+  if (!varName) return false;
+  const window = code.slice(from, to);
+  // Handed to a helper (`claimedReminder(stamped)`) is a read this file cannot
+  // follow: the result leaves the function. Counted as read, and said so in the
+  // known limits.
+  const handed = new RegExp("[,(]\\s*" + varName + "\\s*[,)]");
+  if (handed.test(window)) return true;
+  const pattern = new RegExp("(?:^|[^\\w$.])" + varName + "\\s*\\??\\.\\s*count\\b", "g");
+  let m;
+  while ((m = pattern.exec(window))) {
+    const at = m.index + m[0].length - m[0].trimStart().length;
+    const before = window.slice(0, at);
+    const statementStart = Math.max(before.lastIndexOf(";"), before.lastIndexOf("{"), before.lastIndexOf("}"));
+    if (LOG_STATEMENT.test(window.slice(statementStart + 1, at))) continue;
+    return true;
+  }
+  return false;
+}
+
+// The catch block that would swallow a P2025, or null when the write is not in
+// a try or its catch propagates. A failure is swallowed two ways here: a catch
+// clause, and a `.catch()` chained onto the call itself. Both are read.
+const RETHROW = /(?:\bthrow\b|\bnext\s*\(|\bPromise\s*\.\s*reject\b)/;
+
+function swallowingCatch(masked, code, lines, index, offset, callClose) {
+  // `.catch(logger.error)` after the call is a catch clause written shorter.
+  if (typeof callClose === "number" && callClose > offset) {
+    let after = callClose + 1;
+    while (after < masked.length && /\s/.test(masked[after])) after++;
+    if (masked.startsWith(".catch", after)) {
+      const open = masked.indexOf("(", after);
+      const end = open < 0 ? -1 : matching(masked, open, "(", ")");
+      if (end > open) {
+        const body = code.slice(open + 1, end);
+        if (!RETHROW.test(body)) return normalise(body).slice(0, 140);
+      }
+    }
+  }
+
+  const indent = lines[index].match(/^\s*/)[0].length;
+  let tryLine = -1;
+  for (let i = index - 1; i >= 0; i--) {
+    const m = lines[i].match(/^(\s*)try\s*\{\s*$/);
+    if (m) {
+      if (m[1].length < indent) {
+        tryLine = i;
+        break;
+      }
+      continue;
+    }
+    const declaration = lines[i].match(/^\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|var)\b/);
+    if (declaration && lines[i].match(/^\s*/)[0].length < indent) break;
+  }
+  if (tryLine < 0) return null;
+
+  const open = masked.indexOf("{", lineOffset(lines, tryLine));
+  if (open < 0) return null;
+  const close = matching(masked, open, "{", "}");
+  if (close < 0) return null;
+  // The write has to be inside the try, not after it: a write below the catch
+  // is not the one that catch would swallow.
+  if (offset > close) return null;
+  const rest = masked.slice(close + 1);
+  const catchMatch = rest.match(/^\s*catch\s*(?:\([^)]*\))?\s*\{/);
+  if (!catchMatch) return null;
+  const catchOpen = close + 1 + catchMatch[0].length - 1;
+  const catchClose = matching(masked, catchOpen, "{", "}");
+  if (catchClose < 0) return null;
+  const body = code.slice(catchOpen + 1, catchClose);
+  if (RETHROW.test(body)) return null;
+  return normalise(body).slice(0, 140);
+}
+
+// ---------------------------------------------------------------------------
+// The scan
+// ---------------------------------------------------------------------------
+
+// Every call site this reader can see: client.model.method, client["model"]
+// .method, a destructured model, a method pulled off a model. The client may be
+// reached through a dotted path (deps.prisma, input.tx) as long as the segment
+// before the model is a name this file knows.
+const DOTTED = /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*\.\s*(updateMany|deleteMany|update|delete)\s*\(/g;
+// The bracket's string is blanked in the masked copy, so the model name is read
+// back from the real text at the same offset.
+const BRACKETED =
+  /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*\[\s*["'][^"']*["']\s*\]\s*\.\s*(updateMany|deleteMany|update|delete)\s*\(/g;
+const BRACKET_NAME = /\[\s*["']([\w$]+)["']\s*\]/;
+
+function callSites(masked, code, aliases) {
+  const sites = [];
+  const seen = new Set();
+  const add = (index, model, method, full) => {
+    if (!model) return;
+    const key = `${index}:${method}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    sites.push({ index, model, method, full });
+  };
+  const resolve = (segments) => {
+    if (segments.length === 1) return aliases.models.get(segments[0]) || null;
+    const model = segments[segments.length - 1];
+    const client = segments[segments.length - 2];
+    return aliases.clients.has(client) ? model : null;
+  };
+
+  let m;
+  BRACKETED.lastIndex = 0;
+  while ((m = BRACKETED.exec(masked))) {
+    const name = BRACKET_NAME.exec(code.slice(m.index, m.index + m[0].length));
+    if (!name) continue;
+    add(m.index, resolve(m[1].split(".").map((s) => s.trim()).concat(name[1])), m[2], m[0]);
+  }
+  DOTTED.lastIndex = 0;
+  while ((m = DOTTED.exec(masked))) {
+    add(m.index, resolve(m[1].split(".").map((s) => s.trim())), m[2], m[0]);
+  }
+  for (const [name, alias] of aliases.methods) {
+    const re = new RegExp("(^|[^\\w$.])" + name + "\\s*\\(", "g");
+    while ((m = re.exec(masked))) {
+      const at = m.index + m[1].length;
+      add(at, alias.model, alias.method, masked.slice(at, m.index + m[0].length));
+    }
+  }
+  return sites.sort((a, b) => a.index - b.index);
+}
+
+function scanFile(relative, source, findings) {
+  const code = stripComments(source);
+  const masked = blankStrings(code);
+  const lines = masked.split("\n");
+  const lineOf = lineIndex(code);
+  const aliases = collectAliases(masked);
+
+  for (const site of callSites(masked, code, aliases)) {
+    const { index: at, model, method, full } = site;
+    const open = at + full.length - 1;
+    const close = matching(masked, open, "(", ")");
+    if (close < 0) continue;
+
+    const line = lineOf(at);
+    const index = line - 1;
+    const scope = enclosingFunction(masked, lines, index, at);
+    const statement = normalise(code.slice(at, close + 1));
+
+    // The call's argument has to be an object literal before its where and data
+    // can be read. When it is not, say so rather than skipping it.
+    let arg = open + 1;
+    while (arg < masked.length && /\s/.test(masked[arg])) arg++;
+    if (masked[arg] !== "{") {
+      findings.push({
+        rule: PLURAL.has(method) ? "A" : "B",
+        file: relative,
+        line,
+        fn: scope.name,
+        model,
+        method,
+        statement,
+        unreadable: "the call's argument is not an object literal",
+      });
+      continue;
+    }
+
+    const entries = objectEntries(masked, code, arg);
+    const whereEntry = entries.find((entry) => entry.key === "where");
+    const dataEntry = entries.find((entry) => entry.key === "data");
+
+    const where = !whereEntry
+      ? { readable: true, guarded: false, unconditional: true }
+      : whereEntry.valueAt >= 0 && masked[whereEntry.valueAt] === "{"
+        ? readWhere(masked, code, whereEntry.valueAt)
+        : { readable: false, guarded: true };
+
+    const data = !dataEntry
+      ? { readable: true, state: false }
+      : dataEntry.valueAt >= 0 && masked[dataEntry.valueAt] === "{"
+        ? readData(masked, code, dataEntry.valueAt)
+        : { readable: false, state: true };
+
+    if (!where.guarded && !data.state) continue;
+
+    // The variable the result lands in. It is not always the nearest text: a
+    // ternary (`const r = cond ? { count: 0 } : await prisma.x.updateMany(...)`)
+    // declares it before the branch. Take the last declaration in the statement,
+    // and only when no `;` separates it from the call.
+    const before = code.slice(Math.max(0, at - 500), at);
+    let declared = null;
+    const declaration = /(?:const|let|var)\s+([\w$]+)\s*=/g;
+    let decl;
+    while ((decl = declaration.exec(before))) declared = decl;
+    const gap = declared ? before.slice(declared.index) : "";
+    const assigned = declared && !gap.includes(";") && !gap.includes("=>") ? [null, declared[1]] : null;
+    const destructured = /(?:const|let|var)\s*\{[^}]*\bcount\b[^}]*\}\s*=\s*(?:await\s+)?$/.test(before);
+    const unreadable =
+      (where.readable ? "" : "the where clause is not an object literal") ||
+      (data.readable ? "" : "the data is not an object literal") ||
+      null;
+
+    if (PLURAL.has(method)) {
+      if (readsCount(code, close + 1, scope.end, assigned ? assigned[1] : null, destructured)) continue;
+      findings.push({
+        rule: "A",
+        file: relative,
+        line,
+        fn: scope.name,
+        model,
+        method,
+        statement,
+        unreadable,
+      });
+    } else if (SINGULAR.has(method)) {
+      const caught = swallowingCatch(masked, code, lines, index, at, close);
+      if (!caught) continue;
+      findings.push({
+        rule: "B",
+        file: relative,
+        line,
+        fn: scope.name,
+        model,
+        method,
+        statement,
+        caught,
+        unreadable,
+      });
+    }
+  }
+}
+
+function collect(rootDir, roots) {
+  const files = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".next") continue;
+        walk(full);
+      } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
+        files.push(full);
+      }
+    }
+  };
+  for (const root of roots) walk(path.resolve(rootDir, root));
+  return files;
+}
+
+function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW } = {}) {
+  const findings = [];
+  for (const file of collect(rootDir, roots)) {
+    const relative = path.relative(rootDir, file).split(path.sep).join("/");
+    scanFile(relative, fs.readFileSync(file, "utf8"), findings);
+  }
+
+  const problems = [];
+  const used = new Map();
+  for (const finding of findings) {
+    const matches = allow.filter(
+      (entry) =>
+        entry.rule === finding.rule &&
+        entry.file === finding.file &&
+        entry.fn === finding.fn &&
+        entry.stmt === finding.statement
+    );
+    if (matches.length > 1) {
+      problems.push(`two entries cover ${finding.file}:${finding.line} in ${finding.fn}`);
+    }
+    finding.allow = matches[0] || null;
+    if (finding.allow) used.set(finding.allow, (used.get(finding.allow) || 0) + 1);
+  }
+  for (const entry of allow) {
+    const count = used.get(entry) || 0;
+    if (count === 0) {
+      problems.push(
+        `dead entry: ${entry.file} in ${entry.fn} matches no finding - the write is gone, or was never there`
+      );
+    } else if (count > 1) {
+      problems.push(
+        `ambiguous entry: ${entry.file} in ${entry.fn} matches ${count} findings - one of them is covered unread`
+      );
+    }
+    if (!entry.reason || !entry.reason.trim()) {
+      problems.push(`entry without a reason: ${entry.file} in ${entry.fn}`);
+    }
+  }
+
+  const counts = {};
+  for (const rule of ["A", "B"]) {
+    const set = findings.filter((finding) => finding.rule === rule);
+    const unlisted = set.filter((finding) => !finding.allow);
+    counts[rule] = { found: set.length, allowed: set.length - unlisted.length, unlisted: unlisted.length };
+  }
+  return { findings, problems, counts, allow };
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+function report(result, { strict = false, json = false } = {}) {
+  const unlistedAll = result.findings.filter((finding) => !finding.allow).length;
+  if (json) {
+    console.log(
+      JSON.stringify(
+        {
+          counts: result.counts,
+          problems: result.problems,
+          findings: result.findings.map((finding) => ({
+            rule: finding.rule,
+            file: finding.file,
+            line: finding.line,
+            fn: finding.fn,
+            model: finding.model,
+            method: finding.method,
+            allowed: Boolean(finding.allow),
+            reason: finding.allow ? finding.allow.reason : null,
+            unreadable: finding.unreadable || null,
+            caught: finding.caught || null,
+            statement: finding.statement,
+          })),
+        },
+        null,
+        2
+      )
+    );
+    return result.problems.length > 0 || (strict && unlistedAll > 0) ? 1 : 0;
+  }
+
+  for (const rule of ["A", "B"]) {
+    const set = result.findings.filter((finding) => finding.rule === rule);
+    const unlisted = set.filter((finding) => !finding.allow);
+    console.log(
+      `\nrule ${rule}: ${set.length} found, ${set.length - unlisted.length} allow-listed, ${unlisted.length} unlisted`
+    );
+    for (const finding of unlisted) {
+      console.log(
+        `  UNLISTED ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`
+      );
+      console.log(`      ${finding.statement.slice(0, 180)}`);
+      if (finding.unreadable) console.log(`      cannot read: ${finding.unreadable}`);
+      if (finding.caught) console.log(`      catch: ${finding.caught}`);
+    }
+    for (const finding of set.filter((item) => item.allow)) {
+      console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.allow.reason.slice(0, 110)}`);
+    }
+  }
+
+  console.log(
+    `\nallow-list: ${result.allow.length} entries, ${result.problems.length === 0 ? "all matched" : "problems below"}`
+  );
+  for (const problem of result.problems) console.log(`  PROBLEM ${problem}`);
+  return result.problems.length > 0 || (strict && unlistedAll > 0) ? 1 : 0;
+}
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  process.exit(report(scan(), { strict: args.includes("--strict"), json: args.includes("--json") }));
+}
+
+module.exports = {
+  scan,
+  scanFile,
+  report,
+  defaultRoots,
+  ALLOW,
+  SELECTOR_KEY,
+  STATE_NAME,
+  readWhere,
+  readData,
+  collectAliases,
+  enclosingFunction,
+  readsCount,
+  swallowingCatch,
+  blankStrings,
+  normalise,
+};
