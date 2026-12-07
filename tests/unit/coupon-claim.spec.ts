@@ -600,3 +600,68 @@ describe("a coupon use with no buyer attached", () => {
     expect(store.usages).toEqual([{ couponId: "c1", userId: "u1", count: 1 }]);
   });
 });
+
+describe("a per-user limit switched on while a claim is in flight", () => {
+  // A code can go from no per-user limit to a limit while checkouts are already
+  // holding claims. Those buyers hold a claim row and no allowance document,
+  // because the document is only created for a code that has a limit, so the
+  // first seed they meet runs with their own claim already on the books - the
+  // one case where the seed's own-session exclusion used to matter.
+  it("counts the claim the buyer already holds once, and the count is one", async () => {
+    const { prisma, store } = makePrisma();
+    await claimWith({ ...base, prisma, perUserLimit: null });
+    expect(store.usages).toHaveLength(0);
+    expect(store.claims).toHaveLength(1);
+
+    // The code now has a limit, and the same checkout asks again.
+    const again = await claimWith({ ...base, prisma, perUserLimit: 2 });
+
+    expect(again.ok).toBe(true);
+    expect(store.usages).toHaveLength(1);
+    expect(store.usages[0].count).toBe(1);
+    expect(store.claims).toHaveLength(1);
+  });
+
+  it("counts two held claims as two uses when the limit arrives", async () => {
+    const { prisma, store } = makePrisma();
+    await claimWith({ ...base, prisma, perUserLimit: null });
+    await claimWith({ ...base, sessionId: "s2", prisma, perUserLimit: null });
+    expect(store.usages).toHaveLength(0);
+    expect(store.claims).toHaveLength(2);
+
+    const third = await claimWith({ ...base, sessionId: "s3", prisma, perUserLimit: 3 });
+
+    expect(third.ok).toBe(true);
+    expect(store.usages[0].count).toBe(3);
+    expect(store.claims).toHaveLength(3);
+  });
+
+  it("refuses the second checkout when the limit that arrives is one", async () => {
+    const { prisma, store } = makePrisma();
+    await claimWith({ ...base, prisma, perUserLimit: null });
+
+    const second = await claimWith({ ...base, sessionId: "s2", prisma, perUserLimit: 1 });
+
+    expect(second).toEqual({ ok: false, reason: "per-user" });
+    expect(store.usages[0].count).toBe(1);
+    expect(store.claims).toHaveLength(1);
+  });
+
+  it("moves the use instead of charging twice when it replaces its own session", async () => {
+    const { prisma, store } = makePrisma();
+    await claimWith({ ...base, prisma, perUserLimit: null });
+
+    const replacing = await claimWith({
+      couponId: "c1",
+      userId: "u1",
+      sessionId: "s2",
+      replacedSessionId: "s1",
+      prisma,
+      perUserLimit: 2,
+    });
+
+    expect(replacing.ok).toBe(true);
+    expect(store.usages[0].count).toBe(1);
+    expect(store.claims.map((claim) => claim.sessionId)).toEqual(["s2"]);
+  });
+});
