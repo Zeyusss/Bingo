@@ -40,6 +40,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 
 import { abandonOrder, sweepAbandonedOrders, cleanupAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { unset } from "@packages/libs/mongo/unset";
+import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import prisma from "@packages/libs/prisma";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
@@ -505,7 +506,11 @@ describe("sweepAbandonedOrders", () => {
     // The status write is the lock the webhook competes with, and the refund
     // job picks the order up from here.
     expect(orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-2", status: "abandoned", AND: [unset("needsReconciliationAt")] },
+      where: {
+        id: "order-2",
+        status: "abandoned",
+        AND: [unset("needsReconciliationAt"), refundDecidedAtAll],
+      },
       data: expect.objectContaining({ status: "Cancelled", refundStatus: "pending" }),
     });
   });
@@ -528,5 +533,97 @@ describe("cleanupAbandonedOrders", () => {
       },
       data: { isDeleted: true, deletedAt: expect.any(Date) },
     });
+  });
+});
+
+// The claim that closes a charged order is a refund decision: it writes
+// "pending" and hands the order to the refund job. A row whose refund is
+// already decided must not be rewritten to it - a bank dispute would be
+// overwritten with "pending" and the full total paid on a charge the bank had
+// already reversed.
+//
+// What the fake below is: one row, and the `where` the code passes applied to
+// it. A mock that answers count: 1 whatever the filter says would make this
+// test pass with no guard at all. What it is not: a transaction, a concurrent
+// writer, or Mongo's own matching - the clause's shape is pinned separately in
+// optional-column-filters.spec.ts.
+const matchesWhere = (row: Record<string, any>, where: any): boolean => {
+  if (!where) return true;
+  return Object.entries(where).every(([key, value]: [string, any]) => {
+    if (key === "AND") return (value as any[]).every((clause) => matchesWhere(row, clause));
+    if (key === "OR") return (value as any[]).some((clause) => matchesWhere(row, clause));
+    const field = row[key];
+    if (value && typeof value === "object") {
+      if ("notIn" in value) {
+        // Absent is not "not in the list" on this client, which is why the
+        // filter carries its own absent arm.
+        return field !== undefined && field !== null && !value.notIn.includes(field);
+      }
+      if (value.isSet === false) return field === undefined;
+      if (value.isSet === true) return field !== undefined;
+    }
+    return field === value;
+  });
+};
+
+describe("the claim that closes a charged order whose refund is already decided", () => {
+  const orders = (prisma as any).orders;
+  // The row as the store holds it: the sweep reads it as abandoned, and the
+  // claim's filter names that status, so a fixture without it would make every
+  // clause look like a miss.
+  const chargedRow = (extra: Record<string, any> = {}) => ({
+    id: "order-3",
+    status: "abandoned",
+    paymentIntentId: "pi_3",
+    sessionId: "session-3",
+    paidIntentSeenAt: new Date(Date.now() - 61 * 60 * 1000),
+    ...extra,
+  });
+  // Writes the fake store actually applied, not the ones it was asked to make:
+  // a refused claim still reaches updateMany, and only the store can say whether
+  // the filter matched.
+  const applied: any[] = [];
+  const appliedCancels = () => applied.filter((args) => args?.data?.status === "Cancelled");
+  const storeApplyingWhere = (row: Record<string, any>) =>
+    jest.fn(async (args: any) => {
+      const matched = args.data?.status !== "Cancelled" || matchesWhere(row, args.where);
+      if (matched) applied.push(args);
+      return { count: matched ? 1 : 0 };
+    });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    applied.length = 0;
+    orders.findMany.mockResolvedValue([]);
+    orders.count.mockResolvedValue(0);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "succeeded" });
+  });
+
+  it.each(["disputed", "manual", "manual_pending", "refunded"])(
+    "does not cancel a charged order whose refund is already %s",
+    async (refundStatus) => {
+      const row = chargedRow({ refundStatus });
+      orders.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+      orders.updateMany.mockImplementation(storeApplyingWhere(row));
+
+      await sweepAbandonedOrders();
+
+      expect(appliedCancels()).toHaveLength(0);
+    },
+  );
+
+  it("still cancels a charged order whose refund state was never written", async () => {
+    // The control: without it, a guard that skipped every row would pass the
+    // tests above. An order with no refundStatus is an order with no refund.
+    const row = chargedRow();
+    orders.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+    orders.updateMany.mockImplementation(storeApplyingWhere(row));
+
+    await sweepAbandonedOrders();
+
+    expect(appliedCancels()).toHaveLength(1);
+    expect(appliedCancels()[0].data).toEqual(
+      expect.objectContaining({ status: "Cancelled", refundStatus: "pending" }),
+    );
   });
 });

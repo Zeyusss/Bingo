@@ -23,6 +23,7 @@ import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
 import { reconcileReservedStock } from '../utils/stock-reconcile';
 import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-claim';
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
+import { refundDecidedAtAll } from '../utils/refund-obligations';
 import {
   recoveryEmailBackoffMs,
   recoveryEmailClaimWhere,
@@ -349,7 +350,21 @@ export const queueLostWebhookRefund = async (
   const claimed = await db.orders.updateMany({
     // The claim carries the arm as well as the page: a stamp written during the
     // grace period must still stop this cancel.
-    where: { id: order.id, status: 'abandoned', AND: [notAwaitingReconciliation()] },
+    //
+    // And it carries the refund state, because this write is a refund decision:
+    // it sets "pending" and hands the order to the refund job, which lists the
+    // provider's refunds and pays what the order still owes. An order whose
+    // refund was already decided - moving, gone back, paid by hand outside
+    // Stripe, or under a bank dispute - must not be rewritten to pending here.
+    // The page cannot make that call: a dispute or a hand payout can land
+    // between the read and this write, and nothing in the read would show it.
+    // A row this refuses keeps its pointer and is reported by the daily
+    // unresolved-intent digest instead of being cancelled.
+    where: {
+      id: order.id,
+      status: 'abandoned',
+      AND: [notAwaitingReconciliation(), refundDecidedAtAll],
+    },
     data: {
       status: 'Cancelled',
       refundStatus: 'pending',

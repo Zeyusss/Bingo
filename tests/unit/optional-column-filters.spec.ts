@@ -42,6 +42,7 @@ import {
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
 import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
+import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 
@@ -76,6 +77,20 @@ const bareNullArms = (node: any, path = "where"): string[] => {
   visit(node, path);
   return out;
 };
+
+describe("the refund clause the lost-webhook claim carries", () => {
+  // The sweep that closes a charged order writes refundStatus "pending", so it
+  // may only touch a row with no refund decision on it. The absent arm is
+  // load-bearing: an order written before refundStatus existed has the field
+  // absent, and `notIn` does not match an absent field on this client.
+  it("asks for a decided refund state and for an absent column, with no bare null", () => {
+    expect(refundDecidedAtAll.OR).toEqual([
+      { refundStatus: { notIn: ["pending", "manual", "manual_pending", "refunded", "disputed"] } },
+      { refundStatus: { isSet: false } },
+    ]);
+    expect(bareNullArms(refundDecidedAtAll)).toEqual([]);
+  });
+});
 
 describe("the claim completeOrders makes on an order it completes", () => {
   it("refuses a stamped order, and asks for an absent stamp column as well as a null one", () => {

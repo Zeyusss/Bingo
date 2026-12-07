@@ -86,6 +86,14 @@ const matches = (doc: any, where: any): boolean => {
         if (!(value as any).in.includes(actual)) return false;
         continue;
       }
+      if ("notIn" in value) {
+        // Prisma does not match a negated list against an absent column (see
+        // packages/libs/mongo/unset.ts), so an absent field is not "not in the
+        // list" here: the filters that use it carry their own absent arm.
+        if (absent) return false;
+        if ((value as any).notIn.includes(actual)) return false;
+        continue;
+      }
       throw new Error(`the matcher does not model ${JSON.stringify(value)}`);
     }
     if (actual !== value) return false;
