@@ -1,6 +1,7 @@
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import type { ResolvedCartLine } from "./resolve-cart-pricing";
+import { sumLineAmounts } from "./money";
 
 export interface ValidatedCoupon {
   code: string;
@@ -93,10 +94,9 @@ export async function resolveCouponFromDb(
     );
   }
 
-  const lineTotal = matchingLines.reduce(
-    (sum, item) => sum + item.sale_price * item.quantity,
-    0,
-  );
+  // The raw sum of the eligible lines, unrounded: the cap and the percentage are
+  // taken on it and the result is rounded once on the way out.
+  const lineTotal = sumLineAmounts(matchingLines);
   let discountAmount = 0;
 
   if (discount.discountType === "percentage") {
