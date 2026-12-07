@@ -270,7 +270,7 @@ function readFileIfPresent(file) {
 
 /**
  * @param {{ rootDir?: string, roots?: string[] }} [options]
- * @returns {{ required: any[], findings: any[], undecided: any[] }}
+ * @returns {{ required: any[], findings: any[], undecided: any[], silent: any[] }}
  */
 function scan({ rootDir = process.cwd(), roots = ROOTS } = {}) {
   const files = [];
