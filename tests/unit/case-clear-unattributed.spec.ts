@@ -194,6 +194,33 @@ describe("clearing an unattributed refund", () => {
     });
   });
 
+  it("fails the clear when the order row is gone before the mark can be cleared", async () => {
+    // The clear's where is a bare id, so its count is the only thing that says the
+    // mark actually came off. Here the amount add matches and the clear does not:
+    // committing would put the amount on the books with the mark still on the
+    // order, which is the queue state this endpoint exists to end, and the next
+    // admin to clear it would count the same refund twice.
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+    tx.orders.updateMany
+      .mockResolvedValueOnce({ count: 1 }) // the amount add
+      .mockResolvedValueOnce({ count: 0 }); // the mark clear
+
+    const res = await run({ amountMinor: 30_00 });
+
+    // the transaction is rolled back, so nothing is reported as cleared
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "Could not clear the refund mark. Nothing was saved, so try again.",
+    });
+    expect(res.json).not.toHaveBeenCalledWith(expect.objectContaining({ cleared: true }));
+    // and it failed for this reason, not some other write in the transaction
+    const [, error] = logged.mock.calls[0] ?? [];
+    expect(error?.code).toBe("CASE_ORDER_GONE");
+    expect(String(error?.message)).toContain("order-1");
+    logged.mockRestore();
+  });
+
   it("refuses the second of two concurrent clears, because the mark is read in the transaction", async () => {
     // Both requests pass the read outside the transaction. The second finds the
     // mark already cleared inside its own transaction, so it neither adds an

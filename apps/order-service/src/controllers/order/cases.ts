@@ -1038,10 +1038,22 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         });
         // The mark is cleared in the same transaction that records the amount, so
         // an order can never be unmarked without its refund being on the books.
-        await tx.orders.updateMany({
+        // The count is what makes that true rather than a claim about it: the where
+        // is a bare id with no state guard, so nothing else in the write would
+        // notice a miss. A miss committed here would leave the amount on the books
+        // with the mark still on the order - the queue state this endpoint exists
+        // to end - and the next admin to clear it would count the same refund
+        // twice. The guards above read their counts for the same reason.
+        const cleared = await tx.orders.updateMany({
           where: { id: order.id },
           data: { refundUnattributedAt: null, updatedAt: now },
         });
+        if (cleared?.count !== 1) {
+          throw Object.assign(
+            new Error(`order ${order.id} moved before its unattributed mark could be cleared`),
+            { code: "CASE_ORDER_GONE" },
+          );
+        }
       },
     });
 
