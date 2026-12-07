@@ -112,6 +112,8 @@ export const SHOP_DETAIL_VIEW = {
       title: true,
       category: true,
       sale_price: true,
+      // The panel's product value falls back to it when there is no sale price.
+      regular_price: true,
       createdAt: true,
       isDeleted: true,
     },
