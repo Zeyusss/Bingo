@@ -18,7 +18,7 @@
 //
 // What this count is, exactly: the codes a buyer could start a checkout with, not
 // the codes one could certainly finish with. The claim path counts the uses a
-// checkout is already holding - `usedCount + live claims >= maxUses` refuses
+// checkout is already holding - `usedCount + held claims >= maxUses` refuses
 // (coupon-claim.ts) - so a code one use short of its limit can read active here
 // while another buyer's in-flight checkout already holds that last use. Counting
 // those would need the claim table, which the list endpoint does not receive, and a

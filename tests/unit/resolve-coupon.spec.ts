@@ -2,12 +2,14 @@
 const findUnique = jest.fn();
 const findMany = jest.fn();
 const countRedemptions = jest.fn();
+const countClaims = jest.fn();
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     discount_codes: { findUnique },
     shops: { findMany },
     coupon_redemptions: { count: countRedemptions },
+    coupon_claims: { count: countClaims },
   },
 }));
 
@@ -29,6 +31,7 @@ beforeEach(() => {
   findMany.mockReset().mockResolvedValue([{ id: "shop1", sellerId: "s1" }]);
   // No redemptions by default: a code the buyer has never used.
   countRedemptions.mockReset().mockResolvedValue(0);
+  countClaims.mockReset().mockResolvedValue(0);
 });
 
 it("refuses a code whose expiry date has passed", async () => {
@@ -130,4 +133,53 @@ it("allows the code while the buyer is under the per-user limit", async () => {
   countRedemptions.mockResolvedValue(1);
 
   expect((await resolveCouponFromDb("SAVE10", [line()], "user-1")).discountAmount).toBe(10);
+});
+
+it("refuses a per-user code the buyer holds through a claim the money has not reached", async () => {
+  // A claim is written when the checkout starts and the redemption when the money
+  // arrives. Counting only redemptions told a buyer with a checkout already in
+  // flight that the code was unused, and the second checkout kept the discount.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  countClaims.mockResolvedValue(1);
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "You have already used this coupon.",
+  );
+});
+
+it("counts the buyer's other checkouts but not the one in front of them", async () => {
+  // The claim the session in front of the buyer holds is the use being asked
+  // about; counting it would refuse the pricing re-check of the checkout that
+  // took it, which is every confirm on a coupon order. A use held by a different
+  // session of theirs is a use.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  const claims = [{ userId: "user-1", sessionId: "s1" }];
+  countClaims.mockImplementation(async ({ where }: any) =>
+    claims.filter(
+      (row) =>
+        row.userId === where.userId &&
+        !(where.NOT?.sessionId?.in ?? []).includes(row.sessionId),
+    ).length,
+  );
+
+  const own = await resolveCouponFromDb("SAVE10", [line()], "user-1", {
+    ownSessions: ["s1"],
+  });
+  expect(own.discountAmount).toBe(10);
+
+  await expect(
+    resolveCouponFromDb("SAVE10", [line()], "user-1", { ownSessions: ["s9"] }),
+  ).rejects.toThrow("You have already used this coupon.");
+});
+
+it("refuses a code at its cap once the uses in flight fill it", async () => {
+  // usedCount counts redemptions only. The rest of the cap is what checkouts are
+  // holding, and the checkout refuses at the same number: without this the buyer
+  // was offered a code the claim would then refuse.
+  findUnique.mockResolvedValue(code({ maxUses: 2, usedCount: 1 }));
+  countClaims.mockResolvedValue(1);
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "This coupon has been fully used.",
+  );
 });

@@ -335,7 +335,9 @@ export async function revalidateSessionTotal(
     totalAmount: number;
     coupon?: { code?: string; discountAmount?: number } | null;
   },
-  options?: { userId?: string },
+  // sessionId is the checkout being re-priced. Its own coupon claim is a use
+  // the buyer already holds, and the re-check must not read it as a second one.
+  options?: { userId?: string; sessionId?: string },
 ): Promise<void> {
   // The session already holds this stock as a reservation, so the raw
   // available count is smaller by design; only prices and the personalization
@@ -371,7 +373,9 @@ export async function revalidateSessionTotal(
   if (code) {
     let freshDiscount: number;
     try {
-      const fresh = await resolveCouponFromDb(code, resolvedCart, options?.userId);
+      const fresh = await resolveCouponFromDb(code, resolvedCart, options?.userId, {
+        ownSessions: options?.sessionId ? [options.sessionId] : [],
+      });
       freshDiscount = fresh.discountAmount;
     } catch (error) {
       if (error instanceof ValidationError) {

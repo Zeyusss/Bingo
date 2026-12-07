@@ -67,6 +67,10 @@ jest.mock("@packages/libs/prisma", () => ({
         ).length,
       ),
     },
+    // A use is held by a redemption row or a claim row. This fixture has no
+    // checkout in flight, so the claim half is empty and the redemption row the
+    // undo puts back is the whole answer.
+    coupon_claims: { count: jest.fn().mockResolvedValue(0) },
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
