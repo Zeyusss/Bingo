@@ -718,10 +718,22 @@ describe("every state-changing route carries a limiter", () => {
   it("reads the gateway's own mounts rather than a list kept here", () => {
     const mounts = gatewayLimiterMounts();
     // /order carries the api group's per-address backstop first and its own
-    // bucket second; the scanner reports the first limiter on a mount, which is
-    // the one that runs first.
+    // bucket second. Both are reported: reporting only the first is how the
+    // mount's own limiter could be deleted with this check saying nothing.
     expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiBackstopLimiter", service: "order" });
+    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiRouteLimiters.order", service: "order" });
     expect(mounts).toContainEqual({ prefix: "/api", limiter: "authRouteLimiter", service: "auth" });
+  });
+
+  it("reports every limiter on a mount line, not the first one", () => {
+    // The case the real tree cannot carry: a mount that keeps its backstop and
+    // loses its own bucket. With only the first limiter reported, these two
+    // lines are indistinguishable, so the check built to catch a mount losing its
+    // limiter could not see it.
+    const mounts = gatewayLimiterMounts(fixture("limiter-mount-both"));
+    const on = (prefix: string) => mounts.filter((m) => m.prefix === prefix).map((m) => m.limiter);
+    expect(on("/product")).toEqual(["apiBackstopLimiter", "apiRouteLimiters.product"]);
+    expect(on("/order")).toEqual(["apiBackstopLimiter"]);
   });
 
   it("holds every entry in the register it ships with to the edge basis", () => {

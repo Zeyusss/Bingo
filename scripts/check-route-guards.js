@@ -132,6 +132,14 @@ const NON_GUARD_NAMES = new Set([
 // tests/unit/auth-write-limits.spec.ts exists next to this rule.
 const LIMITER_NAME = /(?:Limiter|RateLimiter|RateLimit|rateLimit|expressRateLimit)$/;
 
+// The name on a mount line, which is a different question from the name of a
+// route's middleware: the api group mounts a limiter off a map, so
+// `apiRouteLimiters.product` is a limiter whose last segment says nothing about
+// it. The object a dotted name hangs off is what has to say it is one, and a
+// plural map (`...Limiters`) is one.
+const LIMITER_MOUNT_NAME = /(?:Limiter|Limiters|RateLimiter|RateLimit|rateLimit|expressRateLimit)$/;
+const isLimiterOnMount = (name) => LIMITER_MOUNT_NAME.test(name.split(".")[0]);
+
 // The local factories that build a limiter, by exact name, for the case where one
 // is mounted directly instead of being wrapped. `accountWriteLimit` returns the
 // options object rather than a middleware, so it cannot be mounted as it stands;
@@ -553,21 +561,31 @@ function gatewayLimiterMounts(root = ROOT) {
   if (!fs.existsSync(file)) return [];
   const src = fs.readFileSync(file, "utf8");
   const out = [];
-  const re = /app\.use\(\s*["'`]([^"'`]+)["'`]\s*,\s*([A-Za-z_$][\w$]*)\s*,/g;
+  const re = /app\.use\(\s*["'`]([^"'`]+)["'`]/g;
   let m;
   while ((m = re.exec(src))) {
-    if (!LIMITER_NAME.test(m[2])) continue;
+    const open = src.indexOf("(", m.index);
+    const close = matchParen(src, open);
+    if (close < 0) continue;
+    const args = splitTopLevel(src.slice(open + 1, close));
     // Which service this mount proxies to, so an entry cannot be covered by a
     // limiter sitting in front of a different service. `services.order` and
     // `process.env.ORDER_SERVICE_URL` are the two spellings in this file.
-    const tail = src.slice(m.index, src.indexOf(");", m.index) + 2);
+    const tail = src.slice(open, close + 1);
     const viaObject = /services\.([A-Za-z_$][\w$]*)/.exec(tail);
     const viaEnv = /process\.env\.([A-Z0-9_]+)_SERVICE_URL/.exec(tail);
-    out.push({
-      prefix: m[1],
-      limiter: m[2],
-      service: viaObject ? viaObject[1] : viaEnv ? viaEnv[1].toLowerCase().replace(/_/g, "-") : null,
-    });
+    const service = viaObject ? viaObject[1] : viaEnv ? viaEnv[1].toLowerCase().replace(/_/g, "-") : null;
+    // Every limiter on the line, in the order they run - not the first one.
+    // Reporting only the first hid the per-mount bucket behind the group
+    // backstop: deleting `apiRouteLimiters.product` from the /product mount left
+    // this reader saying exactly what it said before, so the check built to catch
+    // a mount losing its limiter could not see it happen.
+    for (const arg of args.slice(1)) {
+      const name = arg.trim();
+      if (!/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(name)) continue;
+      if (!isLimiterOnMount(name)) continue;
+      out.push({ prefix: m[1], limiter: name, service });
+    }
   }
   return out;
 }
