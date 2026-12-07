@@ -116,6 +116,20 @@ describe("the guarded-write check", () => {
     expect(findings[0].caught).toContain("logger.error");
   });
 
+  it("does not report a catch that sets a flag a later condition acts on", () => {
+    expect(run("out-of-scope-catch-flag-read").findings).toHaveLength(0);
+  });
+
+  it("still reports a catch that sets a flag nothing reads", () => {
+    const { findings } = run("caught-catch-flag-unread");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("B");
+  });
+
+  it("does not report a catch that records the failure and alerts a person", () => {
+    expect(run("out-of-scope-catch-handles").findings).toHaveLength(0);
+  });
+
   it("treats next(error) as a rethrow, not as a swallowed failure", () => {
     expect(run("out-of-scope-next-rethrow").findings).toHaveLength(0);
   });
