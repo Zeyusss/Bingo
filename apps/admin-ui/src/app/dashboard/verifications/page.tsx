@@ -255,13 +255,22 @@ const VerificationManagementPage = () => {
                     >
                       <div className="flex items-center justify-between mb-2">
                         <h3 className="font-medium text-gray-900">
-                          {verification.name}
+                          {/* A seller with no name yet is identified by the
+                              address they signed up with: the admin needs to
+                              know who this is, and a blank title reads as a
+                              rendering fault rather than as a record. */}
+                          {verification.name || verification.email}
                         </h3>
                         {getStatusIcon(verification.verificationStatus)}
                       </div>
-                      <p className="text-sm text-gray-600 mb-1">
-                        {verification.email}
-                      </p>
+                      {/* The email is only a second line when the title is a
+                          name; when it is the title, printing it twice in one
+                          card is noise. */}
+                      {verification.name && (
+                        <p className="text-sm text-gray-600 mb-1">
+                          {verification.email}
+                        </p>
+                      )}
                       <p className="text-sm text-gray-500">
                         {verification.shop?.name ?? "No shop name"}
                       </p>
