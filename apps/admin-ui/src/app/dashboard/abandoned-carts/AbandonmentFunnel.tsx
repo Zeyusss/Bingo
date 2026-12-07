@@ -26,7 +26,6 @@ interface AdminAbandonmentData {
   revenue: {
     earned: number;
     lost: number;
-    recoveryOpportunity: number;
   };
   recovery: {
     emailsSent: number;
