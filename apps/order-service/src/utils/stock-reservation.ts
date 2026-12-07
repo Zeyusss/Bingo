@@ -282,26 +282,26 @@ export async function reserveCartStock(
  * cart completes shop by shop, so committing the whole session would mark the
  * other shop's rows sold and its units could never be released.
  *
- * The row converts whole, not the order's share of it, and that disagrees with
- * the check the reconciliation clear runs before it: shortfallsAtClear
- * (utils/reconciliation-stock.ts) lets a line through on held >= needed, while
- * this moves the session's entire held quantity into totalSales and the caller
- * then reports those units as taken from available stock. No sequence reaches
- * the difference today: a session's rows are written from the cart that becomes
- * its orders, so a held row for a product is the whole of that order's need for
- * it; a stranded order has held 0, because the sweep released its hold when it
- * abandoned the order; and a partial hold is refused before this runs. That is
- * read from the code rather than run: nothing here exercises the sweep that
- * releases a stranded order's hold, so treat it as an argument, not a test. It
- * becomes reachable as soon as an order's lines can shrink after its
- * reservation is taken, or a session can hold for a product it does not order.
- * Whoever gets there should not make this take the excess, which would sell
- * units no order contains: the two need one owner for the excess and the other
- * reading that answer. Nor is the answer to convert the row and report the
- * excess as taken from available stock, which is the shape that looks like it
- * satisfies both call sites: those units would then be counted twice, once sold
- * and once still in stock. The excess has to be released, not sold and not
- * reported as available.
+ * The row converts whole, not the order's share of it, and that is why the check
+ * the reconciliation clear runs before it (shortfallsAtClear,
+ * utils/reconciliation-stock.ts) refuses a hold larger than the order needs: this
+ * moves the session's entire held quantity into totalSales, so a surplus hold
+ * would sell units no order contains. No sequence reaches that shape today: a
+ * session's rows are written from the cart that becomes its orders, so a held row
+ * for a product is the whole of that order's need for it; a stranded order has
+ * held 0, because the sweep released its hold when it abandoned the order; and a
+ * partial hold is refused before this runs. That is read from the code rather
+ * than run: nothing here exercises the sweep that releases a stranded order's
+ * hold, so treat it as an argument, not a test. It becomes reachable as soon as an
+ * order's lines can shrink after its reservation is taken, or a session can hold
+ * for a product it does not order. Whoever gets there should not make this take
+ * the excess, which would sell units no order contains: the two need one owner for
+ * the excess and the other reading that answer. Nor is the answer to convert the
+ * row and report the excess as taken from available stock, which is the shape that
+ * looks like it satisfies both call sites: those units would then be counted
+ * twice, once sold and once still in stock. The excess has to be released, not
+ * sold and not reported as available - which is why the clear refuses it and hands
+ * it to a person rather than guessing.
  */
 export async function commitReservation(
   tx: any,
@@ -622,6 +622,80 @@ const releaseHeldRow = async (row: {
     }
   }
 };
+
+/**
+ * Release part of one held row: units a session holds beyond what its order needs.
+ *
+ * A reconciliation clear refuses an order whose session holds more than the order
+ * contains, because commitReservation converts the row's whole quantity and the
+ * excess would be recorded as sold. The refusal told an admin to "release the
+ * surplus hold" and nothing could: releaseReservation gives back a whole row, so
+ * using it there would take the order's own units along with the excess.
+ *
+ * This gives back exactly the units named and leaves the row holding the rest, so
+ * the clear that follows converts what the order contains and nothing more. The
+ * decrement and the give-back are one transaction with the same claim the whole-row
+ * release uses: a row another writer already moved is not released twice, and a
+ * counter that cannot cover the excess aborts the whole thing, leaving the row as
+ * it was rather than half-released.
+ */
+export async function releaseExcessUnits(details: {
+  rowId: string;
+  productId: string;
+  quantity: number;
+  reason: string;
+}): Promise<{ released: boolean; stuck: boolean }> {
+  const { rowId, productId, quantity, reason } = details;
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    return { released: false, stuck: false };
+  }
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const outcome = await prisma.$transaction(async (tx) => {
+        // The claim is the decrement: only a row that still holds at least this
+        // many units moves, and it keeps the rest of its hold.
+        const claimed = await tx.stock_reservations.updateMany({
+          where: { id: rowId, state: "held", quantity: { gte: quantity } },
+          data: { quantity: { decrement: quantity } },
+        });
+        if (claimed.count !== 1) return "gone" as const;
+
+        const matched = await giveBackStock(tx, { id: rowId, productId, quantity });
+        if (matched === 0) {
+          const product = await tx.products.findUnique({
+            where: { id: productId },
+            select: { id: true },
+          });
+          // Present and short: the counter cannot cover the excess, so the row
+          // has to keep it. Throwing aborts the decrement with the write.
+          if (product) throw new CounterMiss(rowId);
+          // Gone: there is nothing to give the units back to, and the decrement
+          // stands.
+          return "released-dangling" as const;
+        }
+        return "released" as const;
+      });
+
+      if (outcome === "gone") return { released: false, stuck: false };
+      logger.warning(
+        `Released ${quantity} surplus unit(s) of product ${productId} from reservation row ${rowId}: ${reason}`,
+      );
+      return { released: true, stuck: false };
+    } catch (error) {
+      if (error instanceof CounterMiss) {
+        return { released: false, stuck: true };
+      }
+      if (isWriteConflict(error) && attempt < RELEASE_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+        continue;
+      }
+      logger.error(
+        `Could not release ${quantity} surplus unit(s) of product ${productId} from reservation row ${rowId} (${reason}): ${(error as any)?.message || error}`,
+      );
+      return { released: false, stuck: true };
+    }
+  }
+}
 
 export async function releaseReservation(details: {
   sessionId?: string | null;

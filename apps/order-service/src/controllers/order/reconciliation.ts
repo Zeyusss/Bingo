@@ -5,7 +5,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { heldUnitsByProduct } from "../../utils/stock-reservation";
+import { releaseExcessUnits } from "../../utils/stock-reservation";
 import {
   describeShortfalls,
   shortfallsAtClear,
@@ -198,9 +198,19 @@ export const clearReconciliation = async (
         "This order has no items recorded, so there is no stock to take for it. The reconciliation stamp is still on it.",
       );
     }
-    const held = order.sessionId
-      ? await heldUnitsByProduct(order.sessionId)
-      : new Map<string, number>();
+    // The rows themselves, not only their totals: a surplus is released from the
+    // row that holds it, and a release needs the row's id.
+    const heldRows: Array<{ id: string; productId: string; quantity: number }> =
+      order.sessionId
+        ? await prisma.stock_reservations.findMany({
+            where: { sessionId: order.sessionId, state: "held" },
+            select: { id: true, productId: true, quantity: true },
+          })
+        : [];
+    const held = new Map<string, number>();
+    for (const row of heldRows) {
+      held.set(row.productId, (held.get(row.productId) ?? 0) + row.quantity);
+    }
     const productIds = [...totalByProduct(lines).keys()];
     const products = productIds.length
       ? await prisma.products.findMany({
@@ -212,23 +222,92 @@ export const clearReconciliation = async (
       products.map((product: any) => [product.id, Number(product.stock ?? 0)]),
     );
 
-    // held >= needed passes here, while the completion below converts the
-    // session's whole held row (commitReservation) and the response at the end
-    // says the units came from available stock. The two disagree about who owns
-    // a hold larger than the order needs. Unreachable today: a held row is
-    // written from the cart that becomes the order, a stranded order has held 0
-    // because the sweep released it, and a partial hold is refused here. The
-    // note on commitReservation says what would have to change, and why taking
-    // the excess there would be the wrong repair.
+    // held === needed passes here; held > needed does not. The completion below
+    // converts the session's whole held row (commitReservation), so a hold larger
+    // than the order needs would move the excess out of reservedStock and into
+    // totalSales for units this order does not contain, while the response says
+    // the units came from available stock. No sequence reaches that shape today:
+    // a held row is written from the cart that becomes the order, a stranded order
+    // has held 0 because the sweep released it, and a partial hold is refused here.
+    // It is refused rather than completed anyway, because the two readers disagree
+    // about who owns the excess and the note on commitReservation says why neither
+    // of the obvious repairs is right: the excess has to be released by a person.
     const short = shortfallsAtClear(lines, held, available);
     if (short.length > 0) {
       logger.warning(
         `Reconciliation clear refused for order ${order.id} (session ${order.sessionId ?? "none"}): ${describeShortfalls(short)}`,
       );
+      const surplus = short.filter((item) => item.kind === "surplus");
+      const missing = short.filter((item) => item.kind === "short");
+      if (surplus.length > 0) {
+        // The refusal used to say "release the surplus hold" and no route could:
+        // releaseReservation gives back a whole row, so using it here would take
+        // the order's own units with the excess. The excess is released here
+        // instead - held minus needed, never the need - and the row keeps the
+        // hold the order needs, so the clear that follows converts exactly what
+        // the order contains.
+        const releasedExcess: string[] = [];
+        const stuckExcess: string[] = [];
+        const unplacedExcess: string[] = [];
+        const stuckProducts = new Set<string>();
+        for (const item of surplus) {
+          let excess = item.held - item.needed;
+          const rows = heldRows.filter((row) => row.productId === item.productId);
+          for (const row of rows) {
+            if (excess <= 0) break;
+            const take = Math.min(excess, row.quantity);
+            const outcome = await releaseExcessUnits({
+              rowId: row.id,
+              productId: item.productId,
+              quantity: take,
+              reason: `reconciliation clear of order ${order.id}: the session held ${item.held} for an order of ${item.needed}`,
+            });
+            if (outcome.released) {
+              excess -= take;
+              releasedExcess.push(`${take} of ${item.productId}`);
+              continue;
+            }
+            if (outcome.stuck) {
+              // The counter could not cover this take. A later row's smaller take
+              // may still fit under it, so carry on instead of ending the attempt
+              // here, and name the reconcile below with whatever is left.
+              stuckProducts.add(item.productId);
+              continue;
+            }
+            // The row moved under us: it holds less than was read, so take the
+            // rest from the next row for this product rather than stopping with
+            // an excess nobody is told about.
+          }
+          if (excess > 0) {
+            // The whole remaining excess, not the take that failed: an operator
+            // reading "5 of p1" when 7 were surplus would think two units had
+            // been handled somewhere.
+            const line = `${excess} of ${item.productId}`;
+            if (stuckProducts.has(item.productId)) stuckExcess.push(line);
+            else unplacedExcess.push(line);
+          }
+        }
+        return sendApiError(
+          res,
+          409,
+          `This order's checkout holds more units than the order needs: ${describeShortfalls(surplus)}.` +
+            (missing.length > 0 ? ` It is also short of ${describeShortfalls(missing)}.` : "") +
+            " Completing it would record units the order does not contain as sold, so the order was not completed and the reconciliation stamp is still on it." +
+            (releasedExcess.length > 0
+              ? ` The surplus was released (${releasedExcess.join(", ")} unit(s)) and the hold now covers the order, so clear it again to complete it.`
+              : "") +
+            (stuckExcess.length > 0
+              ? ` The surplus could not be released (${stuckExcess.join(", ")} unit(s)): the reserved-stock counter does not cover it, so the reserved stock reconcile has to run first.`
+              : "") +
+            (unplacedExcess.length > 0
+              ? ` ${unplacedExcess.join(", ")} unit(s) are still surplus because the hold changed while it was being cleared, so clear it again to re-read it.`
+              : ""),
+        );
+      }
       return sendApiError(
         res,
         409,
-        `The units this order needs are still not there: ${describeShortfalls(short)}. Restock or re-source them, then clear it.`,
+        `The units this order needs are still not there: ${describeShortfalls(missing)}. Restock or re-source them, then clear it.`,
       );
     }
 

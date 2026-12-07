@@ -15,9 +15,13 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn() },
-    products: { findMany: jest.fn() },
-    stock_reservations: { findMany: jest.fn() },
+    products: { findMany: jest.fn(), findUnique: jest.fn() },
+    stock_reservations: { findMany: jest.fn(), updateMany: jest.fn() },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    // Row 248's re-cut releases the surplus through one transaction and one raw
+    // counter write; these are the two calls that release makes.
+    $transaction: jest.fn(),
+    $runCommandRaw: jest.fn(),
   },
 }));
 
@@ -96,6 +100,11 @@ beforeEach(() => {
   refundStateAtProvider.mockResolvedValue("none");
   db.users.findUnique.mockResolvedValue({ id: "buyer-1", name: "Buyer", email: "b@example.com" });
   db.stock_reservations.findMany.mockResolvedValue([]);
+  // The release's two writes: the row is claimed and the counter moves.
+  db.stock_reservations.updateMany.mockResolvedValue({ count: 1 });
+  db.products.findUnique.mockResolvedValue({ id: "p1" });
+  db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
+  db.$transaction.mockImplementation(async (fn: any) => fn(db));
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
   completeOrders.mockImplementation(async (orders: any[]) => orders);
 });
@@ -184,13 +193,162 @@ describe("clearing a reconciliation stamp", () => {
     expect(completeOrders).not.toHaveBeenCalled();
   });
 
-  // The other side of the same comparison, pinned so it cannot be tightened
-  // silently: a hold larger than the need passes, because the check is
-  // held >= needed and not held === needed. What happens to that excess is the
-  // subject of the note on commitReservation.
-  it("lets a hold larger than the need through", async () => {
+  // Row 248. A hold larger than the need used to pass this check (held >=
+  // needed), and completion then converted the session's whole held row:
+  // commitReservation moves all of it from reservedStock into totalSales, so the
+  // units the order does not contain were recorded as sold while the response
+  // said they came from available stock. The clear now refuses that shape and
+  // leaves the surplus to a person, because the excess has to be released rather
+  // than sold or reported as available.
+  it("refuses a hold larger than the need instead of selling the excess", async () => {
     db.orders.findUnique.mockResolvedValue(stampedOrder());
-    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p1", quantity: 5 }]);
+    db.stock_reservations.findMany.mockResolvedValue([{ id: "r1", productId: "p1", quantity: 5 }]);
+    db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("holds 5 for an order of 3"),
+      }),
+    );
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  // The refusal told an admin to "release the surplus hold, then clear it" and no
+  // route could do that. The excess is now released at the point of refusal, and
+  // only the excess: the row keeps the hold the order needs, so the clear that
+  // follows converts what the order contains.
+  it("releases exactly the excess and keeps the hold the order needs", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.stock_reservations.findMany.mockResolvedValue([{ id: "r1", productId: "p1", quantity: 5 }]);
+    db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
+
+    const { res } = await call();
+
+    // 5 held for an order of 3: two units go back, three stay held.
+    expect(db.stock_reservations.updateMany).toHaveBeenCalledWith({
+      where: { id: "r1", state: "held", quantity: { gte: 2 } },
+      data: { quantity: { decrement: 2 } },
+    });
+    expect(db.stock_reservations.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { quantity: { decrement: 5 } } }),
+    );
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("The surplus was released (2 of p1 unit(s))"),
+      }),
+    );
+  });
+
+  // The excess can span more than one held row for the same product. When the
+  // first row moves under the clear (its claim matches nothing), the release has
+  // to carry on with the next row rather than stop: a silent break leaves the 409
+  // with neither the released nor the stuck clause, which is a refusal that names
+  // no next step.
+  it("releases across two held rows when the first one moves under it", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "r1", productId: "p1", quantity: 2 },
+      { id: "r2", productId: "p1", quantity: 3 },
+    ]);
+    db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
+    // r1 no longer holds what was read; r2 still does.
+    db.stock_reservations.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValue({ count: 1 });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("The surplus was released (2 of p1 unit(s))"),
+      }),
+    );
+  });
+
+  // Every row for the product can move under the clear, and then nothing was
+  // released. The 409 has to say what is still surplus and what to do next -
+  // without this case the unplaced sentence is a path no test drives.
+  it("names the units still surplus when every row moves under it", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "r1", productId: "p1", quantity: 2 },
+      { id: "r2", productId: "p1", quantity: 3 },
+    ]);
+    db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
+    db.stock_reservations.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("2 of p1 unit(s) are still surplus"),
+      }),
+    );
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("clear it again to re-read it"),
+      }),
+    );
+  });
+
+  // A stuck take must not end the attempt for the product: a later row's smaller
+  // take can still fit under the same counter.
+  it("keeps trying smaller rows after the counter refuses a large take", async () => {
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({ items: [{ productId: "p1", quantity: 1 }] }),
+    );
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "r1", productId: "p1", quantity: 5 },
+      { id: "r2", productId: "p1", quantity: 1 },
+    ]);
+    db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
+    // The counter covers one unit: the take of 5 fails, the take of 1 succeeds.
+    db.$runCommandRaw
+      .mockResolvedValueOnce({ n: 0, ok: 1, cursor: { firstBatch: [] } })
+      .mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("The surplus was released (1 of p1 unit(s))"),
+      }),
+    );
+  });
+
+  // The advice has to stay true when the release cannot happen: a counter short
+  // of the excess leaves the row held, and the message says so instead of telling
+  // an admin to clear it again.
+  it("says the surplus could not be released when the counter is short", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.stock_reservations.findMany.mockResolvedValue([{ id: "r1", productId: "p1", quantity: 5 }]);
+    db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
+    // The counter write matches nothing: reservedStock does not cover the excess.
+    db.$runCommandRaw.mockResolvedValue({ n: 0, ok: 1, cursor: { firstBatch: [] } });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("could not be released"),
+      }),
+    );
+  });
+
+  // The exact hold is still the ordinary case and must not be caught by the
+  // refusal above.
+  it("clears it when the session holds exactly what the order needs", async () => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.stock_reservations.findMany.mockResolvedValue([{ productId: "p1", quantity: 3 }]);
     db.products.findMany.mockResolvedValue([{ id: "p1", stock: 0 }]);
 
     const { res } = await call();

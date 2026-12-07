@@ -16,7 +16,12 @@
 //     only after that falls back to reservedStock, which is another buyer's hold.
 //
 // So a line is covered when the session still holds all of it, or when it holds
-// none of it and available stock covers it. Anything in between is a shortfall.
+// none of it and available stock covers it. A hold larger than the order needs is
+// not coverage either: completion converts the session's whole held row
+// (commitReservation), so the excess would leave reservedStock into totalSales for
+// units no order contains. That shape is refused here rather than completed - the
+// two readers disagree about who owns the excess, and the excess has to be
+// released by a person, not sold and not reported as taken from stock.
 export interface OrderLine {
   productId: string;
   quantity: number;
@@ -27,6 +32,9 @@ export interface StockShortfall {
   needed: number;
   held: number;
   available: number;
+  // "short": the units are not there. "surplus": the session holds more than the
+  // order needs, so completing would sell units the order does not contain.
+  kind: "short" | "surplus";
 }
 
 /** The order's lines summed per product: two sizes of one shirt are two lines. */
@@ -47,10 +55,14 @@ export const shortfallsAtClear = (
   for (const [productId, needed] of totalByProduct(lines)) {
     const held = heldByProduct.get(productId) ?? 0;
     const available = availableByProduct.get(productId) ?? 0;
-    if (held >= needed) continue;
+    if (held > needed) {
+      short.push({ productId, needed, held, available, kind: "surplus" });
+      continue;
+    }
+    if (held === needed) continue;
     // No held row at all: completion takes these from available stock.
     if (held === 0 && available >= needed) continue;
-    short.push({ productId, needed, held, available });
+    short.push({ productId, needed, held, available, kind: "short" });
   }
   return short;
 };
@@ -58,8 +70,9 @@ export const shortfallsAtClear = (
 /** The refusal, in words an admin can act on. */
 export const describeShortfalls = (short: Array<StockShortfall>): string =>
   short
-    .map(
-      (item) =>
-        `${item.productId} needs ${item.needed} (${item.held} still held, ${item.available} in stock)`,
+    .map((item) =>
+      item.kind === "surplus"
+        ? `${item.productId} holds ${item.held} for an order of ${item.needed}`
+        : `${item.productId} needs ${item.needed} (${item.held} still held, ${item.available} in stock)`,
     )
     .join("; ");
