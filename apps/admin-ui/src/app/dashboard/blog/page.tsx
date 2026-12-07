@@ -190,7 +190,7 @@ const AdminBlogReviewPage = () => {
                         <div className="text-sm font-medium text-gray-900 break-words">
                           {blog.author?.name || "N/A"}
                         </div>
-                        <div className="text-sm text-gray-500">
+                        <div className="text-sm text-gray-500 break-words">
                           {blog.author?.email || "N/A"}
                         </div>
                         {authorStateOf(blog.author) && (
