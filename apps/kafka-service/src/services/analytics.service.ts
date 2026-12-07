@@ -2,8 +2,16 @@ import prisma from "@packages/libs/prisma";
 
 // How many times a merge is re-read and retried when another write lands on the
 // row first. Each attempt re-reads, so the bound is how many competing writes one
-// event tolerates: the consumer runs one event at a time inside a batch, and the
-// contention is another instance or the order service writing the same buyer.
+// event tolerates: the consumer runs one event at a time inside a batch, so the
+// contention is another instance of this consumer handling the same buyer.
+//
+// It is not protection against a writer that does not check. The order service
+// appends the purchase action with its own findUnique-then-update
+// (`order-service/src/controllers/order/shared.ts:753-780`), which never sends this
+// guard: if it reads, this write lands, and it writes after, this entry is gone and
+// nothing retries it - this call already reported success. Row 576. The reverse is
+// protected by the guard: an attempt that read before the purchase landed writes 0
+// rows, retries, and merges into the re-read array.
 const MAX_MERGE_ATTEMPTS = 10;
 
 // The merge itself, with no I/O: what the `actions` array looks like once this
@@ -211,105 +219,151 @@ export const updateProductAnalytics = async (event: any) => {
   }
 };
 
-export const updateShopAnalytics = async (event: any) => {
-  try {
-    if (!event.shopId) return;
+// Shop breakdowns live in three JSON maps and are incremented by reading the map,
+// changing one key and writing the whole map back, so two events for one shop at
+// the same moment write one increment over the other - silently, and worst on the
+// busiest day. Same compare-and-swap as the buyer's action history: read the maps
+// and updatedAt, compute the next maps, and write only if the row is still the one
+// read. `totalVisitors` needs none of this - it is written as an increment.
+const MAX_STATS_ATTEMPTS = 10;
 
-    
-    const existingAnalytics = await prisma.shopAnalytics.findUnique({
+const bumpKey = (stats: unknown, key: string) => {
+  const source =
+    stats && typeof stats === "object" && !Array.isArray(stats)
+      ? (stats as Record<string, number>)
+      : {};
+  const next: Record<string, number> = { ...source };
+  next[key] = (Number(next[key]) || 0) + 1;
+  return next;
+};
+
+const writeShopStats = async (event: any, isNewVisitor: boolean) => {
+  const country = typeof event.country === "string" ? event.country : null;
+  const city = typeof event.city === "string" ? event.city : null;
+  const device = typeof event.device === "string" ? event.device : null;
+
+  for (let attempt = 1; attempt <= MAX_STATS_ATTEMPTS; attempt++) {
+    const existing = await prisma.shopAnalytics.findUnique({
       where: { shopId: event.shopId },
-    });
-
-    const updateFields: any = {
-      lastVisitedAt: new Date(),
-    };
-
-    
-    if (event.action === "shop_visit") {
-      let isNewVisitor = false;
-      
-      if (event.userId) {
-        try {
-          const existingVisitor = await prisma.uniqueShopVisitors.findUnique({
-            where: {
-              shopId_userId: {
-                shopId: event.shopId,
-                userId: event.userId,
-              },
-            },
-          });
-
-          isNewVisitor = !existingVisitor;
-
-          await prisma.uniqueShopVisitors.upsert({
-            where: {
-              shopId_userId: {
-                shopId: event.shopId,
-                userId: event.userId,
-              },
-            },
-            update: {
-              visitedAt: new Date(),
-            },
-            create: {
-              shopId: event.shopId,
-              userId: event.userId,
-              visitedAt: new Date(),
-            },
-          });
-        } catch (error) {
-          console.log("Error tracking unique visitor:", error);
-        }
-      }
-
-
-      if (isNewVisitor) {
-        updateFields.totalVisitors = { increment: 1 };
-      }
-    }
-
-   
-    if (event.country || event.city) {
-      const currentCountryStats = existingAnalytics?.countryStats || {};
-      const currentCityStats = existingAnalytics?.cityStats || {};
-
-      if (event.country && typeof event.country === 'string') {
-        const countryKey = event.country as string;
-        (currentCountryStats as Record<string, number>)[countryKey] =
-          ((currentCountryStats as Record<string, number>)[countryKey] || 0) + 1;
-        updateFields.countryStats = currentCountryStats;
-      }
-
-      if (event.city && typeof event.city === 'string') {
-        const cityKey = event.city as string;
-        (currentCityStats as Record<string, number>)[cityKey] = 
-          ((currentCityStats as Record<string, number>)[cityKey] || 0) + 1;
-        updateFields.cityStats = currentCityStats;
-      }
-    }
-
-   
-    if (event.device && typeof event.device === 'string') {
-      const currentDeviceStats = existingAnalytics?.deviceStats || {};
-      const deviceKey = event.device as string;
-      (currentDeviceStats as Record<string, number>)[deviceKey] = 
-        ((currentDeviceStats as Record<string, number>)[deviceKey] || 0) + 1;
-      updateFields.deviceStats = currentDeviceStats;
-    }
-
-    await prisma.shopAnalytics.upsert({
-      where: { shopId: event.shopId },
-      update: updateFields,
-      create: {
-        shopId: event.shopId,
-        totalVisitors: event.action === "shop_visit" ? 1 : 0,
-        lastVisitedAt: new Date(),
-        countryStats: event.country ? { [event.country]: 1 } : {},
-        cityStats: event.city ? { [event.city]: 1 } : {},
-        deviceStats: event.device ? { [event.device]: 1 } : {},
+      select: {
+        countryStats: true,
+        cityStats: true,
+        deviceStats: true,
+        updatedAt: true,
       },
     });
-  } catch (error) {
-    console.error("Error updating shop analytics:", error);
+
+    const lastVisitedAt = new Date();
+    const data: Record<string, any> = { lastVisitedAt };
+
+    if (isNewVisitor) {
+      data.totalVisitors = { increment: 1 };
+    }
+    if (country) {
+      data.countryStats = bumpKey(existing?.countryStats, country);
+    }
+    if (city) {
+      data.cityStats = bumpKey(existing?.cityStats, city);
+    }
+    if (device) {
+      data.deviceStats = bumpKey(existing?.deviceStats, device);
+    }
+
+    if (!existing) {
+      try {
+        await prisma.shopAnalytics.create({
+          data: {
+            shopId: event.shopId,
+            totalVisitors: event.action === "shop_visit" ? 1 : 0,
+            lastVisitedAt,
+            countryStats: country ? { [country]: 1 } : {},
+            cityStats: city ? { [city]: 1 } : {},
+            deviceStats: device ? { [device]: 1 } : {},
+          },
+        });
+        return;
+      } catch (error: any) {
+        // Two events racing to open the same shop's row: the unique index on
+        // shopId catches it, and the retry merges into the row that won.
+        if (error?.code === "P2002") continue;
+        throw error;
+      }
+    }
+
+    // The guard carries each map exactly as it was read. Mongo compares a document
+    // by its fields and their order, so a map rebuilt from the same keys in another
+    // order does not match (measured: 0 rows) - only the value as read does. A map
+    // that is absent cannot be matched by an `equals` filter at all, which is what
+    // `updatedAt` is here for.
+    const guard: Record<string, any> = {
+      shopId: event.shopId,
+      updatedAt: existing.updatedAt,
+    };
+    if (existing.countryStats != null) {
+      guard.countryStats = { equals: existing.countryStats };
+    }
+    if (existing.cityStats != null) {
+      guard.cityStats = { equals: existing.cityStats };
+    }
+    if (existing.deviceStats != null) {
+      guard.deviceStats = { equals: existing.deviceStats };
+    }
+
+    const { count } = await prisma.shopAnalytics.updateMany({
+      where: guard,
+      data,
+    });
+
+    if (count > 0) return;
   }
+
+  throw new Error(
+    `shopAnalytics for shop ${event.shopId} was not written: ` +
+      `${MAX_STATS_ATTEMPTS} attempts each found the row changed by another write. ` +
+      `The ${event.action} event was not counted.`,
+  );
+};
+
+export const updateShopAnalytics = async (event: any) => {
+  if (!event.shopId) return;
+
+  let isNewVisitor = false;
+
+  if (event.action === "shop_visit") {
+    if (event.userId) {
+      try {
+        const existingVisitor = await prisma.uniqueShopVisitors.findUnique({
+          where: {
+            shopId_userId: {
+              shopId: event.shopId,
+              userId: event.userId,
+            },
+          },
+        });
+
+        isNewVisitor = !existingVisitor;
+
+        await prisma.uniqueShopVisitors.upsert({
+          where: {
+            shopId_userId: {
+              shopId: event.shopId,
+              userId: event.userId,
+            },
+          },
+          update: {
+            visitedAt: new Date(),
+          },
+          create: {
+            shopId: event.shopId,
+            userId: event.userId,
+            visitedAt: new Date(),
+          },
+        });
+      } catch (error) {
+        console.log("Error tracking unique visitor:", error);
+      }
+    }
+  }
+
+  await writeShopStats(event, isNewVisitor);
 };
