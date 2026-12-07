@@ -438,6 +438,21 @@ export const removeFromCart = async (req: Request, res: Response) => {
       });
     }
 
+    // Whether the line the buyer clicked was in the cart when this request
+    // arrived. Read before the prune, because the prune is allowed to take it: a
+    // line whose product died is exactly what the prune removes, and it runs two
+    // statements before the delete below. Without this the count below cannot
+    // tell a click on a line the prune ate from a click on a line that was never
+    // there - and it told the first one it was not in the cart at all.
+    const lineWhenItArrived = await prisma.cart_items.findMany({
+      where: {
+        userId,
+        productId,
+        ...(variantKey === undefined ? {} : { variantKey })
+      },
+      select: { id: true }
+    });
+
     // Housekeeping on a write path, placed after this handler's own validation so
     // a request that is about to be rejected does not pay for a cart read and a
     // product lookup. It must never fail the write the buyer asked for, so a
@@ -446,13 +461,40 @@ export const removeFromCart = async (req: Request, res: Response) => {
       logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
     });
 
-    await prisma.cart_items.deleteMany({
+    const removed = await prisma.cart_items.deleteMany({
       where: {
         userId,
         productId,
         ...(variantKey === undefined ? {} : { variantKey })
       }
     });
+
+    // The count is the one fact that tells a removal from a miss, and it used to
+    // be thrown away: a remove that matched nothing was answered with the same
+    // success sentence as a remove that took the line. A miss means the line is
+    // still in the cart - a stale variantKey, a product already pruned from it, a
+    // second click on a line the first click removed - so the success message
+    // only bought a buyer who stopped looking, and the line was back on the next
+    // load. Say what happened instead. The client already treats a 4xx as a
+    // refusal and keeps the line on screen (apps/user-ui/src/store/index.tsx),
+    // so nothing has to change there for this to reach the buyer.
+    // A zero here means this delete matched nothing, which is not the same as the
+    // buyer's line not being there: the prune above removes lines whose product is
+    // gone, and when the prune is what took the clicked line, this delete is
+    // guaranteed to miss. A click that was right when it arrived was answered
+    // "that item is not in your cart" - and the client toasts it and keeps the line
+    // on screen. So the refusal is only for a click whose line was already gone
+    // when the request arrived.
+    if (!removed?.count && lineWhenItArrived.length === 0) {
+      // 400 with a code, not a 404: 404 in this file already means "Product not
+      // found" at both of its uses, and this is a request the server understood
+      // and refused, the same shape as the INVALID_OPTIONS refusal above.
+      return res.status(400).json({
+        success: false,
+        code: 'CART_LINE_NOT_FOUND',
+        message: 'That item is not in your cart, so nothing was removed'
+      });
+    }
 
     return res.json({
       success: true,
