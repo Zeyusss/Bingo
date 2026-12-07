@@ -216,6 +216,16 @@ jobs:
           fi
           node scripts/lint-summary.mjs eslint-report.json
 
+      # Advisory for now, deliberately: it reports the guarded writes whose result
+      # count is never read, and three of them are real rows still in flight
+      # (cases.ts the reopen, orders.ts the settle route's false confirmation,
+      # case-decision.ts the case settle's order write). It becomes a required
+      # check - add --strict here - once those three close and the baseline reads
+      # 13 found, 13 allow-listed, 0 unlisted. Until then it reports without
+      # failing, so the gate exists and cannot be forgotten.
+      - name: Guarded writes read their count
+        run: node scripts/count-guard-check.js
+
       - uses: nrwl/nx-set-shas@v4
 
       # Prepend any command with "nx-cloud record --" to record its logs to Nx Cloud
