@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, blankStringsKeepingExpressions } = require("../../scripts/count-guard-check");
+const { scan, blankStringsKeepingExpressions, holdsAHigherBar } = require("../../scripts/count-guard-check");
 
 const FIXTURES = path.join(__dirname, "fixtures/count-guard");
 
@@ -291,6 +291,75 @@ describe("the guarded-write check", () => {
     // The other direction: prose is text, and keeping expressions must not make
     // a call that was never written look written.
     expect(run("out-of-scope-write-in-template-text").findings).toHaveLength(0);
+  });
+
+  // The statement key pins the write and cannot see the function around it: a
+  // step added above the write leaves every character of the statement alone.
+  // That is how the payment.ts entry survived - the write never changed and the
+  // Redis TTL extension above it did, which turned "a miss leaves the old
+  // window, which is the safe direction" into a false statement while the entry
+  // kept matching. So an entry carries a hash of the function it was written
+  // about, and the hash is the thing that has to be regenerated.
+  it("fails an entry whose function changed since its reason was written", () => {
+    const root = materialise("caught-plural-guard");
+    const first = scan({ rootDir: root, roots: ["."], allow: [] });
+    const finding = first.findings[0];
+    const entry = {
+      rule: finding.rule,
+      file: finding.file,
+      fn: finding.fn,
+      stmt: finding.statement,
+      reason: "deliberate here, and only here",
+      fnHash: finding.fnHash,
+    };
+    // As written, the entry matches its function and says nothing.
+    expect(scan({ rootDir: root, roots: ["."], allow: [entry] }).problems).toEqual([]);
+
+    const file = path.join(root, finding.file);
+    const source = fs.readFileSync(file, "utf8");
+    // One statement added inside the function, above the write. The statement
+    // text is byte-identical, so only the function hash can notice this.
+    fs.writeFileSync(file, source.replace("=> {\n", "=> {\n  const probe = 1;\n"));
+
+    const after = scan({ rootDir: root, roots: ["."], allow: [entry] });
+    expect(after.findings[0].statement).toBe(finding.statement);
+    expect(after.problems.join("\n")).toContain("stale entry");
+  });
+
+  // The other direction, and the reason the hash is taken over the masked body:
+  // a comment is not a change in behaviour, and an entry that failed on one
+  // would be regenerated without being read.
+  it("does not call an entry stale when only a comment changed", () => {
+    const root = materialise("caught-plural-guard");
+    const first = scan({ rootDir: root, roots: ["."], allow: [] });
+    const finding = first.findings[0];
+    const entry = {
+      rule: finding.rule,
+      file: finding.file,
+      fn: finding.fn,
+      stmt: finding.statement,
+      reason: "deliberate here, and only here",
+      fnHash: finding.fnHash,
+    };
+    const file = path.join(root, finding.file);
+    const source = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, source.replace("=> {\n", "=> {\n  // a note about the guard\n"));
+
+    expect(scan({ rootDir: root, roots: ["."], allow: [entry] }).problems).toEqual([]);
+  });
+
+  it("carries a function hash on every entry in the repo's own allow-list", () => {
+    // The mechanism is only as good as its coverage: an entry that omits the
+    // hash is back to the statement-only key, which is what failed.
+    expect(scan().allow.filter((entry: any) => !entry.fnHash)).toEqual([]);
+  });
+
+  it("marks a reason that calls the miss safe, without failing it", () => {
+    // Printed next to its function so the next reader checks the sentence
+    // against the code. Not a failure: the sweepAbandonedOrders entry says the
+    // same thing and holds up.
+    expect(holdsAHigherBar("A miss leaves the intent, which is the safe direction.")).toBe(true);
+    expect(holdsAHigherBar("A miss means there were none.")).toBe(false);
   });
 
   it("has no dead or ambiguous entry in the repo's own allow-list", () => {
