@@ -28,13 +28,13 @@
     "check-csrf-callers.js": {
       "kind": "guard",
       "step": "Every caller of a guarded write sends the token",
-      "covers": "Every UI source file that calls a path the services guard with requireCsrf, matched segment by segment against the route's tail. It also refuses a scan that read fewer than 130 guarded paths or 2 token-carrying clients, because with none of either every failure list is empty and the run would pass by having nothing to compare.",
+      "covers": "Every UI source file that calls a path the services guard with requireCsrf, matched segment by segment against the route's tail. It also compares the files it read against the files on disk for the same glob and fails on any it did not read, because with nothing under apps every failure list is empty and the run would pass by having nothing to compare.",
       "doesNotCover": "A caller outside the scanned UI sources, and a route whose segments are all params - that one is reported as unreadable rather than passed."
     },
     "check-job-timezones.js": {
       "kind": "guard",
       "step": "Every fixed-hour job names its clock",
-      "covers": "scheduleJob and cron.schedule calls whose expression is a literal in the source and whose hour field names specific hours. It also refuses a scan that read fewer than 8 job files or 12 scheduled calls, because every offender it could report lives in a file it opened and an empty walk would otherwise report that every job names its clock.",
+      "covers": "scheduleJob and cron.schedule calls whose expression is a literal in the source and whose hour field names specific hours. It also compares the job files it read against the job files on disk for the same glob and fails on any it did not read, because every offender it could report lives in a file it opened and an empty walk would otherwise report that every job names its clock.",
       "doesNotCover": "A cron passed as a constant or built at runtime; the throw inside scheduleJob is what catches that one."
     },
     "check-deploy-env.js": {

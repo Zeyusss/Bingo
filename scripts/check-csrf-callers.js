@@ -67,6 +67,41 @@ const walk = (dir, out = []) => {
 
 const isParam = (segment) => segment.startsWith(":") || segment.startsWith("$") || segment.includes("${");
 
+// The same glob read straight off the disk, through a different reader from the
+// walk above. The walk is the thing a lost subtree breaks, so a count taken
+// through it agrees with the loss and says nothing; this one is readdirSync's own
+// recursion, with the walk's name rules spelled out again, and the two lists are
+// compared by path. Measured on 58f93505: 534 files under apps on disk, 534 read.
+const appsFilesOnDisk = (root) => {
+  const apps = path.join(root, "apps");
+  if (!fs.existsSync(apps)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(apps, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    if (!/\.(ts|tsx|js|mjs)$/.test(entry.name) || /\.(spec|test)\./.test(entry.name)) continue;
+    const relative = path
+      .relative(root, path.join(entry.parentPath, entry.name))
+      .split(path.sep)
+      .join("/");
+    if (relative.split("/").some((part) => part === "node_modules" || part.startsWith("."))) continue;
+    out.push(relative);
+  }
+  return out;
+};
+
+// The files the walk read, relative to the root and in the shape the disk list
+// uses, so the two are compared as the same names rather than as two counts.
+const appsFilesRead = (root) =>
+  walk(path.join(root, "apps")).map((file) => path.relative(root, file).split(path.sep).join("/"));
+
+// The files the disk has under the walk's glob and the walk did not read. A
+// partial read is a mismatch here rather than a number somebody chose, and the
+// caller prints the names rather than only a count.
+const unreadAppFiles = (root, read) => {
+  const seen = new Set(read.map((file) => String(file).split(path.sep).join("/")));
+  return appsFilesOnDisk(root).filter((file) => !seen.has(file));
+};
+
 // A route matches a caller when the caller's path ends with the route's own
 // segments: literals compared literally, a :param standing for any single value.
 // Keying on the leading literal run instead dropped every param-first route
@@ -567,30 +602,39 @@ const splitAllowlisted = (root, undecided) => {
 
 // The exit code, so the spec can assert that an undecided call fails the run
 // rather than printing a line nobody gates on.
+//
 // A scan that reads nothing passes every comparison it makes: with no guarded
 // paths and no clients, all five failure lists are empty and the run prints
-// "every caller of a guarded write sends a token" about an empty set. Measured on
-// 8797c941: 139 guarded paths and 3 token-carrying clients. The floors sit just
-// under those, so a real deletion still passes and a scan that stopped reading
-// the tree does not. Lower them only when the tree has genuinely shrunk, and say
-// why in the same commit; never to turn a red run green.
-const MIN_GUARDED_PATHS = 130;
-const MIN_TOKEN_CLIENTS = 2;
-
-// The floors are the real tree's; a fixture tree states its own, because a
-// two-file fixture is not the repo and a floor sized for the repo would only ever
-// be lowered to make a fixture pass.
-const report = (root, out = console.log, err = console.error, { minGuardedPaths = MIN_GUARDED_PATHS, minTokenClients = MIN_TOKEN_CLIENTS } = {}) => {
+// "every caller of a guarded write sends a token" about an empty set. The gate
+// for that is the disk, not a number: the files the walk read are compared by
+// path against the files on disk for the same glob, so a walk that lost a
+// subtree is a mismatch and the names it missed are printed. A floor sitting a
+// chosen distance under the real count cannot see a lost subtree smaller than
+// that distance: on 58f93505 a walk that skipped kafka-service's 3 files still
+// reported 139 guarded paths and 3 clients, above the 130 and 2 such a floor
+// would ask for.
+const report = (root, out = console.log, err = console.error) => {
   const result = scanCsrfCallers(root);
-  out(`csrf callers: ${result.guardedPaths.length} guarded paths, ${result.tokenModules.length} token-carrying clients`);
-  // The floor is reported with the rest rather than instead of it: a small tree
-  // that also has a real violation should print both, and only an empty scan has
-  // nothing else to print.
-  const underFloor = result.guardedPaths.length < minGuardedPaths || result.tokenModules.length < minTokenClients;
-  if (underFloor) {
+  const read = appsFilesRead(root);
+  const unread = unreadAppFiles(root, read);
+  out(
+    `csrf callers: ${result.guardedPaths.length} guarded paths, ${result.tokenModules.length} token-carrying clients, ${read.length} of ${read.length + unread.length} files under apps read`
+  );
+  // Nothing under apps at all is the empty scan: every list below is empty
+  // because there was nothing to compare, not because every caller is clean.
+  const readNothing = read.length === 0 && unread.length === 0;
+  if (readNothing) {
     err(
-      `csrf callers: the scan read ${result.guardedPaths.length} guarded path(s) and ${result.tokenModules.length} token-carrying client(s), under the floor of ${minGuardedPaths} and ${minTokenClients}. Every list below is empty because nothing was read, not because every caller is clean.`
+      "csrf callers: there are no source files under apps on this tree, so the scan read nothing and every list below is empty because there was nothing to compare."
     );
+  }
+  // A walk that lost a subtree is a mismatch against the disk, not a smaller
+  // number nobody chose, so the files it did not open are named.
+  if (unread.length) {
+    err(
+      `csrf callers: the walk did not read ${unread.length} file(s) under apps that are on the disk for the same glob, so this scan says nothing about them:`
+    );
+    for (const file of unread) err(`  ? ${file}`);
   }
   if (result.unverifiableRoutes.length) {
     out(`${result.unverifiableRoutes.length} guarded route(s) with no literal segment to match on:`);
@@ -621,7 +665,8 @@ const report = (root, out = console.log, err = console.error, { minGuardedPaths 
     for (const route of result.unresolvedRoutes) err(`  ? ${route}`);
   }
   if (
-    underFloor ||
+    readNothing ||
+    unread.length ||
     result.violations.length ||
     result.undecided.length ||
     result.unusedAllowlist.length ||
@@ -647,6 +692,9 @@ module.exports = {
   enclosingTokenSource,
   guardedPaths,
   tokenModules,
+  appsFilesOnDisk,
+  appsFilesRead,
+  unreadAppFiles,
 };
 
 if (require.main === module) {

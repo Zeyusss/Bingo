@@ -13,7 +13,13 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { scanCsrfCallers, report } from "../../scripts/check-csrf-callers";
+import {
+  scanCsrfCallers,
+  report,
+  appsFilesOnDisk,
+  appsFilesRead,
+  unreadAppFiles,
+} from "../../scripts/check-csrf-callers";
 
 const FIXTURES = path.join(__dirname, "fixtures/csrf-callers/guarded");
 const ROOT = path.join(__dirname, "../..");
@@ -344,12 +350,22 @@ describe("the caller scan", () => {
     // same thing: two gates for one guarantee that disagree is worse than one.
     expect(result.undecided).toEqual([]);
   });
+
+  // The gate against a lost subtree, held to the disk rather than to a number: a
+  // walk that read every file under apps has nothing unread, and one that lost a
+  // subtree names what it lost.
+  it("reads every file under apps that is on the disk", () => {
+    const read = appsFilesRead(ROOT);
+
+    expect(unreadAppFiles(ROOT, read)).toEqual([]);
+    expect(appsFilesOnDisk(ROOT).length).toBe(read.length);
+  });
 });
 
 // A scan that finds nothing passes every comparison it makes, and "every caller
-// sends a token" is true of no callers at all. This is the lint step's file floor
-// one level down: the check has to fail when the tree it reads stops containing
-// what it reads, not only when what it reads is wrong.
+// sends a token" is true of no callers at all. The comparison against the disk is
+// what makes the run mean something: it fails when the tree the scan reads stops
+// containing what it reads, not only when what it reads is wrong.
 describe("an empty scan is a failure", () => {
   it("refuses a root with no guarded paths and no clients", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-empty-"));
@@ -357,6 +373,16 @@ describe("an empty scan is a failure", () => {
     const out: string[] = [];
     const err: string[] = [];
     expect(report(root, (line: string) => out.push(line), (line: string) => err.push(line))).toBe(1);
-    expect(err.join("\n")).toContain("floor");
+    expect(err.join("\n")).toContain("no source files under apps");
+  });
+
+  // A partial read is a mismatch, not a smaller number: the file the walk did not
+  // read is on the disk for the same glob, and it is named.
+  it("names a file under apps the walk did not read", () => {
+    const read = appsFilesRead(ROOT);
+    const dropped = read[0];
+    const unread = unreadAppFiles(ROOT, read.filter((file: string) => file !== dropped));
+
+    expect(unread).toEqual([dropped]);
   });
 });

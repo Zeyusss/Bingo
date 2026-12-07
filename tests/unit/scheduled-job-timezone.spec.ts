@@ -22,6 +22,8 @@ import {
   namesAClock,
   expression,
   splitArgs,
+  jobFilesOnDisk,
+  unreadJobFiles,
 } from "../../scripts/check-job-timezones";
 
 const ROOT = path.join(__dirname, "../..");
@@ -132,9 +134,7 @@ describe("the fixture trees", () => {
   });
 
   it("passes the run where every fixed-hour job names its clock", () => {
-    // The fixture states its own floor: the repo's is sized for eleven job files,
-    // and a two-file fixture is not the repo.
-    expect(report(clean, () => undefined, () => undefined, { minJobFiles: 1, minScheduledCalls: 1 })).toBe(0);
+    expect(report(clean, () => undefined, () => undefined)).toBe(0);
   });
 
   it("keeps an options object whose string ends in a backslash", () => {
@@ -160,6 +160,16 @@ describe("this repository", () => {
     expect(scanJobTimezones(ROOT).offenders).toEqual([]);
   });
 
+  // The gate against a lost subtree, held to the disk rather than to a number: a
+  // walk that read every job file on disk has nothing unread, and one that lost a
+  // subtree names what it lost.
+  it("reads every job file that is on the disk", () => {
+    const { files } = scanJobTimezones(ROOT);
+
+    expect(unreadJobFiles(ROOT, files)).toEqual([]);
+    expect(jobFilesOnDisk(ROOT).length).toBeGreaterThanOrEqual(10);
+  });
+
   it("the abandoned-order cleanup runs on UTC, not on the container's clock", () => {
     const { calls } = scanJobTimezones(ROOT);
     const found = calls.find((c) => (c.args[0] ?? "").includes("order-cleanup-abandoned"));
@@ -173,7 +183,8 @@ describe("this repository", () => {
 
 // The same defect as an empty csrf scan, in the job scanner: every offender it
 // would report lives in a file it opened, so a walk that opens none reports none.
-// The floor is what makes "every fixed-hour job names its clock" mean something.
+// The comparison against the disk is what makes "every fixed-hour job names its
+// clock" mean something, and a floor of a chosen number is what it replaced.
 describe("an empty scan is a failure", () => {
   it("refuses a root with no job files", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-empty-"));
@@ -181,6 +192,16 @@ describe("an empty scan is a failure", () => {
     const out: string[] = [];
     const err: string[] = [];
     expect(report(root, (line: string) => out.push(line), (line: string) => err.push(line))).toBe(1);
-    expect(err.join("\n")).toContain("floor");
+    expect(err.join("\n")).toContain("no job files under apps/*/src/jobs");
+  });
+
+  // A partial read is a mismatch, not a smaller number: the file the walk did not
+  // read is on the disk for the same glob, and it is named.
+  it("names a job file the walk did not read", () => {
+    const { files } = scanJobTimezones(ROOT);
+    const dropped = files[0];
+    const unread = unreadJobFiles(ROOT, files.filter((file: string) => file !== dropped));
+
+    expect(unread).toEqual([dropped.split(path.sep).join("/")]);
   });
 });

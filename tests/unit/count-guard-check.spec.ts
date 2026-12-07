@@ -443,4 +443,23 @@ describe("the hash writer", () => {
     expect(() => writeFnHashes({ file })).not.toThrow();
     expect(fs.readFileSync(file, "utf8")).toBe(before);
   });
+
+  // The floor, and the reason it is the entries rather than a count of files: a
+  // scan that read nothing still pairs every block, writes nothing for every
+  // entry and reports "fn hashes: 0 of 45 entries written" with exit 0 over a
+  // tree it never opened. An entry with no finding is one whose hash this run
+  // would leave exactly as it is, so the writer refuses instead of pairing it.
+  it("refuses to write when the scan matched no entry at all", () => {
+    const file = copy();
+    const before = fs.readFileSync(file, "utf8");
+    const cwd = process.cwd();
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), "count-guard-empty-"));
+    try {
+      process.chdir(empty);
+      expect(() => writeFnHashes({ file })).toThrow(/matched 0 of \d+ entries/);
+    } finally {
+      process.chdir(cwd);
+    }
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+  });
 });
