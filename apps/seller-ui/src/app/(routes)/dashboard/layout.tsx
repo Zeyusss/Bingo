@@ -115,7 +115,12 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
           <SidebarBarWrapper />
         </div>
       </aside>
-      <main className="flex-1">
+      {/* min-w-0, not just flex-1: a flex child defaults to min-width:auto, so
+          the main column refused to shrink below the widest thing in it (a
+          table) and the whole page - sidebar included - scrolled sideways at
+          1024. With min-w-0 the column fits the viewport and a wide table
+          scrolls inside its own container instead. */}
+      <main className="flex-1 min-w-0">
         <div
           className="overflow-auto"
           style={{
