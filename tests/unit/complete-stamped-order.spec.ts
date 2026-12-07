@@ -39,8 +39,9 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn().mockResolvedValue(undefined) }));
+const mockLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => mockLogger,
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -171,5 +172,41 @@ describe("completing an order that carries a reconciliation stamp", () => {
       },
       data: expect.objectContaining({ status: "Pending" }),
     });
+  });
+});
+
+describe("the notification marker the job sends by", () => {
+  const claim = {
+    status: "Paid",
+    paymentIntentId: "pi_1",
+    paymentMethod: "Credit Card",
+  };
+
+  it("names the orders a confirmation could not schedule when the marker misses", async () => {
+    // The stamp is the only thing the notification job looks for, so a marker
+    // write that matches nothing leaves the buyer's confirmation and the sellers'
+    // alerts owed with nothing scheduled - and the orders are confirmed anyway.
+    // The assertion that carries the behaviour: the loss is on the record, naming
+    // the orders this request confirmed, instead of the run reporting success.
+    db.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.notifyPendingAt ? { count: 0 } : { count: 1 },
+    );
+
+    await completeOrders([stamped, { ...stamped, id: "order-2" }], buyer, claim as any);
+
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining("2 of the 2 orders confirmed in this request were not stamped"),
+    );
+    expect(String(mockLogger.error.mock.calls[0][0])).toContain("order-1, order-2");
+  });
+
+  it("says nothing about scheduling when the marker lands", async () => {
+    await completeOrders([stamped], buyer, claim as any);
+
+    // Named, not a blanket "no error was logged": this path already logs about a
+    // missing admin account, and a control that forbids every line would be
+    // asserting something else.
+    const said = mockLogger.error.mock.calls.map((call: any[]) => String(call[0])).join(" | ");
+    expect(said).not.toContain("were not stamped");
   });
 });

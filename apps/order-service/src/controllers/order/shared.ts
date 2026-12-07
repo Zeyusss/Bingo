@@ -786,10 +786,23 @@ export const completeOrders = async (
         // moment this commits, but they are sent by a job, not inline here. The
         // marker goes in the same transaction as the claim: if the process dies
         // after this, the obligation still exists and the job sends it.
-        await tx.orders.updateMany({
+        const scheduled = await tx.orders.updateMany({
           where: { id: { in: done.map((order: any) => order.id) } },
           data: { notifyPendingAt: new Date() },
         });
+        // The job sends what carries this stamp, so a write that matched fewer
+        // orders than it was handed leaves a confirmed order with the buyer's
+        // confirmation and the sellers' alerts owed and nothing scheduled to send
+        // them. That is recorded rather than thrown: the orders are confirmed
+        // either way, and a failed response would tell the caller the confirmation
+        // failed when it did not. The count cannot say which rows missed the
+        // stamp, so every order this request confirmed is named.
+        const scheduledCount = Number(scheduled?.count);
+        if (Number.isFinite(scheduledCount) && scheduledCount < done.length) {
+          logger.error(
+            `Order confirmation: ${done.length - scheduledCount} of the ${done.length} orders confirmed in this request were not stamped for their buyer confirmation and seller alerts, so nothing will send them. The orders confirmed here: ${done.map((order: any) => order.id).join(", ")}.`,
+          );
+        }
 
         return done;
         });
