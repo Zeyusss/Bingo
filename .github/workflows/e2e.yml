@@ -106,16 +106,26 @@ jobs:
       - run: npx prisma generate
       - run: npx prisma db push --skip-generate
 
-      # The release claims a row and gives its units back in one transaction, and
-      # the give-back is a raw `update` command. That the raw command joins the
-      # transaction is a runtime property of the driver, not a documented one, so
-      # this spec is the tripwire: it writes through a transaction handle, throws,
-      # and asserts nothing landed. It is allowed to fail the job on purpose, and it
-      # fails if MONGO_TEST_URL is missing rather than skipping itself.
-      - name: Stock release spec (needs the replica set above)
+      # All eight integration specs run here, not just the stock release one. The
+      # step used to be named after that single spec, which is why a red run has
+      # been read all night as "one spec is failing" while three different ones
+      # failed across runs.
+      #
+      # The stock release spec is the tripwire among them: the release claims a row
+      # and gives its units back in one transaction, the give-back is a raw `update`
+      # command, and that the raw command joins the transaction is a runtime property
+      # of the driver rather than a documented one. It writes through a transaction
+      # handle, throws, and asserts nothing landed. It is allowed to fail the job on
+      # purpose, and it fails if MONGO_TEST_URL is missing rather than skipping.
+      - name: Integration specs (need the replica set above)
         env:
           MONGO_TEST_URL: mongodb://localhost:27017/bingo_integration?replicaSet=rs0&directConnection=true
-        run: npm run test:integration
+        # Every spec in this step shares one database, and five of them delete
+        # collections the others read in beforeEach. Two workers overlapping means
+        # one spec's cleanup empties another's fixture mid-test, which fails as a
+        # missing row rather than as a race - and which victim loses depends on
+        # scheduling, so the red test changes between runs. Serialise the workers.
+        run: npm run test:integration -- --runInBand
 
       - name: Build services
         run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
