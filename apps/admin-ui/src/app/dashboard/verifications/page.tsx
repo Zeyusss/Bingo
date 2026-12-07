@@ -143,13 +143,19 @@ const VerificationManagementPage = () => {
     }
   };
 
+  // A verification record can arrive without a name, an email or a shop - the
+  // seller may not have created one yet - and calling toLowerCase() on an
+  // absent field threw during render, which took the whole list down into its
+  // error state because of one malformed row. Each field is only searched when
+  // it is a string, and an empty search box matches everything.
   const filteredVerifications =
-    verifications?.verifications?.filter(
-      (verification: any) =>
-        verification.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        verification.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        verification.shop.name.toLowerCase().includes(searchTerm.toLowerCase())
-    ) || [];
+    verifications?.verifications?.filter((verification: any) => {
+      const term = searchTerm.trim().toLowerCase();
+      if (!term) return true;
+      return [verification.name, verification.email, verification.shop?.name].some(
+        (field) => typeof field === "string" && field.toLowerCase().includes(term)
+      );
+    }) || [];
 
   return (
     <div className="p-6 min-h-screen">
@@ -257,7 +263,7 @@ const VerificationManagementPage = () => {
                         {verification.email}
                       </p>
                       <p className="text-sm text-gray-500">
-                        {verification.shop.name}
+                        {verification.shop?.name ?? "No shop name"}
                       </p>
                       <p className="text-xs text-gray-400 mt-2">
                         Submitted:{" "}
