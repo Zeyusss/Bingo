@@ -6,6 +6,7 @@
 import {
   drainRefundObligation,
   drainRefundObligationBySession,
+  refundNotDecided,
 } from "../../apps/order-service/src/utils/refund-obligations";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
 
@@ -46,10 +47,10 @@ describe("draining a refund obligation", () => {
     // The clause every unattended close carries. settle-pending-refund selects
     // Cancelled + refundStatus "pending" with no case filter, so an order a case
     // still holds must never be closed here.
-    expect(closeWhere.AND).toEqual(noCaseHoldsTheMoney().AND);
+    expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
     // And on the read that decides what may be closed at all, so a held order is
     // never even a candidate.
-    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual(noCaseHoldsTheMoney().AND);
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
     expect(tx.orders.updateMany.mock.calls[0][0].data).toMatchObject({
       status: "Cancelled",
       refundStatus: "pending",
@@ -163,8 +164,8 @@ describe("draining by session, where no decision names an order", () => {
     expect(r.outcome).toBe("drained");
     const closeWhere = tx.orders.updateMany.mock.calls[0][0].where;
     expect(closeWhere.id).toEqual({ in: ["o3"] });
-    expect(closeWhere.AND).toEqual(noCaseHoldsTheMoney().AND);
-    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual(noCaseHoldsTheMoney().AND);
+    expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
     expect(tx.orders.findMany.mock.calls[0][0].where.id).toBeUndefined();
     expect(tx.refund_obligations.updateMany.mock.calls[0][0].data).not.toHaveProperty("drainedByCaseId");
   });
@@ -192,5 +193,124 @@ describe("draining by session, where no decision names an order", () => {
         data: expect.objectContaining({ status: "drained", drainOutcome: "nothing_owed" }),
       }),
     );
+  });
+});
+
+// Row 727: the drain's candidate close ignores the order's own refund state.
+//
+// The read and the close both filter on session, status and the case clause, and
+// on nothing about refunds - while the close writes refundStatus "pending" and an
+// owed note. So an order whose refund has already gone back, or is already being
+// retried or held for a person, is picked up by a drain of the session's OTHER
+// orders and put back in the settle job's queue as owed again. The only thing
+// between that and a second payment is the settle job's own check, which is
+// downstream of the write rather than at it.
+// The refund clause the drain carries, wherever it sits in the where's AND list.
+// Selected by the field it constrains rather than by position, so the fake applies
+// the clause the code passes instead of a shape the test assumed.
+const refundClauseArms = (where: any): any[] =>
+  [...(where?.AND ?? [])].filter(
+    (arm: any) => Array.isArray(arm?.OR) && arm.OR.some((c: any) => c && "refundStatus" in c),
+  );
+
+// Prisma on Mongo treats an absent field and an explicit null differently: a
+// negated literal does not match an absent field, and `isSet: false` is the arm
+// that does. The fake keeps the two apart so each arm of the clause has a row
+// that needs it, and removing either arm goes red.
+const hasRefundStatus = (row: any) => Object.prototype.hasOwnProperty.call(row, "refundStatus");
+
+const matchesRefundClause = (where: any, row: any) =>
+  refundClauseArms(where).every((arm: any) =>
+    arm.OR.some((c: any) => {
+      const v = c.refundStatus;
+      if (v && typeof v === "object") {
+        if ("isSet" in v) return v.isSet === false ? !hasRefundStatus(row) : hasRefundStatus(row);
+        if (Array.isArray(v.notIn)) return hasRefundStatus(row) && !v.notIn.includes(row.refundStatus);
+      }
+      return false;
+    }),
+  );
+
+describe("row 727: the drain leaves an order whose refund decision is already made", () => {
+  const rows = [
+    { id: "o2", refundStatus: "refunded" },
+    { id: "o3", refundStatus: null },
+    { id: "o4", refundStatus: "disputed" },
+    { id: "o5" },
+    { id: "o6", refundStatus: "pending" },
+  ];
+  const candidatesFrom = (tx: any, set: any[]) =>
+    tx.orders.findMany.mockImplementation(async ({ where, select }: any) => {
+      if (!(select && select.id)) return [];
+      return set
+        .filter((row) => matchesRefundClause(where, row))
+        .map((row) => ({ id: row.id, refundStatus: row.refundStatus }));
+    });
+
+  it("queues a refund for the orders with none, an explicit null and an absent field alike", async () => {
+    const tx = makeTx();
+    candidatesFrom(tx, rows);
+
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    expect(r.outcome).toBe("drained");
+    // o2 is refunded and o4 is under a bank dispute: neither is closed or
+    // re-queued. o3 carries an explicit null and o5 has no field at all; both are
+    // orders with no refund on them and both are closed as owed.
+    expect(tx.orders.updateMany.mock.calls[0][0].where.id).toEqual({ in: ["o3", "o5"] });
+    expect(tx.orders.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: "Cancelled",
+      refundStatus: "pending",
+    });
+  });
+
+  it("closes an order whose refund is already pending with a status-only write", async () => {
+    const tx = makeTx();
+    candidatesFrom(tx, rows);
+
+    await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    // The settle job only picks up Cancelled + refundStatus "pending"
+    // (settle-pending-refund.cli.ts:30), so this order has to leave
+    // pending_payment; its refund state and note are left exactly as they are.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
+    const statusOnly = tx.orders.updateMany.mock.calls[1][0];
+    expect(statusOnly.where.id).toEqual({ in: ["o6"] });
+    expect(statusOnly.data).toEqual({ status: "Cancelled", updatedAt: expect.any(Date) });
+  });
+
+  it("leaves an order under a bank dispute alone, because the bank decides that money", async () => {
+    // The chargeback handler marks every order on the payment intent that has no
+    // refund on it, including one still in pending_payment (orders.ts:1188-1213).
+    // Queuing a refund on it would pay the buyer while the bank takes the money
+    // back, which is the refund case-decision.ts:578-583 refuses.
+    const tx = makeTx();
+    candidatesFrom(tx, [
+      { id: "o4", refundStatus: "disputed" },
+      { id: "o3", refundStatus: null },
+    ]);
+
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    expect(r.outcome).toBe("drained");
+    expect(tx.orders.updateMany.mock.calls[0][0].where.id).toEqual({ in: ["o3"] });
+  });
+
+  it("carries the clause on the writes as well as the read", async () => {
+    const tx = makeTx();
+    candidatesFrom(tx, rows);
+
+    await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    // Both arms, and the decided states a close must not override. "pending" is
+    // absent on purpose: that order is closed by the status-only write above.
+    expect(refundNotDecided.OR).toEqual([
+      { refundStatus: { notIn: ["manual", "manual_pending", "refunded", "disputed"] } },
+      { refundStatus: { isSet: false } },
+    ]);
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toContainEqual(refundNotDecided);
+    for (const call of tx.orders.updateMany.mock.calls) {
+      expect(call[0].where.AND).toContainEqual(refundNotDecided);
+    }
   });
 });

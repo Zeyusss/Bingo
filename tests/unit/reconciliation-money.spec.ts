@@ -71,6 +71,18 @@ describe("refundOutcome", () => {
     }
   });
 
+  it("refuses a payment under a bank dispute, and says the bank has it rather than a refund path", () => {
+    // The third vocabulary this column spoke: this reader answered "none" for a
+    // disputed order, so the completion decision treated it as having no refund
+    // on it while case-decision refused the same order.
+    const outcome = refundOutcome(order({ refundStatus: "disputed" }), "none");
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("in_flight");
+    expect(outcome.completionRefusal).toMatch(/bank dispute/);
+    expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
+  });
+
   // Row 478. "refunded" with no amount recorded used to answer with the
   // in-flight sentence, which told an admin money was still moving when nothing
   // was and named no step - so the row sat in the queue behind a refusal that
