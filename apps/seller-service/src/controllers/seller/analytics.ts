@@ -1,6 +1,7 @@
 import { NextFunction, Response } from "express";
 import { NotFoundError, AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { recordShopVisitor } from "@packages/utils/record-shop-visitor";
 import { fetchShopRevenueData, fetchShopStats, fetchShopRecentOrders, fetchShopDeviceUsage, fetchShopWorldActivity, fetchShopVisitorAnalytics, fetchShopTopSellingProducts } from "../../utils/dashboardData";
 
 // get shop analytics
@@ -220,34 +221,7 @@ export const trackShopVisitor = async (
       return next(new NotFoundError("User not found"));
     }
 
-    const existingVisitor = await prisma.uniqueShopVisitors.findUnique({
-      where: {
-        shopId_userId: {
-          shopId,
-          userId,
-        },
-      },
-    });
-
-    const isNewVisitor = !existingVisitor;
-
-    
-    await prisma.uniqueShopVisitors.upsert({
-      where: {
-        shopId_userId: {
-          shopId,
-          userId,
-        },
-      },
-      update: {
-        visitedAt: new Date(),
-      },
-      create: {
-        shopId,
-        userId,
-        visitedAt: new Date(),
-      },
-    });
+    const isNewVisitor = await recordShopVisitor(shopId, userId);
 
     await prisma.shopAnalytics.upsert({
       where: { shopId },
