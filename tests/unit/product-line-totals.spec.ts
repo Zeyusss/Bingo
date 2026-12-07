@@ -144,5 +144,9 @@ describe("a line-derived revenue card against the order's own total", () => {
       "utf8",
     );
     expect(source).toContain("row.revenueEarned += totals.revenue;");
+
+    // And the map those rows accumulate from is the helper's output: without this
+    // the accumulation could be fed from anywhere and the case would still pass.
+    expect(source).toContain('fetchProductLineTotals(shopId, "Paid", { includeDeleted: false })');
   });
 });
