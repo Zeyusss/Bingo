@@ -2,7 +2,7 @@
 // worth pinning directly. The default is what stops a direct peer choosing its own
 // bucket: it must be a range list, never a hop count, because a hop count makes
 // req.ip the rightmost x-forwarded-for entry.
-import { parseTrustProxy } from "../../packages/utils/trust-proxy";
+import { forwardedClientAddress, parseTrustProxy } from "../../packages/utils/trust-proxy";
 
 const DEFAULT = "loopback, linklocal, uniquelocal";
 
@@ -43,4 +43,46 @@ it("refuses true in any case, rather than falling through to the address list", 
   expect(() => parseTrustProxy("TRUE")).toThrow(/x-forwarded-for/);
   expect(() => parseTrustProxy("True")).toThrow(/x-forwarded-for/);
   expect(() => parseTrustProxy(" tRuE ")).toThrow(/x-forwarded-for/);
+});
+
+// The same ladder where there is no socket to start from: a Next route handler.
+// Only a hop count can be honoured there, and only the entries the trusted proxy
+// appended are read - everything else is null, which a limiter must read as "no
+// address I can believe".
+describe("forwardedClientAddress", () => {
+  it("reads the entry the trusted proxy appended, not the one the caller wrote", () => {
+    // One trusted proxy: the rightmost entry is its peer, the rest is whatever the
+    // caller put in the header.
+    expect(forwardedClientAddress("1.2.3.4, 198.51.100.9", 1)).toBe("198.51.100.9");
+    expect(forwardedClientAddress("1.2.3.4, 198.51.100.9, 203.0.113.7", 1)).toBe("203.0.113.7");
+    // Two trusted proxies: the second from the right.
+    expect(forwardedClientAddress("1.2.3.4, 198.51.100.9, 203.0.113.7", 2)).toBe("198.51.100.9");
+  });
+
+  it("believes no header when no hop count is configured", () => {
+    // Unset is the range-list default, which needs the peer address to evaluate;
+    // false trusts nothing; an address list is the same as unset here.
+    expect(forwardedClientAddress("1.2.3.4", parseTrustProxy(undefined))).toBeNull();
+    expect(forwardedClientAddress("1.2.3.4", parseTrustProxy("false"))).toBeNull();
+    expect(forwardedClientAddress("1.2.3.4", parseTrustProxy("10.0.0.0/8"))).toBeNull();
+  });
+
+  it("answers null when the chain is shorter than the trusted hops", () => {
+    // With two trusted hops and one entry, the address that would answer is the
+    // direct peer's, which a header-only runtime does not have.
+    expect(forwardedClientAddress("1.2.3.4", 2)).toBeNull();
+    expect(forwardedClientAddress(undefined, 1)).toBeNull();
+    expect(forwardedClientAddress("", 1)).toBeNull();
+  });
+
+  it("answers null for an entry that is not an address", () => {
+    // A port, a hostname or junk must not become a key.
+    expect(forwardedClientAddress("1.2.3.4:8080", 1)).toBeNull();
+    expect(forwardedClientAddress("unknown", 1)).toBeNull();
+    expect(forwardedClientAddress(" ,  ", 1)).toBeNull();
+  });
+
+  it("keeps an IPv6 client as itself, for the limiter to aggregate", () => {
+    expect(forwardedClientAddress("2001:db8::1, 2001:db8::2", 1)).toBe("2001:db8::2");
+  });
 });

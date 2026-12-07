@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 // One ladder for TRUST_PROXY, so every service reads the same variable the same
 // way. Express accepts a hop count, "false"/"true", or a list of addresses and
 // ranges.
@@ -29,4 +31,37 @@ export const parseTrustProxy = (raw: string | undefined): boolean | number | str
     );
   }
   return env;
+};
+
+/**
+ * The client address a forwarding header carries, for a runtime with no socket to
+ * check the chain against.
+ *
+ * Express gets this from `app.set("trust proxy", ...)`, which starts at the
+ * connecting peer's own address and walks back through x-forwarded-for while the
+ * peer it is on is trusted; with a hop count, req.ip is that many entries from
+ * the right. A Next route handler has no peer address - the request it is given is
+ * a web Request, and the socket is not part of it - so only a hop count can be
+ * honoured here, and only when one is configured.
+ *
+ * Everything else returns null: unset (the default), "false", an address list,
+ * which cannot be evaluated at all without the peer address, and "true", which
+ * parseTrustProxy refuses outright. Null means this caller's address cannot be
+ * established, and a limiter that needs one must fall back to something the caller
+ * cannot choose rather than invent an address out of a header they wrote.
+ */
+export const forwardedClientAddress = (
+  header: string | null | undefined,
+  trust: boolean | number | string,
+): string | null => {
+  if (typeof trust !== "number" || !Number.isInteger(trust) || trust < 1) return null;
+  const entries = String(header ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  // Fewer entries than trusted hops means the chain ends before the client, and
+  // the address that would answer is the peer's own - which is not here.
+  if (entries.length < trust) return null;
+  const candidate = entries[entries.length - trust];
+  return isIP(candidate) ? candidate : null;
 };
