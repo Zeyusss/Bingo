@@ -158,6 +158,79 @@ export const handlePaidOrderCannotComplete = async (details: {
     return;
   }
 
+  // The order already records that its money went back: refundRecord writes
+  // refundStatus and refundedMinor in the same run as the refund, below. The
+  // query above cannot see that record, because it looks only at orders still
+  // open, so a redelivery finds nothing to close and reaches the provider with a
+  // total of 0. Read the session's orders whatever their status and treat the
+  // session as settled when every one of them carries that record.
+  //
+  // This read is for observation only. The set of orders a refund may touch is
+  // still the one the query above returned, so widening this one cannot widen
+  // what gets refunded - the question asked of each row here is "has this one
+  // settled", never "is this one refundable".
+  const sessionOrders = await prisma.orders
+    .findMany({
+      where: { sessionId: details.sessionId },
+      select: { id: true, total: true, refundStatus: true, refundedMinor: true },
+    })
+    .catch(
+      () =>
+        [] as Array<{
+          id: string;
+          total: number;
+          refundStatus?: string | null;
+          refundedMinor?: number | null;
+        }>,
+    );
+  const settledEverywhere =
+    sessionOrders.length > 0 &&
+    // Only "refunded" counts. refundRecord writes refundedMinor for a refund the
+    // provider has not settled too - it writes the full amount with status
+    // "pending" - so an amount test would treat a failed refund as a settled one
+    // and skip the retry that is supposed to recover it.
+    sessionOrders.every((order) => order.refundStatus === "refunded");
+  if (settledEverywhere) {
+    logger.info(
+      `Payment captured but the order cannot complete (${refundKey}), already settled on the order: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Every order on this session records its money as back, so nothing was refunded again.`,
+    );
+    return;
+  }
+
+  // A redelivery more than a day later finds these orders already closed, so the
+  // total below is 0 - which processRefund reads as the full intent - under an
+  // idempotency key Stripe has expired by then. Stripe treats that as a new
+  // refund and pays the buyer a second time (row 561). The provider already
+  // knows the money is back, so read it before asking again, but only when there
+  // is nothing left to close: that is the shape of a redelivery, and it keeps the
+  // first delivery's path free of an extra API call.
+  if (cancelled.length === 0) {
+    let alreadyRefundedMinor = 0;
+    let intentTotalMinor = 0;
+    try {
+      // The pinned SDK types the retrieve as a Response wrapper; the two fields
+      // this reads are on the intent itself, which is what the API returns.
+      const intent = (await stripe.paymentIntents.retrieve(
+        details.paymentReference,
+      )) as unknown as { amount?: number | null; amount_refunded?: number | null };
+      alreadyRefundedMinor = Math.round(Number(intent.amount_refunded ?? 0));
+      intentTotalMinor = Math.round(Number(intent.amount ?? 0));
+    } catch (error: any) {
+      // Fail closed: a refund is not sent on a guess about money that may
+      // already be back. The redelivery is logged for an admin instead.
+      logger.error(
+        `Payment captured but the order cannot complete (${refundKey}), and the payment could not be read before refunding: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Nothing was refunded. ${error?.message ?? ""}`,
+      );
+      return;
+    }
+    if (intentTotalMinor > 0 && alreadyRefundedMinor >= intentTotalMinor) {
+      logger.info(
+        `Payment captured but the order cannot complete (${refundKey}), already refunded: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. ${alreadyRefundedMinor} of ${intentTotalMinor} minor units are back, so nothing was refunded again.`,
+      );
+      return;
+    }
+  }
+
   let refunded = false;
   try {
     const result = await processRefund({
