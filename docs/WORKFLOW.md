@@ -10,6 +10,14 @@ Every commit is authored and committed under that identity. No Co-authored-by, n
 no tool or assistant named in code, comments, docs, file names, branch names or commit messages.
 If a tool sets a different identity, fix it before you push.
 
+A patch carries its author in its `From:` line, and `git am` honours that line rather than the
+repository's config. So every patch applied to this repo is re-authored to the identity above
+before it is pushed, and the tree is shown unchanged across the amend: `git am` then
+`git commit --amend --author="Zeyad Mohamed Ali <dght839@gmail.com>" --no-edit`, or the equivalent
+`git commit-tree` replay when a series needs all of its commits rewritten at once. Check the author
+on every branch you touch, not only the one in hand - a branch's commits stay on its PR page after
+a squash merge.
+
 ## One change at a time
 
 - Work on a branch named for the change.
