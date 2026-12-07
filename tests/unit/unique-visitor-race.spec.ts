@@ -33,10 +33,13 @@ jest.mock("@packages/libs/prisma", () => {
         deviceStats: null,
         updatedAt: new Date(0),
       })),
-      updateMany: jest.fn(async () => ({ count: 1 })),
       upsert: jest.fn(async () => ({})),
       create: jest.fn(),
     },
+    // The shop-stat increment (row 428) is one `update` command on the client; this
+    // file counts the commands that carry `totalVisitors`, so the answer only has to
+    // say the row matched.
+    $runCommandRaw: jest.fn(async () => ({ n: 1, nModified: 1 })),
     shops: { findUnique: jest.fn(async () => ({ id: "aaaaaaaaaaaaaaaaaaaaaaaa" })) },
     users: { findUnique: jest.fn(async () => ({ id: "u1" })) },
   };
@@ -51,7 +54,9 @@ const db = prisma as any;
 const SHOP = "aaaaaaaaaaaaaaaaaaaaaaaa";
 
 const kafkaIncrements = () =>
-  db.shopAnalytics.updateMany.mock.calls.filter((c: any[]) => c[0].data.totalVisitors).length;
+  db.$runCommandRaw.mock.calls.filter(
+    (c: any[]) => c[0]?.updates?.[0]?.u?.$inc?.totalVisitors,
+  ).length;
 const sellerIncrements = () =>
   db.shopAnalytics.upsert.mock.calls.filter((c: any[]) => c[0].update.totalVisitors).length;
 

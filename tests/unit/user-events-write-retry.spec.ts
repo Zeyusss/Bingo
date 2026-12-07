@@ -93,7 +93,9 @@ const shop = {
 const buyers = new Map<string, { actions: any[]; updatedAt: number }>();
 const sameActions = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-jest.mock("@packages/libs/prisma", () => ({
+jest.mock("@packages/libs/prisma", () => {
+  const { applyShopStats } = require("./shop-stats-fake");
+  return {
   __esModule: true,
   default: {
     userAnalytics: {
@@ -139,11 +141,9 @@ jest.mock("@packages/libs/prisma", () => ({
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
     shopAnalytics: {
-      // Row 428 made this a compare-and-swap too: the maps are read, changed and
-      // written back only if the row is still the one read. The fake has to answer
-      // the calls that write makes - create for an absent row, updateMany filtered
-      // on the maps as read - or a retried increment could not be told from a
-      // double count.
+      // Row 428: the maps are incremented by one `update` command, so the fake has to
+      // answer the two calls the write makes - create for an absent row, and the
+      // command itself - or a retried increment could not be told from a double count.
       findUnique: jest.fn(async ({ where }: any) => shop.analytics.get(where.shopId) ?? null),
       create: jest.fn(async ({ data }: any) => {
         if (shop.failAnalyticsWrites > 0) {
@@ -155,34 +155,26 @@ jest.mock("@packages/libs/prisma", () => ({
         shop.analytics.set(data.shopId, row);
         return row;
       }),
-      updateMany: jest.fn(async ({ where, data }: any) => {
-        if (shop.failAnalyticsWrites > 0) {
-          shop.failAnalyticsWrites -= 1;
-          throw new Error("WriteConflict: the write was aborted");
-        }
-        const row = shop.analytics.get(where.shopId);
-        if (!row) return { count: 0 };
-        if (where.updatedAt && row.updatedAt !== new Date(where.updatedAt).getTime()) {
-          return { count: 0 };
-        }
-        for (const map of ["countryStats", "cityStats", "deviceStats"]) {
-          if (where[map] && JSON.stringify(where[map].equals) !== JSON.stringify(row[map] ?? null)) {
-            return { count: 0 };
-          }
-        }
-        for (const [key, value] of Object.entries(data ?? {})) {
-          const increment = (value as any)?.increment;
-          if (typeof increment === "number") {
-            row[key] = (row[key] ?? 0) + increment;
-          } else {
-            row[key] = value;
-          }
-        }
-        row.updatedAt = row.updatedAt + 1;
-        shop.analyticsWrites += 1;
-        return { count: 1 };
-      }),
     },
+    // The increment (row 428) is one `update` command on the client, applied to the
+    // row the same way Mongo would. The failure injection stays: the retry cases are
+    // about a write that throws, and the increment is now the write.
+    $runCommandRaw: jest.fn(async (command: any) => {
+      if (shop.failAnalyticsWrites > 0) {
+        shop.failAnalyticsWrites -= 1;
+        throw new Error("WriteConflict: the write was aborted");
+      }
+      // The rows are written back after the command: the writer upserts, so a
+      // command can create the row, and a fake that applied it to a throwaway copy
+      // would lose it and report every later visit against no row at all.
+      const rows = Array.from(shop.analytics.values());
+      const applied = applyShopStats(rows, command);
+      if (applied.n > 0) {
+        shop.analyticsWrites += 1;
+        for (const row of rows) shop.analytics.set(row.shopId, row);
+      }
+      return applied;
+    }),
     // The visitor create is the arbiter of who is new (row 556, packages/utils/
     // record-shop-visitor): the first create for a (shop, user) pair inserts and
     // answers "new", a second one collides on the unique index with P2002 and
@@ -211,7 +203,8 @@ jest.mock("@packages/libs/prisma", () => ({
       }),
     },
   },
-}));
+  };
+});
 
 // MAX_WRITE_ATTEMPTS in main.ts: the passes after which an event is parked.
 const PASSES_TO_BOUND = 4;
