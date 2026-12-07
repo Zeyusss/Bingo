@@ -22,7 +22,6 @@ jest.mock("apps/admin-ui/src/hooks/useBlogs", () => ({
   useReviewCommentReport: () => ({ mutate: jest.fn(), isPending: false }),
 }));
 
-import React from "react";
 import { render, cleanup } from "@testing-library/react";
 import AdminBlogReviewPage from "../../apps/admin-ui/src/app/dashboard/blog/page";
 
