@@ -380,6 +380,15 @@ const ALLOW = [
   },
   {
     rule: "A",
+    file: "apps/order-service/src/utils/refund-obligations.ts",
+    fn: "drainRefundObligation",
+    stmt:
+      "tx.refund_obligations.updateMany({ where: { id: obligation.id }, data: stillHeld ? { status: \"held\", drainOutcome: outcome, drainedAt: null, drainedByCaseId: null } : { status: \"drained\", drainOutcome: outcome }, })",
+    reason:
+      "Stamps the drain's outcome on the obligation row this transaction already claimed. The claim above it is a compare-and-set on that same row - where { id: obligation.id, status: \"held\" } - and its count is read: a lost claim returns nothing_owed before any order is touched, so this write only runs inside a transaction that holds the row. Nothing in this file or in its one caller deletes a refund_obligations row, so a zero match here would mean the row went between the claim and this stamp. The entry covers this stamp only. It does not cover a drain that finds no obligation to claim - that is answered by the claim's count, not by this write - and it does not cover the missing row going unnoticed: this write's count is still not read, so the row being gone would leave the outcome unrecorded and the drain silent.",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/utils/coupon-claim.ts",
     fn: "giveBackCouponUse",
     stmt:
