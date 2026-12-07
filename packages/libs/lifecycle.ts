@@ -61,6 +61,24 @@ export const fixesAnHour = (expression: string): boolean => {
  * stop() flips to 'stopped' even while an execution is still in flight, so it
  * cannot answer that question after the schedules are stopped.
  */
+// A named clock is not the same as a clock this process knows. "local" is a
+// truthy string, so the presence test below passes it. What happens then is not
+// a silent wrong hour: node-cron builds its TimeMatcher inside start(), which
+// constructs Intl.DateTimeFormat with that zone and throws RangeError. So the
+// value of this predicate is that the failure arrives here, at registration,
+// naming the job, the variable and what to change, instead of as Intl's bare
+// "Invalid time zone specified: local" with no indication of which job wrote it.
+// The same predicate runs in scripts/check-job-timezones.js over the source, so
+// the two halves agree on what a named clock is.
+export const namesARealZone = (zone: string): boolean => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone.trim() });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export const scheduleJob = (
   name: string,
   expression: string,
@@ -83,6 +101,29 @@ export const scheduleJob = (
     );
   }
 
+  // Trimmed before it is checked and before it is passed on: " Africa/Cairo " is
+  // the zone the developer meant, and node-cron and Intl both reject the padding
+  // itself, so an untrimmed check would be green here and fatal at boot. Trim
+  // also strips a newline and a non-breaking space, which is the benign
+  // direction: those pass here and register, and a zone written in source as the
+  // escape "\n" is a scan offender while the runtime accepts the real character,
+  // so the disagreement costs a false CI failure on working code and never a boot
+  // on a zone CI passed.
+  //
+  // The test is whether a zone was supplied, not whether the trimmed string is
+  // truthy: `{ timezone: "   " }` trims to "", and a truthiness test would skip
+  // the guard and leave node-cron to throw its bare RangeError at start().
+  const zone = options.timezone?.trim();
+  if (options.timezone !== undefined && !namesARealZone(zone ?? "")) {
+    throw new Error(
+      `scheduleJob("${name}") names a clock this process does not know: ${
+        zone ? zone : options.timezone === "" ? "an empty string" : "no zone"
+      }. ` +
+        'Pass an IANA zone name such as "UTC" or "Africa/Cairo"; a value Intl rejects is not a clock, ' +
+        "and node-cron would fail at start() with its own message rather than naming this job.",
+    );
+  }
+
   const job: RegisteredJob = { running: 0, expression };
 
   const tracked = async (context?: unknown) => {
@@ -96,6 +137,7 @@ export const scheduleJob = (
 
   const task = cron.schedule(expression, tracked, {
     ...options,
+    timezone: zone,
     name,
     noOverlap: options.noOverlap ?? true,
   });

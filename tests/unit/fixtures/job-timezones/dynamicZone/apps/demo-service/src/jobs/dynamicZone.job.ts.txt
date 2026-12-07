@@ -1,0 +1,14 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// The clock arrives as an expression, so a text scan has no value to check. It
+// has to say so rather than pass: silence here reads as "named a clock".
+const ZONE = process.env.JOB_TIMEZONE ?? "UTC";
+
+export const dynamicZoneJob = scheduleJob(
+  "demo-dynamic-zone",
+  "0 3 * * *",
+  async () => {
+    return undefined;
+  },
+  { timezone: ZONE },
+);

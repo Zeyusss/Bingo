@@ -9,8 +9,8 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { scheduleJob, fixesAnHour, registeredJobs } from "../../packages/libs/lifecycle";
-import { scanJobTimezones, fixedHour, expression, namesAClock } from "../../scripts/check-job-timezones";
+import { scheduleJob, fixesAnHour, registeredJobs, namesARealZone } from "../../packages/libs/lifecycle";
+import { scanJobTimezones, fixedHour, expression, namesAClock, zoneOf } from "../../scripts/check-job-timezones";
 
 const ROOT = path.join(__dirname, "../..");
 
@@ -168,5 +168,128 @@ describe("the two expressions of the rule agree", () => {
       .filter(({ call }: any) => !namesAClock(call))
       .map(({ call }: any) => `${call.file}:${call.line}`);
     expect(unnamed).toEqual([]);
+  });
+});
+
+// A named clock is a value, not the presence of a key. Both halves have to read
+// it the same way, so both are measured here on the same two shapes: a literal
+// the process does not know, and an expression the scan cannot read.
+const materialiseFixture = (name: string) => {
+  const to = fs.mkdtempSync(path.join(os.tmpdir(), `job-timezones-${name}-`));
+  const copy = (from: string, into: string) => {
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      const source = path.join(from, entry.name);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(path.join(into, entry.name), { recursive: true });
+        copy(source, path.join(into, entry.name));
+      } else if (entry.name.endsWith(".ts.txt")) {
+        fs.copyFileSync(source, path.join(into, entry.name.slice(0, -4)));
+      } else {
+        fs.copyFileSync(source, path.join(into, entry.name));
+      }
+    }
+  };
+  copy(path.join(__dirname, "fixtures/job-timezones", name), to);
+  return to;
+};
+
+describe("a named clock is a clock only if the process knows it", () => {
+  // The behavioural assertion comes first in each case. Asserted the other way
+  // round, a red run against the old code proves only that a helper export is
+  // new, because the case stops before it reaches the guard.
+  it("refuses a timezone value that is not an IANA zone", () => {
+    expect(() => schedule("tz-probe-bogus-zone", "0 3 * * *", { timezone: "local" })).toThrow(/does not know/);
+    expect(() => schedule("tz-probe-bogus-zone-2", "0 3 * * *", { timezone: "local" })).toThrow(/tz-probe-bogus-zone-2/);
+    expect(namesARealZone("local")).toBe(false);
+    expect(namesARealZone("UTC")).toBe(true);
+  });
+
+  it("registers a zone Intl accepts", () => {
+    expect(() => schedule("tz-probe-real-zone", "0 3 * * *", { timezone: "Africa/Cairo" })).not.toThrow();
+  });
+
+  it("the scan counts the same literal as an offender", () => {
+    const result = scanJobTimezones(materialiseFixture("bogusZone"));
+
+    expect(result.offenders).toHaveLength(1);
+    expect(result.offenders[0]).toMatch(/local/);
+    expect(result.calls).toHaveLength(1);
+    expect(zoneOf(result.calls[0])).toBe("local");
+    expect(result.unresolved).toEqual([]);
+  });
+
+  it("the scan says it cannot decide a zone that is an expression", () => {
+    const result = scanJobTimezones(materialiseFixture("dynamicZone"));
+
+    expect(result.unresolved).toHaveLength(1);
+    expect(result.unresolved[0]).toMatch(/timezone/);
+    expect(result.calls).toHaveLength(1);
+    expect(typeof zoneOf(result.calls[0])).toBe("symbol");
+    expect(result.offenders).toEqual([]);
+  });
+});
+
+// Both halves trim before they ask Intl, and both ask about every call rather
+// than only the fixed-hour ones: a padded literal is the zone the developer
+// meant, and a cadence call with a clock the process does not know is fatal at
+// registration even though the fixed-hour rule asks nothing of it.
+describe("the scan asks about every call the guard asks about", () => {
+  it("reads a padded literal as the zone, in the scan and at registration", () => {
+    const result = scanJobTimezones(materialiseFixture("paddedZone"));
+
+    expect(result.offenders).toEqual([]);
+    expect(result.unresolved).toEqual([]);
+    expect(() => schedule("tz-probe-padded", "0 3 * * *", { timezone: " Africa/Cairo " })).not.toThrow();
+    expect(namesARealZone(" Africa/Cairo ")).toBe(true);
+    expect(namesARealZone(" local ")).toBe(false);
+  });
+
+  it("refuses a padded literal that is not a zone", () => {
+    expect(() => schedule("tz-probe-padded-bogus", "0 3 * * *", { timezone: " local " })).toThrow(/does not know/);
+  });
+
+  it("counts a cadence call with a bogus zone, which the fixed-hour rule ignores", () => {
+    const result = scanJobTimezones(materialiseFixture("cadenceBogusZone"));
+
+    expect(result.offenders).toHaveLength(1);
+    expect(result.unresolved).toEqual([]);
+    expect(() => schedule("tz-probe-cadence-bogus", "*/15 * * * *", { timezone: "local" })).toThrow(/does not know/);
+  });
+
+  // Trim strips whitespace at both ends, including a newline and a non-breaking
+  // space, so these register. That is the benign direction and it is chosen
+  // rather than inherited: a zone written in source as the escape "\n" is a scan
+  // offender, while the real character is accepted here.
+  it("accepts a real zone with a newline or a non-breaking space around it", () => {
+    expect(namesARealZone("UTC\n")).toBe(true);
+    expect(namesARealZone("\u00a0UTC\u00a0")).toBe(true);
+    // Not just "does not throw": node-cron's RangeError comes from start(), so a
+    // scheduleJob that returned a stub without scheduling would keep a bare
+    // not.toThrow green. The job has to be registered and its next hour computed.
+    const task = schedule("tz-probe-newline-zone", "0 3 * * *", { timezone: "UTC\n" });
+    expect(registeredJobs()).toContain("tz-probe-newline-zone");
+    const next = (task as any).getNextRun?.();
+    expect(next).toBeInstanceOf(Date);
+  });
+
+  it("names the value it refused, including null", () => {
+    expect(() => schedule("tz-probe-null-zone", "*/15 * * * *", { timezone: null as any })).toThrow(/no zone/);
+    expect(() => schedule("tz-probe-null-zone-2", "*/15 * * * *", { timezone: null as any })).not.toThrow(/undefined/);
+  });
+
+  it("refuses a blank zone with the same named message, rather than leaving it to node-cron", () => {
+    expect(() => schedule("tz-probe-blank-zone", "0 3 * * *", { timezone: "   " })).toThrow(/does not know/);
+    expect(() => schedule("tz-probe-blank-zone-2", "0 3 * * *", { timezone: "   " })).toThrow(/tz-probe-blank-zone-2/);
+    // An empty string is caught by the earlier unnamed-clock throw, which also
+    // names the job; the whitespace case is the one that used to slip past both.
+    expect(() => schedule("tz-probe-blank-zone-3", "0 3 * * *", { timezone: "" })).toThrow(/tz-probe-blank-zone-3/);
+  });
+
+  it("passes a cadence call that names a real clock", () => {
+    const result = scanJobTimezones(materialiseFixture("cadenceRealZone"));
+
+    expect(result.offenders).toEqual([]);
+    expect(result.unresolved).toEqual([]);
+    expect(() => schedule("tz-probe-cadence-real", "*/15 * * * *", { timezone: "UTC" })).not.toThrow();
   });
 });

@@ -1,0 +1,14 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// A named clock that is not a clock. "local" is a truthy string, so the
+// presence test passes it, and Intl rejects it, so nothing pins the hour: this
+// is the shape the value check is for, and it is a fixture so the check cannot
+// be dropped back to a presence test without a red run.
+export const bogusZoneJob = scheduleJob(
+  "demo-bogus-zone",
+  "0 3 * * *",
+  async () => {
+    return undefined;
+  },
+  { timezone: "local" },
+);

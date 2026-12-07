@@ -1,0 +1,12 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// The zone a developer meant, written with padding. Both halves trim before they
+// ask Intl, so this is the same clock as "Africa/Cairo" and must not be reported.
+export const paddedZoneJob = scheduleJob(
+  "demo-padded-zone",
+  "0 3 * * *",
+  async () => {
+    return undefined;
+  },
+  { timezone: " Africa/Cairo " },
+);

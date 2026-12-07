@@ -116,7 +116,36 @@ const codeOnly = (text) =>
     .replace(/'(?:\\.|[^'\\])*'/g, '""')
     .replace(/"(?:\\.|[^"\\])*"/g, '""');
 
-const namesAClock = (call) => /timezone\s*:/.test(codeOnly(call.args[3] ?? ""));
+// Naming a clock is a value, not the presence of a key. "local" is a string the
+// presence test accepted and Intl rejects, so at base nothing registered at all:
+// node-cron builds its TimeMatcher inside start(), which constructs
+// Intl.DateTimeFormat with that zone and throws RangeError "Invalid time zone
+// specified: local". No hour was ever chosen. What a value check buys is a scan
+// that reports the call before the deploy, and a registration guard that names
+// the job, the variable and the fix instead of the library's bare message.
+const zoneOf = (call) => {
+  const arg = call.args[3] ?? "";
+  if (!/timezone\s*:/.test(codeOnly(arg))) return null;
+  const literal = /timezone\s*:\s*(['"`])([^'"`]*)\1/.exec(arg);
+  if (!literal) return UNRESOLVED;
+  return literal[2].trim();
+};
+// zoneOf trims, and isValidZone trims again, so both halves read " Africa/Cairo "
+// as the zone the developer meant rather than as a padded string to reject.
+
+const isValidZone = (zone) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone.trim() });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const namesAClock = (call) => {
+  const zone = zoneOf(call);
+  return typeof zone === "string" && isValidZone(zone);
+};
 
 const fixedHour = (cron) => {
   const fields = cron.trim().split(/\s+/);
@@ -163,9 +192,23 @@ const scanJobTimezones = (root) => {
         unresolved.push(`${call.file}:${call.line} cron is a template literal this scan cannot read`);
         return false;
       }
-      return typeof cron === "string" && fixedHour(cron) && !namesAClock(call);
+      // The zone question comes before the fixed-hour gate, because the
+      // registration guard asks it of every job: a cadence call with a zone the
+      // process does not know throws at boot, and a scan that only looked at
+      // fixed-hour calls would stay silent about it.
+      const zone = zoneOf(call);
+      if (zone === UNRESOLVED) {
+        unresolved.push(`${call.file}:${call.line} timezone is an expression this scan cannot read`);
+        return false;
+      }
+      if (typeof zone === "string" && !isValidZone(zone)) return true;
+      if (typeof cron !== "string" || !fixedHour(cron)) return false;
+      return zone === null;
     })
-    .map((call) => `${call.file}:${call.line} ${String(expression(call))}`);
+    .map((call) => {
+      const zone = zoneOf(call);
+      return `${call.file}:${call.line} ${String(expression(call))}${typeof zone === "string" ? ` (${zone})` : ""}`;
+    });
   return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved };
 };
 
@@ -187,7 +230,9 @@ const report = (root, out = console.log, err = console.error) => {
   return 0;
 };
 
-module.exports = { scanJobTimezones, report, splitArgs, fixedHour, namesAClock, expression, codeOnly, UNRESOLVED };
+module.exports = {
+  scanJobTimezones, report, splitArgs, fixedHour, namesAClock, zoneOf, isValidZone, expression, codeOnly, UNRESOLVED,
+};
 
 if (require.main === module) {
   const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
