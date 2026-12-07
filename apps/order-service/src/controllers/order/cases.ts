@@ -151,7 +151,14 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       openCase,
       canOpenCase: eligibility.allowed,
       reason: eligibility.reason ?? null,
-      unlockAt: eligibility.unlockAt ?? helpRequest.caseUnlockedAt ?? null,
+      // Only a locked case is waiting for a date. Every other refusal is waiting for
+      // something else - the carrier, an admin, a new order - and the stored
+      // caseUnlockedAt (max of the seller's 48 hours and the estimate) would show a
+      // date that has already passed, as if waiting would change it.
+      unlockAt:
+        eligibility.reason && eligibility.reason !== "locked"
+          ? null
+          : eligibility.unlockAt ?? helpRequest.caseUnlockedAt ?? null,
     });
   } catch (error: any) {
     return next(error);
@@ -477,6 +484,8 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         order_refunded: "This order was already refunded.",
         case_already_open: "This order already has a case open.",
         funds_frozen: "This order already has money held for a case.",
+        no_estimate: "This order has no delivery date to check against yet, so a not-received case cannot open. Message the seller, and contact support if the parcel is late.",
+        in_transit: "The carrier still has this parcel. A not-received case opens once the carrier marks it delivered, or stops updating it.",
       };
       return sendApiError(res, 409, messages[eligibility.reason as string] || "A case cannot be opened for this order.");
     }

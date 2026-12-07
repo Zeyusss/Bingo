@@ -142,13 +142,21 @@ export type EligibilityReason =
   | "order_cancelled"
   | "order_refunded"
   | "case_already_open"
-  | "funds_frozen";
+  | "funds_frozen"
+  | "no_estimate"
+  | "in_transit";
 
 export type Eligibility = {
   allowed: boolean;
   reason?: EligibilityReason;
-  /** When it unlocks, for the countdown the buyer sees. Only set when locked. */
-  unlockAt?: Date;
+  /**
+   * When it unlocks, for the countdown the buyer sees. Only set when locked.
+   *
+   * Null on a refusal that has no date to wait for - a parcel the carrier still
+   * holds unlocks when the carrier moves it, not when a calendar says so, and a
+   * past date returned here would be a countdown the buyer cannot act on.
+   */
+  unlockAt?: Date | null;
 };
 
 /**
@@ -161,6 +169,7 @@ export const caseEligibility = (input: {
     refundStatus?: string | null;
     fundsFrozenAt?: Date | null;
     estimatedDeliveryAt?: Date | null;
+    deliveryStatus?: string | null;
   } | null;
   helpRequest?: { createdAt: Date; type: string; caseOpenedAt?: Date | null } | null;
   /**
@@ -183,6 +192,25 @@ export const caseEligibility = (input: {
   if (helpRequest.caseOpenedAt) return { allowed: false, reason: "case_already_open" };
   if (input.openCase) return { allowed: false, reason: "case_already_open" };
   if (order?.fundsFrozenAt) return { allowed: false, reason: "funds_frozen" };
+
+  // A not-received case is a claim that the promise was broken, so the promise has
+  // to exist. Without an estimate the unlock fell back to the seller's 48 hours
+  // alone and the 30-day window never closed - the case could open while the parcel
+  // was still moving, at any age of the order. orders.estimatedDeliveryAt carries a
+  // source and a platform default, so requiring it is realistic; its absence is a
+  // data fault, and a refusal is still the honest answer to it.
+  if (helpRequest.type === "not_received") {
+    if (!order?.estimatedDeliveryAt) return { allowed: false, reason: "no_estimate" };
+    // And a parcel that is visibly still moving is not a parcel that failed to
+    // arrive, whatever the date says. These two are the states where the carrier
+    // has it; Packed is not in transit yet, and Delivered is the carrier saying it
+    // arrived.
+    if (order.deliveryStatus === "Shipped" || order.deliveryStatus === "Out for Delivery") {
+      // No countdown: the date has passed, and what the buyer is waiting for is the
+      // carrier's next scan. unlockAt stays null rather than the past estimate.
+      return { allowed: false, reason: "in_transit", unlockAt: null };
+    }
+  }
 
   const unlockAt = caseUnlockAt({
     helpCreatedAt: helpRequest.createdAt,
