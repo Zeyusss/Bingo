@@ -93,7 +93,16 @@ const ChatPageInner = () => {
   // trusting every writer: a lastMessage that is not text would otherwise throw
   // in the render and take the whole inbox down. The buyer page has the same
   // guard in the same place.
-  const getLastMessage = (chat: any) => messageText(chat?.lastMessage);
+  //
+  // "No messages yet" belongs to a thread with nothing stored. A thread whose
+  // newest body is not text does have a message, and telling the seller the
+  // conversation is empty when it is not is the same lie as an empty bubble
+  // (row 571) - so that case says what the bubble says.
+  const previewLine = (chat: any): string => {
+    const body = chat?.lastMessage;
+    if (body === null || body === undefined) return "No messages yet";
+    return typeof body === "string" && body !== "" ? body : UNSHOWABLE;
+  };
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
@@ -515,7 +524,10 @@ const ChatPageInner = () => {
         setChats((prevChats) =>
           prevChats.map((chat) =>
             chat.conversationId === newMsg.conversationId
-              ? { ...chat, lastMessage: messageText(newMsg.content || newMsg.messageBody) }
+              // messageBody, not messageText(a || b): `||` picks an object over
+              // the fallback before any guard sees it, and the preview blanks to
+              // "No messages yet" for a thread that just received a message.
+              ? { ...chat, lastMessage: messageBody(newMsg.content, newMsg.messageBody) }
               : chat
           )
         );
@@ -790,7 +802,7 @@ const ChatPageInner = () => {
                           <p className={`text-xs truncate ${
                             isActive ? "text-blue-700" : "text-slate-500"
                           }`}>
-                            {getLastMessage(chat) || "No messages yet"}
+                            {previewLine(chat)}
                           </p>
                         </div>
                       </div>

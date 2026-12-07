@@ -347,7 +347,7 @@ const Page = () => {
         setChats((prevChats) =>
           prevChats.map((chat) =>
             chat.conversationId === newMsg.conversationId
-              ? { ...chat, lastMessage: messageText(newMsg.content) }
+              ? { ...chat, lastMessage: messageBody(newMsg.content) }
               : chat
           )
         );
@@ -761,7 +761,13 @@ const Page = () => {
   // The preview is written from a live frame as well as from the read, so it is
   // guarded here too: a frame carrying an object body used to reach the sidebar
   // and take it down before the thread rendered at all.
-  const getLastMessage = (chat: any) => messageText(chat?.lastMessage);
+  // Same rule as the seller sidebar (row 571): an empty thread says it is empty,
+  // and a thread whose newest body is not text says the body cannot be shown.
+  const previewLine = (chat: any): string => {
+    const body = chat?.lastMessage;
+    if (body === null || body === undefined) return "No messages yet";
+    return typeof body === "string" && body !== "" ? body : UNSHOWABLE;
+  };
   return (
     <div className="min-h-screen bg-slate-50">
       <div className="max-w-7xl mx-auto p-6">
@@ -845,7 +851,7 @@ const Page = () => {
                           <p className={`text-xs truncate ${
                             isActive ? "text-blue-700" : "text-slate-500"
                           }`}>
-                            {getLastMessage(chat) || "No messages yet"}
+                            {previewLine(chat)}
                           </p>
                         </div>
                       </div>
