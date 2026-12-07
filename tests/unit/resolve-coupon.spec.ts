@@ -44,7 +44,9 @@ beforeEach(() => {
 
 // A claim row the way the collection holds it: the count sees every row, and the
 // sweep sees only the ones whose expiry has passed and deletes them by session.
-const claimRows = (rows: Array<Record<string, unknown>>) => {
+type ClaimRow = { couponId?: string; userId?: string; sessionId?: string; expiresAt?: Date };
+
+const claimRows = (rows: ClaimRow[]) => {
   let store = [...rows];
   const matches = (row: any, where: any) => {
     if (where.couponId && row.couponId !== where.couponId) return false;
@@ -56,7 +58,7 @@ const claimRows = (rows: Array<Record<string, unknown>>) => {
   countClaims.mockImplementation(async ({ where }: any) => store.filter((row) => matches(row, where)).length);
   findClaims.mockImplementation(async ({ where }: any) =>
     store.filter(
-      (row) => matches(row, where) && (!where.expiresAt?.lte || row.expiresAt <= where.expiresAt.lte),
+      (row) => matches(row, where) && (!where.expiresAt?.lte || (row.expiresAt instanceof Date && row.expiresAt <= where.expiresAt.lte)),
     ),
   );
   deleteClaims.mockImplementation(async ({ where }: any) => {
@@ -69,7 +71,7 @@ const claimRows = (rows: Array<Record<string, unknown>>) => {
 
 const expired = () => new Date(Date.now() - 60_000);
 const live = () => new Date(Date.now() + 60_000);
-const claim = (over: Record<string, unknown> = {}) => ({
+const claim = (over: Partial<ClaimRow> = {}): ClaimRow => ({
   couponId: "d1",
   userId: "user-1",
   sessionId: "s-old",
