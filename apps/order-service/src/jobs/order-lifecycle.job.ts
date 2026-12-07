@@ -1062,7 +1062,15 @@ export const settlePendingRefund = async (
     // The money did move; only the status write was lost.
     const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
-      data: { refundStatus: 'refunded', refundedMinor: orderTotalMinor(order.total) },
+      // The reservation and the note belong to a refund that was still waiting:
+      // the money is back, so both go with it. The queue excludes refunded rows,
+      // so no reader sees the residue today - this is the record, not a reader.
+      data: {
+        refundStatus: 'refunded',
+        refundedMinor: orderTotalMinor(order.total),
+        refundOwedMinor: null,
+        refundNote: null,
+      },
     });
     deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
     if (marked.count === 1) {
@@ -1201,7 +1209,12 @@ export const settlePendingRefund = async (
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
         // a later decision pay the order's whole total again.
-        data: { refundStatus: 'refunded', refundedMinor: orderTotalMinor(order.total) },
+        data: {
+          refundStatus: 'refunded',
+          refundedMinor: orderTotalMinor(order.total),
+          refundOwedMinor: null,
+          refundNote: null,
+        },
       });
       deps.logger.info(`[order-lifecycle] Retried the refund for order ${order.id}: issued.`);
       await notifyBuyer('refunded');

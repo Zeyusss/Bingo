@@ -114,6 +114,22 @@ describe("settlePendingRefund", () => {
     expect(titles(deps)).toEqual(["Your refund was issued"]);
   });
 
+  it("clears the reservation and the note on the reconciled branch too", async () => {
+    // The other settled write in this job. Both branches close the row the same
+    // way, so neither may leave the claim's sentence behind.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue(true),
+      refundStateAtProvider: jest.fn().mockResolvedValue("succeeded"),
+    });
+    await settlePendingRefund(makeOrder(), deps);
+    expect(statusWrites(deps)).toEqual([
+      {
+        where: { id: "order-1", refundStatus: "pending" },
+        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundNote: null },
+      },
+    ]);
+  });
+
   it("does not repeat that notice when the order was already settled", async () => {
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue("succeeded") });
     deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
@@ -132,8 +148,14 @@ describe("settlePendingRefund", () => {
       paymentIntentId: "pi_1",
       total: 100,
     });
+    // The reservation and the note the cancellation claim wrote go with the
+    // refund: a settled row that keeps "still with the provider" is a sentence
+    // about a wait that is over.
     expect(statusWrites(deps)).toEqual([
-      { where: { id: "order-1", refundStatus: "pending" }, data: { refundStatus: "refunded", refundedMinor: 100_00 } },
+      {
+        where: { id: "order-1", refundStatus: "pending" },
+        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundNote: null },
+      },
     ]);
     expect(titles(deps)).toEqual(["Your refund was issued"]);
   });

@@ -241,7 +241,11 @@ describe("settlePendingRefund only closes the order on money that is back", () =
 
     expect(result.state).toBe("refunded");
     expect(statusWrites(deps)).toEqual([
-      { where: { id: orderId, refundStatus: "pending" }, data: { refundStatus: "refunded", refundedMinor: 500_00 } },
+      // Settled: the reservation and the claim's note do not outlive the refund.
+      {
+        where: { id: orderId, refundStatus: "pending" },
+        data: { refundStatus: "refunded", refundedMinor: 500_00, refundOwedMinor: null, refundNote: null },
+      },
     ]);
     expect(titles(deps)).toEqual(["Your refund was issued"]);
   });

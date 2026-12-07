@@ -4514,6 +4514,10 @@ export const cancelOrder = async (
                       orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
                     )
                   : null,
+              // A settled refund clears the sentence the cancellation claim wrote
+              // about a refund that was still waiting. Left on the row it outlives
+              // the refund and reads as current on every surface that shows it.
+              ...(refundStatus === "refunded" ? { refundNote: null } : {}),
             }
           : { refundStatus },
       })
