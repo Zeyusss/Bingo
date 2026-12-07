@@ -1,0 +1,15 @@
+// Each mount carries the other service's bucket. Both mounts look limited and
+// each service's own budget is being spent by its neighbour.
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  seller: createApiRouteLimiter("seller", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.seller, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/seller", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.seller, makeProxyOptions("/seller")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));

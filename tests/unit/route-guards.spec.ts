@@ -760,6 +760,45 @@ describe("every state-changing route carries a limiter", () => {
     expect(problems[0].message).toContain("/api");
   });
 
+  it("fails a mount that keeps its bucket and loses the group backstop", () => {
+    // The mirror of the case above. The mount stays capped at its own ceiling, but
+    // its traffic stops counting against the group, so one address's reach across
+    // the group rises by a whole bucket.
+    const problems = limiterBucketProblems(fixture("limiter-mount-no-backstop"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-mount-backstop"]);
+    expect(problems[0].route.path).toBe("/blogs");
+  });
+
+  it("fails a bucket credited to a mount that is not its own", () => {
+    // Two mounts, each carrying the other's bucket: both look limited, and each
+    // service's budget is being spent by its neighbour.
+    const problems = limiterBucketProblems(fixture("limiter-bucket-swapped"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual([
+      "limiter-bucket-wrong-mount",
+      "limiter-bucket-wrong-mount",
+    ]);
+    expect(problems.map((problem: any) => problem.route.path).sort()).toEqual(["/blogs", "/seller"]);
+  });
+
+  it("sees a bucket written with a quoted key", () => {
+    const problems = limiterBucketProblems(fixture("limiter-bucket-quoted"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-unmounted"]);
+    expect(problems[0].message).toContain("apiRouteLimiters.orphan");
+  });
+
+  it("reads the wrapper's return, not any text that mentions the call", () => {
+    // The old call is left in a comment above a bare return. A substring test says
+    // the bucket is applied; the wrapper's return is what applies it.
+    const problems = limiterBucketProblems(fixture("limiter-wrapper-commented"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-exemption-stale"]);
+  });
+
+  it("stays silent on a healthy group whose object is annotated", () => {
+    // The object is read by matching its brace, so an edit that adds `as const`
+    // changes nothing this check reads.
+    expect(limiterBucketProblems(fixture("limiter-object-const"))).toEqual([]);
+  });
+
   it("holds the gateway it ships with to both of those", () => {
     // On the real tree the rule has to be silent, and every bucket the file
     // defines has to be mounted or registered.

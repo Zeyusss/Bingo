@@ -77,29 +77,20 @@ describe("a group backstop against the mounts under it", () => {
     expect(backstop).toBeLessThan(perMount * buckets.size);
   });
 
-  it("pins the dashboard and monitoring groups as one shared bucket each", () => {
-    // Both groups mount ONE limiter instance over several paths, so a caller
-    // spending the budget on one path refuses itself on the others - the same
-    // defect 663 and 664 fixed for api, and what 708 is about for monitoring.
-    // Neither group has a backstop today, and this case asserts nothing about one:
-    // the pin says the group is one bucket, so the relationship above does not
-    // apply to it yet. When a group splits, this fails, and the split's numbers
-    // belong beside the api case - monitoring is 1,000 over two mounts, so its
-    // backstop would have to sit between 1,000 and 2,000.
-    for (const group of [
-      { name: "dashboard", limiter: "dashboardLimiter", env: "RATE_LIMIT_DASHBOARD_MAX" },
-      { name: "monitoring", limiter: "monitoringLimiter", env: "RATE_LIMIT_MONITORING_MAX" },
-    ]) {
-      const mounts = mountsCarrying(group.limiter);
-      expect({ group: group.name, moreThanOneMount: mounts.length > 1 }).toEqual({
-        group: group.name,
-        moreThanOneMount: true,
-      });
-      for (const prefix of mounts) {
-        expect({ prefix, limiters: limitersOn(prefix) }).toEqual({ prefix, limiters: [group.limiter] });
-      }
-      // And the ceiling is a real number, so the group is bounded at all.
-      expect(shippedDefault("main.ts", group.env)).toBeGreaterThan(0);
+  it("pins monitoring as one shared bucket, which is the shape 708 changes", () => {
+    // The monitoring group mounts ONE limiter instance over two paths, so a caller
+    // spending the budget on one path refuses itself on the other - the defect 663
+    // and 664 fixed for api and dashboard, and what 708 is about here. The group has
+    // no backstop today, so this case asserts nothing about one: it pins the
+    // topology, and a split is what will make the relationship above apply.
+    // Monitoring is 1,000 over two mounts, so a backstop would have to sit between
+    // 1,000 and 2,000.
+    const mounts = mountsCarrying("monitoringLimiter");
+    expect(mounts).toHaveLength(2);
+    for (const prefix of mounts) {
+      expect({ prefix, limiters: limitersOn(prefix) }).toEqual({ prefix, limiters: ["monitoringLimiter"] });
     }
+    // And the ceiling is a real number, so the group is bounded at all.
+    expect(shippedDefault("main.ts", "RATE_LIMIT_MONITORING_MAX")).toBeGreaterThan(0);
   });
 });

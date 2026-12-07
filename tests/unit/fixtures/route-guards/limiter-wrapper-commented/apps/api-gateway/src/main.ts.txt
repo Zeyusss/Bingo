@@ -1,0 +1,13 @@
+// The wrapper no longer applies the bucket, and the old call is left in a comment
+// above the return. A substring test reads this as healthy; the wrapper's return
+// is what applies a bucket, so it has to be read.
+const apiRouteLimiters = {
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  // applied here: apiRouteLimiters.authApi(req, res, next)
+  return apiBackstopLimiter(req, res, next);
+};
+
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));

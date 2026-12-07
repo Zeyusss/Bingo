@@ -603,64 +603,142 @@ function gatewayLimiterMounts(root = ROOT) {
 // apiRouteLimiters.<name>, ...)`, and /api is different: its mount runs
 // authRouteLimiter, which applies the group backstop and then the auth-api bucket
 // inside its own body. There is no mount line to carry that bucket, so it is named
-// here - and the text that applies it is checked, because an exemption that is
-// only written down is the hole it was meant to cover.
+// here - and the wrapper's own return is read, because an exemption that is only
+// written down is the hole it was meant to cover.
 const LIMITER_WRAPPER_BUCKETS = [
   {
     bucket: "apiRouteLimiters.authApi",
     mount: "/api",
-    applied: "() => apiRouteLimiters.authApi(req, res, next)",
+    wrapper: "authRouteLimiter",
+    applied: "apiRouteLimiters.authApi(",
     reason:
       "The /api mount runs authRouteLimiter, which applies the group backstop and then this bucket inside the wrapper; the bucket has no mount line of its own.",
   },
 ];
 
+const escapeRegExpText = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The body of a brace-delimited function, read by matching the brace rather than
+// by looking for a terminator string: an edit that adds `as const` or reformats the
+// object must not change what this reads.
+function matchBrace(src, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === "\\") {
+        i++;
+        continue;
+      }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function wrapperBody(src, name) {
+  const at = src.indexOf(`const ${name} = (`);
+  if (at < 0) return null;
+  const open = src.indexOf("{", at);
+  if (open < 0) return null;
+  const close = matchBrace(src, open);
+  return close < 0 ? null : src.slice(open, close + 1);
+}
+
 // The keys of the apiRouteLimiters object. Read rather than listed, so a bucket
-// added to the group is covered by the rule below without anyone remembering to
-// add it here; a file this cannot read is a violation, not silence.
+// added to the group is covered by the rules below without anyone remembering to
+// add it here. Quoted keys count: a bucket written `"orphan": ...` is still a
+// bucket, and a reader that only saw bare keys would call that tree healthy. A
+// file this cannot read is a violation, not silence.
 function apiBucketNames(src) {
   const at = src.indexOf("const apiRouteLimiters = {");
   if (at < 0) return null;
-  const end = src.indexOf("\n};", at);
-  const block = src.slice(at, end < 0 ? src.length : end);
-  const names = [...block.matchAll(/^\s*([A-Za-z_$][\w$]*)\s*:/gm)].map((m) => m[1]);
+  const open = src.indexOf("{", at);
+  const close = open < 0 ? -1 : matchBrace(src, open);
+  if (close < 0) return null;
+  const names = [...src.slice(open, close + 1).matchAll(/^\s*["']?([A-Za-z_$][\w$]*)["']?\s*:/gm)].map((m) => m[1]);
   return names.length ? names : null;
 }
 
-// A mount that keeps the group backstop and loses its own bucket is one caller
-// sharing a ceiling with six other services again - the regression #845 fixed -
-// and it is invisible to a reader that only reports what is on the line. So: a
-// backstop mount must carry a bucket, every bucket the file defines must be on a
-// mount line or in the wrapper register above, and an exemption whose wrapper no
-// longer applies the bucket is a dead one.
+// Four ways a group of buckets stops being a group, each of them invisible to a
+// reader that only reports what is on the mount line:
+//   - a mount that keeps the group backstop and loses its bucket, so one busy
+//     service refuses the others again;
+//   - a mount that keeps its bucket and loses the backstop, so its traffic stops
+//     counting against the group and one address's reach rises by a whole bucket;
+//   - a bucket credited to a mount that is not its own, which reads as coverage
+//     and is not;
+//   - a bucket the file defines that no mount carries.
+// Plus the two ways the register itself goes wrong: a wrapper that no longer
+// applies its bucket, and a register entry for a bucket that no longer exists.
 function limiterBucketProblems(root = ROOT) {
   const out = [];
   const relative = "apps/api-gateway/src/main.ts";
   const file = path.join(root, relative);
   if (!fs.existsSync(file)) return out;
   const src = fs.readFileSync(file, "utf8");
+  // Comments blanked, same length and same line numbers. Every read below runs on
+  // this: a brace walk over the raw text takes an apostrophe in a comment for an
+  // opening quote and loses the rest of the file, and a call left in a comment is
+  // not a call.
+  const plain = stripComments(src);
   const mounts = gatewayLimiterMounts(root);
   const where = (prefix) => ({ file: relative, line: 0, method: "USE", path: prefix });
   const push = (rule, prefix, message) => out.push({ rule, route: where(prefix), message });
+  const registered = (full) => LIMITER_WRAPPER_BUCKETS.find((entry) => entry.bucket === full);
 
-  const buckets = apiBucketNames(src);
+  const buckets = apiBucketNames(plain);
   if (!buckets) {
     push("limiter-bucket-unreadable", "", `${relative} has no apiRouteLimiters object this check can read, so it cannot tell whether the group's buckets are still mounted; the buckets are what stop one busy mount refusing the others`);
     return out;
   }
 
-  const mounted = new Set(
-    mounts.filter((mount) => mount.limiter.startsWith("apiRouteLimiters.")).map((mount) => mount.limiter),
-  );
+  const bucketMounts = mounts.filter((mount) => mount.limiter.startsWith("apiRouteLimiters."));
+  const mounted = new Set(bucketMounts.map((mount) => mount.limiter));
+  const carries = (prefix, limiter) => mounts.some((m) => m.prefix === prefix && m.limiter === limiter);
+
   for (const mount of mounts.filter((m) => m.limiter === "apiBackstopLimiter")) {
-    const carries = mounts.some(
-      (other) => other.prefix === mount.prefix && other.limiter.startsWith("apiRouteLimiters."),
-    );
-    if (!carries) {
+    if (!carries(mount.prefix, `apiRouteLimiters.${mount.prefix.split("/").filter(Boolean)[0]}`)) {
+      const anyBucket = bucketMounts.some((other) => other.prefix === mount.prefix);
+      if (!anyBucket) {
+        push(
+          "limiter-mount-bucket",
+          mount.prefix,
+          `the ${JSON.stringify(mount.prefix)} mount carries apiBackstopLimiter but no apiRouteLimiters bucket, so this service shares the group's ceiling with every other mount again; mount its own bucket beside the backstop`,
+        );
+      }
+    }
+  }
+
+  for (const mount of bucketMounts) {
+    if (!carries(mount.prefix, "apiBackstopLimiter")) {
       push(
-        "limiter-mount-bucket",
+        "limiter-mount-backstop",
         mount.prefix,
-        `the ${JSON.stringify(mount.prefix)} mount carries apiBackstopLimiter but no apiRouteLimiters bucket, so this service shares the group's ceiling with every other mount again; mount its own bucket beside the backstop`,
+        `the ${JSON.stringify(mount.prefix)} mount carries ${mount.limiter} but no apiBackstopLimiter, so its traffic stops counting against the group's backstop and one address's reach across the group rises by a whole bucket; mount the backstop first`,
+      );
+    }
+    const full = mount.limiter;
+    const name = full.slice("apiRouteLimiters.".length);
+    const entry = registered(full);
+    const expected = entry ? entry.mount : `/${name}`;
+    const segment = `/${mount.prefix.split("/").filter(Boolean)[0]}`;
+    if (segment !== expected) {
+      push(
+        "limiter-bucket-wrong-mount",
+        mount.prefix,
+        `${full} is mounted on ${JSON.stringify(mount.prefix)}, which belongs to ${JSON.stringify(segment)}; that bucket's budget is being spent by another service, and the service it names has none`,
       );
     }
   }
@@ -668,8 +746,8 @@ function limiterBucketProblems(root = ROOT) {
   for (const name of buckets) {
     const full = `apiRouteLimiters.${name}`;
     if (mounted.has(full)) continue;
-    const exemption = LIMITER_WRAPPER_BUCKETS.find((entry) => entry.bucket === full);
-    if (!exemption) {
+    const entry = registered(full);
+    if (!entry) {
       push(
         "limiter-bucket-unmounted",
         "",
@@ -677,11 +755,14 @@ function limiterBucketProblems(root = ROOT) {
       );
       continue;
     }
-    if (!src.includes(exemption.applied)) {
+    const body = wrapperBody(plain, entry.wrapper);
+    const live = body ?? "";
+    const applies = new RegExp(`\\breturn\\b[^;]*${escapeRegExpText(entry.applied)}`).test(live);
+    if (!applies) {
       push(
         "limiter-bucket-exemption-stale",
-        exemption.mount,
-        `the exemption for ${full} says the ${JSON.stringify(exemption.mount)} wrapper applies it, but that call is no longer in ${relative}; the mount is running the group backstop alone`,
+        entry.mount,
+        `the exemption for ${full} says ${entry.wrapper} applies it, but that wrapper's return no longer calls it in ${relative}; the mount is running the group backstop alone. Text left in a comment does not count`,
       );
     }
   }

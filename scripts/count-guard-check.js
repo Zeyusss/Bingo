@@ -371,6 +371,15 @@ const ALLOW = [
   },
   {
     rule: "A",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "write",
+    stmt:
+      "tx.orders.updateMany({ where: orderMarkClearWhere(input.orderId, input.caseId), data: { fundsFrozenAt: null, openCaseId: null }, })",
+    reason:
+      "Clears the order's funds mark after this case's release landed: the release write just above reads its count and returns false on a miss, so this branch only runs when the release was this run's. The where matches only while the mark is this case's or unset, so a miss means another case took the order and the mark is already the state that order should be in; nothing after the write reads it and the function returns true either way.",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/utils/coupon-claim.ts",
     fn: "giveBackCouponUse",
     stmt:
