@@ -597,3 +597,85 @@ describe("an admin alert with no admin account to receive it", () => {
     );
   });
 });
+
+describe("settlePendingRefund when the provider's failure note cannot be written", () => {
+  // The catch path writes the provider's sentence onto the order so the refund
+  // queue can say what the provider said. That write used to be `.catch(() => {})`:
+  // if it failed or matched no row, the order kept its previous note and the queue
+  // explained this attempt with an older sentence, with nothing saying so.
+  // The admin alert goes through the module-level prisma client, not the
+  // injected deps, so it is read from the shared mock.
+  const db = prismaMock as any;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    db.notifications.findFirst.mockResolvedValue(null);
+    db.notifications.create.mockResolvedValue({});
+  });
+
+  const withNoteWrite = (write: () => Promise<{ count: number }>) => {
+    const deps = makeDeps({
+      processRefund: jest.fn().mockRejectedValue(new Error("stripe down")),
+    });
+    deps.prisma.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.refundNote ? write() : { count: 1 },
+    );
+    return deps;
+  };
+
+  const said = (deps: any) =>
+    deps.logger.error.mock.calls.map((call: any[]) => call[0]).join("\n");
+
+  it("names the sentence that was lost and tells an admin when the write throws", async () => {
+    const deps = withNoteWrite(async () => {
+      throw new Error("mongo write failed");
+    });
+    const result = await settlePendingRefund(
+      makeOrder({ refundNote: "The refund is on its way." }),
+      deps,
+    );
+
+    // The retry still counted and the order still waits for the next sweep.
+    expect(result.state).toBe("pending");
+    expect(deps.logger.error).toHaveBeenCalledWith(expect.stringContaining("could not be recorded"));
+
+    const lost = said(deps);
+    expect(lost).toContain("order-1");
+    expect(lost).toContain("stripe down");
+    // The note the queue will still show is named, so a reader knows which
+    // sentence the buyer's order actually carries.
+    expect(lost).toContain("The refund is on its way.");
+
+    // A person sees it, not only a log.
+    const alert = db.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .find((data: any) => data.title === REFUND_JOB_ALERT_TITLE);
+    expect(alert).toBeTruthy();
+    expect(alert.message).toContain("order-1");
+    expect(alert.message).toContain("stripe down");
+  });
+
+  it("says the note was not written when the order was moved off pending, without alerting an admin", async () => {
+    const deps = withNoteWrite(async () => ({ count: 0 }));
+    const result = await settlePendingRefund(
+      makeOrder({ refundNote: "The refund is on its way." }),
+      deps,
+    );
+
+    expect(result.state).toBe("pending");
+    const lost = said(deps);
+    expect(lost).toContain('no longer "pending"');
+    expect(lost).toContain("stripe down");
+    expect(lost).toContain("The refund is on its way.");
+    // Nothing is waiting on this run and no money moved: the record is the log,
+    // not an admin's queue.
+    const alerted = db.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .some((data: any) => data.title === REFUND_JOB_ALERT_TITLE);
+    expect(alerted).toBe(false);
+    // The buyer is still told what they were told before: this path changed
+    // nothing about the notice.
+    expect(titles(deps)).toContain("We are still confirming your refund");
+  });
+});

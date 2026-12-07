@@ -1331,12 +1331,39 @@ export const settlePendingRefund = async (
     deps.logger.error(`[order-lifecycle] Retry of the refund for order ${order.id} failed: ${error}`);
     // The provider's answer is kept on the order, not only in the log: if this
     // order ends up with a person, the queue has to say what the provider said.
-    await db.orders
+    // Whether that write landed is a separate question, and this write is the
+    // answer to it. The sweep retries the whole settle step, so the note gets
+    // attempted again next run - what a swallowed failure costs is not the
+    // retry, it is the record: the order keeps its previous sentence and the
+    // queue explains this failure with words from an earlier attempt, while
+    // nothing anywhere says the explanation is missing.
+    const failureNote = `The last refund attempt failed: ${String((error as any)?.message ?? error)}`;
+    const noted = await db.orders
       .updateMany({
         where: { id: order.id, refundStatus: 'pending' },
-        data: { refundNote: `The last refund attempt failed: ${String((error as any)?.message ?? error)}` },
+        data: { refundNote: failureNote },
       })
-      .catch(() => { /* the note is a nicety; the retry already counted */ });
+      .catch((noteError: any) => {
+        deps.logger.error(
+          `[order-lifecycle] Order ${order.id}: the payment provider's last failure could not be recorded on the order, so the refund queue keeps its previous note ("${order.refundNote ?? 'no note'}"). The sentence that was lost: "${failureNote}". Write failed: ${noteError}`,
+        );
+        return null;
+      });
+    if (noted && noted.count !== 1) {
+      // Another writer moved the order off "pending" between the read and this
+      // write, so this run wrote no note and the row that moved it owns the
+      // order now. No money moved and nothing is waiting on this run, so no
+      // admin alert - but the lost sentence is still said out loud, because the
+      // queue will show the previous note as if it were this attempt's.
+      deps.logger.error(
+        `[order-lifecycle] Order ${order.id}: the order was no longer "pending" when the provider's last failure was recorded, so refundNote was not written and the queue keeps its previous note ("${order.refundNote ?? 'no note'}"). The sentence that was lost: "${failureNote}". The row that moved it owns the order now.`,
+      );
+    }
+    if (!noted) {
+      await alertRefundJobFailure(
+        `Order ${order.id}: the payment provider's last failure could not be recorded on the order, so the refund queue shows its older note. Provider said: ${failureNote}`,
+      );
+    }
     if (attempts === 0) {
       await notifyBuyer('pending');
     }
