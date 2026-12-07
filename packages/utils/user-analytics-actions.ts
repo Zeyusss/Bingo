@@ -16,6 +16,11 @@ export type AnalyticsAction = {
   action: string;
   productId?: string | null;
   shopId?: string | null;
+  // Who is recording it. Only the order service may record a purchase: the
+  // storefront beacon knows a session, not a sale, so an event claiming one is
+  // ignored rather than counted (row 138). Every other action is recorded
+  // whoever sends it, which is why this is not a second copy of the action list.
+  source?: "order" | "event";
 };
 
 // How many times a merge is re-read and retried when another write lands on the
@@ -60,10 +65,16 @@ export const mergeAnalyticsAction = (
     timestamp: at,
   });
 
-  // A view or a purchase is a thing that happened, not a state: two views of one
-  // product are two entries, so neither is deduped.
-  if (incoming.action === "product_view" || incoming.action === "purchase") {
+  // A view is a thing that happened, not a state: two views of one product are
+  // two entries, so it is not deduped.
+  if (incoming.action === "product_view") {
     updatedActions.push(entry());
+  } else if (incoming.action === "purchase") {
+    // A purchase is a thing that happened too, and the order service records it
+    // from the order it just committed. Anything else claiming one is ignored:
+    // the beacon cannot attest a sale, so a forged or duplicated event must not
+    // reach the array at all (row 138).
+    if (incoming.source === "order") updatedActions.push(entry());
   } else if (
     // A cart or wishlist entry is a state the buyer is in, so a second
     // add of the same product does not stack.

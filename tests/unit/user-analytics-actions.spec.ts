@@ -46,7 +46,11 @@ it("caps the array on the removal path, which is the one that can grow it", () =
 it("caps the array when a purchase is appended to a full history", () => {
   const stored = history(MAX_STORED_ACTIONS);
 
-  const merged = mergeAnalyticsAction(stored, { productId: "bought", action: "purchase" }, at);
+  const merged = mergeAnalyticsAction(
+    stored,
+    { productId: "bought", action: "purchase", source: "order" },
+    at,
+  );
 
   expect(merged).toHaveLength(MAX_STORED_ACTIONS);
   expect(merged[0].productId).toBe("p1");
@@ -62,6 +66,21 @@ it("leaves the array it was handed alone", () => {
   // The caller keeps using that array as the value it compares against, so a merge
   // that mutated it would make every attempt match its own write.
   expect(JSON.stringify(stored)).toBe(before);
+});
+
+it("ignores a purchase that did not come from the order service", () => {
+  // Row 138: the beacon knows a session, not a sale, so an event claiming a
+  // purchase must not reach the array at all - a forged or duplicated one would
+  // move the history the recommendations are built from.
+  const fromEvent = mergeAnalyticsAction([], { productId: "p1", action: "purchase" }, at);
+  expect(fromEvent).toEqual([]);
+
+  const fromOrder = mergeAnalyticsAction(
+    [],
+    { productId: "p1", action: "purchase", source: "order" },
+    at,
+  );
+  expect(fromOrder).toHaveLength(1);
 });
 
 it("counts two views of one product as two entries", () => {
