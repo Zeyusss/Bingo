@@ -48,7 +48,6 @@ import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
   ADMIN_CASE_LIMIT,
-  caseAdminRateLimiter,
   caseBuyerRateLimiter,
   caseSellerRateLimiter,
   couponRateLimiter,
@@ -60,10 +59,10 @@ import {
 // read as no limiter at all, and both routes were flagged as "authorization but
 // not rate-limited" while carrying one.
 //
-// It is the same limiter as caseAdminRateLimiter in behaviour - the same window,
-// the same 20 per minute, the same per-account key - and deliberately the same
-// Redis key prefix and key shape, so an admin working cases and an admin paging
-// the refund queue spend one allowance rather than two.
+// It counts on the same Redis key as the case routes' limiter below - the same
+// window, the same 20 per minute, the same per-account key, the same prefix - so
+// an admin working cases and an admin paging the refund queue spend one allowance
+// rather than two.
 // The window, the limit, the Redis prefix and the key shape all come from
 // ADMIN_CASE_LIMIT, the same constants the case routes' limiter is built from, so
 // the two spend one allowance by construction rather than by two copies of the
@@ -83,6 +82,32 @@ export const refundQueueAdminRateLimiter = rateLimit({
     success: false,
     message: "Too many refund queue requests. Please wait a minute before trying again.",
     retryAfter: 60,
+  },
+});
+
+// The admin's seven case routes, including the three that move money: a decision
+// and a cash settlement each reach a payment provider, and a reassign and a
+// clear-unattributed write the case's money fields. An authenticated loop must not
+// be able to hammer any of them. Per admin account, because that is who is looping.
+//
+// Built here rather than beside the buyer and seller case limiters for the reason
+// above: an instance imported from the middleware folder read as no limiter at
+// all, and the reassign route added in this PR was flagged "authorization but is
+// not rate-limited" while carrying this one. One instance for all seven, so a
+// second bucket never appears; the constants make it the refund queue's bucket
+// too, and the message stays the case routes' own.
+export const caseAdminRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore(ADMIN_CASE_LIMIT.prefix),
+  standardHeaders: true,
+  legacyHeaders: false,
+  // After isAuthenticated, so the account is what is counted, not the address.
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    status: "error",
+    message: ADMIN_CASE_LIMIT.message,
+    code: "rate_limited",
   },
 });
 

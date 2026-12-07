@@ -9,7 +9,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import redis from "@packages/libs/redis";
-import { caseAdminRateLimiter, caseBuyerRateLimiter, createRateLimiter } from "../../apps/order-service/src/middleware/rateLimiter";
+import { caseBuyerRateLimiter, createRateLimiter } from "../../apps/order-service/src/middleware/rateLimiter";
 
 const r = redis as any;
 
@@ -46,10 +46,9 @@ describe("the limiter key", () => {
     ]);
   });
 
-  it("counts an admin by account, so one admin's loop cannot spend another's allowance", async () => {
-    await call(caseAdminRateLimiter, { ip: "10.0.0.7", user: { id: "admin-1" } });
-    expect(r.incr.mock.calls[0][0]).toBe("ratelimit:order-case-admin:user-admin-1");
-  });
+  // The admin case limiter is built in routes/order.routes.ts now, so its key and
+  // its fail-open path are driven there, in refund-queue-limiter.spec.ts, where
+  // the real instance can be imported.
 
   it("still counts an anonymous request by address", async () => {
     // The prefix is the whole Redis prefix: no template adds "order-" to it.
@@ -76,13 +75,5 @@ describe("the limiter key", () => {
     expect(res.json.mock.calls[0][0]).not.toHaveProperty("success");
     expect(res.json.mock.calls[0][0]).not.toHaveProperty("retryAfter");
     expect(next).not.toHaveBeenCalled();
-  });
-
-  it("lets a request through when Redis is down, and says so in the log", async () => {
-    // Fail-open is the repo's rule for the store: a limiter outage must not take
-    // the case routes down with it.
-    r.incr.mockRejectedValue(new Error("redis down"));
-    const { next } = await call(caseAdminRateLimiter, { ip: "10.0.0.7", user: { id: "admin-1" } });
-    expect(next).toHaveBeenCalled();
   });
 });
