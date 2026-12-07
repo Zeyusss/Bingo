@@ -188,10 +188,15 @@ export const raiseRefundedMinorToTotal = async (input: {
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
-      ...(input.guard ?? {}),
-      ...(unset
-        ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
-        : { refundedMinor: recorded }),
+      // The caller's guard and this field's own condition are both ANDed, never
+      // merged as sibling keys: a guard that carries its own OR (the absent-field
+      // arm a null status needs) would otherwise be overwritten by the amount's.
+      AND: [
+        ...(input.guard ? [input.guard] : []),
+        unset
+          ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
+          : { refundedMinor: recorded },
+      ],
     },
     data: {
       // An increment, never an assignment, except on a row that has no amount at

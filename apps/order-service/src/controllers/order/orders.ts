@@ -1347,27 +1347,57 @@ export const createOrder = async (
         // Mongo does not match `notIn` against a missing refundStatus.
         for (const order of refundedOrders) {
           const orderMinor = orderTotalMinor(order.total);
-          const result = await prisma.orders.updateMany({
-            where: {
-              id: order.id,
-              AND: [{
-                OR: [
-                  { refundStatus: { notIn: ["refunded", "disputed"] } },
-                  { refundStatus: { isSet: false } },
-                ],
-              }],
-            },
-            data: {
-              refundStatus: "refunded",
-              refundedMinor: Math.max(orderMinor, Math.round(Number(order.refundedMinor ?? 0))),
-              // The queue now prices a pending row, so a refund that lands here
-              // after it was priced would keep an amount to send on a row that
-              // owes nothing. Cleared the way the settle route and the case path
-              // clear it.
-              refundOwedMinor: null,
-              refundNote: null,
-              updatedAt: new Date(),
-            },
+          // The amount is raised, never assigned. This order's own total is what
+          // the write records, but the row can already hold more than that - a case
+          // decision writes what the provider actually paid - and the figure here
+          // comes from a read taken earlier in the webhook, so an absolute write
+          // would lower a record that is ahead of it. raiseRefundedMinorToTotal
+          // reads the field again inside this transaction and adds only the
+          // difference.
+          //
+          // The fresh status read is the other half, and it is a different failure
+          // from the amount: an order that moved to "refunded" or "disputed"
+          // between the webhook's read and this write must be left alone, not have
+          // its amount raised under it. A dispute in particular is settled by its
+          // own events, and adding money to the record while it is open states
+          // something about the outcome before it has one.
+          const result = await prisma.$transaction(async (tx: any) => {
+            const fresh = await tx.orders.findUnique({
+              where: { id: order.id },
+              select: { refundStatus: true },
+            });
+            const status: string | null = fresh?.refundStatus ?? null;
+            if (status === "refunded" || status === "disputed") return { count: 0 };
+            const raised = await raiseRefundedMinorToTotal({
+              tx,
+              orderId: order.id,
+              totalMinor: orderMinor,
+              guard: status === null
+                ? { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }
+                : { refundStatus: status },
+            });
+            if (!raised.ok) return { count: 0 };
+            return tx.orders.updateMany({
+              where: {
+                id: order.id,
+                AND: [{
+                  OR: [
+                    { refundStatus: { notIn: ["refunded", "disputed"] } },
+                    { refundStatus: { isSet: false } },
+                  ],
+                }],
+              },
+              data: {
+                refundStatus: "refunded",
+                // The queue now prices a pending row, so a refund that lands here
+                // after it was priced would keep an amount to send on a row that
+                // owes nothing. Cleared the way the settle route and the case path
+                // clear it.
+                refundOwedMinor: null,
+                refundNote: null,
+                updatedAt: new Date(),
+              },
+            });
           });
           changed.count += result.count;
         }

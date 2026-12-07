@@ -6,14 +6,15 @@ jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hset: jest.fn(), hgetall: jest.fn(), hdel: jest.fn() },
 }));
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
-    orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
+    orders: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
-  },
-}));
+  };
+  client.$transaction = jest.fn((fn: any) => fn(client));
+  return { __esModule: true, default: client };
+});
 jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   releaseReservation: jest.fn(),
   commitReservation: jest.fn(),
@@ -82,6 +83,10 @@ beforeEach(() => {
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   db.orders.findMany.mockResolvedValue([order]);
+  // The fresh read the settled write does inside its transaction: what the row
+  // holds by the time the write runs. No amount recorded and no status, which is
+  // the ordinary case for an order that only ever had this refund.
+  db.orders.findUnique.mockResolvedValue({ refundStatus: null, refundedMinor: 0 });
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   db.notifications.create.mockResolvedValue({});
@@ -95,31 +100,69 @@ describe("charge.refunded", () => {
   it("marks the order refunded with its own total, not the charge's figure", async () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: "o1",
-        AND: [{
-          OR: [
-            { refundStatus: { notIn: ["refunded", "disputed"] } },
-            { refundStatus: { isSet: false } },
-          ],
-        }],
-      },
-      // refundedMinor is what a case decision caps itself at. The order's own
-      // total is what it refunded: the charge's figure is the sum across every
-      // order on the payment and would tell each of them it had refunded the lot.
-      //
-      // The owed amount and the note are cleared with it: the queue prices a
-      // pending row, so a refund that lands here after one was priced would
-      // otherwise leave an amount to send on a row that owes nothing.
-      data: {
-        refundStatus: "refunded",
-        refundedMinor: 250_00,
-        refundOwedMinor: null,
-        refundNote: null,
-        updatedAt: expect.any(Date),
-      },
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // refundedMinor is what a case decision caps itself at. The order's own total
+    // is what it refunded: the charge's figure is the sum across every order on
+    // the payment and would tell each of them it had refunded the lot. It is
+    // added, never assigned - the row can already hold more than the total - and
+    // the write that adds it is guarded on the value it read.
+    const amountWrite = writes.find((w: any) => w.data?.refundedMinor !== undefined);
+    expect(amountWrite.data.refundedMinor).toEqual({ increment: 250_00 });
+    expect(amountWrite.where).toEqual({
+      id: "o1",
+      AND: [
+        { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+        { refundedMinor: 0 },
+      ],
     });
+    // The status write carries no amount at all: two writes, each with the guard
+    // its own field needs, so neither can undo the other.
+    const statusWrite = writes.find((w: any) => w.data?.refundStatus === "refunded");
+    expect(statusWrite.where).toEqual({
+      id: "o1",
+      AND: [{
+        OR: [
+          { refundStatus: { notIn: ["refunded", "disputed"] } },
+          { refundStatus: { isSet: false } },
+        ],
+      }],
+    });
+    // The owed amount and the note are cleared with it: the queue prices a
+    // pending row, so a refund that lands here after one was priced would
+    // otherwise leave an amount to send on a row that owes nothing.
+    expect(statusWrite.data).toEqual({
+      refundStatus: "refunded",
+      refundOwedMinor: null,
+      refundNote: null,
+      updatedAt: expect.any(Date),
+    });
+  });
+
+  it("does not take an order's refunded amount down to its total when the record is ahead of it", async () => {
+    // A case decision records what the provider actually paid, which can be more
+    // than the order's own total. This write used to assign
+    // Math.max(<the amount read earlier in the webhook>, total) as an absolute
+    // value, so a row that was ahead of its total was taken back down to it and
+    // the order read as less refunded than the money that moved - the number the
+    // next refund decision caps itself at.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 100, refundedMinor: 6000 },
+    ]);
+    // What the row holds by the time the write runs: the decision recorded 150.00
+    // against a 100.00 order.
+    db.orders.findUnique.mockResolvedValue({ refundStatus: "manual", refundedMinor: 15000 });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // Nothing assigns the total: the record stays where it is, and only the
+    // status moves.
+    for (const write of writes) {
+      expect(write.data.refundedMinor).not.toBe(100_00);
+    }
+    const statusWrite = writes.find((w: any) => w.data?.refundStatus === "refunded");
+    expect(statusWrite).toBeTruthy();
+    expect(statusWrite.data.refundedMinor).toBeUndefined();
   });
 
   it("does not mark the orders refunded while the refund on the charge is still pending", async () => {
@@ -303,7 +346,8 @@ describe("charge.refunded", () => {
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     const orderWrite = writes.find((w: any) => w.data?.refundStatus);
     expect(orderWrite.data.refundStatus).toBe("refunded");
-    expect(orderWrite.data.refundedMinor).toBe(250_00);
+    const amountWrite = writes.find((w: any) => w.data?.refundedMinor !== undefined);
+    expect(amountWrite.data.refundedMinor).toEqual({ increment: 250_00 });
   });
 
   it("gives each order on a fully refunded payment its own total", async () => {
@@ -316,9 +360,10 @@ describe("charge.refunded", () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    expect(writes).toEqual([
-      { where: expect.objectContaining({ id: "o1" }), data: expect.objectContaining({ refundedMinor: 100_00 }) },
-      { where: expect.objectContaining({ id: "o2" }), data: expect.objectContaining({ refundedMinor: 150_00 }) },
+    const raises = writes.filter((w: any) => w.data?.refundedMinor !== undefined);
+    expect(raises).toEqual([
+      { where: expect.objectContaining({ id: "o1" }), data: expect.objectContaining({ refundedMinor: { increment: 100_00 } }) },
+      { where: expect.objectContaining({ id: "o2" }), data: expect.objectContaining({ refundedMinor: { increment: 150_00 } }) },
     ]);
   });
 
@@ -855,10 +900,14 @@ describe("charge.refunded", () => {
   });
 
   it("never overwrites a disputed order's state", async () => {
+    // A dispute is settled by its own events. The write leaves such an order
+    // alone entirely now: the amount is not raised under an open dispute either,
+    // because that would state something about an outcome it has not had yet.
+    db.orders.findUnique.mockResolvedValue({ refundStatus: "disputed", refundedMinor: 1000 });
+
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const where = JSON.stringify(db.orders.updateMany.mock.calls[0][0].where);
-    expect(where).toContain('"disputed"');
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("flags a refund it cannot attribute instead of dropping it", async () => {
