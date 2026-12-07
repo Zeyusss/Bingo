@@ -666,6 +666,11 @@ export const getShopProducts = async (
       whereClause.category = { contains: categoryRx, mode: "insensitive" };
     }
 
+    // The header's In Stock / Out of Stock counts run over everything the list is
+    // filtered by except stock itself (row 419), so with the stock filter off they
+    // add up to the list's own total. Captured before the stock arm is added.
+    const headerWhere: any = { ...whereClause };
+
     if (stockStatus === "inStock") {
       whereClause.stock = { gt: 0 };
     } else if (stockStatus === "outOfStock") {
@@ -713,10 +718,16 @@ export const getShopProducts = async (
       take: limitNum,
     });
 
-    const shopId = req?.seller?.shop?.id;
+    // Same where as the list - search, status, category, soft deletion - with
+    // only the stock arm swapped. It used to count the whole shop, deleted
+    // products included, so the header could exceed the "{N} products" beside it.
     const [inStockCount, outOfStockCount] = await Promise.all([
-      prisma.products.count({ where: { shopId, stock: { gt: 0 } } }),
-      prisma.products.count({ where: { shopId, stock: { lte: 0 } } }),
+      prisma.products.count({
+        where: withProductNotDeleted({ ...headerWhere, stock: { gt: 0 } }),
+      }),
+      prisma.products.count({
+        where: withProductNotDeleted({ ...headerWhere, stock: { lte: 0 } }),
+      }),
     ]);
 
     const totalPages = Math.ceil(totalProducts / limitNum);
@@ -733,7 +744,7 @@ export const getShopProducts = async (
     };
 
     const summary = {
-      totalProducts: products.length,
+      totalProducts,
       inStockCount,
       outOfStockCount,
     };
