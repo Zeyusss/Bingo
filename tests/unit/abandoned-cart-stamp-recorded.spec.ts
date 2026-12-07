@@ -35,7 +35,7 @@ const cart = {
   userId: "u1",
   userEmail: "buyer@example.test",
   userName: "Buyer",
-  cartItems: [{ id: "p1", name: "Kettle", price: 10, quantity: 1, image: null }],
+  cartItems: [{ id: "p1", name: "Kettle", price: 10, quantity: 1 }],
   totalAmount: 10,
   lastUpdated: new Date(),
 };

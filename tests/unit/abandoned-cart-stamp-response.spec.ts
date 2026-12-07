@@ -31,7 +31,7 @@ const send = sendAbandonedCartEmail as jest.Mock;
 const run = async () => {
   const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   const req: any = { body: { userId: "u1" } };
-  await sendTestAbandonedCartEmail(req, res, jest.fn());
+  await sendTestAbandonedCartEmail(req, res);
   return res.json.mock.calls[0][0];
 };
 
