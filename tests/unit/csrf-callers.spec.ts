@@ -218,6 +218,124 @@ describe("the caller scan", () => {
     expect(result.guardedPaths.join(" ")).not.toContain('"/widgets/:id"');
   });
 
+  it("resolves a route path held in a top-level constant", () => {
+    // `const POKE = "/widgets/:id/poke"; router.post(POKE, userCsrf, poke)` is the
+    // same guarded write as a quoted path. Reading only a quoted first argument
+    // skipped the registration, so the route was not a guarded path and a caller
+    // of it was matched against nothing and passed unread.
+    const result = scanCsrfCallers(tree);
+
+    expect(result.guardedPaths.join(" ")).toContain("/widgets/:id/poke");
+    expect(files(result)).toContain("constPathCaller.ts");
+  });
+
+  it("does not read a registration inside a comment", () => {
+    // A commented-out registration is not a registration, in a line comment or a
+    // block comment. Reading one turns the run red on a route that does not exist,
+    // and the caller fixtures below it are matched against nothing.
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).not.toContain("commentedCaller.ts");
+    expect(reported).not.toContain("blockedCaller.ts");
+  });
+
+  it("still reads a registration whose line holds a string with //", () => {
+    // Stripping comments has to know strings: `"https://example.com/docs"` on the
+    // same line as the registration is not a comment, and a reader that cuts the
+    // line there loses the route and passes a tokenless caller.
+    //
+    // This one does not fail on the reader before the stripper existed - there was
+    // no stripper to break it. It is a guard against a bad one, not a reproducer of
+    // the gap, and it should not be counted as proof that the gap was closed.
+    const result = scanCsrfCallers(tree);
+
+    expect(files(result)).toContain("docsCaller.ts");
+  });
+
+  it("does not resolve a constant that a suffix is added to", () => {
+    // `BASE + "/:id/take"` starts with a name that resolves. Taking the first term
+    // registers a guarded path that does not exist, the real route goes unread, and
+    // the run passes - a guarded path in the wrong place, which is worse than the
+    // skip it replaced because nothing shows up as unresolved.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-concat-"));
+    fs.mkdirSync(path.join(root, "apps/demo-service/src/routes"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "apps/demo-service/src/routes/concat.routes.ts"),
+      [
+        'import { Router } from "express";',
+        'import { anyCsrf } from "../../../../packages/middleware/csrf";',
+        'import { takeWidget } from "../controllers/widget";',
+        "",
+        "const router = Router();",
+        'const BASE = "/demo/api/tail";',
+        "",
+        'router.post(BASE + "/:id/take", anyCsrf, takeWidget);',
+        "",
+        "export default router;",
+        "",
+      ].join("\n"),
+    );
+
+    const code = report(root, () => undefined, () => undefined);
+    const result = scanCsrfCallers(root);
+
+    expect(code).toBe(1);
+    expect(result.unresolvedRoutes).toHaveLength(1);
+    expect(result.unresolvedRoutes[0]).toContain('BASE + "/:id/take"');
+    // And it is not registered as a guarded path at its first term.
+    expect(result.guardedPaths.join(" ")).not.toContain("/demo/api/tail");
+  });
+
+  it("reports a registration whose path it cannot read", () => {
+    // A minimal tree on purpose: the shared fixture tree already holds deliberate
+    // violations, so a run that exits 1 there proves nothing about this rule. Here
+    // the only thing in the tree is a guarded write this reader cannot resolve and
+    // the caller it would have been matched against. The old reader exits 0 with
+    // that write sitting in the tree unread; this one exits 1 naming the file and
+    // the argument.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-unresolved-"));
+    fs.mkdirSync(path.join(root, "apps/demo-service/src/routes"), { recursive: true });
+    fs.mkdirSync(path.join(root, "apps/demo-ui/src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "apps/demo-service/src/routes/unresolved.routes.ts"),
+      [
+        'import { Router } from "express";',
+        'import { anyCsrf } from "../../../../packages/middleware/csrf";',
+        'import { pokeWidget } from "../controllers/widget";',
+        "",
+        "const router = Router();",
+        'const PREFIX = "/widgets";',
+        'const pathFor = (name: string) => `${PREFIX}/${name}`;',
+        "",
+        'router.post(pathFor(":id/poke"), anyCsrf, pokeWidget);',
+        "",
+        "export default router;",
+        "",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(root, "apps/demo-ui/src/pokeCaller.ts"),
+      [
+        'import axios from "axios";',
+        "",
+        "export const poke = (id: string) => axios.post(`/product/api/widgets/${id}/poke`, {});",
+        "",
+      ].join("\n"),
+    );
+
+    const code = report(root, () => undefined, () => undefined);
+    const result = scanCsrfCallers(root);
+
+    // The exit code first: on the reader without this rule the run passes with the
+    // write sitting in the tree unread, and that is the statement worth failing on.
+    expect(code).toBe(1);
+    expect(result.unresolvedRoutes).toHaveLength(1);
+    expect(result.unresolvedRoutes[0]).toContain("unresolved.routes.ts pathFor");
+  });
+
   it("finds nothing to report on this repository", () => {
     const result = scanCsrfCallers(ROOT);
 

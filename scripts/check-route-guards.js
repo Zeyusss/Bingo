@@ -31,6 +31,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { stripComments } = require("./lib/strip-comments");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -1021,40 +1022,6 @@ const PATH_RULES = [
 // webhook) the raw parser comes before any JSON parser. What is not: that the
 // call's result is acted on, or that the secret is set. A declaration the
 // checker cannot read is a problem, not a pass.
-
-// Source with comments removed, strings left alone, so a name that appears only
-// in a comment (create-order-limiter.ts mentions constructEvent twice) is gone.
-function stripComments(src) {
-  let out = "";
-  let quote = null;
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    if (quote) {
-      out += c;
-      if (c === "\\") out += src[++i] ?? "";
-      else if (c === quote) quote = null;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === "`") {
-      quote = c;
-      out += c;
-      continue;
-    }
-    if (c === "/" && src[i + 1] === "/") {
-      while (i < src.length && src[i] !== "\n") i++;
-      out += "\n";
-      continue;
-    }
-    if (c === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
-      i = end < 0 ? src.length : end + 1;
-      out += " ";
-      continue;
-    }
-    out += c;
-  }
-  return out;
-}
 
 // The same text with the inside of every string replaced by spaces, so a call
 // named in a log line or a message is not read as a call.

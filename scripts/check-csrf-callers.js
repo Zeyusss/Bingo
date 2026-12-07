@@ -39,6 +39,7 @@
 // tests/unit/csrf-callers.spec.ts, which is what makes CI enforce it.
 const fs = require("fs");
 const path = require("path");
+const { stripComments } = require("./lib/strip-comments");
 
 const CSRF_MIDDLEWARE = /(userCsrf|sellerCsrf|adminCsrf|anyCsrf|requireCsrf\s*\()/;
 const TOKEN_SOURCE = /(csrfHeadersFor\s*\(|csrfFetch\s*\(|withCsrfRetry\s*\()/;
@@ -80,20 +81,55 @@ const matchesRoute = (caller, route) => {
 const guardedPaths = (root) => {
   const shapes = [];
   const unverifiable = [];
+  const unresolved = [];
   for (const file of walk(path.join(root, "apps"))) {
     // Any file under an app's src: a router registered in src/router/ or beside
     // its handlers is still a router, and the check should not depend on where
     // someone put it.
     if (!/\/src\//.test(file)) continue;
-    const source = fs.readFileSync(file, "utf8");
+    // A registration inside a comment is not a registration: it is ordinary to
+    // leave one in a file, and reading it as a route turns the run red on
+    // something that is not there. Strings are left alone, so a path containing
+    // `//` is still read as a path.
+    const source = stripComments(fs.readFileSync(file, "utf8"));
     const skipWhenNoSession = new Set();
     for (const decl of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*requireCsrf\s*\(([^;]*?)\)\s*;/g)) {
       if (/skipWhenNoSession/.test(decl[2])) skipWhenNoSession.add(decl[1]);
     }
+    // A route path can be a top-level constant in the same file:
+    // `const POKE = "/widgets/:id/poke"; router.post(POKE, anyCsrf, poke)`. Reading
+    // only a quoted first argument skipped that registration entirely, so the
+    // route was not a guarded path and every caller of it passed unread.
+    const constants = new Map();
+    for (const decl of source.matchAll(/^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*["'`]([^"'`]+)["'`]\s*;?\s*$/gm)) {
+      constants.set(decl[1], decl[2]);
+    }
     const parts = source.split(/(?=\b(?:router|app)\.(?:get|post|put|patch|delete)\s*\()/);
     for (const part of parts) {
-      const head = part.match(/^\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*["'`]([^"'`]+)["'`]/);
+      const head = part.match(
+        /^\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*(?:["'`]([^"'`]+)["'`]|([A-Za-z_$][\w$]*))/,
+      );
       if (!head) continue;
+      // Only a path that is the whole first argument can be read. `BASE + "/:id/take"`
+      // starts with a name that resolves, and taking the first term registers a
+      // guarded path that does not exist: the real route then goes unread while the
+      // run reports a route nobody calls, which is worse than the skip it replaced.
+      const openAt = part.indexOf("(");
+      const firstArg = part.slice(openAt + 1).split(",")[0].trim();
+      if (!/^\s*[,)]/.test(part.slice(head[0].length))) {
+        unresolved.push(`${path.relative(root, file)} ${firstArg}`);
+        continue;
+      }
+      const routePath = head[2] !== undefined ? head[2] : constants.get(head[3]);
+      // A registration whose path this reader cannot resolve is reported, not
+      // skipped: a skipped registration is a route the check says nothing about
+      // while the run stays green, which is the failure this scanner exists to
+      // stop. The decision is the same one the undecided calls get - the check
+      // cannot read it, so it cannot pass.
+      if (routePath === undefined) {
+        unresolved.push(`${path.relative(root, file)} ${head[3]}`);
+        continue;
+      }
       const end = part.indexOf(");");
       const registration = end === -1 ? part : part.slice(0, end + 1);
       if (!CSRF_MIDDLEWARE.test(registration)) continue;
@@ -107,13 +143,13 @@ const guardedPaths = (root) => {
       });
       if (!guardedByReal) continue;
       const method = head[1].toUpperCase();
-      const segments = head[2].split("/").filter(Boolean);
-      const where = `${path.relative(root, file)} ${head[2]}`;
+      const segments = routePath.split("/").filter(Boolean);
+      const where = `${path.relative(root, file)} ${routePath}`;
       if (!segments.some((segment) => !isParam(segment))) unverifiable.push(where);
       else shapes.push({ segments, where, method });
     }
   }
-  return { shapes, unverifiable };
+  return { shapes, unverifiable, unresolved };
 };
 
 const tokenModules = (root) => {
@@ -358,7 +394,7 @@ const enclosingTokenSource = (text, callIndex, args = "") => {
 };
 
 const scanCsrfCallers = (root) => {
-  const { shapes, unverifiable } = guardedPaths(root);
+  const { shapes, unverifiable, unresolved } = guardedPaths(root);
   const tokenMods = tokenModules(root);
   const index = fileIndex(root);
   const violations = [];
@@ -369,6 +405,11 @@ const scanCsrfCallers = (root) => {
 
   for (const file of walk(path.join(root, "apps"))) {
     if (!/-ui\/src\//.test(file)) continue;
+    // Comments are NOT stripped here, unlike the route reader. This reader reads
+    // .tsx as well as .ts, and the walker knows strings but not JSX: a `//` in JSX
+    // text would blank the rest of the line and lose a real call, and an apostrophe
+    // in JSX text would open a quote that never closes and leave the rest of the
+    // file unstripped. Both are fail-opens, and they are a row of their own.
     const source = fs.readFileSync(file, "utf8");
     const names = bindings(file, source, tokenMods, index);
     let match;
@@ -451,6 +492,7 @@ const scanCsrfCallers = (root) => {
   return {
     guardedPaths: shapes.map((shape) => shape.where),
     unverifiableRoutes: unverifiable,
+    unresolvedRoutes: unresolved,
     tokenModules: [...tokenMods],
     violations,
     ...splitAllowlisted(root, undecided),
@@ -552,11 +594,16 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${result.unkeyedAllowlist.length} allowlist entr(ies) carry no line, so they are not a review of any one call:`);
     for (const entry of result.unkeyedAllowlist) err(`  ! ${entry}`);
   }
+  if (result.unresolvedRoutes.length) {
+    err(`${result.unresolvedRoutes.length} guarded registration(s) name a path this scan cannot read, so it says nothing about them:`);
+    for (const route of result.unresolvedRoutes) err(`  ? ${route}`);
+  }
   if (
     result.violations.length ||
     result.undecided.length ||
     result.unusedAllowlist.length ||
-    result.unkeyedAllowlist.length
+    result.unkeyedAllowlist.length ||
+    result.unresolvedRoutes.length
   ) {
     return 1;
   }

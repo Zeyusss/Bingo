@@ -1,0 +1,6 @@
+import axios from "axios";
+
+// A caller of a real route whose registration sits on the same line as a string
+// containing `//`. Cutting that line at the first `//` deletes the registration,
+// the route goes unread, and this tokenless call passes silently.
+export const pokeDocs = (id: string) => axios.post(`/product/api/widgets/${id}/docs`, {});
