@@ -60,9 +60,15 @@ const Login = () => {
       const errorMessage =
         (error.response?.data as { message?: string; restricted?: boolean })
           ?.message || "Invalid Email or Password.";
-      setServerError(errorMessage);
+      // A restricted account gets the dialog below, which says what has to
+      // happen and what the seller can do. Repeating the server's "contact
+      // support" line in the banner underneath pointed at a channel this app
+      // does not have, so the banner stays empty for this one case.
       if ((error.response?.data as { restricted?: boolean })?.restricted) {
+        setServerError(null);
         setShowRestrictedModal(true);
+      } else {
+        setServerError(errorMessage);
       }
     },
   });
@@ -269,7 +275,8 @@ const Login = () => {
               </div>
               <h2 className="text-xl font-bold text-gray-900 mb-2">Account Restricted</h2>
               <p className="text-gray-600">
-                Your seller account is currently restricted. Please contact our support team for assistance.
+                Your seller account is currently restricted. An administrator
+                has to restore access before you can sign in again.
               </p>
             </div>
             <div className="flex gap-3">
@@ -279,12 +286,6 @@ const Login = () => {
               >
                 Close
               </button>
-              <Link
-                href="mailto:support@bingo.com"
-                className="flex-1 px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 transition-colors text-center"
-              >
-                Contact Support
-              </Link>
             </div>
           </div>
         </div>
