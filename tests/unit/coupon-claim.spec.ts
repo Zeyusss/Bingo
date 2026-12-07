@@ -238,6 +238,40 @@ describe("claimCouponForCheckout", () => {
     expect(third).toEqual({ ok: false, reason: "per-user" });
   });
 
+  it("refuses on the count even when the allowance document has drifted", async () => {
+    // The admission check counted live claims while the seed counted every row,
+    // so the two could answer differently about the same buyer. A document that
+    // says zero here is the state the old code depended on: the check admitted
+    // the buyer and the next conditional update was the only thing that refused.
+    // Both read countHeldCouponUses now, so the answer no longer depends on which
+    // of the two the checkout reaches.
+    const stale = new Date(Date.now() - CLAIM_TTL_MS - 1000);
+    const { prisma, store } = makePrisma({
+      claims: [{ id: "claim-old", couponId: "c1", userId: "u1", sessionId: "s0", expiresAt: stale }],
+    });
+    store.usages.push({ couponId: "c1", userId: "u1", count: 0 });
+
+    const result = await claimWith({ ...base, prisma, perUserLimit: 1 });
+
+    expect(result).toEqual({ ok: false, reason: "per-user" });
+    expect(store.claims.some((row) => row.sessionId === "s1")).toBe(false);
+  });
+
+  it("counts an expired claim nobody has swept against the code's cap", async () => {
+    // The cap is read from the same claim rows as the per-user limit. Counting
+    // only live ones let the code be oversold by one per expired row the sweep
+    // had not reached, and the completion path then refused the payment.
+    const stale = new Date(Date.now() - CLAIM_TTL_MS - 1000);
+    const { prisma } = makePrisma({
+      claims: [{ id: "claim-old", couponId: "c1", userId: "u2", sessionId: "s0", expiresAt: stale }],
+      usedCount: 1,
+    });
+
+    const result = await claimWith({ ...base, prisma, maxUses: 2, usedCount: 1 });
+
+    expect(result).toEqual({ ok: false, reason: "cap" });
+  });
+
   it("takes the expiry it is given, so a long checkout keeps its claim", async () => {
     const { prisma, store } = makePrisma();
     const expiresAt = new Date(Date.now() + 90 * 60 * 1000);
