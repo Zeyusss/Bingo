@@ -1,4 +1,5 @@
 import {kafka, kafkaEnabled} from "@packages/libs/kafka";
+import {createHash} from "crypto";
 import prisma from "@packages/libs/prisma";
 import {Consumer, EachBatchPayload, KafkaMessage} from "kafkajs";
 import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
@@ -18,7 +19,17 @@ interface BufferedMessage {
 
 const idempotencyKey = (msg: BufferedMessage): string =>
     msg.clientMessageId?.trim() ||
-    `legacy:${msg.senderId}:${msg.createdAt}`;
+    // Row 433: the fallback is for a message published without a client id - an
+    // instance running the previous build during a deploy, or a record already
+    // in the topic from before the id existed. It used to be
+    // `legacy:<senderId>:<createdAt>`, which merged two different messages one
+    // sender wrote in the same millisecond: the second insert hit the unique
+    // index, the consumer read that as "already stored", resolved the offset and
+    // the message was gone with only a log line. The content is part of the key
+    // now, so a redelivery still answers the index and a different message does
+    // not. Two byte-identical messages in the same millisecond still share a key,
+    // which is the one case this cannot tell apart from a replay.
+    `legacy:${msg.senderId}:${msg.createdAt}:${createHash("sha256").update(msg.content).digest("hex")}`;
 
 const TOPIC = "chat.new_message";
 const GROUP_ID = "chat-message-db-writer";
