@@ -59,6 +59,7 @@ import {
   settlePendingRefund,
 } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
+import { unset } from "@packages/libs/mongo/unset";
 import cron from "node-cron";
 
 // The sweep is registered through scheduleJob, which hands the handler to
@@ -660,9 +661,27 @@ describe("the refund sweep's selection", () => {
     // job refunds unattended, so a held order must never reach the settle step -
     // and the guard has to be in the query, because a filter after it would let
     // the page fill with orders it then throws away.
-    expect(findMany().mock.calls[0][0].where).toEqual(
-      expect.objectContaining(noCaseHoldsTheMoney()),
-    );
+    // Both guards are OR clauses of their own (unset() returns one), so each has
+    // to sit in the AND array: spread side by side at the top level the second
+    // replaced the first and the sweep went on paying what the other refused.
+    const where = findMany().mock.calls[0][0].where;
+    expect(where.AND).toEqual(expect.arrayContaining([noCaseHoldsTheMoney()]));
+    expect(where.OR).toBeUndefined();
+  });
+
+  it("keeps out a stamped order, because a dispute has to be looked at before it is paid", async () => {
+    await refundSweep();
+
+    // A chargeback stamps every order of its payment (orders.ts:1189-1210). This
+    // job refunds unattended, and paying a refund the bank is already reversing is
+    // the one thing that must not happen, so the stamp keeps the order out of the
+    // page rather than out of the payout after it.
+    const where = findMany().mock.calls[0][0].where;
+    expect(where.AND).toEqual(expect.arrayContaining([unset("needsReconciliationAt")]));
+    // The case guard it sits beside is still in the query, in the same array: two
+    // top-level ORs would mean one of them had replaced the other.
+    expect(where.AND).toEqual(expect.arrayContaining([noCaseHoldsTheMoney()]));
+    expect(where.OR).toBeUndefined();
   });
 
   it("reads the oldest first, with a page, so a backlog cannot starve the oldest order", async () => {
