@@ -308,7 +308,6 @@ export const getAdminAbandonmentAnalytics = async (
       revenue: {
         earned: Math.round(revenueEarned * 100) / 100,
         lost: Math.round(revenueLost * 100) / 100,
-        recoveryOpportunity: Math.round(revenueLost * 100) / 100,
       },
       recovery: {
         emailsSent: recoveryEmailsSent,
