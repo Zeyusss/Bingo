@@ -12,10 +12,31 @@
 // handle where a caller has one. An entry can only be lost again if a writer is
 // added that does not come through here. Row 576.
 
+// Row 643: the identity of the broker record an action arrived on, as
+// `topic:partition:offset`.
+//
+// A batch whose offset commit fails is delivered again and every event in it is
+// applied a second time - main.ts says so in its own commit catch. Most actions
+// survive that: a cart add is a state and does not stack, a removal removes, and
+// a purchase never arrives from a broker record at all. A view is the one that
+// appends, so every view in a redelivered batch appended again on every further
+// failed commit. The duplicates are not only wrong counts: the array is capped
+// oldest-first at 100, so they evict the buyer's real older actions, and a buyer
+// who had fewer than ten of them is pushed over the threshold that decides
+// between the newest-active shelf and a scored one built on inflated views.
+//
+// The offset is the identity that separates a replay from a second look: the same
+// record delivered again carries the same offset, a buyer opening the same product
+// twice does not. It is stored on the entry so a replay finds its own.
+export const ANALYTICS_ORIGIN_FIELD = "__origin";
+
 export type AnalyticsAction = {
   action: string;
   productId?: string | null;
   shopId?: string | null;
+  // The broker record this action came from, when it came from one. Absent for a
+  // purchase, which the order service records from the order it committed.
+  origin?: string;
   // Who is recording it. Only the order service may record a purchase: the
   // storefront beacon knows a session, not a sale, so an event claiming one is
   // ignored rather than counted (row 138). Every other action is recorded
@@ -81,12 +102,24 @@ export const mergeAnalyticsAction = (
     shopId: incoming.shopId,
     action: incoming.action,
     timestamp: at,
+    ...(incoming.origin ? { origin: incoming.origin } : {}),
   });
 
   // A view is a thing that happened, not a state: two views of one product are
-  // two entries, so it is not deduped.
+  // two entries, so it is not deduped - except against its own delivery. A record
+  // the broker hands over again (row 643) carries the origin it carried the first
+  // time, so it finds the entry it already made and appends nothing; a second look
+  // by the buyer is a different record with its own offset and still counts.
   if (incoming.action === "product_view") {
-    updatedActions.push(entry());
+    const replayed =
+      !!incoming.origin &&
+      updatedActions.some(
+        (item: any) =>
+          item?.action === "product_view" &&
+          item?.productId === incoming.productId &&
+          item?.origin === incoming.origin,
+      );
+    if (!replayed) updatedActions.push(entry());
   } else if (incoming.action === "purchase") {
     // A purchase is a thing that happened too, and the order service records it
     // from the order it just committed. Anything else claiming one is ignored:
