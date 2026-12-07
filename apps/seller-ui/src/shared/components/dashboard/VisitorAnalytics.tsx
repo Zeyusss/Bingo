@@ -152,15 +152,14 @@ export default function VisitorAnalytics() {
         locations: [],
       };
 
-  const { totalVisitors, visits, cityVisits, topCountry, topState, countries, locations } =
-    visitorData;
+  const { totalVisitors, visits, topCountry, topState, countries, locations } = visitorData;
 
-  // What each set of shares is a share of. An older server sends neither number, so
-  // they are summed from the rows on screen - the same rows the percentages were
-  // computed from, so the card cannot disagree with itself.
+  // What the country shares are a share of. An older server does not send it, so it
+  // is summed from the rows on screen - the same rows the percentages were computed
+  // from, so the card cannot disagree with itself. The city shares name their
+  // population in words ("of city visits") and print no count, so there is no city
+  // total to keep beside them.
   const visitCount = visits ?? countries.reduce((n, c) => n + c.visitors, 0);
-  const cityVisitCount = cityVisits ?? locations.reduce((n, l) => n + l.visitors, 0);
-
 
   const getCityCount = (cities: string[] | undefined) => {
     if (!cities || !Array.isArray(cities)) return 0;
