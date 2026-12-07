@@ -1290,6 +1290,72 @@ describe("a case whose refund the provider paid first", () => {
   });
 });
 
+describe("a case whose payment a chargeback took back", () => {
+  const disputedCase = {
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date(),
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 80_00,
+    refundKey: "case-refund-case-1",
+    reopenedAt: null,
+  };
+
+  it("closes the case as settled without a payout, and says a chargeback closed it", async () => {
+    // The chargeback stamp puts "disputed" on the order because the bank pulled the
+    // money back, and the case row keeps its own "manual_pending": the two lanes
+    // hold different fields. Settling this as a hand refund would pay the buyer
+    // twice, once by the clawback and once by the person. Without this branch the
+    // settlement falls through to the payout, writes the ledger row, and then
+    // throws on the order's guarded write, so the case can never be settled at all.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...disputedCase });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "disputed" });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true });
+    const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
+    expect(caseWrite.data.refundStatus).toBe("manual_settled");
+    // The note has to name the clawback: the case page reads it, and calling a
+    // chargeback a provider refund is the same wrong story this branch exists to stop.
+    expect(String(caseWrite.data.refundReference)).toMatch(/chargeback/i);
+    expect(String(caseWrite.data.refundReference)).not.toMatch(/paid by the payment provider/i);
+    // No money moved by hand, so there is no payout to record.
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    // The only order write is the reservation's clear, never the settlement's
+    // "refunded" write: that one would erase the dispute from the row.
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", refundStatus: "disputed" },
+      data: { refundOwedMinor: null, refundNote: null },
+    });
+    const event = prisma.__tx.case_events.create.mock.calls[0][0];
+    expect(String(event.data.note)).toMatch(/chargeback/i);
+    expect(String(event.data.note)).not.toMatch(/provider had already paid/i);
+    // The reference and the note say the same thing: for a seller the reference is
+    // stripped from the case, so the event is the only place they read it.
+    const sentence = "a chargeback had already taken this payment back, so the case was closed as settled without a hand payout";
+    expect(String(caseWrite.data.refundReference)).toContain(sentence);
+    expect(String(event.data.note)).toContain(sentence);
+  });
+
+  it("rolls the closure back when the order moved before the reservation could be cleared", async () => {
+    // The clear is guarded on the state this branch read. A zero match means the
+    // row moved under us - a won dispute puts it back to null - so the closure is
+    // rolled back rather than closing a case over an order it no longer describes.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...disputedCase });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "disputed" });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(settleManualRefund({ caseId: "case-1", adminId: "admin-1" })).rejects.toThrow(
+      /no longer in the state the case recorded/i,
+    );
+  });
+});
+
 describe("row 729: a case decided with the money kept completes the order it leaves standing", () => {
   const buyer = { id: "buyer-1", name: "Buyer", email: "buyer@example.com" };
   const freshOrder = (over: Record<string, any> = {}) => ({
