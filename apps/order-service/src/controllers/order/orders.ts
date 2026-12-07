@@ -2994,10 +2994,35 @@ export const resolveDeliveryDispute = async (
               where: { orderId: order.id, userId: order.userId },
             });
             if (removed.count > 0) {
-              await tx.discount_codes.updateMany({
-                where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
+              // usedCount is the number the code's usage limit reads, and
+              // removed.count is how many redemption rows this order held. They
+              // disagree when one order carries more than one row for the same
+              // code, which the schema allows: coupon_redemptions has no unique
+              // key on (orderId, userId), so a legacy duplicate is a row the
+              // counter never counted. Decrementing by the row count would then
+              // take the counter below zero, where no limit stops the code being
+              // used again. The guard is a floor, not a fix: the duplicate row is
+              // the root cause.
+              const givenBack = await tx.discount_codes.updateMany({
+                where: { discountCode: order.couponCode, usedCount: { gte: removed.count } },
                 data: { usedCount: { decrement: removed.count } },
               });
+              if (givenBack.count === 0) {
+                // The counter held less than this order's rows, so it cannot pay
+                // back that many. Zero is the lowest it can honestly be. Read on
+                // the way out too: a floor that matches nothing is a counter
+                // already at zero or a code row that is gone, and both are worth
+                // saying rather than assuming.
+                const floored = await tx.discount_codes.updateMany({
+                  where: { discountCode: order.couponCode, usedCount: { lt: removed.count } },
+                  data: { usedCount: 0 },
+                });
+                if (floored.count === 0) {
+                  logger.warning(
+                    `Cancelling order ${order.id}: ${removed.count} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
+                  );
+                }
+              }
               // The row is the coupon's record; the allowance is what the
               // per-user limit reads. Giving back one and not the other left the
               // buyer holding a code their next checkout could not use.
@@ -4371,10 +4396,25 @@ export const cancelOrder = async (
             where: { orderId: order.id, userId: order.userId },
           });
           if (removed.count > 0) {
-            await tx.discount_codes.updateMany({
-              where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
+            // Same floor as claimAndRestock, for the same reason: the rows an
+            // order holds and the counter it decrements disagree when a legacy
+            // duplicate redemption row exists, and a counter below zero stops
+            // limiting the code. A floor, not a fix - the duplicate row is.
+            const givenBack = await tx.discount_codes.updateMany({
+              where: { discountCode: order.couponCode, usedCount: { gte: removed.count } },
               data: { usedCount: { decrement: removed.count } },
             });
+            if (givenBack.count === 0) {
+              const floored = await tx.discount_codes.updateMany({
+                where: { discountCode: order.couponCode, usedCount: { lt: removed.count } },
+                data: { usedCount: 0 },
+              });
+              if (floored.count === 0) {
+                logger.warning(
+                  `Cancelling order ${order.id}: ${removed.count} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
+                );
+              }
+            }
             // The allowance gives the use back with the row, or the buyer keeps
             // a code their next checkout is refused on.
             for (const row of rows) {
@@ -4578,6 +4618,25 @@ export const cancelOrder = async (
             // and totalSales but not the code, so a buyer whose refund failed
             // kept a one-time code the cancel had already given back.
             for (const row of releasedRedemptions) {
+              // A second undo must not write a second row for the same use: the
+              // per-user limit counts rows, so two of them let the buyer spend one
+              // code twice. coupon_redemptions has no unique key on
+              // (orderId, userId), so nothing in the schema refuses it (row 698);
+              // this read is the guard and that index is the fix. The row and the
+              // counter are written in the same transaction, so a row that is
+              // already there means an earlier undo also counted its use - which
+              // is why this skips the counter and the allowance as well, not just
+              // the insert.
+              const alreadyThere = await tx.coupon_redemptions.findFirst({
+                where: { orderId: order.id, userId: order.userId, couponId: row.couponId },
+                select: { id: true },
+              });
+              if (alreadyThere) {
+                logger.warning(
+                  `Undoing the cancellation of order ${order.id}: the redemption row for coupon ${order.couponCode ?? row.couponId} (${row.couponId}) was already there, so no second row was written and its use was not counted again. Path: redemption row already present.`,
+                );
+                continue;
+              }
               const code = await tx.discount_codes.findUnique({
                 where: { id: row.couponId },
                 select: { usedCount: true, maxUses: true },

@@ -213,7 +213,7 @@ it("puts the goods back on sale and returns the coupon when the buyer wins", asy
     where: { orderId: "o1", userId: "buyer-1" },
   });
   expect(db.discount_codes.updateMany).toHaveBeenCalledWith({
-    where: { discountCode: "SAVE10", usedCount: { gt: 0 } },
+    where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
     data: { usedCount: { decrement: 1 } },
   });
   // The buyer's allowance gives the use back with the row: the row alone would
