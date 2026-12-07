@@ -134,6 +134,19 @@ describe("the guarded-write check", () => {
     expect(run("out-of-scope-next-rethrow").findings).toHaveLength(0);
   });
 
+  it("reports a state write that leaves out a field its value implies", () => {
+    const { state } = run("state-missing-field");
+    expect(state).toHaveLength(1);
+    expect(state[0].missing).toContain("refundNote null");
+  });
+
+  it("leaves a field-clearing write, another model's field and a computed value alone", () => {
+    const { state } = run("state-out-of-scope");
+    expect(state.filter((item: any) => item.missing)).toHaveLength(0);
+    expect(state).toHaveLength(1);
+    expect(state[0].unprovable).toContain("computed");
+  });
+
   it("fails an allow entry that matches no write", () => {
     const { problems } = run("inheritable-copy", [
       { rule: "A", file: "app/orders.ts", fn: "gone", stmt: "prisma.orders.updateMany({})", reason: "x" },
