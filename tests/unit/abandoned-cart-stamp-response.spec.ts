@@ -62,6 +62,21 @@ describe("the admin's answer when the reminder's record did not land", () => {
     expect(body.data).toEqual({ sent: true, stampRecorded: false });
   });
 
+  it("does not tell the admin an email was sent to a buyer who opted out", async () => {
+    // The one state where nothing was sent and nothing needed recording. Told as
+    // "sent, but the record could not be updated" it reads as a delivery that
+    // happened, to a buyer who had asked not to be written to - and no reminder
+    // was coming, so the admin had no way to learn the truth from the screen.
+    send.mockResolvedValue({ sent: false, stampRecorded: false });
+
+    const body = await run();
+
+    expect(body.outcome).toBe("opted_out");
+    expect(body.message).toContain("opted out");
+    expect(body.message).not.toMatch(/email sent/i);
+    expect(body.data).toEqual({ sent: false, stampRecorded: false });
+  });
+
   it("does not invent a problem when the stamp landed", async () => {
     send.mockResolvedValue({ sent: true, stampRecorded: true });
 
