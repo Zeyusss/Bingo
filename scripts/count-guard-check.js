@@ -579,7 +579,7 @@ const ALLOW = [
       "db.orders.updateMany({ where: { id: order.id, status: 'abandoned', AND: [unset('paidIntentSeenAt'), notAwaitingReconciliation()], }, data: { paidIntentSeenAt: new Date() }, })",
     reason:
       "Stamps the first sighting of a charge. The function returns false either way, so a miss delays the cancel rather than allowing one.",
-    fnHash: "78cb72bf0eab4a27",
+    fnHash: "adb79828dd2d5547",
   },
   {
     rule: "A",

@@ -70,6 +70,24 @@ export const refundNotDecided = {
   ],
 };
 
+// Every decided refund state, `pending` included: "a refund decision already
+// exists on this order".
+//
+// Not the drain's filter above, and it must not be. The drain lets `pending`
+// through on purpose, because closing a pending-refund order is what makes it
+// settle-eligible. A sweep that is about to rewrite an order to "Cancelled with
+// a pending refund" and hand it to the refund job has the opposite need: a row
+// whose refund is already moving, already gone back, in a person's hands, or
+// under a bank dispute is not a row it may rewrite. Two states look alike and
+// mean different things here, so the two filters are spelled separately rather
+// than one derived from the other.
+export const refundDecidedAtAll = {
+  OR: [
+    { refundStatus: { notIn: [...REFUND_DECIDED_STATES] } },
+    { refundStatus: { isSet: false } },
+  ],
+};
+
 export const drainRefundObligationBySession = async (
   db: any,
   input: {
