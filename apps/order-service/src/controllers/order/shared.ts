@@ -158,6 +158,45 @@ export const handlePaidOrderCannotComplete = async (details: {
     return;
   }
 
+  // The order already records that its money went back: refundRecord writes
+  // refundStatus and refundedMinor in the same run as the refund, below. The
+  // query above cannot see that record, because it looks only at orders still
+  // open, so a redelivery finds nothing to close and reaches the provider with a
+  // total of 0. Read the session's orders whatever their status and treat the
+  // session as settled when every one of them carries that record.
+  //
+  // This read is for observation only. The set of orders a refund may touch is
+  // still the one the query above returned, so widening this one cannot widen
+  // what gets refunded - the question asked of each row here is "has this one
+  // settled", never "is this one refundable".
+  const sessionOrders = await prisma.orders
+    .findMany({
+      where: { sessionId: details.sessionId },
+      select: { id: true, total: true, refundStatus: true, refundedMinor: true },
+    })
+    .catch(
+      () =>
+        [] as Array<{
+          id: string;
+          total: number;
+          refundStatus?: string | null;
+          refundedMinor?: number | null;
+        }>,
+    );
+  const settledEverywhere =
+    sessionOrders.length > 0 &&
+    // Only "refunded" counts. refundRecord writes refundedMinor for a refund the
+    // provider has not settled too - it writes the full amount with status
+    // "pending" - so an amount test would treat a failed refund as a settled one
+    // and skip the retry that is supposed to recover it.
+    sessionOrders.every((order) => order.refundStatus === "refunded");
+  if (settledEverywhere) {
+    logger.info(
+      `Payment captured but the order cannot complete (${refundKey}), already settled on the order: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Every order on this session records its money as back, so nothing was refunded again.`,
+    );
+    return;
+  }
+
   // A redelivery more than a day later finds these orders already closed, so the
   // total below is 0 - which processRefund reads as the full intent - under an
   // idempotency key Stripe has expired by then. Stripe treats that as a new

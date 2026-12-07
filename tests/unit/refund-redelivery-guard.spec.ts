@@ -82,6 +82,64 @@ describe("a redelivery of a paid session that cannot complete", () => {
     expect(mockRefund).not.toHaveBeenCalled();
   });
 
+  it("does not refund when every order on the session records its money as back", async () => {
+    db.orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "o1", total: 120, refundStatus: "refunded", refundedMinor: 12000 },
+        { id: "o2", total: 80, refundStatus: "refunded", refundedMinor: 8000 },
+      ]);
+    await handlePaidOrderCannotComplete(details);
+
+    expect(mockRetrieve).not.toHaveBeenCalled();
+    expect(mockRefund).not.toHaveBeenCalled();
+  });
+
+  it("still refunds when one order on the session has not settled", async () => {
+    db.orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "o1", total: 120, refundStatus: "refunded", refundedMinor: 12000 },
+        { id: "o2", total: 80, refundStatus: null, refundedMinor: null },
+      ]);
+    mockRetrieve.mockResolvedValue({ amount: 20000, amount_refunded: 12000 });
+    await handlePaidOrderCannotComplete(details);
+
+    expect(mockRefund).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat a pending refund as settled, even though the amount is written", async () => {
+    // refundRecord writes refundedMinor in full with status "pending" when the
+    // provider did not confirm, so the amount alone is not evidence the money
+    // moved; the retry has to stay reachable.
+    db.orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "o1", total: 120, refundStatus: "pending", refundedMinor: 12000 },
+      ]);
+    mockRetrieve.mockResolvedValue({ amount: 12000, amount_refunded: 0 });
+    await handlePaidOrderCannotComplete(details);
+
+    expect(mockRefund).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not refund an order the open-orders query excluded", async () => {
+    db.orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "o9", total: 500, status: "Cancelled", refundStatus: null, refundedMinor: null },
+      ]);
+    mockRetrieve.mockResolvedValue({ amount: 50000, amount_refunded: 0 });
+    await handlePaidOrderCannotComplete(details);
+
+    expect(mockRefund).toHaveBeenCalledTimes(1);
+    expect(mockRefund.mock.calls[0][0]).toMatchObject({
+      id: "out-of-stock-cs_1",
+      total: 0,
+    });
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
   it("does not read the payment at all when there are orders to close", async () => {
     db.orders.findMany.mockResolvedValue([
       { id: "o1", total: 200, status: "pending_payment", items: [{ productId: "product-1", quantity: 1 }] },
