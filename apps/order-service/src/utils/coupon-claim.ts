@@ -358,26 +358,62 @@ export const retakeCouponUse = async ({
  * The delete is what decides, not the read: the path that ends a session may get
  * there first, and a use given back twice would hand the buyer an extra one.
  */
+/**
+ * One expired claim: the row goes, and the use goes back with it.
+ *
+ * These two writes are one fact, not two. Run without a transaction, a crash
+ * between them leaves the row deleted and the document still counting the use -
+ * the buyer is one use short until the seed rebuilds the document, and nothing
+ * reports it, because the delete is what the count was read from.
+ */
+const releaseOneClaim = async ({
+  prisma,
+  claim,
+}: {
+  prisma: any;
+  claim: { sessionId: string; couponId: string; userId: string };
+}): Promise<number> => {
+  const gone = await prisma.coupon_claims.deleteMany({
+    where: { sessionId: claim.sessionId },
+  });
+  if (Number(gone?.count ?? 0) === 0) return 0;
+  await giveBackCouponUse({
+    prisma,
+    couponId: claim.couponId,
+    userId: claim.userId,
+    claimRef: claim.sessionId,
+  });
+  return 1;
+};
+
+/**
+ * Deletes the expired rows it is given and hands back exactly the uses this call
+ * removed.
+ *
+ * The delete is what decides, not the read: the path that ends a session may get
+ * there first, and a use given back twice would hand the buyer an extra one.
+ *
+ * inTransaction says the caller is already inside one - the claim path runs on the
+ * checkout's transaction, where the delete and the give-back are atomic with
+ * everything else that checkout does. Every other caller gets one transaction per
+ * claim, opened here. Per claim and not one for the sweep: the pair that has to be
+ * atomic is this row and this use, and a backlog of expired rows must not have to
+ * fit inside a single transaction's timeout to make any progress at all.
+ */
 const releaseExpiredClaims = async ({
   prisma,
   expired,
+  inTransaction = false,
 }: {
   prisma: any;
   expired: Array<{ sessionId: string; couponId: string; userId: string }>;
+  inTransaction?: boolean;
 }): Promise<number> => {
   let removed = 0;
   for (const claim of expired) {
-    const gone = await prisma.coupon_claims.deleteMany({
-      where: { sessionId: claim.sessionId },
-    });
-    if (Number(gone?.count ?? 0) === 0) continue;
-    removed += 1;
-    await giveBackCouponUse({
-      prisma,
-      couponId: claim.couponId,
-      userId: claim.userId,
-      claimRef: claim.sessionId,
-    });
+    removed += inTransaction
+      ? await releaseOneClaim({ prisma, claim })
+      : await prisma.$transaction((tx: any) => releaseOneClaim({ prisma: tx, claim }));
   }
   return removed;
 };
@@ -455,7 +491,10 @@ export const sweepExpiredCouponClaimsForBuyer = async ({
     select: { sessionId: true, couponId: true, userId: true },
   });
   if (expired.length === 0) return 0;
-  return releaseExpiredClaims({ prisma, expired });
+  // The caller is the checkout, and prisma is its transaction: opening another
+  // one here is not allowed and is not needed - the delete and the give-back are
+  // already atomic with the count this sweep exists to make honest.
+  return releaseExpiredClaims({ prisma, expired, inTransaction: true });
 };
 
 export const claimCouponForCheckout = async ({
