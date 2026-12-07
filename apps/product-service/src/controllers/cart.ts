@@ -426,13 +426,33 @@ export const removeFromCart = async (req: Request, res: Response) => {
       logger.warning(`Could not prune dead cart lines for user ${userId}: ${error?.message ?? error}`);
     });
 
-    await prisma.cart_items.deleteMany({
+    const removed = await prisma.cart_items.deleteMany({
       where: {
         userId,
         productId,
         ...(variantKey === undefined ? {} : { variantKey })
       }
     });
+
+    // The count is the one fact that tells a removal from a miss, and it used to
+    // be thrown away: a remove that matched nothing was answered with the same
+    // success sentence as a remove that took the line. A miss means the line is
+    // still in the cart - a stale variantKey, a product already pruned from it, a
+    // second click on a line the first click removed - so the success message
+    // only bought a buyer who stopped looking, and the line was back on the next
+    // load. Say what happened instead. The client already treats a 4xx as a
+    // refusal and keeps the line on screen (apps/user-ui/src/store/index.tsx),
+    // so nothing has to change there for this to reach the buyer.
+    if (!removed?.count) {
+      // 400 with a code, not a 404: 404 in this file already means "Product not
+      // found" at both of its uses, and this is a request the server understood
+      // and refused, the same shape as the INVALID_OPTIONS refusal above.
+      return res.status(400).json({
+        success: false,
+        code: 'CART_LINE_NOT_FOUND',
+        message: 'That item is not in your cart, so nothing was removed'
+      });
+    }
 
     return res.json({
       success: true,
