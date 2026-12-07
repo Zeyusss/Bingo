@@ -169,8 +169,12 @@ export const readMessages = async (args: MessageReadArgs): Promise<MessageRead> 
  * the raw document like every other read here. Nothing outside this module
  * reads the message model.
  */
-export const readMessage = async (args: MessageReadArgs): Promise<MessageRow | undefined> => {
-  const { rows } = await readMessages({ ...args, take: 1 });
+export type MessageReadUniqueArgs = Omit<MessageReadArgs, "where"> & {
+  where: Prisma.messageWhereUniqueInput;
+};
+
+export const readMessage = async (args: MessageReadUniqueArgs): Promise<MessageRow | undefined> => {
+  const { rows } = await readMessages({ ...args, take: 1 } as MessageReadArgs);
   return rows[0];
 };
 
