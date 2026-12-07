@@ -721,6 +721,33 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // takes what is there, so reopening twice cannot take it twice.
     let releaseRefused: string | null = null;
     await prisma.$transaction(async (tx: any) => {
+      // Money that has already gone back cannot be reopened into a second refund.
+      // A reopen clears decidedAt and refundStatus and moves the generation, so the
+      // next decision on this case computes a fresh refund key and the provider
+      // pays again: two payments, both correctly recorded, which is the one shape
+      // nothing in the ledger looks wrong for. Refusing here means a reopen after a
+      // refund needs an explicit reversal path, which does not exist yet.
+      //
+      // The amount this case is holding is not money that went out. A cash decision
+      // reserves its amount on the order until an admin pays it, and reopening is
+      // how that reservation comes back off - so the case's own reservation is
+      // subtracted before the refusal, or every reopen of a manual_pending case
+      // would be refused and the release path below would be dead.
+      const order = await tx.orders.findUnique({ where: { id: orderCase.orderId } });
+      const heldByThisCase =
+        orderCase.refundStatus === "manual_pending"
+          ? Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)))
+          : 0;
+      const refundedMinor = Math.max(0, Math.round(Number((order as any)?.refundedMinor ?? 0)));
+      const refundedOutsideThisCase = Math.max(0, refundedMinor - heldByThisCase);
+      const refundedWithoutAmount =
+        (order as any)?.refundStatus === "refunded" && refundedMinor === 0;
+      if (refundedOutsideThisCase > 0 || refundedWithoutAmount) {
+        throw Object.assign(
+          new Error(`order ${orderCase.orderId} has ${refundedOutsideThisCase} minor units refunded outside this case`),
+          { code: "CASE_MONEY_OUT" },
+        );
+      }
       if (orderCase.refundStatus === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
         const released = await releaseRefundedMinor({
           tx,
@@ -731,26 +758,38 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           throw Object.assign(new Error("the order's refunded total moved while releasing the reservation"), { code: "P2034" });
         }
         if (!released.ok) {
-          // The hold is not there to take back, which means this case's amount is
-          // still counted against the order for a payout that is not happening. The
-          // cap stays eaten until a person looks, so the case records it rather
-          // than only answering the admin with a boolean.
-          releaseRefused = released.reason;
-          await tx.case_events.create({
-            data: {
-              caseId: orderCase.id,
-              at: now,
-              actorType: "system",
-              actorId: null,
-              kind: "reservation_release_skipped",
-              amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
-              note: `Reopening this case could not release its cash reservation: the order records less than the ${Math.round(Number(orderCase.decisionAmountMinor))} minor units this case was holding. That amount is still counted against the order and should be checked by a person.`,
-            },
-          });
+          // The reservation could not come back off, so the reopen does not happen.
+          //
+          // It used to proceed: the case was reopened with its refundStatus cleared
+          // while the order still carried the reservation. The next reopen of that
+          // case then computed the amount it holds as zero against a refundedMinor
+          // that still counted the hold, and was refused for money that never left -
+          // and reopen is the only caller of releaseRefundedMinor, so no route could
+          // ever take the hold off. A refusal whose advice nothing can carry out is
+          // worse than the refusal itself: this one fails closed, and the admin is
+          // told the reservation is what stopped it.
+          throw Object.assign(
+            new Error(
+              `order ${orderCase.orderId} still counts the ${Math.round(Number(orderCase.decisionAmountMinor))} minor units this case was holding, and it could not be released (${released.reason})`,
+            ),
+            { code: "CASE_RESERVATION_HELD" },
+          );
         }
       }
-      await tx.order_cases.update({
-        where: { id: orderCase.id },
+      // The row this admin read, or nothing. A decision landing between that read
+      // and this write changes the status and writes decidedAt; a second reopen
+      // changes them too. Without the pin the later write lands on a row the admin
+      // never saw - a case decided seconds ago reopened by someone acting on a
+      // stale page. The transaction is left with nothing written, including the
+      // reservation release above.
+      const moved = await tx.order_cases.updateMany({
+        where: {
+          id: orderCase.id,
+          status: orderCase.status,
+          ...(orderCase.decidedAt
+            ? { decidedAt: orderCase.decidedAt }
+            : { AND: [unset("decidedAt")] }),
+        },
         // Reopening starts a new round of the case's life, so the stamp from the
         // round that ended is cleared: the sweep's page and its claim both read the
         // stamp as "this round already reached a person", and a reopened case that
@@ -769,6 +808,12 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           sellerAnsweredAt: null,
         },
       });
+      if (moved?.count !== 1) {
+        throw Object.assign(
+          new Error(`case ${orderCase.id} changed while it was being reopened`),
+          { code: "CASE_MOVED" },
+        );
+      }
       // The order leaves the queue with the decision that put it there: a
       // reopened case has no hand refund waiting, and a row nobody can clear is
       // a list nobody can finish. Guarded, so an order a person settled by hand
@@ -793,6 +838,27 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now });
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
+    if (error?.code === "CASE_MONEY_OUT") {
+      return sendApiError(
+        res,
+        409,
+        "Money has already gone back on this order, so this case cannot be reopened. A reversal has to happen first.",
+      );
+    }
+    if (error?.code === "CASE_RESERVATION_HELD") {
+      return sendApiError(
+        res,
+        409,
+        "The amount this case is holding could not be released from the order, so the case was not reopened. Check the order's refunded total before trying again.",
+      );
+    }
+    if (error?.code === "CASE_MOVED") {
+      return sendApiError(
+        res,
+        409,
+        "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+      );
+    }
     return next(error);
   }
 };

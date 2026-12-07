@@ -5,7 +5,7 @@
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn() },
+    order_cases: { update: jest.fn(), updateMany: jest.fn() },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn() },
@@ -62,6 +62,17 @@ const openCase = {
 };
 const order = { id: "order-1", total: 80, paymentMethod: "Cash on Delivery", paymentIntentId: null };
 
+// The exact guarded where the decision writes with: the row it read, still
+// undecided, and the generation it read when the case had been reopened. Written
+// out rather than objectContaining, because a loosened matcher cannot tell a pinned
+// write from an unguarded one.
+const decidedWriteWhere = (over: Record<string, any> = {}) => ({
+  id: "case-1",
+  status: "awaiting_seller",
+  ...over,
+  AND: [{ OR: [{ decidedAt: null }, { decidedAt: { isSet: false } }] }],
+});
+
 const provider = (impl: any) => resolveProvider.mockReturnValue({ ok: true, provider: { name: "cod", refund: impl } });
 
 beforeEach(() => {
@@ -71,6 +82,8 @@ beforeEach(() => {
   // the guarded increment reads the order inside the transaction
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  // The case write is guarded: it lands only if the row is still the one read.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.ledger_entries.findFirst.mockResolvedValue(null);
   redis.set.mockResolvedValue("OK");
   redis.del.mockResolvedValue(1);
@@ -140,7 +153,7 @@ describe("a bad amount never reaches a provider", () => {
     expect(resolveProvider).not.toHaveBeenCalled();
     // The claim is given back, so the case is not left locked out.
     expectClaimReleased();
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -154,7 +167,7 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
     }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: false, code: 502, reason: "refund_failed" });
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expectClaimReleased();
   });
@@ -167,7 +180,7 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
     });
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: false, code: 400, reason: "unknown_method" });
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -177,8 +190,8 @@ describe("cash writes no ledger row until an admin settles it", () => {
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending" });
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
-      where: { id: "case-1" },
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "case-1" }),
       data: expect.objectContaining({ refundStatus: "manual_pending" }),
     });
     // The order carries the reason the queue row exists for, written with the
@@ -412,7 +425,7 @@ describe("a cash refund holds its amount from the decision", () => {
     expect(result).toMatchObject({ ok: false, code: 409, reason: "nothing_left" });
     expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
   });
 
   it("answers a refused cash decision with the cap's own sentence, not a write conflict", async () => {
@@ -512,7 +525,7 @@ describe("a provider failure leaves the case recoverable", () => {
     expect(prisma.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "refund_failed", toStatus: "awaiting_seller" }),
     });
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expectClaimReleased();
   });
@@ -573,8 +586,8 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     expect(result).toMatchObject({ ok: true, amountMinor: 0, refundStatus: "none" });
     expect(resolveProvider).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
-      where: { id: "case-1" },
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: decidedWriteWhere(),
       data: expect.objectContaining({ status: "decided", refundStatus: "none" }),
     });
   });
@@ -590,6 +603,13 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result.ok).toBe(true);
     expect(refunds[0].idempotencyKey).toBe(`case-refund-case-1-${reopenedAt.getTime()}`);
+    // The write pins the generation it read as well as the status and the stamp: a
+    // second reopen in the window moves reopenedAt, and this decision is not the
+    // one that should land on the row it produced.
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: decidedWriteWhere({ status: "open", reopenedAt }),
+      data: expect.objectContaining({ status: "decided" }),
+    });
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ idempotencyKey: `case-refund-case-1-${reopenedAt.getTime()}` }),
     });
@@ -607,8 +627,8 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "auto_decision", actorType: "system" }),
     });
-    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
-      where: { id: "case-1" },
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: decidedWriteWhere(),
       data: expect.objectContaining({ decidedBy: null, autoDecidedAt: expect.any(Date) }),
     });
   });
@@ -624,7 +644,7 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(result).toMatchObject({ ok: false, code: 409, reason: "order_refund_blocked" });
     expect(result.message).toContain("bank dispute");
     expect(result.message).toContain("still open");
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 

@@ -1,0 +1,217 @@
+// Two writers on one case row, modelled as the interleaving rather than as a
+// concurrency exercise: each case makes the guarded write match nothing, which is
+// exactly what the second writer sees when the first one got there between its read
+// and its write.
+//
+// What the guard buys, stated as the outcome: the loser must not overwrite the case,
+// must not write the order's case fields, must not refund, and must say so. On a
+// card decision the provider call has already happened, so the money it moved is
+// recorded in a fresh transaction under the key it computed - and a duplicate-key
+// conflict there is the answer ("the winner recorded it"), not an error.
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
+    ledger_entries: { create: jest.fn() },
+  };
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    orders: { findUnique: jest.fn() },
+    case_events: { create: jest.fn() },
+    notifications: { create: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    ledger_entries: { findFirst: jest.fn(), create: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+jest.mock("@packages/error-handler/send-api-error", () => ({
+  sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
+}));
+
+jest.mock("../../apps/order-service/src/utils/case-decision", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-decision");
+  return { ...actual, setFundsFrozen: jest.fn(async () => {}) };
+});
+
+const prisma = require("@packages/libs/prisma").default;
+const redis = require("@packages/libs/redis").default;
+const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
+const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
+const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
+
+const openCase = {
+  id: "case-1",
+  orderId: "order-1",
+  userId: "buyer-1",
+  status: "awaiting_seller",
+  decidedAt: null,
+  decisionAmountMinor: null,
+  refundStatus: null,
+  autoDecidedAt: null,
+  reopenedAt: null,
+};
+const order = { id: "order-1", total: 80, paymentMethod: "card", paymentIntentId: "pi_1" };
+
+const res = () => {
+  const r: any = { status: jest.fn(() => r), json: jest.fn(() => r) };
+  return r;
+};
+
+const duplicateKey = () => Object.assign(new Error("E11000 duplicate key"), { code: "P2002" });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
+  prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 0 });
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 0, refundStatus: null });
+  prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
+  prisma.ledger_entries.findFirst.mockResolvedValue(null);
+  redis.set.mockResolvedValue("OK");
+  redis.del.mockResolvedValue(1);
+  redis.eval.mockResolvedValue(1);
+  resolveProvider.mockReturnValue({
+    ok: true,
+    provider: { name: "stripe", refund: async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }) },
+  });
+});
+
+it("a decision that loses the row does not overwrite it, and records the money it moved", async () => {
+  // The other writer got there between the read and the write.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  // The write is pinned to the row this decision read: its status, and a case that
+  // is still undecided. Without those the loser matches the row it lost and
+  // overwrites it, whatever the fake says the count is.
+  const guarded = prisma.__tx.order_cases.updateMany.mock.calls[0][0].where;
+  expect(guarded).toMatchObject({ id: "case-1", status: "awaiting_seller" });
+  expect(JSON.stringify(guarded)).toContain("decidedAt");
+  // Nothing of the case or the order's case fields was written by the loser.
+  expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
+  expect(prisma.__tx.orders.update).not.toHaveBeenCalled();
+  // The provider refund it issued is on the ledger under its own key.
+  expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+  expect(prisma.__tx.ledger_entries.create.mock.calls[0][0].data.idempotencyKey).toBe("case-refund-case-1");
+  // And the claim went back, so the case is not left locked.
+  expect(redis.eval).toHaveBeenCalled();
+});
+
+it("a decision that loses to the same decision treats the duplicate as already recorded", async () => {
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+  prisma.__tx.ledger_entries.create.mockRejectedValueOnce(duplicateKey());
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  expect(result.message).toContain("already on the ledger");
+  // The winner's row is the record, so the loser does not add to the order's total.
+  expect(prisma.__tx.orders.update).not.toHaveBeenCalled();
+});
+
+it("a reopened case that moves again under a decision is recorded under its own generation", async () => {
+  // The case was reopened before this decision read it, so its key carries the
+  // generation; a second reopen in the window moves the row again.
+  prisma.order_cases.findUnique.mockResolvedValue({
+    ...openCase,
+    reopenedAt: new Date("2026-03-04T09:00:00Z"),
+  });
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  expect(prisma.__tx.ledger_entries.create.mock.calls[0][0].data.idempotencyKey).toBe(
+    "case-refund-case-1-1772614800000",
+  );
+});
+
+it("a decision that lands while a case is being reopened does not reopen the decided case", async () => {
+  // The decision gets there between the reopen's read and its write.
+  prisma.order_cases.findUnique.mockResolvedValue({
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date("2026-03-04T09:00:00Z"),
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 30_00,
+  });
+  // The reservation is there to take back, so the reopen reaches its write and the
+  // write is what loses - which is the case under test.
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "manual_pending" });
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const r = res();
+  await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+  expect(r.status).toHaveBeenCalledWith(409);
+  expect(r.json.mock.calls[0][0].message).toContain("changed while it was being reopened");
+  // Pinned to the row the admin read: its status and the decidedAt it carried.
+  const reopenWhere = prisma.__tx.order_cases.updateMany.mock.calls[0][0].where;
+  expect(reopenWhere).toMatchObject({ id: "case-1", status: "decided" });
+  expect(reopenWhere.decidedAt).toBeInstanceOf(Date);
+  // The reopen wrote nothing that stands: no reopened event, and no change to the
+  // case row. A skipped-release event written earlier in the transaction rolls back
+  // with it, which the fake cannot show - it records the call either way - so what
+  // is asserted here is the event that would mean the reopen happened.
+  expect(
+    prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),
+  ).toHaveLength(0);
+});
+
+it("refuses to reopen a case whose money has already gone back", async () => {
+  // A card refund decided this case. Reopening would clear decidedAt and move the
+  // generation, so the next decision would compute a fresh refund key and the
+  // provider would pay again - two payments, both recorded, nothing looking wrong.
+  prisma.order_cases.findUnique.mockResolvedValue({
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date("2026-03-04T09:00:00Z"),
+    refundStatus: "refunded",
+    decisionAmountMinor: 80_00,
+  });
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
+
+  const r = res();
+  await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+  expect(r.status).toHaveBeenCalledWith(409);
+  expect(r.json.mock.calls[0][0].message).toContain("A reversal has to happen first");
+  expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
+});
+
+it("still reopens a cash case, whose amount is a reservation and not money that went out", async () => {
+  prisma.order_cases.findUnique.mockResolvedValue({
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date("2026-03-04T09:00:00Z"),
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 30_00,
+  });
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "manual_pending" });
+
+  const r = res();
+  await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+  expect(r.status).toHaveBeenCalledWith(200);
+  // The case row was written, whichever shape the write takes.
+  const writes =
+    prisma.__tx.order_cases.updateMany.mock.calls.length +
+    prisma.__tx.order_cases.update.mock.calls.length;
+  expect(writes).toBeGreaterThan(0);
+});

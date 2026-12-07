@@ -3,7 +3,7 @@
 // money the order still counts as refunded for nothing, and it is recorded.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn() },
+    order_cases: { update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
   };
@@ -48,6 +48,8 @@ beforeEach(() => {
   prisma.order_cases.findUnique.mockResolvedValue({ ...decidedCashCase });
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00 });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  // The case write is guarded: it lands only if the row is still the one read.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("reopening a cash case", () => {
@@ -61,28 +63,38 @@ describe("reopening a cash case", () => {
     });
     expect(r.status).toHaveBeenCalledWith(200);
     expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: true });
+    // The reopen writes only the row the admin read: its status and the decidedAt
+    // it carried. A decision landing in the window changes both, so a loosened
+    // matcher here would let an unguarded write through unnoticed.
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: { id: "case-1", status: "decided", decidedAt: decidedCashCase.decidedAt },
+      data: expect.objectContaining({ status: "open", decidedAt: null }),
+    });
     expect(prisma.__tx.case_events.create).not.toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "reservation_release_skipped" }),
     });
   });
 
-  it("records the skipped release when the order no longer holds the amount", async () => {
-    // The hold is gone - a settlement recorded elsewhere, or a release that already
-    // ran. Reopening still has to happen, but the amount stays counted against the
-    // order, so the case says so instead of leaving it in a boolean.
+  it("does not reopen when the reservation cannot be released", async () => {
+    // The hold is not there to take back - a settlement recorded elsewhere, or a
+    // release that already ran. Reopening anyway would clear the case's refundStatus
+    // while the order still counted the amount, and the next reopen of that case
+    // would be refused for money that never left, with no route able to take the
+    // hold off. So the reopen fails closed and says what stopped it.
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 0 });
     const r = res();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
 
-    // No write here releases the reservation; the one updateMany is the queue
-    // clear for the hand refund the reopened case no longer owes.
     const reservationWrites = prisma.__tx.orders.updateMany.mock.calls.filter(
       ([arg]: any) => "refundedMinor" in (arg?.data ?? {})
     );
     expect(reservationWrites).toHaveLength(0);
-    expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: false });
-    expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ kind: "reservation_release_skipped", amountMinor: 30_00 }),
-    });
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json.mock.calls[0][0].message).toContain("could not be released");
+    // Nothing of the reopen stands: no reopened event, and no case write.
+    expect(
+      prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),
+    ).toHaveLength(0);
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
   });
 });

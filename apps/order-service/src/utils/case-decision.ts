@@ -19,6 +19,7 @@ import { isCashOnDelivery } from "./payment-method";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
+import { unset } from "@packages/libs/mongo/unset";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
 import { orderRef } from "./help-request-answer";
@@ -611,8 +612,20 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               });
             }
           }
-          await tx.order_cases.update({
-        where: { id: input.caseId },
+          // The case row is written only if it is still the row this decision read.
+          // The Redis claim makes two decisions on one case unlikely, but it is a
+          // lease with a TTL and it is not the record: a reopen can land between
+          // the read and this write, clear decidedAt and move the generation, and
+          // an unconditional write here would then mark the reopened case decided
+          // with a decision made for the round that ended. Pinning the status, an
+          // undecided case and the generation means the loser matches nothing.
+          const moved = await tx.order_cases.updateMany({
+        where: {
+          id: input.caseId,
+          status: existing.status,
+          ...((existing as any).reopenedAt ? { reopenedAt: (existing as any).reopenedAt } : {}),
+          AND: [unset("decidedAt")],
+        },
         data: {
           status: "decided",
           decidedAt: now,
@@ -631,6 +644,16 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           fundsReleasedAt: now,
         },
       });
+      if (moved?.count !== 1) {
+        // Lost the row. The transaction is left with nothing written - the refund
+        // record above rolls back with it - and the caller records what its own
+        // provider call moved in a fresh transaction, keyed by the refund key it
+        // already computed. See the catch below.
+        throw Object.assign(
+          new Error(`case ${input.caseId} was decided or reopened while this decision was being written`),
+          { code: "CASE_MOVED" },
+        );
+      }
       await tx.case_events.create({
         data: {
           caseId: input.caseId,
@@ -712,6 +735,63 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       break;
     }
   } catch (error: any) {
+    if (error?.code === "CASE_MOVED") {
+      // This decision lost the case row to a decision or a reopen that landed
+      // first. The case is not touched again here, and neither are the order's
+      // case fields. What may still need doing is recording money this decision's
+      // own provider call moved: the refund key it computed is what decides
+      // whether that is already on the ledger.
+      //
+      // A fresh transaction, because the failed one wrote nothing and a unique
+      // violation has to be an answer rather than an abort: the ledger row is
+      // written first, so a conflict rolls back before refundedMinor is touched.
+      // The two outcomes are both correct - the row is written because the money
+      // this decision moved was not recorded yet, or it conflicts because the
+      // winner recorded the same key, which means exactly one payment happened.
+      let recordedElsewhere: "recorded" | "already_recorded" | "nothing_moved" = "nothing_moved";
+      if (check.refunds && refundStatus !== "manual_pending") {
+        try {
+          await prisma.$transaction(async (tx: any) => {
+            await tx.ledger_entries.create({
+              data: {
+                orderId: existing.orderId,
+                caseId: input.caseId,
+                account: "platform",
+                entryType: "refund",
+                amountMinor: check.amountMinor,
+                currency: "EGP",
+                direction: "debit",
+                reference: providerReference ?? null,
+                idempotencyKey: refundKey,
+              },
+            });
+            await recordRefundedMinor({
+              tx,
+              orderId: existing.orderId,
+              amountMinor: check.amountMinor,
+              orderTotalMinor: orderTotalMinorOf(order.total),
+              moneyMoved: true,
+            });
+          });
+          recordedElsewhere = "recorded";
+        } catch (recordError: any) {
+          if (!isDuplicateKey(recordError)) throw recordError;
+          recordedElsewhere = "already_recorded";
+        }
+      }
+      await release();
+      return {
+        ok: false,
+        code: 409,
+        reason: "decided_elsewhere",
+        message:
+          recordedElsewhere === "recorded"
+            ? "Another decision or a reopen reached this case first, so this one was not applied. The refund it issued was recorded against the case, and the case itself was left as the other writer left it."
+            : recordedElsewhere === "already_recorded"
+              ? "Another decision or a reopen reached this case first, so this one was not applied. The refund it issued is already on the ledger under the same key, so only one payment happened."
+              : "Another decision or a reopen reached this case first, so this one was not applied. Nothing changed and no money moved.",
+      };
+    }
     // Nothing was written, so the case is still open and the claim is given back.
     // What to say depends on whether money moved: a refunding outcome reaches the
     // provider before this transaction, so its failure can mean a refund exists
