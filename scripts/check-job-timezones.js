@@ -50,12 +50,17 @@ const splitArgs = (text, openIndex) => {
   let depth = 0;
   let current = "";
   let quote = null;
+  let escaped = false;
   for (let i = openIndex; i < text.length; i += 1) {
     const ch = text[i];
-    const escaped = text[i - 1] === "\\";
     if (quote) {
       current += ch;
-      if (ch === quote && !escaped) quote = null;
+      // The escape state is carried forward rather than read one character behind:
+      // a string ending in a backslash would otherwise make its closing quote look
+      // escaped and swallow the rest of the call.
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
       continue;
     }
     if (ch === '"' || ch === "'" || ch === "`") {
@@ -113,10 +118,19 @@ const fixedHour = (cron) => {
   return /^\d+$/.test(hour) || /^\d+(,\d+)+$/.test(hour) || /^\d+-\d+$/.test(hour) || /^\*\/\d+$/.test(hour);
 };
 
+// A cron can be written in any of the three quotes. A template literal with an
+// interpolation cannot be read statically, and saying so is the difference
+// between a check that reports what it could not decide and one that skips the
+// call entirely.
+const UNRESOLVED = Symbol("unresolved-expression");
+
 const expression = (call) => {
   const raw = (call.args[1] ?? "").trim();
-  const quoted = raw.match(/^['"](.+?)['"]$/);
-  return quoted ? quoted[1].trim() : null;
+  const quoted = raw.match(/^(['"`])([\s\S]*)\1$/);
+  if (!quoted) return null;
+  const value = quoted[2].trim();
+  if (quoted[1] === "`" && value.includes("${")) return UNRESOLVED;
+  return value;
 };
 
 const scanJobTimezones = (root) => {
@@ -134,21 +148,30 @@ const scanJobTimezones = (root) => {
       });
     }
   }
+  const unresolved = [];
   const offenders = calls
     .filter((call) => {
       const cron = expression(call);
-      return cron !== null && fixedHour(cron) && !namesAClock(call);
+      if (cron === UNRESOLVED) {
+        unresolved.push(`${call.file}:${call.line} cron is a template literal this scan cannot read`);
+        return false;
+      }
+      return typeof cron === "string" && fixedHour(cron) && !namesAClock(call);
     })
-    .map((call) => `${call.file}:${call.line} ${expression(call)}`);
-  return { files: files.map((f) => path.relative(root, f)), calls, offenders };
+    .map((call) => `${call.file}:${call.line} ${String(expression(call))}`);
+  return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved };
 };
 
-module.exports = { scanJobTimezones, splitArgs, fixedHour, namesAClock, expression, codeOnly };
+module.exports = { scanJobTimezones, splitArgs, fixedHour, namesAClock, expression, codeOnly, UNRESOLVED };
 
 if (require.main === module) {
   const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
-  const { files, calls, offenders } = scanJobTimezones(root);
+  const { files, calls, offenders, unresolved } = scanJobTimezones(root);
   console.log(`job timezones: ${files.length} job files, ${calls.length} scheduled calls`);
+  if (unresolved.length) {
+    console.log(`${unresolved.length} call(s) this scan could not decide:`);
+    for (const u of unresolved) console.log(`  ? ${u}`);
+  }
   if (offenders.length) {
     console.error(`${offenders.length} fixed-hour job(s) name no clock:`);
     for (const o of offenders) console.error(`  ${o}`);

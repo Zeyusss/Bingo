@@ -99,11 +99,33 @@ describe("the fixture trees", () => {
       "apps/demo-service/src/jobs/deep/nested.job.ts:4",
       "apps/demo-service/src/jobs/multihour.job.ts:3",
       "apps/demo-service/src/jobs/step.job.ts:3",
+      "apps/demo-service/src/jobs/templateCron.job.ts:4",
     ]);
+  });
+
+  it("reports a cron in a template literal, rather than skipping it in silence", () => {
+    const { offenders } = scanJobTimezones(offending);
+
+    expect(offenders.some((entry) => entry.includes("templateCron.job.ts"))).toBe(true);
+  });
+
+  it("lists a template literal it cannot read as undecided", () => {
+    const { unresolved } = scanJobTimezones(offending);
+
+    expect(unresolved.some((entry) => entry.includes("templateInterpolated.job.ts"))).toBe(true);
   });
 
   it("reports nothing where the fixed-hour job names its clock", () => {
     expect(scanJobTimezones(clean).offenders).toEqual([]);
+  });
+
+  it("keeps an options object whose string ends in a backslash", () => {
+    const { offenders, calls } = scanJobTimezones(clean);
+    const escaped = calls.find((c) => (c.args[0] ?? "").includes("demo-escaped"));
+
+    expect(offenders).toEqual([]);
+    expect(escaped?.args.length).toBe(4);
+    expect(namesAClock(escaped as never)).toBe(true);
   });
 });
 
