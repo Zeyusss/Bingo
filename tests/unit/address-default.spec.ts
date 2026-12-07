@@ -48,7 +48,7 @@ const makeRes = () => {
 const body = {
   label: "Home",
   name: "Zeyad",
-  phone: "01068914750",
+  phone: "01000000000",
   street: "1 Nile St",
   city: "Bilbeis",
   state: "Sharqia",

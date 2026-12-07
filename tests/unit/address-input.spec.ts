@@ -2,7 +2,7 @@
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 import { checkAddressInput } from "../../apps/auth-service/src/controllers/auth/addresses";
 
-const ok = { label: "Home", name: "A", phone: "+201068914750", street: "S", city: "C", state: "X", zip: "1", country: "EG" };
+const ok = { label: "Home", name: "A", phone: "+201000000000", street: "S", city: "C", state: "X", zip: "1", country: "EG" };
 
 it("accepts a normal address", () => expect(checkAddressInput(ok, true)).toBeNull());
 it("refuses an unknown label", () => expect(checkAddressInput({ ...ok, label: "Castle" }, true)).toMatch(/label/));
@@ -28,8 +28,8 @@ describe("address phone format", () => {
     }
   });
   it("accepts a normal number, on add and on edit", () => {
-    expect(checkAddressInput({ ...base, phone: "+201068914750" }, true)).toBeNull();
-    expect(checkAddressInput({ phone: "201068914750" }, false)).toBeNull();
+    expect(checkAddressInput({ ...base, phone: "+201000000000" }, true)).toBeNull();
+    expect(checkAddressInput({ phone: "201000000000" }, false)).toBeNull();
     expect(checkAddressInput({ phone: "12" }, false)).toBe("Invalid phone number format");
   });
 });
