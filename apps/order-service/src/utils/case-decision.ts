@@ -534,6 +534,24 @@ const completeTheOrderTheCaseKept = async (input: {
     if (fresh.status !== "pending_payment") {
       return record(`the order is ${fresh.status}, so it is not waiting for a completion`);
     }
+    // What this proves is that no payment was ever attempted for this order, and
+    // that is all it proves: paymentIntentId is written when the intent is
+    // created, so a null one means no intent exists - not that a payment failed.
+    // An intent that was created and then declined, or left in requires_action by
+    // an abandoned 3DS challenge, still carries its id here and is not this case.
+    // The shape this refuses is the one a broken checkout leaves: a card order is
+    // created in pending_payment and has its intent stamped in the same request,
+    // so a pending_payment order with no intent is a checkout that broke between
+    // those two writes, and completing it wrote Paid with no payment reference
+    // and paid the seller for a payment nobody ever started.
+    // Cash on delivery is not a carve-out here and does not need one: those
+    // orders are created Pending, and the status check above refuses them before
+    // this line.
+    if (!fresh.paymentIntentId) {
+      return record(
+        "the order records no payment: it carries no payment intent, so nothing was ever charged for it",
+      );
+    }
     if (!fresh.userId) {
       return record("the order has no buyer recorded, so completion has nothing to file the cart and the coupon against");
     }
