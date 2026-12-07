@@ -665,11 +665,21 @@ export type TopSellingProducts = {
   items: TopSellingProductRow[];
   // Over every product in the shop with a sale, not just the five rows above:
   // the card that prints these totals the whole shop, and the rows are a top
-  // five. It is gross - refunded orders stay in `saleOrderWhere` - and the card's
-  // label says so (row 293).
+  // five. It is net of refunds - a refunded order keeps `Paid`, so a sum over
+  // `saleOrderWhere` alone would carry money that went back - and `refundsTotal`
+  // is the part subtracted, so the card can name it. Zeyad settled the basis on
+  // 7 Dec: net, with the refunds it took out shown beside it.
   totalRevenue: number;
   totalSold: number;
   productsWithSales: number;
+  // What went back on those same orders, so the card can name it beside the net
+  // figure. Refunds live on the order (orders.refundedMinor), never on a line, so
+  // this is the gross value of the shop's sold lines minus what they kept.
+  refundsTotal: number;
+  // The same lines before anything went back, so the card states the figure it
+  // subtracted from instead of making the reader add the two numbers themselves -
+  // and so this response carries the same pair the payments summary does (row 407).
+  grossRevenue: number;
 };
 
 const NO_TOP_SELLING: TopSellingProducts = {
@@ -677,6 +687,8 @@ const NO_TOP_SELLING: TopSellingProducts = {
   totalRevenue: 0,
   totalSold: 0,
   productsWithSales: 0,
+  refundsTotal: 0,
+  grossRevenue: 0,
 };
 
 export async function fetchShopTopSellingProducts(
@@ -715,6 +727,13 @@ export async function fetchShopTopSellingProducts(
       productId: true,
       quantity: true,
       price: true,
+      // What the line's order kept, so the line can be read net. A refund is
+      // recorded on the order and nowhere on the line (orders.refundedMinor,
+      // schema.prisma:516), so a line's share of what went back is its value
+      // times the fraction its order kept. There is no per-line refund column to
+      // read instead, and any other split would be a second arithmetic for the
+      // same money.
+      order: { select: { id: true, ...NET_MONEY_SELECT } },
     },
   });
 
@@ -724,16 +743,28 @@ export async function fetchShopTopSellingProducts(
       (sum, item) => sum + (item.quantity || 0),
       0,
     );
-    const revenue = items.reduce(
+    const gross = items.reduce(
       (sum, item) => sum + (item.price || 0) * (item.quantity || 0),
       0,
     );
+    const revenue = items.reduce((sum, item) => {
+      const line = (item.price || 0) * (item.quantity || 0);
+      const orderTotal = Number(item.order?.total ?? 0);
+      // The fraction of the order that survived its refunds. An order whose
+      // total is not a positive number cannot be split, so it keeps nothing.
+      const kept =
+        orderTotal > 0
+          ? Math.max(0, Math.min(1, netRevenueOf(item.order) / orderTotal))
+          : 0;
+      return sum + line * kept;
+    }, 0);
 
     return {
       id: product.id,
       name: product.title,
       totalSold,
       revenue,
+      refunded: gross - revenue,
       rating: product.ratings || 0,
       image: product.images[0]?.url,
       category: product.category,
@@ -748,5 +779,7 @@ export async function fetchShopTopSellingProducts(
     totalRevenue: sold.reduce((sum, product) => sum + product.revenue, 0),
     totalSold: sold.reduce((sum, product) => sum + product.totalSold, 0),
     productsWithSales: sold.length,
+    refundsTotal: sold.reduce((sum, product) => sum + product.refunded, 0),
+    grossRevenue: sold.reduce((sum, product) => sum + product.revenue + product.refunded, 0),
   };
 }

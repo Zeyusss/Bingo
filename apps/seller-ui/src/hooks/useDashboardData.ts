@@ -60,6 +60,12 @@ export interface TopSellingResult {
   totalRevenue: number;
   totalSold: number;
   productsWithSales: number;
+  // The card names the refunds it subtracted and the gross it subtracted them
+  // from, so both have to be on the type: reading them off a response that did not
+  // declare them is a compile error waiting for the first typecheck. The server
+  // always sends both, so they are required rather than optional.
+  refundsTotal: number;
+  grossRevenue: number;
 }
 
 export interface ShopStatsData {

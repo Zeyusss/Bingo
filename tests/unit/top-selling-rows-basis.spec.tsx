@@ -1,13 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-// Row 293, the half #819 leaves standing: the card's header and its stat tile
-// name the basis of the total, and the five product rows below them print money
-// over the same gross set with no label at all. A caption on the totals does not
-// travel down to the rows, so one card ends up half-labelled.
+// Row 293: the card's header and its stat tile name the basis of the total, and
+// the five product rows below them print money over the same set with no label
+// at all. A caption on the totals does not travel down to the rows, so one card
+// ends up half-labelled.
 //
-// The words are #819's ("paid orders, before refunds") rather than a second
-// shorter spelling, so the card has one phrase for one basis.
+// The basis is net of refunds (settled 7 Dec), so the words now name the refunds
+// the figure has already had taken out rather than the gross set #819 settled.
 const state: { current: any } = { current: null };
 
 jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
@@ -39,6 +39,7 @@ beforeEach(() => {
       totalRevenue: 42000,
       totalSold: 90,
       productsWithSales: 9,
+      refundsTotal: 1200,
     },
     isLoading: false,
     error: null,
@@ -52,7 +53,9 @@ describe("TopSellingProducts row basis", () => {
   it("names the basis of the per-product figures, in the same words as the totals", () => {
     render(<TopSellingProducts />);
     const label = caption();
-    expect(label?.textContent ?? "").toContain("paid orders, before refunds");
+    expect(label?.textContent ?? "").toContain(
+      "paid orders, net of refunds allocated by line value",
+    );
   });
 
   it("says it once for the list, not once per row", () => {
