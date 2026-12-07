@@ -152,9 +152,11 @@ export const sellerDetailSelect = () => ({
     select: {
       ...SHOP_DETAIL_VIEW,
       // refundedMinor and refundStatus are read by the handler's net total and
-      // dropped by the response view, like the rest of this select.
+      // dropped by the response view, like the rest of this select. userId is
+      // read for the distinct-buyer count and dropped the same way (row 422).
       orders: {
         select: {
+          userId: true,
           total: true,
           status: true,
           isDeleted: true,
