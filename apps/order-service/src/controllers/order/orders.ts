@@ -2541,6 +2541,26 @@ export const getOrderDetails = async (
         : Promise.resolve(null),
     ]);
 
+    // What the case knows about this refund and the order's own status cannot
+    // say: whether the money was handed over in cash rather than sent back to a
+    // card, and whether a provider refund failed while the order still reads Paid
+    // with no refund line at all. Read here, beside the order, because the buyer's
+    // page renders both from this response.
+    const [refundLedgerRow, refundCase] =
+      audience === "buyer"
+        ? await Promise.all([
+            prisma.ledger_entries.findFirst({
+              where: { orderId, entryType: "cod_settlement" },
+              select: { id: true },
+            }),
+            prisma.order_cases.findFirst({
+              where: { orderId },
+              orderBy: { openedAt: "desc" },
+              select: { refundStatus: true },
+            }),
+          ])
+        : [null, null];
+
     // The snapshot is a Json blob written at checkout: it is narrowed the same
     // way the address row is, so the fallback cannot carry more than the row.
     const finalShippingAddress =
@@ -2570,6 +2590,16 @@ export const getOrderDetails = async (
         items,
         shippingAddress: finalShippingAddress,
         couponCode: coupon ? pickFields(coupon, ORDER_COUPON_VIEW) : null,
+        // Beside the three refund states rather than a fourth: `refundStatusOf`
+        // maps an unknown status to null, so a new value there would render
+        // nothing - the bug this row is about. The method says how the money went
+        // back; a failed case says the automatic refund did not happen.
+        ...(audience === "buyer"
+          ? {
+              refundMethod: refundLedgerRow ? "cash" : "card",
+              refundFailed: refundCase?.refundStatus === "failed",
+            }
+          : {}),
         ...(audience === "admin" ? { user: pickAdminDetailBuyer(adminBuyer) } : {}),
       },
     });

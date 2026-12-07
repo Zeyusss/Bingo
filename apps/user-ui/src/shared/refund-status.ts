@@ -12,6 +12,19 @@ type OrderRefund = {
   status?: string | null;
   refundStatus?: string | null;
   paymentMethod?: string | null;
+  /**
+   * How the money went back, when the server can say. A hand payout is cash
+   * handed over at a counter: no statement will show it, and the card sentence
+   * ("5 to 10 business days") is a promise nobody can keep. Absent means the
+   * card wording, which is what every row carried before this field existed.
+   */
+  refundMethod?: "card" | "cash" | null;
+  /**
+   * The case's automatic refund failed. The order can still read Paid with no
+   * refund status at all in that case, so this is the only thing on the payload
+   * that can carry the line - it is not a fourth refund status.
+   */
+  refundFailed?: boolean | null;
 };
 
 /**
@@ -55,8 +68,13 @@ export const orderAfterCancel = <T extends OrderRefund>(order: T, refund: Cancel
 // at all - so it must never read as money on its way. The reconciliation job
 // retries and marks the refund "manual" after a day, which is why the line can
 // promise the team takes over within a day (apps/order-service/src/jobs/order-lifecycle.job.ts).
-export const refundLine = (status: RefundStatus): string => {
+export const refundLine = (status: RefundStatus, method?: "card" | "cash" | null): string => {
   if (status === "refunded") {
+    // Cash handed over has no payment method and no statement: the card sentence
+    // here would have the buyer watching a statement for money already in hand.
+    if (method === "cash") {
+      return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
+    }
     return "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank.";
   }
   if (status === "pending") {
@@ -64,6 +82,17 @@ export const refundLine = (status: RefundStatus): string => {
   }
   return "It could not be refunded automatically. Our team has been told and will review it.";
 };
+
+/**
+ * The line for a refund that failed at the provider while the order still reads
+ * Paid, or null when there is no failure to report. Kept beside `refundLine`
+ * rather than as a fourth `RefundStatus`: `refundStatusOf` maps an unknown status
+ * to null, so a new status would render nothing at all.
+ */
+export const refundFailedLine = (order: OrderRefund): string | null =>
+  order.refundFailed === true
+    ? "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet."
+    : null;
 
 /** A short label, for the order list. */
 export const refundLabel = (status: RefundStatus): string => {

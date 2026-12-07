@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
-import { orderAfterCancel, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { orderAfterCancel, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
@@ -47,6 +47,10 @@ const page = () => {
   // Null unless this order is cancelled, was paid online, and carries a refund
   // state worth telling the buyer about.
   const refundState = order ? refundStatusOf(order) : null;
+  // The case's automatic refund failed and the order still reads Paid: there is
+  // no refund status to render, so without this the page shows a paid order and
+  // says nothing about money that never came back.
+  const refundFailure = order ? refundFailedLine(order) : null;
   // Null unless a card attempt on this order failed and the order is still
   // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
   const decline = order ? paymentDeclineOf(order) : null;
@@ -449,7 +453,7 @@ const page = () => {
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">
-              {refundLine(refundState)}
+              {refundLine(refundState, order.refundMethod)}
               {refundState === "manual" && (
                 <>
                   {" "}If you have questions,{" "}
@@ -460,6 +464,12 @@ const page = () => {
                 </>
               )}
             </span>
+          </p>
+        )}
+        {refundFailure && !refundState && (
+          <p>
+            <span className="font-semibold">Refund:</span>{" "}
+            <span className="font-medium">{refundFailure}</span>
           </p>
         )}
         {order.discountAmount > 0 && (
