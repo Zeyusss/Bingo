@@ -15,6 +15,7 @@ import { execFileSync, spawn } from "child_process";
 import { randomBytes } from "node:crypto";
 
 const BUNDLE = "node_modules/.cache/reconcile-jobs-entry.mjs";
+const CARD_LOCK = "cron-lock:order-card-delivery";
 
 // See tests/e2e/README.md: esm plus external packages, or the bundle dies on a
 // dynamic require inside kafkajs.
@@ -50,10 +51,15 @@ const findOne = async (prisma, collection, id) => {
   const r = await prisma.$runCommandRaw({ find: collection, filter: { _id: { $oid: id } }, limit: 1 });
   return r.cursor.firstBatch[0];
 };
+const find = async (prisma, collection, filter) => {
+  const r = await prisma.$runCommandRaw({ find: collection, filter, limit: 20 });
+  return r.cursor.firstBatch;
+};
+
 const remove = (prisma, collection, filter) =>
   prisma.$runCommandRaw({ delete: collection, deletes: [{ q: filter, limit: 0 }] });
 
-export const reconcileJobChecks = async ({ check, expect, prisma, run }) => {
+export const reconcileJobChecks = async ({ check, expect, prisma, redis, run }) => {
   build();
 
   await check("reconcile: a counter the job can repair is repaired, and the admin is not told, because there is nothing to tell", async () => {
@@ -112,6 +118,83 @@ export const reconcileJobChecks = async ({ check, expect, prisma, run }) => {
     } finally {
       await remove(prisma, "coupon_redemptions", { $or: [{ couponId }, { note: "no couponId at all" }] });
       await remove(prisma, "discount_codes", { _id: { $oid: couponId } });
+    }
+  });
+
+  // The card-delivery sweep is the instrument that makes a stuck card order
+  // visible: the seller is reminded while the order waits, and the admin is
+  // named once it is a week old. Nothing about it moves money, which is exactly
+  // why a silent failure would sit unnoticed - so the check pins the two
+  // notifications and pins that the order itself was not touched.
+  await check("card delivery: the seller is reminded, the admin is named, and the order is left exactly as it was", async () => {
+    const shopId = oid();
+    const sellerId = oid();
+    const adminId = oid();
+    const orderId = oid();
+    const eightDaysAgo = { $date: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() };
+    try {
+      // The card sweep takes the cron lock, so a lock left by an earlier run
+      // would make this one skip - and a skipped run must never read as a pass,
+      // which is why the result is asserted to be a run rather than a skip.
+      await redis.del(CARD_LOCK);
+      await insert(prisma, "shops", [{
+        _id: { $oid: shopId }, name: `E2E Card Shop ${run}`, slug: `e2e-card-shop-${run}`,
+        sellerId: { $oid: sellerId },
+        category: [], address: "e2e", createdAt: eightDaysAgo, updatedAt: eightDaysAgo,
+      }]);
+      await insert(prisma, "users", [
+        { _id: { $oid: sellerId }, email: `card-seller-${run}@bingo.test`, role: "seller", createdAt: eightDaysAgo, updatedAt: eightDaysAgo },
+        { _id: { $oid: adminId }, email: `card-admin-${run}@bingo.test`, role: "admin", createdAt: eightDaysAgo, updatedAt: eightDaysAgo },
+      ]);
+      await insert(prisma, "orders", [{
+        _id: { $oid: orderId },
+        shopId: { $oid: shopId },
+        userId: { $oid: sellerId },
+        products: [],
+        total: 100,
+        status: "Paid",
+        paymentMethod: "Credit Card",
+        isDeleted: false,
+        createdAt: eightDaysAgo,
+        updatedAt: eightDaysAgo,
+      }]);
+
+      const { result } = await runJob("card");
+      expect(result.skipped !== true, "the run skipped: the cron lock was still held, so nothing was measured");
+      const details = result.details ?? {};
+
+      expect(details.reminded >= 1, `the run reminded ${details.reminded} sellers, expected at least the one seeded here`);
+      expect(details.overdue >= 1, `the run counted ${details.overdue} overdue card orders, expected at least the one seeded here`);
+
+      const sellerNotes = await find(prisma, "notifications", { receiverId: { $oid: sellerId } });
+      expect(
+        sellerNotes.some((n) => /not marked delivered/.test(n.message) && n.redirect_link === `/order/${orderId}`),
+        `the seller was not reminded about this order: ${JSON.stringify(sellerNotes.map((n) => n.title))}`,
+      );
+
+      const adminNotes = await find(prisma, "notifications", { receiverId: { $oid: adminId } });
+      expect(
+        adminNotes.some((n) => /not marked delivered/.test(n.message) && n.redirect_link === "/dashboard/orders"),
+        `the admin was not told about the overdue card orders: ${JSON.stringify(adminNotes.map((n) => n.title))}`,
+      );
+
+      const after = await findOne(prisma, "orders", orderId);
+      expect(after.status === "Paid", `the run changed the order status to ${after.status}`);
+      expect(after.deliveryStatus === undefined || after.deliveryStatus === null, `the run marked the order ${after.deliveryStatus}`);
+
+      // A second run the same day must not repeat either notice: the sweep runs
+      // hourly and the digest is daily.
+      await redis.del(CARD_LOCK);
+      const again = await runJob("card");
+      expect((again.result.details ?? {}).reminded === 0, `a second run the same day reminded ${again.result.details?.reminded} sellers again`);
+      const sellerAfter = await find(prisma, "notifications", { receiverId: { $oid: sellerId } });
+      expect(sellerAfter.length === sellerNotes.length, `the second run added ${sellerAfter.length - sellerNotes.length} more seller notices`);
+    } finally {
+      await redis.del(CARD_LOCK);
+      await remove(prisma, "notifications", { $or: [{ receiverId: { $oid: sellerId } }, { receiverId: { $oid: adminId } }] });
+      await remove(prisma, "orders", { _id: { $oid: orderId } });
+      await remove(prisma, "shops", { _id: { $oid: shopId } });
+      await remove(prisma, "users", { $or: [{ _id: { $oid: sellerId } }, { _id: { $oid: adminId } }] });
     }
   });
 };

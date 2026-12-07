@@ -2823,7 +2823,7 @@ if (MODE !== "early") {
 if (MODE !== "early") {
   await refundReconcileChecks({ check, expect, prisma, stripeStub, run, state });
   await couponClaimRaceChecks({ check, expect, run });
-  await reconcileJobChecks({ check, expect, prisma, run });
+  await reconcileJobChecks({ check, expect, prisma, redis, run });
 }
 
 // ---------- summary ----------

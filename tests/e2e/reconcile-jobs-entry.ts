@@ -14,6 +14,7 @@
 //    a hung entry is a CI timeout instead of a red test.
 import { PrismaClient } from '@prisma/client';
 import {
+  checkCardDelivery,
   runCouponUsageReconcile,
   runReservedStockReconcile,
 } from '../../apps/order-service/src/jobs/order-lifecycle.job';
@@ -37,7 +38,9 @@ const logger = {
     const result =
       kind === 'stock'
         ? await runReservedStockReconcile({ prisma, logger, alert })
-        : await runCouponUsageReconcile({ prisma, logger, alert });
+        : kind === 'card'
+          ? await checkCardDelivery()
+          : await runCouponUsageReconcile({ prisma, logger, alert });
     // Written synchronously and awaited: process.exit() does not wait for a
     // piped stdout to drain, and the flow reads this line.
     await new Promise<void>((resolve) => {
