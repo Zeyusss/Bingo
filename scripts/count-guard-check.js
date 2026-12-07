@@ -741,11 +741,19 @@ function readsCount(code, from, to, varName, destructured) {
   // follow: the result leaves the function. Counted as read, and said so in the
   // known limits.
   const handed = new RegExp("[,(]\\s*" + varName + "\\s*[,)]");
-  if (handed.test(window)) return true;
+  const handAt = window.search(handed);
+  if (handAt >= 0) {
+    const from = Math.max(
+      window.lastIndexOf(";", handAt),
+      window.lastIndexOf("{", handAt),
+      window.lastIndexOf("}", handAt)
+    );
+    if (!LOG_STATEMENT.test(window.slice(from + 1, handAt))) return true;
+  }
   const pattern = new RegExp("(?:^|[^\\w$.])" + varName + "\\s*\\??\\.\\s*count\\b", "g");
   let m;
   while ((m = pattern.exec(window))) {
-    const at = m.index + m[0].length - m[0].trimStart().length;
+    const at = m.index + m[0].lastIndexOf(varName);
     const before = window.slice(0, at);
     const statementStart = Math.max(before.lastIndexOf(";"), before.lastIndexOf("{"), before.lastIndexOf("}"));
     if (LOG_STATEMENT.test(window.slice(statementStart + 1, at))) continue;

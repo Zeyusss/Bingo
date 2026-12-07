@@ -58,6 +58,14 @@ describe("the guarded-write check", () => {
     expect(findings[0].fn).toBe("stampAbandoned");
   });
 
+  it("does not let a log call stand in for reading the count when the count is the first argument", () => {
+    expect(run("caught-count-in-log-argument").findings).toHaveLength(1);
+  });
+
+  it("does not treat handing the whole result to a log call as a read", () => {
+    expect(run("caught-result-in-log").findings).toHaveLength(1);
+  });
+
   it("scopes the count to the call's own result, not the rest of the file", () => {
     const { findings } = run("caught-unrelated-count");
     expect(findings).toHaveLength(1);
