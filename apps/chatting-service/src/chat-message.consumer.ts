@@ -3,6 +3,7 @@ import {createHash} from "crypto";
 import prisma from "@packages/libs/prisma";
 import {Consumer, EachBatchPayload, KafkaMessage} from "kafkajs";
 import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
+import { readMessage } from "@packages/libs/message-read";
 
 interface BufferedMessage {
     conversationId : string;
@@ -98,14 +99,13 @@ const storeMessage = async (msg: BufferedMessage): Promise<boolean> => {
         // The legacy key is taken. Read the row it holds: the same content is the
         // redelivery this key exists to absorb, different content is a second
         // message in the same millisecond.
-        const existing = await prisma.message.findUnique({
+        const existing = await readMessage({
             where: {
                 conversationId_clientMessageId: {
                     conversationId: msg.conversationId,
                     clientMessageId: legacyKey(msg),
                 },
             },
-            select: { content: true },
         });
         if (existing?.content === msg.content) return false;
     }

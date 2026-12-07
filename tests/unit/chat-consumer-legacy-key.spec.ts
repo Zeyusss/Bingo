@@ -22,6 +22,24 @@ jest.mock("@packages/libs/redis/message.redis", () => ({
     `${senderType}:${senderId}:${createdAt}`,
 }));
 
+// The consumer reads the row under the legacy key through the one door
+// (packages/libs/message-read.ts) when that insert is answered by the index, so
+// the store has to answer that read the way Mongo would: by the same unique
+// index, [conversationId, clientMessageId].
+jest.mock("@packages/libs/message-read", () => ({
+  readMessage: jest.fn(async ({ where }: any) => {
+    const key = where?.conversationId_clientMessageId;
+    if (!key) return undefined;
+    return (
+      rows.find(
+        (row) =>
+          row.conversationId === key.conversationId &&
+          row.clientMessageId === key.clientMessageId,
+      ) ?? undefined
+    );
+  }),
+}));
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -40,20 +58,6 @@ jest.mock("@packages/libs/prisma", () => ({
         const row = { id: `m${rows.length + 1}`, ...data };
         rows.push(row);
         return row;
-      }),
-      // The consumer reads the row under the legacy key when that insert is
-      // answered by the index, so the store has to answer that read the way Mongo
-      // would: by the same unique index, [conversationId, clientMessageId].
-      findUnique: jest.fn(async ({ where }: any) => {
-        const key = where?.conversationId_clientMessageId;
-        if (!key) return null;
-        return (
-          rows.find(
-            (row) =>
-              row.conversationId === key.conversationId &&
-              row.clientMessageId === key.clientMessageId,
-          ) ?? null
-        );
       }),
     },
   },
