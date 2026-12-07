@@ -57,3 +57,38 @@ export const limitFromEnv = (name: string, dflt: number) => {
   const v = parseInt(process.env[name] || "", 10);
   return Number.isFinite(v) && v > 0 ? v : dflt;
 };
+
+// The api group used to be one limiter instance mounted over seven services, so
+// a caller had one budget for all of them: spend it on /product and /order,
+// /chatting and the rest refuse the same address, and what the user sees is the
+// site stopping rather than one page being rate-limited.
+//
+// Each mount gets its own bucket now, and the key is the mount - the route
+// class - never the path. A per-path key mints a bucket per id
+// (/order/api/order/<id>), which is no limit at all once the caller can invent
+// keys, plus unbounded keys in redis. The auth limiter's
+// `${ip}:${normalizeRoutePath(req.path)}` is right for login/verify/reset, a
+// fixed handful of paths, and wrong here for that reason.
+export const createApiRouteLimiter = (route: string, skipPaths: string[] = []) =>
+  createRateLimiter(
+    `api-${route}`,
+    60 * 1000,
+    limitFromEnv("RATE_LIMIT_API_MAX", 200),
+    "API rate limit exceeded. Please reduce request frequency.",
+    skipPaths,
+  );
+
+// Per-mount buckets on their own would lift one address's ceiling from 200 a
+// minute to 1,400 across the seven mounts, so a looser per-address backstop
+// stays on the whole group. 600 is three times today's total and still lets two
+// mounts sit at their own 200, which is what keeps one busy mount from starving
+// a quiet one; the alternative that holds the total at 200 gives every mount 28
+// a minute, under what a single page view of that service costs.
+export const createApiBackstopLimiter = (skipPaths: string[] = []) =>
+  createRateLimiter(
+    "api",
+    60 * 1000,
+    limitFromEnv("RATE_LIMIT_API_GLOBAL_MAX", 600),
+    "Too many requests. Please wait a moment before trying again.",
+    skipPaths,
+  );
