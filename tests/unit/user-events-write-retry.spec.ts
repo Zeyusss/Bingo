@@ -71,7 +71,28 @@ jest.mock("@packages/libs/lifecycle", () => ({
 // The real handlers are under test here - a mock of analytics.service would let
 // the batch look fixed while the service still swallowed the error. What fails
 // is the store.
-const store = { failWrites: 0, attempts: 0, writes: 0 };
+const store = { failWrites: 0, attempts: 0, writes: 0, errorCode: "", errorMessage: "" };
+
+// A store failure as Prisma reports one: a message an operator can read and a code
+// that says whether it can be retried. Row 679 is about the code surviving to the
+// log line, so the fake has to be able to carry one.
+const writeConflict = () => {
+  const error: any = new Error(store.errorMessage || "WriteConflict: the write was aborted");
+  if (store.errorCode) error.code = store.errorCode;
+  return error;
+};
+
+// Prisma's own shape, which is what the parked record has to survive: a leading
+// newline, several lines, and the line that says what went wrong at the end.
+//
+// P2025 and not P2002: the user-analytics merge treats a P2002 from the store as "the
+// row appeared, try the update instead" and loops on it (user-analytics-actions.ts),
+// so a P2002 never reaches this path from here. A row that is not there does.
+const PRISMA_P2025 =
+  "\nInvalid `prisma.userAnalytics.updateMany()` invocation in\n" +
+  "/apps/kafka-service/src/main.ts:250:20\n\n" +
+  "An operation failed because it depends on one or more records that were required " +
+  "but not found. No record was found for an update.";
 
 // The shop side, stateful on purpose: whether a retried visit is counted twice
 // depends on the unique-visitor row that guards the increment, and a store that
@@ -107,7 +128,7 @@ jest.mock("@packages/libs/prisma", () => {
         store.attempts += 1;
         if (store.failWrites > 0) {
           store.failWrites -= 1;
-          throw new Error("WriteConflict: the write was aborted");
+          throw writeConflict();
         }
         store.writes += 1;
         buyers.set(data.userId, {
@@ -120,7 +141,7 @@ jest.mock("@packages/libs/prisma", () => {
         store.attempts += 1;
         if (store.failWrites > 0) {
           store.failWrites -= 1;
-          throw new Error("WriteConflict: the write was aborted");
+          throw writeConflict();
         }
         const row = buyers.get(where.userId);
         if (!row) return { count: 0 };
@@ -148,7 +169,7 @@ jest.mock("@packages/libs/prisma", () => {
       create: jest.fn(async ({ data }: any) => {
         if (shop.failAnalyticsWrites > 0) {
           shop.failAnalyticsWrites -= 1;
-          throw new Error("WriteConflict: the write was aborted");
+          throw writeConflict();
         }
         shop.analyticsWrites += 1;
         const row = { ...data, updatedAt: Date.now() };
@@ -162,7 +183,7 @@ jest.mock("@packages/libs/prisma", () => {
     $runCommandRaw: jest.fn(async (command: any) => {
       if (shop.failAnalyticsWrites > 0) {
         shop.failAnalyticsWrites -= 1;
-        throw new Error("WriteConflict: the write was aborted");
+        throw writeConflict();
       }
       // The rows are written back after the command: the writer upserts, so a
       // command can create the row, and a fake that applied it to a throwaway copy
@@ -184,7 +205,7 @@ jest.mock("@packages/libs/prisma", () => {
       create: jest.fn(async ({ data }: any) => {
         if (shop.failVisitorWrites > 0) {
           shop.failVisitorWrites -= 1;
-          throw new Error("WriteConflict: the write was aborted");
+          throw writeConflict();
         }
         const key = `${data.shopId}:${data.userId}`;
         if (shop.visitors.has(key)) {
@@ -239,6 +260,8 @@ beforeEach(() => {
   store.failWrites = 0;
   store.attempts = 0;
   store.writes = 0;
+  store.errorCode = "";
+  store.errorMessage = "";
   buyers.clear();
   shop.visitors.clear();
   shop.analytics.clear();
@@ -307,6 +330,8 @@ it("holds back the events behind a failed one in the same partition", async () =
 
 it("parks an event the store keeps refusing, and names where it went", async () => {
   store.failWrites = 1_000;
+  store.errorCode = "P2025";
+  store.errorMessage = PRISMA_P2025;
   await queueKafkaMessage(event("7", "p1"));
 
   for (let pass = 0; pass < PASSES_TO_BOUND; pass += 1) {
@@ -332,7 +357,15 @@ it("parks an event the store keeps refusing, and names where it went", async () 
   expect(parked.headers["x-origin-partition"]).toBe("0");
   expect(parked.headers["x-origin-offset"]).toBe("7");
   expect(parked.headers["x-attempts"]).toBe("4");
-  expect(parked.headers["x-reason"]).toContain("WriteConflict");
+  // Row 679: the parked record outlives the log line, so it gets the whole message at
+  // its own budget - the constraint line included, which is the part a person reading
+  // it days later needs - with the code on the end.
+  const reason = parked.headers["x-reason"];
+  expect(reason).toContain("Invalid `prisma.userAnalytics.updateMany()` invocation in");
+  expect(reason).toContain("No record was found for an update.");
+  expect(reason.endsWith("(P2025)")).toBe(true);
+  expect(reason).not.toContain("\n");
+  expect(reason).not.toContain("no message");
 
   expect(mockConsumer.commitOffsets).toHaveBeenCalledWith([
     { topic: TOPIC, partition: 0, offset: "8" },
@@ -372,6 +405,8 @@ it("drops an event it cannot park and moves the partition on, never holding it",
   expect(dropLines[0]).toContain("attempts=4");
   expect(dropLines[0]).toContain("park-error=KafkaJSRequestTimeoutException");
   expect(dropLines[0]).toContain("reason=WriteConflict");
+  // No code on this error, so none is invented for it.
+  expect(dropLines[0]).not.toContain("(undefined)");
 
   // The event behind it was held, not skipped, and is processed on the next pass.
   store.failWrites = 0;
@@ -484,4 +519,24 @@ it("undercounts, deliberately, when the shop document's own write fails", async 
 
   expect(shop.visitors.size).toBe(1);
   expect(shop.analytics.get("shop-1").totalVisitors).toBe(5);
+});
+
+it("carries the driver's error code in the drop line, so a retryable failure is not read as a schema fault", async () => {
+  store.failWrites = 1_000;
+  store.errorCode = "P2034";
+  deadLetterSendFails = 1_000;
+  await queueKafkaMessage(event("7", "p1"));
+
+  for (let pass = 0; pass < PASSES_TO_BOUND; pass += 1) await processQueue();
+
+  const lines = (console.error as jest.Mock).mock.calls.map((call) => String(call[0]));
+  const dropLines = lines.filter((line) => line.includes("[kafka-service] dropped"));
+  expect(dropLines).toHaveLength(1);
+
+  // Row 679, the assertion that carries the fix. "WriteConflict" says what happened
+  // and nothing about whether it can be retried: P2034 is a write conflict worth
+  // retrying, P2025 is a row that is not there, P2002 a duplicate, and an operator
+  // reading the message alone cannot tell them apart. Row 643 counts these lines by
+  // reason, so the code is also what makes that count mean anything.
+  expect(dropLines[0]).toContain("reason=WriteConflict: the write was aborted (P2034)");
 });

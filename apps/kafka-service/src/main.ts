@@ -37,13 +37,41 @@ type QueuedEvent = {
 // belongs in the dead-letter topic; what the cap costs is said in the log line.
 const MAX_WRITE_ATTEMPTS = 4;
 
-// The reason for the drop, kept with the offset so the one line says why as well as
-// where. First line of the message only, trimmed, so the record stays one greppable line.
-const describe = (error: unknown): string => {
-  const message = error instanceof Error ? error.message : String(error);
-  const first = message.split("\n")[0].trim() || "no message";
-  return first.length > 200 ? `${first.slice(0, 200)}...` : first;
+// Why a write or a park failed, as text an operator can triage with (row 679). Two
+// rules, one property.
+//
+// The drop line is one greppable console line with 200 characters, so it gets the
+// first line of the message that has anything in it. Prisma's messages start with a
+// newline, so a first-line rule reports "no message (P2002)" - eighteen bytes about
+// the failure instead of the line that names it.
+//
+// The parked record outlives the log line and has 900, so it keeps the whole message
+// with its lines collapsed to one. For a Prisma failure the line that says what went
+// wrong ("Unique constraint failed on the constraint: `shopId_userId`") is the last
+// one, and the record is read days later by someone who was not there.
+//
+// In both, the driver's code goes on after the trim. A Prisma message says what
+// happened and nothing about whether it can be retried - P2034 is a write conflict
+// worth another pass, P2025 a row that is not there, P2002 a duplicate - and row 643
+// counts these by reason, so the code is what makes that count mean anything.
+// Appending it after the trim is what keeps it from being the part that was cut off,
+// and nothing is invented for an error that carries no code.
+const messageLines = (error: unknown): string[] =>
+  String((error as any)?.message ?? error)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+const capped = (text: string, max: number): string =>
+  text.length > max ? `${text.slice(0, max)}...` : text;
+
+const withCode = (text: string, error: unknown): string => {
+  const code = (error as any)?.code;
+  return typeof code === "string" && code ? `${text} (${code})` : text;
 };
+
+const describe = (error: unknown): string =>
+  withCode(capped(messageLines(error)[0] ?? "no message", 200), error);
 
 // Where an event that cannot be processed is kept, so it is findable afterwards
 // and not only counted (row 575). The batch retries a failed write; past the bound
@@ -133,8 +161,8 @@ const createDeadLetterTopic = async () => {
   deadLetterTopicExists = true;
 };
 
-const reasonFrom = (error: unknown) =>
-  String((error as any)?.message ?? error).slice(0, 900);
+const reasonFrom = (error: unknown): string =>
+  withCode(capped(messageLines(error).join(" ") || "no message", 900), error);
 
 // What a replay of this topic has to respect, written for whoever writes the first
 // one. Nothing reads the topic today - main.ts is the only file in the repo that

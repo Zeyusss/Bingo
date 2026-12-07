@@ -214,9 +214,27 @@ it("names the committed offset, not a later one, and holds the event behind it",
   spy.mockRestore();
 });
 
+// Prisma's own shape: it starts with a newline and runs to several lines, with the
+// line that says what went wrong last. Measured: P2002 is 359 characters over nine
+// lines and its first character is "\n".
+const prismaFailure = () =>
+  Object.assign(
+    new Error(
+      "\nInvalid `prisma.shopAnalytics.create()` invocation in\n" +
+        "/apps/kafka-service/src/main.ts:250:20\n\n" +
+        "Unique constraint failed on the constraint: `shopId_userId`",
+    ),
+    { code: "P2002" },
+  );
+
 it("keeps the reason to one trimmed line, capped at 200 characters", async () => {
   mockUpdateUserAnalytics.mockImplementation(async () => {
-    throw new Error(`${"x".repeat(300)}\nsecond line that must not appear`);
+    // A code on it, because the ordering is the property: appended after the trim,
+    // the code survives a message that is longer than the budget, and appended
+    // before it, the code is the thing that gets cut off.
+    throw Object.assign(new Error(`${"x".repeat(300)}\nsecond line that must not appear`), {
+      code: "P2034",
+    });
   });
   const { lines, spy } = captureLines();
 
@@ -229,6 +247,30 @@ it("keeps the reason to one trimmed line, capped at 200 characters", async () =>
   expect(dropped[0]).not.toContain("second line");
   expect(dropped[0]).toContain(`reason=${"x".repeat(200)}...`);
   expect(dropped[0]).not.toContain("x".repeat(201));
+  // Row 679: the code is what an operator triages with, so it is appended after the
+  // trim and is still there when the message itself was cut.
+  expect(dropped[0]).toContain(`reason=${"x".repeat(200)}... (P2034)`);
+
+  spy.mockRestore();
+});
+
+it("reports the first line a Prisma failure actually has, not \"no message\"", async () => {
+  mockUpdateUserAnalytics.mockImplementation(async () => {
+    throw prismaFailure();
+  });
+  const { lines, spy } = captureLines();
+
+  await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
+  await drain();
+
+  const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
+  expect(dropped).toHaveLength(1);
+  // Row 679, reopened: Prisma's message begins with a newline, so a first-line rule
+  // reported "no message (P2002)" - eighteen bytes about the failure instead of the
+  // one line that names it.
+  expect(dropped[0]).toContain("reason=Invalid `prisma.shopAnalytics.create()` invocation in");
+  expect(dropped[0]).toContain("(P2002)");
+  expect(dropped[0]).not.toContain("reason=no message");
 
   spy.mockRestore();
 });
