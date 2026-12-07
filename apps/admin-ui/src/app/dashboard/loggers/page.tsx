@@ -6,6 +6,13 @@ import { Button } from "packages/ui";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 
+// The newest lines this view keeps in the browser. The socket streams live and
+// nothing behind this screen pages the log, so a line pushed off the top is
+// gone for good - the banner above the log says so, because the page gave no
+// signal before: a full-looking screen of lines and an Export count that
+// measures the filtered buffer, not the log.
+const LOG_BUFFER_LIMIT = 5000;
+
 type LogLevel = "success" | "error" | "warning" | "info" | "debug";
 
 interface LogMessage {
@@ -288,7 +295,7 @@ const LogViewer = () => {
           const newLogs = [...prev, ...pendingLogsRef.current];
           pendingLogsRef.current = [];
           
-          return newLogs.slice(-5000);
+          return newLogs.slice(-LOG_BUFFER_LIMIT);
         });
       }
     }, 1000);
@@ -524,6 +531,14 @@ const LogViewer = () => {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Nothing on this page pages the log, so say what the buffer is. */}
+      <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900">
+        This view keeps the newest {LOG_BUFFER_LIMIT.toLocaleString("en-US")}{" "}
+        log lines in the browser. Older lines drop off as new ones arrive and
+        cannot be fetched back from this page. Export saves the lines currently
+        shown, not the whole log.
       </div>
 
       {/* Log Display */}
