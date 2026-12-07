@@ -17,8 +17,8 @@ const queueExists = { ...liveSellerIs };
 const queueWhere = {
   ...queueExists,
   OR: [
-    { verificationStatus: "Pending" },
-    { verificationStatus: "RequiresResubmission" },
+    { verificationStatus: "Pending" as const },
+    { verificationStatus: "RequiresResubmission" as const },
   ],
 };
 
