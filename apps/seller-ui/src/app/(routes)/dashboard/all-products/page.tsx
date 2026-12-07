@@ -17,6 +17,7 @@ import { usePaginationAndFilters } from "apps/seller-ui/src/hooks/usePaginationA
 import DeleteConfirmationModal from "apps/seller-ui/src/shared/components/modals/delete.confirmation.modal";
 import EditProductModal from "apps/seller-ui/src/shared/components/modals/EditProductModal";
 import { formatEgp } from "@packages/utils/currency";
+import { SELLER_STATUS_FILTERS } from "@packages/utils/product-status";
 
 const fetchProducts = async (queryString: string) => {
   const res = await axiosInstance.get(
@@ -373,12 +374,12 @@ const AllProducts = () => {
           status: {
             value: filters.status,
             onChange: (value) => setFilter("status", value),
-            options: [
-              { value: "all", label: "All Status" },
-              { value: "active", label: "Active" },
-              { value: "inactive", label: "Inactive" },
-              { value: "draft", label: "Draft" },
-            ],
+            // From the shared list the server filters on, not typed out here: the
+            // dropdown used to offer "Inactive", which no product can hold, so the
+            // server ignored it and answered with the unfiltered list under a
+            // label promising otherwise - and "Pending", a real status, was not
+            // offered at all (row 421).
+            options: SELLER_STATUS_FILTERS,
           },
           category: {
             value: filters.category,
