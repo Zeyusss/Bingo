@@ -18,8 +18,9 @@
  * that happens to hold today.
  */
 import fs from "fs";
+import { stripComments } from "../../scripts/lib/strip-comments";
 import path from "path";
-import { gatewayLimiterMounts, LIMITER_WRAPPER_BUCKETS } from "../../scripts/check-route-guards";
+import { gatewayLimiterMounts, LIMITER_WRAPPER_BUCKETS, LIMITER_GROUPS, bucketNames } from "../../scripts/check-route-guards";
 
 const GATEWAY = path.join(__dirname, "../../apps/api-gateway/src");
 
@@ -38,17 +39,28 @@ const shippedDefault = (file: string, env: string): number => {
   return Number(found[1].replace(/_/g, ""));
 };
 
-// The api group's buckets, not its mounts. The two are not the same list: /order
-// and /order/api/cancel-order share one bucket, and the auth-api bucket is applied
+// The env variables whose shipped defaults are the two numbers in the
+// relationship, per group. Named here rather than derived from the group name: the
+// table in the checker names what a group is, and this is where its numbers are
+// read. A group with no entry fails the case below instead of going unchecked.
+const GROUP_ENV: Record<string, [perMount: string, backstop: string]> = {
+  api: ["RATE_LIMIT_API_MAX", "RATE_LIMIT_API_GLOBAL_MAX"],
+  dashboard: ["RATE_LIMIT_DASHBOARD_MAX", "RATE_LIMIT_DASHBOARD_GLOBAL_MAX"],
+};
+
+// A group's buckets, not its mounts. The two are not the same list: /order and
+// /order/api/cancel-order share one bucket, and the auth-api bucket is applied
 // inside the /api wrapper with no mount line at all. Counting mounts would be
 // right today by accident - one shared bucket counted twice, one missing bucket
 // counted not at all - and wrong the moment a second mount reuses a bucket, which
 // is exactly when a backstop that never binds would slip through.
-const apiBuckets = () => {
+const groupBuckets = (group: { name: string; buckets: string }) => {
   const mounted = gatewayLimiterMounts()
-    .filter((mount) => mount.limiter.startsWith("apiRouteLimiters."))
+    .filter((mount) => mount.limiter.startsWith(`${group.buckets}.`))
     .map((mount) => mount.limiter);
-  const wrapped = LIMITER_WRAPPER_BUCKETS.map((entry: { bucket: string }) => entry.bucket);
+  const wrapped = LIMITER_WRAPPER_BUCKETS.filter((entry: { group?: string }) => entry.group === group.name).map(
+    (entry: { bucket: string }) => entry.bucket,
+  );
   return new Set([...mounted, ...wrapped]);
 };
 
@@ -63,18 +75,76 @@ const limitersOn = (prefix: string) =>
     .map((mount) => mount.limiter);
 
 describe("a group backstop against the mounts under it", () => {
-  it("keeps the api backstop above one mount's ceiling and below the sum of the mounts", () => {
-    const perMount = shippedDefault("rate-limiters.ts", "RATE_LIMIT_API_MAX");
-    const backstop = shippedDefault("rate-limiters.ts", "RATE_LIMIT_API_GLOBAL_MAX");
-    const buckets = apiBuckets();
+  it("names the shipped defaults for every group in the table", () => {
+    // A group the checker covers but this file has no numbers for is a relationship
+    // nobody asserts, which is what the dashboard group was: 1,000 against 500 x 3
+    // with nothing saying so.
+    expect(Object.keys(GROUP_ENV).sort()).toEqual(LIMITER_GROUPS.map((group: { name: string }) => group.name).sort());
+  });
 
-    expect(buckets.size).toBeGreaterThan(1);
-    // Above one mount: spending a single mount's whole budget must not be what
-    // trips the group.
-    expect(backstop).toBeGreaterThan(perMount);
-    // Below the sum: what a caller can reach by spreading across every bucket has
-    // to be smaller than what the buckets would allow on their own.
-    expect(backstop).toBeLessThan(perMount * buckets.size);
+  it("keeps every group's backstop above one mount's ceiling and below the sum of them", () => {
+    for (const group of LIMITER_GROUPS as { name: string; backstop: string; buckets: string }[]) {
+      const [perMountEnv, backstopEnv] = GROUP_ENV[group.name];
+      const perMount = shippedDefault("rate-limiters.ts", perMountEnv);
+      const backstop = shippedDefault("rate-limiters.ts", backstopEnv);
+      const buckets = groupBuckets(group);
+
+      expect({ group: group.name, buckets: buckets.size > 1 }).toEqual({ group: group.name, buckets: true });
+      // Above one mount: spending a single mount's whole budget must not be what
+      // trips the group.
+      expect({ group: group.name, aboveOneMount: backstop > perMount }).toEqual({ group: group.name, aboveOneMount: true });
+      // Below the sum: what a caller can reach by spreading across every bucket has
+      // to be smaller than what the buckets would allow on their own.
+      expect({ group: group.name, belowSum: backstop < perMount * buckets.size }).toEqual({
+        group: group.name,
+        belowSum: true,
+      });
+    }
+  });
+
+  it("pins each group's topology from the table, not a count of what is left", () => {
+    // A count of mounts that still carry a limiter cannot tell "the group is
+    // intact" from "two of the three are still there": dropping a mount and moving
+    // one onto its own limiter both leave the count unchanged and both passed the
+    // old pin. This reads the group's own bucket object and asks, for each bucket,
+    // where it is mounted and whether its mount runs the group's backstop.
+    const source = stripComments(fs.readFileSync(path.join(GATEWAY, "main.ts"), "utf8"));
+    for (const group of LIMITER_GROUPS as { name: string; backstop: string; buckets: string }[]) {
+      const names = bucketNames(source, group.buckets);
+      expect({ group: group.name, readable: Array.isArray(names) && names.length > 0 }).toEqual({
+        group: group.name,
+        readable: true,
+      });
+      const wrapped = LIMITER_WRAPPER_BUCKETS.filter((entry: { group?: string }) => entry.group === group.name).map(
+        (entry: { bucket: string }) => entry.bucket,
+      );
+      const mounts = gatewayLimiterMounts();
+      for (const name of names as string[]) {
+        const full = `${group.buckets}.${name}`;
+        if (wrapped.includes(full)) continue;
+        const on = mounts.filter((mount) => mount.limiter === full);
+        // At least one mount carries it - a bucket nothing mounts is spending
+        // nothing - and every mount that carries it runs the group backstop. A
+        // bucket can be shared (/order and /order/api/cancel-order share one), so
+        // the count is not pinned; where each one sits is.
+        expect({ bucket: full, mounted: on.length > 0 }).toEqual({ bucket: full, mounted: true });
+        for (const mount of on) {
+          expect({
+            bucket: full,
+            mount: mount.prefix,
+            runs: mounts.some((m) => m.prefix === mount.prefix && m.limiter === group.backstop),
+          }).toEqual({ bucket: full, mount: mount.prefix, runs: true });
+        }
+      }
+      // And the converse: no mount runs the group's backstop without one of its
+      // buckets, so the backstop cannot sit over a mount that left the group.
+      for (const mount of mounts.filter((m) => m.limiter === group.backstop)) {
+        const bucketsOn = mounts.filter(
+          (m) => m.prefix === mount.prefix && m.limiter.startsWith(`${group.buckets}.`),
+        );
+        expect({ mount: mount.prefix, buckets: bucketsOn.length }).toEqual({ mount: mount.prefix, buckets: 1 });
+      }
+    }
   });
 
   it("pins monitoring as one shared bucket, which is the shape 708 changes", () => {

@@ -3,6 +3,7 @@
 // the other again. The reader reports two mounts either way - what has to fail is
 // the rule, not the count. The auth-api bucket and its wrapper are here so this
 // tree differs from a healthy one in exactly the one place under test.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
 const apiRouteLimiters = {
   product: createApiRouteLimiter("product", HEALTH_PATHS),
   order: createApiRouteLimiter("order", HEALTH_PATHS),

@@ -1,0 +1,15 @@
+// The order bucket on a product-service path. Its last segment names it -
+// "order-history" - so a rule that only reads the last segment calls this covered,
+// and the budget of the order service is being spent by a product route.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  order: createApiRouteLimiter("order", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/product/api/order-history", apiBackstopLimiter, apiRouteLimiters.order, proxy(services.product, makeProxyOptions("/product/api/order-history")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));

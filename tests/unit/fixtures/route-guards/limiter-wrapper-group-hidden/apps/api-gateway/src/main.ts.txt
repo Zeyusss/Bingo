@@ -1,0 +1,29 @@
+// One wrapper, mounted alone, that applies a backstop and a bucket inside itself.
+// A rule that needs two limiters on the mount sees one and skips; a rule that finds
+// groups by their names sees neither constant. This is the shape the reviewer
+// proved, and the reason the accounting rule replaced the shape-by-shape one.
+const webhookGuardLimiter = createDashboardBackstopLimiter(HEALTH_PATHS);
+const webhookLimiters = {
+  stripe: createDashboardRouteLimiter("stripe", HEALTH_PATHS),
+};
+
+// The api group, healthy, so this tree differs from a sound one in one place: the
+// register entry for auth-api is applied by the wrapper below, as it is in the file.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));
+
+const webhookGuard = (req, res, next) => {
+  return webhookGuardLimiter(req, res, () => webhookLimiters.stripe(req, res, next));
+};
+
+app.use("/webhook-stripe", webhookGuard, proxy(services.admin, makeProxyOptions("/webhook-stripe")));

@@ -1,6 +1,7 @@
 // The orphan bucket is written with a quoted key. A reader that only matches bare
 // keys cannot see it and calls this tree healthy, while the same orphan unquoted
 // is reported.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
 const apiRouteLimiters = {
   blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
   authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),

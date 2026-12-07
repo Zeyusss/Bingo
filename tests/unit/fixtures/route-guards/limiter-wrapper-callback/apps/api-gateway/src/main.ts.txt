@@ -1,0 +1,16 @@
+// The bucket applied through a named callback rather than on the return line.
+// Idiomatic, and it still applies the bucket: a check that wants the call before a
+// semicolon on the return itself reports this healthy wrapper as broken.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  const applyBucket = () => apiRouteLimiters.authApi(req, res, next);
+  return apiBackstopLimiter(req, res, applyBucket);
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));

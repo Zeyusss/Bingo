@@ -1,0 +1,27 @@
+// The api group, healthy, so this tree differs from a sound one in one place: the
+// register entry for auth-api is applied by the wrapper below, as it is in the file.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));
+
+// The dashboard group's orders mount keeps its own bucket and has lost the group
+// backstop - the same shape as the /blogs mutation, in the group that was outside
+// the rules until they were written against a table of groups. One address's reach
+// across the dashboard group rises by a whole bucket, from 1,000 to 1,500.
+const dashboardBackstopLimiter = createDashboardBackstopLimiter(HEALTH_PATHS);
+const dashboardRouteLimiters = {
+  revenue: createDashboardRouteLimiter("revenue", HEALTH_PATHS),
+  orders: createDashboardRouteLimiter("orders", HEALTH_PATHS),
+};
+
+app.use('/admin/api/dashboard/revenue', dashboardBackstopLimiter, dashboardRouteLimiters.revenue, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/revenue')));
+app.use('/order/api/get-recent-orders', dashboardRouteLimiters.orders, proxy(services.order, makeProxyOptions('/order/api/get-recent-orders')));

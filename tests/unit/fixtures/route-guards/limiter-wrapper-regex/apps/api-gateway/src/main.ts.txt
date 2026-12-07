@@ -1,0 +1,17 @@
+// A healthy wrapper that happens to compile a pattern containing a quote. Read as
+// raw text, the quote inside /['"]/ opens a string and the rest of the wrapper is
+// swallowed, so the bucket looked gone on a tree where it is applied.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  const quoted = /['"]/;
+  if (quoted.test(req.url || "")) return next();
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));

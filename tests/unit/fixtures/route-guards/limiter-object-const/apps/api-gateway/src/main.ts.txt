@@ -2,6 +2,7 @@
 // nothing the rule is about, so the check has to stay silent: reading the object
 // to a terminator string instead of matching its brace reported 15 violations on a
 // tree like this one.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
 const apiRouteLimiters = {
   blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
   authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
