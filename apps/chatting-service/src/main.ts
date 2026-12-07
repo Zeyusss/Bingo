@@ -11,7 +11,7 @@ requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTER
 import  cookieParser from 'cookie-parser';
 import express from "express";
 import { createWebSocketServer, closeChatSockets } from './websocket';
-import { startConsumer } from './chat-message.consumer';
+import { chatPersistenceProblem, startConsumer } from './chat-message.consumer';
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import checkInternalToken from '@packages/middleware/check-internal-token';
 import { notFoundHandler } from '@packages/middleware/not-found';
@@ -44,6 +44,15 @@ app.use(createErrorLoggingMiddleware('chatting-service'));
 app.use(errorMiddleware)
 
 const port = process.env.PORT || 6006;
+
+// Before the listener and before the socket server: a process that accepts
+// connections for a moment and then dies leaves clients holding a socket to
+// something that is going away. Printed once, in the words a deploy log needs.
+const persistenceProblem = chatPersistenceProblem();
+if (persistenceProblem) {
+  console.error(persistenceProblem);
+  process.exit(1);
+}
 
 const server = app.listen(port, () => {
   console.log(`Chatting Service Listening at http://localhost:${port}/api`);

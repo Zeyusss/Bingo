@@ -54,6 +54,8 @@ jest.mock("@packages/libs/kafka", () => ({
 
 import { startConsumer } from "../../apps/chatting-service/src/chat-message.consumer";
 
+
+
 const message = {
   conversationId: "c1",
   senderId: "s1",
@@ -69,8 +71,21 @@ const batchFor = (msg: any, offset = "7") => ({
   commitOffsetsIfNecessary: jest.fn(async () => undefined),
 });
 
+// This spec runs the consumer against a Kafka that is switched on, so it has to
+// look like a deployment that configured one: without a key the service refuses
+// to start at all (row 400), which is the right answer to a different question.
+const savedKafkaKey = process.env.KAFKA_API_KEY;
+
 beforeAll(async () => {
+  process.env.KAFKA_API_KEY = "test-key";
   await startConsumer();
+});
+
+// A worker reuses its process across files: leaving the key set would hide the
+// boot refusal from a later spec that expects it.
+afterAll(() => {
+  if (savedKafkaKey === undefined) delete process.env.KAFKA_API_KEY;
+  else process.env.KAFKA_API_KEY = savedKafkaKey;
 });
 
 beforeEach(() => {

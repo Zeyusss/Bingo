@@ -40,7 +40,31 @@ const isValidMessage = (parsed: any): parsed is BufferedMessage => {
 // Prisma reports a unique-index hit as P2002; the raw Mongo error is 11000.
 const isDuplicateKey = (error: any) =>
     error?.code === "P2002" || error?.code === 11000;
+// This consumer is not what keeps chat in the database: the socket path stores
+// each message itself, before publishing it, and the consumer then finds the row
+// and skips it. What the consumer adds is the row for a message that reached the
+// topic without that store, and the badge count for a row it wrote itself.
+//
+// So a missing Kafka key does not lose chat. What it does is leave the deployment
+// in a state nobody chose: publishing to a topic nothing reads, with the switch
+// that says "no Kafka here" unset. Two states look identical to kafkaEnabled and
+// are not the same decision - KAFKA_ENABLED=false is a deployment that means to
+// run without Kafka, and a missing KAFKA_API_KEY is one that forgot it. Only the
+// second stops the process. Returns the reason, so main.ts's refusal and this
+// spec read the same words.
+export const chatPersistenceProblem = (env: NodeJS.ProcessEnv = process.env): string | null => {
+    if (env.KAFKA_ENABLED === "false") return null;
+    if (env.KAFKA_API_KEY) return null;
+    return (
+        "chatting-service: KAFKA_API_KEY is not set and KAFKA_ENABLED is not \"false\", so this deployment has neither a Kafka to publish to nor a decision to run without one. " +
+        "Chat messages are still stored and delivered by the socket, but their Kafka publish will not happen and the consumer will not run. " +
+        "Set KAFKA_API_KEY and KAFKA_API_SECRET to publish, or set KAFKA_ENABLED=false to run without Kafka on purpose."
+    );
+};
+
 export async function startConsumer(){
+    const problem = chatPersistenceProblem();
+    if (problem) throw new Error(problem);
     if(!kafkaEnabled){
         console.log("Kafka is off, chat consumer not started");
         return;

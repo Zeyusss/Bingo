@@ -11,7 +11,11 @@ const { checkDeployEnv, sameSiteProblem } = require("../../scripts/check-deploy-
 const problemsOf = (env: Record<string, string>) => checkDeployEnv(env).problems.join("\n");
 
 it("accepts the ordinary deploy: unset SameSite, production", () => {
-  const { problems, effective } = checkDeployEnv({ NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret" });
+  const { problems, effective } = checkDeployEnv({
+    NODE_ENV: "production",
+    REFRESH_TOKEN_SECRET: "secret",
+    KAFKA_ENABLED: "false",
+  });
 
   expect(problems).toEqual([]);
   expect(effective.COOKIE_SAME_SITE).toBe("lax");
@@ -26,6 +30,7 @@ it("accepts SameSite=none when the deploy is genuinely cross-site and names its 
       CORS_ORIGINS: "https://shop.example.com",
       COOKIE_DOMAIN: ".example.com",
       REFRESH_TOKEN_SECRET: "secret",
+      KAFKA_ENABLED: "false",
     }),
   ).toBe("");
 });
@@ -64,7 +69,7 @@ it("exits 1 as a CLI when the environment is wrong, and 0 when it is right", () 
     encoding: "utf8",
   });
   const good = spawnSync(process.execPath, [script], {
-    env: { NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret" },
+    env: { NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret", KAFKA_ENABLED: "false" },
     encoding: "utf8",
   });
 
@@ -131,4 +136,25 @@ describe("the deploy script and the gateway's boot guard agree", () => {
     expect(Boolean(script)).toBe(Boolean(guard));
     if (guard && script) expect(script).toBe(guard);
   });
+});
+
+// Row 400: chatting-service refuses to start when neither the Kafka key nor the
+// switch is set. This is the pre-deploy warning for that refusal - a deploy that
+// carries neither would take chat down at boot, and nothing in the pipeline
+// would have said so.
+it("refuses a deploy that sets neither KAFKA_API_KEY nor KAFKA_ENABLED=false", () => {
+  const problem = problemsOf({ NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret" });
+
+  expect(problem).toContain("KAFKA_API_KEY");
+  expect(problem).toContain("KAFKA_ENABLED");
+  expect(problem).toContain("refuses to start");
+});
+
+it("accepts the key, and accepts the switch instead of it", () => {
+  expect(problemsOf({ NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret", KAFKA_API_KEY: "k" })).toBe("");
+  expect(problemsOf({ NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret", KAFKA_ENABLED: "false" })).toBe("");
+  // An empty value is the shape a mistyped variable takes, not a configured one.
+  expect(problemsOf({ NODE_ENV: "production", REFRESH_TOKEN_SECRET: "secret", KAFKA_API_KEY: "  " })).toContain(
+    "KAFKA_API_KEY",
+  );
 });

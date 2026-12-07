@@ -1,6 +1,10 @@
 import { Kafka, logLevel } from "kafkajs";
 
-// Kafka is optional. Set KAFKA_ENABLED=false (or leave the API key empty) to run without it.
+// Kafka is optional, but "optional" has to be a decision rather than an
+// accident: a service that persists through Kafka cannot tell a missing key from
+// a deliberate deployment without one, so this says which of the two it was.
+export const kafkaTurnedOff = process.env.KAFKA_ENABLED === "false";
+
 export const kafkaEnabled =
   process.env.KAFKA_ENABLED !== "false" && !!process.env.KAFKA_API_KEY;
 

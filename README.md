@@ -204,7 +204,7 @@ cp .env.example .env   # then fill in the values (see section 9)
 npx prisma generate
 ```
 
-MongoDB and Redis must be reachable through `DATABASE_URL` / `REDIS_DATABASE_URL`. Kafka is optional: leave `KAFKA_API_KEY` empty or set `KAFKA_ENABLED=false` to run without it. Every service also needs the same `INTERNAL_SERVICE_TOKEN` value, and the gateway refuses to start without it.
+MongoDB and Redis must be reachable through `DATABASE_URL` / `REDIS_DATABASE_URL`. Kafka is optional, but running without it is a decision: `chatting-service` refuses to start when `KAFKA_API_KEY` is empty and `KAFKA_ENABLED` is not `false`, because it would accept chat messages and never store them. Set `KAFKA_ENABLED=false` to run without it (`.env.example` does). Every service also needs the same `INTERNAL_SERVICE_TOKEN` value, and the gateway refuses to start without it.
 
 ### Run services
 
@@ -268,7 +268,7 @@ All calls go through the gateway (`http://localhost:8080` locally) and every non
 | `IMAGEKIT_*` / `IMAGEKIT_URL_ENDPOINT` | Media uploads |
 | `REDIS_DATABASE_URL` | Redis (`redis://` or `rediss://`) |
 | `KAFKA_API_KEY` / `KAFKA_API_SECRET` | Kafka SASL |
-| `KAFKA_BROKERS`, `KAFKA_CLIENT_ID`, `KAFKA_ENABLED` | Optional. Broker list, client id (default `kafka-service`), `false` turns Kafka off |
+| `KAFKA_BROKERS`, `KAFKA_CLIENT_ID`, `KAFKA_ENABLED` | Optional. Broker list, client id (default `kafka-service`). `false` turns Kafka off on purpose; `chatting-service` refuses to start when the key is missing and this is not `false` |
 | `FRONTEND_URL`, `USER_UI_URL` | Links inside emails |
 | `NEXT_PUBLIC_SERVER_URL` | Also read in **order-service** abandoned-cart email templates |
 

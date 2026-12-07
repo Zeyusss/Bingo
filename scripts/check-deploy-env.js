@@ -61,6 +61,18 @@ const csrfSecretProblem = (env) => {
   return `REFRESH_TOKEN_SECRET is not set. The CSRF check verifies its token with an HMAC keyed from this value, so ${CSRF_CHECKING_SERVICES.join(", ")} refuse to start without it, and every write they guard fails when it is missing.`;
 };
 
+// Row 400: chatting-service refuses to start when neither KAFKA_API_KEY nor
+// KAFKA_ENABLED=false is set, because that deployment has neither a broker nor a
+// decision to run without one. The boot refusal is what cannot be skipped; this
+// is the warning that arrives before a deploy instead of during one. It does not
+// judge the key itself: an unreachable broker is a runtime failure the consumer
+// reports, and a second opinion here would only disagree with the real one.
+const kafkaProblem = (env) => {
+  if ((env.KAFKA_ENABLED ?? "").trim() === "false") return null;
+  if ((env.KAFKA_API_KEY ?? "").trim()) return null;
+  return 'KAFKA_API_KEY is not set and KAFKA_ENABLED is not "false". chatting-service refuses to start in that state: it has neither a Kafka to publish to nor a decision to run without one. Set KAFKA_API_KEY (with KAFKA_API_SECRET), or set KAFKA_ENABLED=false to run without Kafka on purpose.';
+};
+
 const checkDeployEnv = (env = process.env) => {
   const sameSite = (env.COOKIE_SAME_SITE ?? "").trim();
   const nodeEnv = env.NODE_ENV || "development";
@@ -68,9 +80,10 @@ const checkDeployEnv = (env = process.env) => {
   const problem = sameSiteProblem(sameSite, secure, env.CORS_ORIGINS, env.COOKIE_DOMAIN, nodeEnv, env.COOKIE_SAME_HOST);
 
   const csrf = csrfSecretProblem(env);
+  const kafka = kafkaProblem(env);
 
   return {
-    problems: [...(problem ? [problem] : []), ...(csrf ? [csrf] : [])],
+    problems: [...(problem ? [problem] : []), ...(csrf ? [csrf] : []), ...(kafka ? [kafka] : [])],
     effective: { COOKIE_SAME_SITE: sameSite || "lax", secure },
   };
 };
