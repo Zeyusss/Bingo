@@ -56,7 +56,7 @@ describe("TopSellingProducts revenue basis", () => {
     // The figure sits under the list, below the caption, so the caption does not
     // cover it: it needs the phrase itself.
     expect(text()).toContain(
-      "Best seller revenue (paid orders, net of 900.00 EGP refunds)",
+      "Best seller revenue (paid orders, net of refunds allocated by line value)",
     );
   });
 
@@ -64,8 +64,8 @@ describe("TopSellingProducts revenue basis", () => {
     render(<TopSellingProducts />);
     // Every refund phrase on the card has to be the full one: one card, one
     // phrase, one basis.
-    expect(mentions("net of 900.00 EGP refunds")).toBe(
-      mentions("paid orders, net of 900.00 EGP refunds"),
+    expect(mentions("net of refunds allocated by line value")).toBe(
+      mentions("paid orders, net of refunds allocated by line value"),
     );
   });
 
@@ -73,7 +73,7 @@ describe("TopSellingProducts revenue basis", () => {
     render(<TopSellingProducts />);
     // Header, stat tile, row caption, best seller.
     expect(
-      mentions("paid orders, net of 900.00 EGP refunds"),
+      mentions("paid orders, net of refunds allocated by line value"),
     ).toBeGreaterThanOrEqual(4);
   });
 });

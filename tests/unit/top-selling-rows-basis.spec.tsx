@@ -54,7 +54,7 @@ describe("TopSellingProducts row basis", () => {
     render(<TopSellingProducts />);
     const label = caption();
     expect(label?.textContent ?? "").toContain(
-      "paid orders, net of 1,200.00 EGP refunds, allocated by line value",
+      "paid orders, net of refunds allocated by line value",
     );
   });
 

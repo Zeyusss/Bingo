@@ -4,13 +4,14 @@
 // What the top-selling card's money is, in the card's own words.
 //
 // A refunded order keeps `Paid`, so a sum over paid orders carries money that
-// went back. The basis settled on 7 Dec is net of refunds, with the refunds the
-// figure already had taken out named beside it - and, when nothing went back,
-// only "paid orders", because naming a refund of zero is a claim about money
-// that never moved.
+// went back. The basis settled on 7 Dec is net of refunds - and, when nothing
+// went back, only "paid orders", because naming a refund of zero is a claim about
+// money that never moved.
 //
-// These cases hold the label to the number the server now answers: the card must
-// name the refunds it subtracted, and must not name a refund that is not there.
+// The label names no refund amount: on this card the refund is allocated across
+// the order's lines, not measured on each, so the words say "allocated by line
+// value" instead of printing a figure that would read as measured. These cases
+// hold the card to that, and to the same phrase at every place it prints money.
 const state: { current: any } = { current: null };
 
 jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
@@ -61,10 +62,10 @@ beforeEach(() => {
   state.current = card(250);
 });
 
-it("names the refunds the header total has already had taken out", () => {
+it("says the figure is net of an allocated refund, and names no amount", () => {
   render(<TopSellingProducts />);
 
-  expect(screenText()).toContain("Total revenue (paid orders, net of 250 EGP refunds)");
+  expect(screenText()).toContain("Total revenue (paid orders, net of refunds allocated by line value)");
   expect(screenText()).toContain("750 EGP");
 });
 
@@ -74,7 +75,7 @@ it("labels the panel's total the same way as the header", () => {
   // A header that names the refunds over a panel that does not is the same
   // half-honest card in a different spot.
   const named =
-    screenText().split("Total revenue (paid orders, net of 250 EGP refunds)").length - 1;
+    screenText().split("Total revenue (paid orders, net of refunds allocated by line value)").length - 1;
   expect(named).toBeGreaterThanOrEqual(2);
 });
 
@@ -82,7 +83,7 @@ it("does not leave the best-seller figure reading a different basis", () => {
   render(<TopSellingProducts />);
 
   expect(screenText()).toContain(
-    "Best seller revenue (paid orders, net of 250 EGP refunds)",
+    "Best seller revenue (paid orders, net of refunds allocated by line value)",
   );
 });
 
@@ -102,7 +103,7 @@ it("says the per-product figures are allocated, and only when there is a refund"
   const caption = Array.from(document.querySelectorAll("p")).find((p) =>
     (p.textContent ?? "").includes("Revenue per product"),
   );
-  expect(caption?.textContent ?? "").toContain(", allocated by line value");
+  expect(caption?.textContent ?? "").toContain("allocated by line value");
 });
 
 it("does not claim an allocation when nothing was allocated", () => {

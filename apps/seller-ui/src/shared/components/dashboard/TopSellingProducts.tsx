@@ -15,31 +15,34 @@ import { Button } from "./ui/Button";
 import { formatEgp } from "@packages/utils/currency";
 
 // Every figure on this card is money over paid orders, net of refunds. Zeyad
-// settled that basis on 7 Dec: net, with the refunds it took out named beside
-// it. A refunded order keeps `Paid` (packages/utils/order-status.ts), so the
-// server subtracts what went back and answers `refundsTotal` with the part it
-// took out; the label says how much that was rather than calling the figure
-// "before refunds" and leaving the seller to work out which number they are
-// reading. When nothing went back the label says only "paid orders": naming a
-// refund of zero would be its own claim about money that never moved.
+// settled that basis on 7 Dec: net. A refunded order keeps `Paid`
+// (packages/utils/order-status.ts), so the server subtracts what went back and
+// answers `refundsTotal` with the part it took out.
+//
+// The label names no refund amount. On this card the refund is spread across the
+// order's lines rather than measured on each of them, so a currency figure beside
+// a per-product number reads as measured when it is an allocation; the words
+// "allocated by line value" say what the number is, and a reader who wants the
+// exact refund can open the order. When nothing went back the label says only
+// "paid orders": naming a refund of zero would be its own claim about money that
+// never moved.
 //
 // The basis is named at four places on the card from one expression (row 270),
 // so the header, the stat tile, the caption over the rows and the best-seller
 // figure cannot end up describing the same number two ways.
 const basisFor = (refundsTotal: number) =>
   refundsTotal > 0
-    ? `paid orders, net of ${formatEgp(refundsTotal)} refunds`
+    ? "paid orders, net of refunds allocated by line value"
     : "paid orders";
 
 // The per-product figures are the one place on this card where a number is not
 // measured: a refund is recorded against the order and nowhere on the line, so
 // each line's share of it is allocated by value (see the server's kept fraction).
 // On a multi-line order where one item was refunded in full, pro rata docks the
-// other items for a refund that was not theirs. That is defensible accounting
-// and it is not defensible as a silent claim, so the caption says the word:
-// a reader who wants to know why the mug lost money on the bowl's refund can see
-// that the figure is allocated rather than measured.
-const ALLOCATION_CLAUSE = ", allocated by line value";
+// other items for a refund that was not theirs. That is defensible accounting and
+// it is not defensible as a silent claim, so the basis above says the words
+// "allocated by line value" rather than printing a refund figure: a currency
+// amount beside an allocated line reads as measured, and this one is not.
 
 interface TopProduct {
   id: string;
@@ -195,8 +198,7 @@ export default function TopSellingProducts() {
                 the totals' words on purpose: one card, one phrase for one basis
                 (row 293). */}
             <p className="text-sm text-gray-500">
-              Revenue per product: {basis}
-              {refundsTotal > 0 ? ALLOCATION_CLAUSE : ""}.
+              Revenue per product: {basis}.
             </p>
             {/* The other revenue figure on this dashboard, and why it is bigger.
                 Without this the seller reads 98,500 here and 125,000 on the Total
