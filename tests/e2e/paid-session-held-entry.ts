@@ -2,11 +2,12 @@
 // still pending_payment, with a case holding its money, then runs the real
 // handlePaidOrderCannotComplete on it the way the webhook does when completion
 // refuses the coupon. Prints what the function returned and what it left behind.
+import { randomBytes } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { adminRecipientId } from '@packages/libs/notify/admins';
 import { handlePaidOrderCannotComplete } from '../../apps/order-service/src/controllers/order/shared';
 
-const hex = () => [...Array(24)].map(() => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
+const hex = () => randomBytes(12).toString('hex');
 
 (async () => {
   const prisma: any = new PrismaClient();
