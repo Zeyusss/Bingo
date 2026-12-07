@@ -214,13 +214,38 @@ export const buyerRefundCopy: Record<
  */
 export type DisputeRefundState = "cash" | "unrecorded" | "refunded" | "accepted" | "owed";
 
-const APPEARS_ON_STATEMENT = `can take ${REFUND_WAITING_TIME} to appear on the buyer's statement, depending on their bank`;
+/**
+ * Who the clause is written for. The dispute notice goes to both parties, so one
+ * state needs two voices: the buyer reads about their own money, the seller about
+ * the buyer's. The module already keeps a buyer and a seller variant of the
+ * manual-refund promise for the same reason, so this is that pattern rather than
+ * a new one.
+ */
+export type RefundVoice = "buyer" | "seller";
 
-export const disputeRefundClause: Record<DisputeRefundState, string> = {
-  cash: " and the cash refund is settled by hand",
-  unrecorded:
+// The waiting time is the same fact in both voices, and it runs from now: the
+// provider has the refund. Counting it from settlement ("once settled it can
+// take...") is a second clock for one order, against this module's own rule that
+// there is one waiting time.
+const appearsOnStatement = (voice: RefundVoice): string =>
+  voice === "buyer"
+    ? `can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank`
+    : `can take ${REFUND_WAITING_TIME} to appear on the buyer's statement, depending on their bank`;
+
+// A total map over the states, as before: a new state fails the build here rather
+// than reaching a buyer with no words. Each entry takes the voice it is written in.
+export const disputeRefundClause: Record<DisputeRefundState, (voice: RefundVoice) => string> = {
+  cash: () => " and the cash refund is settled by hand",
+  unrecorded: () =>
     " and the refund has not been recorded on the order yet, so a person has to check it and record it",
-  refunded: ` and the payment was refunded; it ${APPEARS_ON_STATEMENT}`,
-  accepted: ` and the refund was accepted and is still settling with the payment provider, so it has not appeared yet; once settled it ${APPEARS_ON_STATEMENT}`,
-  owed: ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}; once it is sent, it ${APPEARS_ON_STATEMENT}`,
+  refunded: (voice) => ` and the payment was refunded; it ${appearsOnStatement(voice)}`,
+  accepted: (voice) =>
+    ` and the refund was accepted and is still settling with the payment provider, so it has not appeared yet; it ${appearsOnStatement(voice)}`,
+  // The buyer's promise is a sentence of its own and starts with a capital, so
+  // the buyer's clause ends the failure sentence before it rather than splicing
+  // it after a "so". The seller's is stored without one, to be spliced.
+  owed: (voice) =>
+    voice === "buyer"
+      ? ` and the automatic refund did not go through. ${MANUAL_REFUND_PROMISE_BUYER} Once it is sent, it ${appearsOnStatement(voice)}`
+      : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}. Once it is sent, it ${appearsOnStatement(voice)}`,
 };

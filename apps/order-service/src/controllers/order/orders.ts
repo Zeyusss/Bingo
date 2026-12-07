@@ -3194,7 +3194,10 @@ export const resolveDeliveryDispute = async (
           : refundOutcome === "pending" && refundAccepted
             ? "accepted"
             : "owed";
-    const refundSentence = disputeRefundClause[refundState];
+    // One notice, two readers: the buyer reads about their own money and the
+    // seller about the buyer's, so the clause is written in the voice of whoever
+    // is being told.
+    const cancelledLead = `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled`;
     const buyerMessage =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
@@ -3202,13 +3205,15 @@ export const resolveDeliveryDispute = async (
           // so one order reads the same way whichever path cancelled it.
           refundUnknown
           ? buyerRefundCopy.pending({ orderId: order.id, method: refundMethodFor(order) }).message
-          : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
+          : `${cancelledLead}${disputeRefundClause[refundState]("buyer")}.`;
     // The seller does not get the buyer's promise with it: the confirmation the
     // pending message promises is sent to the buyer alone when the sweep settles
     // the refund, so the seller's line says only what is known.
     const sellerMessage = refundUnknown
       ? `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled and its refund has not been confirmed with the payment provider yet.`
-      : buyerMessage;
+      : resolution === "delivered"
+        ? buyerMessage
+        : `${cancelledLead}${disputeRefundClause[refundState]("seller")}.`;
     try {
       const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
       for (const receiverId of receivers) {
