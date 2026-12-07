@@ -28,9 +28,15 @@ let port: number;
 let redisPort: number;
 let redisProc: ChildProcess | null = null;
 let createWebSocketServer: any;
+let stopLiveBus: any;
 let getUnseenCount: any;
 
 const frames: Record<string, any[]> = { buyer: [], seller: [] };
+// Sockets the test opened, so afterAll can close them even when an assertion
+// throws. Without this a red leaves both sockets open, server.close() waits on
+// them, and jest never exits: the run burns the job timeout instead of printing
+// the assertion that failed.
+let openSockets: WebSocket[] = [];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const startRedis = async () => {
@@ -94,6 +100,7 @@ describeLive("a redis failure at send time", () => {
     redis = require("@packages/libs/redis").default;
     ({ getUnseenCount } = require("@packages/libs/redis/message.redis"));
     ({ createWebSocketServer } = require("../../apps/chatting-service/src/websocket"));
+    ({ stopLiveBus } = require("../../apps/chatting-service/src/live-bus"));
 
     server = createServer();
     await createWebSocketServer(server);
@@ -102,10 +109,23 @@ describeLive("a redis failure at send time", () => {
   }, 60000);
 
   afterAll(async () => {
+    openSockets.forEach((ws) => ws.close());
+    openSockets = [];
+    // The bus holds a duplicated subscriber that reconnects for as long as redis
+    // is unreachable, and this spec kills redis on purpose. Left open it holds
+    // the process after the run: the suite printed its result and then never
+    // exited, pass or fail, because ioredis kept retrying the dead port. Stop it
+    // before the server and the client go, while it can still be quit cleanly.
+    await stopLiveBus();
+    await wait(100);
     await new Promise<void>((resolve) => server?.close(() => resolve()));
     await prisma?.$disconnect();
     try { await redis?.disconnect?.(); } catch {}
     redisProc?.kill("SIGKILL");
+    // Let the client's close listener fire before teardown ends. A console.log
+    // that lands after the run makes jest exit 1 on a suite that passed, which
+    // is the same kind of lie as a red that prints nothing.
+    await wait(250);
   });
 
   it("publishes 0 unread for a message it could not count, and never repairs it", async () => {
@@ -124,6 +144,7 @@ describeLive("a redis failure at send time", () => {
     const sellerToken = jwt.sign({ id: sellerId, role: "seller" }, "row384-test-secret", { expiresIn: "1h" });
     const buyer = await openSocket(buyerToken, "buyer");
     const seller = await openSocket(sellerToken, "seller");
+    openSockets = [buyer, seller];
     await wait(300);
 
     const cli = (cmd: string) => execSync(`redis-cli -p ${redisPort} ${cmd}`, { stdio: "ignore" });
@@ -192,8 +213,5 @@ describeLive("a redis failure at send time", () => {
     expect(framesDuring).toEqual([1]);
     // And nothing rebuilds the lost member once redis can write again.
     expect(afterRecovery).toBe(0);
-
-    buyer.close();
-    seller.close();
   }, 120000);
 });
