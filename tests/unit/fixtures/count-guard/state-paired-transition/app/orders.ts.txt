@@ -1,0 +1,15 @@
+// Rule C, the shape that made it report a correct pair: the amount is recorded
+// by one write and the status closed by another, in the same transaction. The
+// second write is not missing the field; the first supplies it, and the finding
+// has to name it rather than claim the field is absent.
+export const settle = async (tx: any, orderId: string, amount: number) => {
+  await tx.orders.updateMany({
+    where: { id: orderId },
+    data: { refundedMinor: amount },
+  });
+
+  await tx.orders.updateMany({
+    where: { id: orderId, refundStatus: "manual" },
+    data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+  });
+};

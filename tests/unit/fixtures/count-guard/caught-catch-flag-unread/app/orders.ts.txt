@@ -1,0 +1,15 @@
+// Rule B, the false negative a flag can hide: the catch sets a flag and nothing
+// ever reads it, so the failure is recorded where nobody looks. It is a swallow
+// with extra steps and must still be reported.
+export const settle = async (prisma: any, logger: any, orderId: string) => {
+  let recorded = true;
+  try {
+    await prisma.orders.update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    });
+  } catch (error) {
+    recorded = false;
+    logger.error(`could not settle order ${orderId}: ${error}`);
+  }
+};

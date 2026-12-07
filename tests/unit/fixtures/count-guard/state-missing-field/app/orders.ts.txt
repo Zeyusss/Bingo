@@ -1,0 +1,8 @@
+// Rule C: an order is written as refunded and one of the fields that value
+// implies is missing, so the row carries two answers.
+export const settle = async (prisma: any, orderId: string) => {
+  await prisma.orders.update({
+    where: { id: orderId, refundStatus: "manual" },
+    data: { refundStatus: "refunded", refundOwedMinor: null, refundedMinor: 4200 },
+  });
+};
