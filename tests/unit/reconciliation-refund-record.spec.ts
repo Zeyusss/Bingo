@@ -1,0 +1,187 @@
+// Row 462: a provider-only refund is recorded on the order, not only in prose.
+//
+// The reconciliation clear could close an order as Cancelled because the payment
+// provider showed the money already back in full. It said so in a refundNote
+// sentence and in the audit row's metadata, and left refundedMinor and
+// refundStatus alone - so every figure that sums refundedMinor (net revenue, the
+// seller totals, the refund queue's own numbers) missed a refund that had really
+// happened, and the order read Cancelled with a sentence in a text column.
+//
+// The write has to be guarded, because refundedMinor is a running total with
+// several writers and the provider is the better record of what it paid. These
+// assert the guard as well as the fields: an amount another writer moved in
+// between makes this write match nothing and the admin is told to reload, rather
+// than this one assigning a number over it.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    users: { findUnique: jest.fn() },
+    products: { findMany: jest.fn() },
+    stock_reservations: { findMany: jest.fn() },
+    audit_logs: { create: jest.fn().mockResolvedValue({}) },
+  },
+}));
+
+const completeOrders = jest.fn();
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { webhooks: { constructEvent: jest.fn() } },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: (...a: any[]) => completeOrders(...a),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
+}));
+
+const refundStateAtProvider = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { clearReconciliation } from "../../apps/order-service/src/controllers/order/reconciliation";
+import { unset } from "../../packages/libs/mongo/unset";
+
+const db = prisma as any;
+
+const STAMP = new Date("2026-12-06T08:00:00.000Z");
+
+const stampedOrder = (over: Record<string, any> = {}) => ({
+  id: "order-1",
+  status: "abandoned",
+  sessionId: "session-1",
+  shopId: "shop-1",
+  userId: "buyer-1",
+  isDeleted: false,
+  total: 300,
+  paymentIntentId: "pi_1",
+  paymentMethod: "Credit Card",
+  items: [{ productId: "p1", quantity: 3 }],
+  needsReconciliationAt: STAMP,
+  reconciliationReason: "Payment captured for an order whose stock is no longer held.",
+  ...over,
+});
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const call = async () => {
+  const res = makeRes();
+  const next = jest.fn();
+  await clearReconciliation(
+    {
+      params: { orderId: "507f1f77bcf86cd799439011" },
+      body: { reason: "Seller restocked the two missing units" },
+      user: { id: "admin-1", role: "admin" },
+      requestId: "req-1",
+    } as any,
+    res,
+    next,
+  );
+  return { res, next };
+};
+
+const closeWrite = () => db.orders.updateMany.mock.calls[0][0];
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  refundStateAtProvider.mockResolvedValue("none");
+  db.users.findUnique.mockResolvedValue({ id: "buyer-1", name: "Buyer", email: "b@example.com" });
+  db.stock_reservations.findMany.mockResolvedValue([]);
+  db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+});
+
+it("puts the provider-confirmed refund on the order's own record, in the write that closes it", async () => {
+  // A hand refund in the provider writes nothing on the order, so the clear is the
+  // only writer here - and the amount has to land where reports read it.
+  refundStateAtProvider.mockResolvedValue("succeeded");
+  db.orders.findUnique.mockResolvedValue(stampedOrder());
+
+  const { res } = await call();
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  // One write: a second one could leave an order closed with no refund on it.
+  expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+  const write = closeWrite();
+  expect(write.data).toEqual(
+    expect.objectContaining({
+      status: "Cancelled",
+      refundStatus: "refunded",
+      // Nothing is owed once the money is back, and the three sibling writes that
+      // set this status clear it in the same write.
+      refundOwedMinor: null,
+      // The order's total in minor units - the unit the ledger, the provider and
+      // a case decision all use.
+      refundedMinor: 30000,
+    }),
+  );
+  // Guarded on the state it read: absent, null or zero all mean "nothing
+  // refunded", and a plain null filter would match none of the absent rows.
+  expect(write.where.AND).toEqual([
+    { OR: [...unset("refundedMinor").OR, { refundedMinor: 0 }] },
+  ]);
+  expect(db.audit_logs.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      metadata: expect.objectContaining({
+        refundedMinor: 30000,
+        totalMinor: 30000,
+        refundRecordedOnTheOrder: true,
+      }),
+    }),
+  });
+});
+
+it("completes the record when the order knew of a smaller refund than the provider paid", async () => {
+  // The provider shows this order's payment refunded in full while the order
+  // records a tenth of it. The full amount is what is true, and the write is
+  // pinned to the value it read so it cannot land on a different one.
+  refundStateAtProvider.mockResolvedValue("succeeded");
+  db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 10000 }));
+
+  const { res } = await call();
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  const write = closeWrite();
+  expect(write.data.refundedMinor).toBe(30000);
+  expect(write.where.AND).toEqual([{ refundedMinor: 10000 }]);
+});
+
+it("leaves an amount the order already records alone, and still states the outcome", async () => {
+  // The other arm of refundOutcome: the order's own record is what proved the
+  // refund. Nothing to add, but the status still says the money is back.
+  db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 30000, refundStatus: "pending" }));
+
+  const { res } = await call();
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  const write = closeWrite();
+  expect(write.data.refundStatus).toBe("refunded");
+  expect(write.data).not.toHaveProperty("refundedMinor");
+  // No amount to guard, so the claim is the one it always was.
+  expect(write.where).toEqual({
+    id: "order-1",
+    status: "abandoned",
+    needsReconciliationAt: { not: null },
+  });
+});
+
+it("writes nothing when the guarded close matches no row", async () => {
+  // Another writer moved the amount, or the order moved on. The route already
+  // answers a lost claim with 409 and a reload; that is what keeps this from
+  // overwriting a refund someone else recorded.
+  refundStateAtProvider.mockResolvedValue("succeeded");
+  db.orders.findUnique.mockResolvedValue(stampedOrder());
+  db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+  const { res } = await call();
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json.mock.calls[0][0].message).toMatch(/no longer waiting for reconciliation/);
+  expect(db.audit_logs.create).not.toHaveBeenCalled();
+  expect(completeOrders).not.toHaveBeenCalled();
+});

@@ -45,6 +45,7 @@ import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-cl
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
+import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -401,5 +402,48 @@ describe("the decision's clear of the order's case mark", () => {
   it('is not the unguarded by-id write it would compile to if the pin were empty', () => {
     expect(orderMarkClearWhere('order-1', 'case-1')).not.toEqual({ id: 'order-1' });
     expect(JSON.stringify(orderMarkClearWhere('order-1', 'case-1'))).toContain('case-1');
+  });
+});
+
+// Row 462: the clear that closes an order for a provider-only refund writes the
+// amount on the order. refundedMinor is optional and has other writers, so the
+// clause has to match the three shapes "nothing refunded" has on Mongo, and the
+// three shapes "a number was recorded" has - which is a compare-and-set on the
+// number it read, not a blind assignment over it.
+describe("the refund the reconciliation clear records on the order", () => {
+  it('matches an absent, null or zero refundedMinor when the order records nothing', () => {
+    const write = providerRefundWrite({ recordedMinor: 0, refundedMinor: 30000 });
+
+    expect(write.recordsMoney).toBe(true);
+    expect(write.data).toEqual({
+      refundStatus: 'refunded',
+      refundOwedMinor: null,
+      refundedMinor: 30000,
+    });
+    expect(write.where).toEqual({
+      OR: [...unset('refundedMinor').OR, { refundedMinor: 0 }],
+    });
+    // The walker's rule: every bare null arm is paired with isSet: false. The
+    // third arm here is the plain zero, which is a value and not an absence.
+    expect(bareNullArms(write.where)).toEqual([]);
+  });
+
+  it('pins the amount it read when the order already records some of it', () => {
+    const write = providerRefundWrite({ recordedMinor: 10000, refundedMinor: 30000 });
+
+    expect(write.where).toEqual({ refundedMinor: 10000 });
+    expect(write.data).toEqual({
+      refundStatus: 'refunded',
+      refundOwedMinor: null,
+      refundedMinor: 30000,
+    });
+  });
+
+  it('adds no amount when the record already covers the refund', () => {
+    const write = providerRefundWrite({ recordedMinor: 30000, refundedMinor: 30000 });
+
+    expect(write.recordsMoney).toBe(false);
+    expect(write.where).toBeNull();
+    expect(write.data).toEqual({ refundStatus: 'refunded', refundOwedMinor: null });
   });
 });
