@@ -146,7 +146,7 @@ describe("charge.dispute.created", () => {
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback opened");
   });
 
-  it("the opened notice counts only the orders it blocked, not a refunded one", async () => {
+  it("the opened notice counts only the orders it blocked, and carries no figure", async () => {
     db.orders.findMany.mockResolvedValue([
       { ...order, id: "o1", total: 250, refundStatus: null },
       { ...order, id: "o2", total: 100, refundStatus: "refunded" },
@@ -162,7 +162,42 @@ describe("charge.dispute.created", () => {
     });
 
     const message = db.notifications.create.mock.calls[0][0].data.message as string;
-    expect(message).toContain("1 order(s) worth 250.00 EGP");
+    // The count is the write's own, so it names what is actually blocked.
+    expect(message).toContain("1 order(s)");
+    expect(message).not.toContain("worth 350.00");
+    // And no sum at all: the list it would be summed from is not the list the
+    // write blocked.
+    expect(message).not.toMatch(/worth [\d.]/);
+  });
+
+  it("names the count, not a total, when the order list moved under the write", async () => {
+    // Two orders look blockable when the handler reads them, so a sum over that
+    // list is 350.00. One of them is refunded before the write runs, so the guard
+    // skips it and the write blocks one. The notice used to say "1 order(s) worth
+    // 350.00 EGP" - a figure that matches neither the orders blocked nor the
+    // charge, on the sentence a person acts on.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 250, refundStatus: null },
+      { ...order, id: "o2", total: 100, refundStatus: null },
+    ]);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    await run("charge.dispute.created", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      reason: "fraudulent",
+      // 400.00 on the charge, so no figure in the notice can coincide with it.
+      amount: 40000,
+      currency: "egp",
+    });
+
+    const message = db.notifications.create.mock.calls[0][0].data.message as string;
+    expect(message).toContain("1 order(s)");
+    expect(message).not.toMatch(/worth [\d.]/);
+    // The dispute's own amount is still named - a fact about the charge, not a sum
+    // over orders - so the assertion is about the sum: the base said "1 order(s)
+    // worth 350.00 EGP" from two orders whose money never both stayed blocked.
+    expect(message).toContain("400.00 EGP");
     expect(message).not.toContain("worth 350.00");
   });
 

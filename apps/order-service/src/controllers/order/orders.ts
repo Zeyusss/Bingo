@@ -1209,12 +1209,15 @@ export const createOrder = async (
         data: { refundStatus: won ? null : "disputed", updatedAt: new Date() },
       });
 
-      // Only the orders this actually blocked: a refunded order, and one whose
-      // refund is still owed, are skipped above.
-      const settledOrOwed = new Set(["refunded", "pending", "manual"]);
-      const total = disputedOrders
-        .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
-        .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
+      // No figure in this notice, deliberately. The sum used to be taken over the
+      // orders this filter would have blocked, from a list read before the write
+      // above, while the count beside it came from the write. The two are not the
+      // same list: an order refunded between the read and the write is skipped by
+      // the guard, so its money stayed in the sum and the notice named a total that
+      // matched none of the orders it blocked. A wrong number in a notice a person
+      // acts on is worse than no number, so the notice says how many orders are
+      // blocked - the count the write returned - and leaves the money to the rows
+      // they can open.
       const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
       const detail = won
         ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
@@ -1222,7 +1225,7 @@ export const createOrder = async (
           ? `The dispute on payment ${intentId} was lost and the money is gone. ${changed.count} order(s) stay blocked from shipping; settle the rest by hand.`
           : closed
             ? `The dispute on payment ${intentId} closed with status "${dispute.status}", which is not a clear win. ${changed.count} order(s) stay blocked from shipping until you check it in Stripe.`
-          : `The buyer's bank opened a chargeback on payment ${intentId} (${dispute.reason ?? "no reason given"}, ${(dispute.amount / 100).toFixed(2)} ${String(dispute.currency ?? "").toUpperCase()}). ${changed.count} order(s) worth ${total.toFixed(2)} EGP are blocked from shipping until it is resolved.`;
+          : `The buyer's bank opened a chargeback on payment ${intentId} (${dispute.reason ?? "no reason given"}, ${(dispute.amount / 100).toFixed(2)} ${String(dispute.currency ?? "").toUpperCase()}). ${changed.count} order(s) on it are blocked from shipping until it is resolved; the order list has the amounts, which are the rows the block is on.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
 
