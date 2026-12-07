@@ -389,7 +389,9 @@ describe("the refund queue table", () => {
     expect(html).toContain("#08091234");
     expect(html).toContain('href="/order/66f1a2b3c4d5e6f708091234"');
     expect(html).toContain("Nour");
-    expect(html).toContain("nour@example.com");
+    // The address is broken at a hint rather than mid-character (this PR's change),
+    // so the visible text is asserted in its parts plus the hint itself.
+    expect(html).toContain("nour<wbr/>@example.com");
     expect(html).toContain("Cairo Crafts");
     expect(html).toContain("400.00 EGP");
     expect(html).toContain("sent by hand");
@@ -443,7 +445,10 @@ describe("the refund queue table", () => {
         ],
       })
     );
-    expect(html).toContain("break-all");
+    expect(html).toContain("break-words");
+    // The hint is what the wrapping rests on: without it a long address breaks
+    // mid-character again, and this case is the one that should notice.
+    expect(html).toContain("<wbr/>");
   });
 
   it("says the queue is empty, and says so differently when it could not be read", () => {
@@ -1229,13 +1234,22 @@ describe("the queue's remaining layout and empty-state rules", () => {
 
   it("keeps the amount on one line, currency included", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
-    expect(html).toContain("whitespace-nowrap");
-    expect(html).toMatch(/font-semibold whitespace-nowrap">1,250\.00 EGP/);
+    // The amount and its "still owed" label sit in one nowrap block, with the
+    // figure in its own span rather than sharing the wrapper's class list. What
+    // the case protects is unchanged: the figure and its currency never wrap.
+    expect(html).toMatch(
+      /whitespace-nowrap"><span class="mr-1[^"]*">still owed<\/span><span class="font-semibold">1,250\.00 EGP<\/span>/,
+    );
   });
 
-  it("gives the reason column a minimum width so one sentence does not stack", () => {
+  it("gives the reason column a floor so one sentence does not stack", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
-    expect(html).toContain("min-w-[16rem]");
+    // The block layout replaced the column's `min-w-[16rem]` with a grid whose
+    // first track is `minmax(0, 1fr)` and whose second is the amount, sized to
+    // its content. The floor this case protects is now the 1fr floor: the reason
+    // text gets the remaining width and never pushes the amount off the row.
+    expect(html).toContain("grid-cols-[minmax(0,1fr)_auto]");
+    expect(html).not.toContain("min-w-[16rem]");
   });
 
   it("says no amount is recorded on a queued row, and still lets a person settle it", () => {
