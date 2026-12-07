@@ -211,7 +211,17 @@ export const pickBlogAuthor = (author: any) => pickFields(author, BLOG_AUTHOR_VI
 // The admin blog list is a different audience: it prints the author's name and
 // email so a reviewer can tell two posts by the same seller apart. It does not
 // need the shop avatar and it never needs the seller row.
-const BLOG_ADMIN_AUTHOR_VIEW = { id: true, name: true, email: true } as const;
+//
+// Row 378: it does need the author's state. A deleted seller's post can be
+// accepted and still be served to nobody, so the moderation list has to be able
+// to say why - otherwise the queue offers a Publish button that cannot work.
+const BLOG_ADMIN_AUTHOR_VIEW = {
+  id: true,
+  name: true,
+  email: true,
+  isDeleted: true,
+  isBlocked: true,
+} as const;
 
 export const blogAdminAuthorSelect = (): Record<string, any> => ({
   ...BLOG_ADMIN_AUTHOR_VIEW,
