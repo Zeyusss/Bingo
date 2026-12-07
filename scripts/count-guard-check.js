@@ -352,7 +352,7 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { id: share.id, status: \"pending_payment\" }, data: { platformFeeMinor: share.feeMinor }, })",
     reason:
-      "Writes the per-order fee share. A miss means the order completed or vanished between read and write; the intent-level fee is still recorded by recordPlatformFee and the admin list prints feeRecorded:false, so the gap is visible rather than silent.",
+      "Writes the per-order fee share. A miss means the order completed or vanished between the read and the write, and the fee is still on the intent that carries it; the failure is logged with the order ids.",
   },
   {
     rule: "A",
