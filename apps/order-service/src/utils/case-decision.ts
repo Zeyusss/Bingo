@@ -34,6 +34,16 @@ import {
 const logger = createLogger("order-service");
 
 const CLAIM_TTL_SECONDS = 60;
+
+// How long the claim is extended for immediately before the provider call.
+//
+// The claim is what stops a second decision reaching the provider, and 60 seconds
+// is not always enough: the refund path makes two provider calls, each with
+// STRIPE_TIMEOUT_MS (4s) and one retry, so the pair's ceiling is about 17 seconds -
+// and a slow provider, a GC pause or a retried transaction can push a decision past
+// a minute. Two minutes is roughly seven times that ceiling. This constant is
+// coupled to STRIPE_TIMEOUT_MS and STRIPE_MAX_RETRIES: if either grows, so must it.
+const PROVIDER_CLAIM_MS = 2 * 60 * 1000;
 const DECIDED_MARKER_SECONDS = 86_400;
 
 /**
@@ -502,6 +512,35 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       return { ok: false, code: 400, reason: lookup.reason, message: lookup.message };
     }
     providerName = lookup.provider.name;
+
+    // The claim is re-checked and extended here, at the last moment before money
+    // can move, rather than inside the transaction that writes the result.
+    //
+    // The TTL is the whole problem: a claim that expires during the provider call
+    // lets a second decision take it, and both then refund under the same key - one
+    // ledger row, two payments, and refundedMinor short by the difference, which
+    // nothing in the ledger shows. Checking here means a decision that has lost the
+    // claim stops before the provider, so nothing has moved and there is nothing to
+    // record. Extending here means the claim cannot expire underneath a refund that
+    // is already in flight.
+    //
+    // Redis unreachable counts as lost: stopping before money moves is the safe
+    // direction, and it is why this check is not inside the transaction, where an
+    // unreachable Redis would leave the decision unable to tell whether it owns the
+    // case at all.
+    const stillOurs = await claim.stillOurs().catch(() => false);
+    const extended = stillOurs ? await claim.extend(PROVIDER_CLAIM_MS).catch(() => false) : false;
+    if (!stillOurs || !extended) {
+      await release();
+      return {
+        ok: false,
+        code: 409,
+        reason: "decision_in_progress",
+        message:
+          "This case is being decided by another request, or the claim on it could not be confirmed. Nothing was refunded. Try again in a moment.",
+      };
+    }
+
     try {
       const result = await lookup.provider.refund({
         order: {

@@ -908,3 +908,59 @@ describe("the seller hears the decision too", () => {
     expect(prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.receiverId)).toEqual(["buyer-1"]);
   });
 });
+
+describe("the claim is re-checked and extended before the provider is called", () => {
+  // The TTL is the hole this closes: a claim that expires during the provider call
+  // lets a second decision take it, and both refund under the same key - one ledger
+  // row, two payments, and nothing in the ledger to show it.
+
+  it("extends the claim for the provider call, from the constant coupled to the timeout", async () => {
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    const extendCall = redis.eval.mock.calls.find(([script]: any[]) => String(script).includes("pexpire"));
+    expect(extendCall).toBeTruthy();
+    // Two minutes, and the value is asserted rather than the symbol so a change to
+    // the constant has to be a deliberate one.
+    expect(extendCall![4]).toBe("120000");
+  });
+
+  it("stops before the provider when the claim is no longer ours", async () => {
+    const refund = jest.fn(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
+    provider(refund);
+    redis.eval.mockResolvedValue(0);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, reason: "decision_in_progress" });
+    // Resolving the provider is not calling it: no money moved.
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("stops before the provider when the claim cannot be extended", async () => {
+    // Ours now, but the expiry would not move - the same risk as losing it.
+    const refund = jest.fn(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
+    provider(refund);
+    redis.eval.mockImplementation(async (script: string) =>
+      String(script).includes("pexpire") ? 0 : 1,
+    );
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, reason: "decision_in_progress" });
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it("stops before the provider when Redis cannot answer", async () => {
+    const refund = jest.fn(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
+    provider(refund);
+    redis.eval.mockRejectedValue(new Error("redis down"));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, reason: "decision_in_progress" });
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+  });
+});

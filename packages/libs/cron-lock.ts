@@ -15,9 +15,34 @@ end
 return 0
 `;
 
+// Still ours? 1 or 0. Used where the lease guards work that must not run twice
+// and that can outlast the TTL: a caller checks before the side effect, not after.
+export const VERIFY_IF_OURS = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return 1
+end
+return 0
+`;
+
+// Push the expiry out, only while this caller still holds the key.
+export const EXTEND_IF_OURS = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("pexpire", KEYS[1], ARGV[2])
+end
+return 0
+`;
+
 export type Lease = {
   /** Give the lease back. Only clears it while this caller still holds it. */
   release: () => Promise<void>;
+  /**
+   * True while this caller still holds the lease. Throws when Redis cannot
+   * answer - a caller that guards money treats that as "not ours" and stops,
+   * because the safe direction is to do nothing rather than to act unguarded.
+   */
+  stillOurs: () => Promise<boolean>;
+  /** Move the expiry out, only while this caller still holds it. False when it does not. */
+  extend: (ttlMs: number) => Promise<boolean>;
 };
 
 /**
@@ -46,13 +71,22 @@ export async function claimLease(
     if (!options.failOpen) throw error;
     logger.warning(`lease '${key}' could not be taken (${error}); running anyway`);
     // Nothing was taken, so there is nothing to release - and releasing must
-    // never clear a lease this caller does not hold.
-    return { release: async () => undefined };
+    // never clear a lease this caller does not hold. A fail-open lease answers
+    // "ours" to both questions for the same reason: it never held anything, and
+    // the caller has already decided a Redis outage does not stop this work.
+    return {
+      release: async () => undefined,
+      stillOurs: async () => true,
+      extend: async () => true,
+    };
   }
   if (got !== "OK") return null;
 
   let released = false;
   return {
+    stillOurs: async () => Number(await redis.eval(VERIFY_IF_OURS, 1, key, token)) === 1,
+    extend: async (ttlMs: number) =>
+      Number(await redis.eval(EXTEND_IF_OURS, 1, key, token, String(ttlMs))) === 1,
     release: async () => {
       if (released) return;
       released = true;
