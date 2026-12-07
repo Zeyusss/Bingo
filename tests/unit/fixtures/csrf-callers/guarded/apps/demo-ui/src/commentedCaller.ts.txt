@@ -1,0 +1,6 @@
+import axios from "axios";
+
+// A caller of a route that exists only in a comment in the route file. The route
+// is not registered, so nothing guards it and nothing needs a token; reporting
+// this call would be a violation invented from text that is not code.
+export const pokeCommented = (id: string) => axios.post(`/product/api/widgets/${id}/commented`, {});

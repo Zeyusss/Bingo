@@ -229,6 +229,28 @@ describe("the caller scan", () => {
     expect(files(result)).toContain("constPathCaller.ts");
   });
 
+  it("does not read a registration inside a comment", () => {
+    // A commented-out registration is not a registration, in a line comment or a
+    // block comment. Reading one turns the run red on a route that does not exist,
+    // and the caller fixtures below it are matched against nothing.
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).not.toContain("commentedCaller.ts");
+    expect(reported).not.toContain("blockedCaller.ts");
+  });
+
+  it("still reads a registration whose line holds a string with //", () => {
+    // Stripping comments has to know strings: `"https://example.com/docs"` on the
+    // same line as the registration is not a comment, and a reader that cuts the
+    // line there loses the route and passes a tokenless caller.
+    const result = scanCsrfCallers(tree);
+
+    expect(files(result)).toContain("docsCaller.ts");
+  });
+
   it("reports a registration whose path it cannot read", () => {
     // A registration it cannot parse is a route the scan says nothing about while
     // the run stays green. Reporting it is the same decision the undecided calls

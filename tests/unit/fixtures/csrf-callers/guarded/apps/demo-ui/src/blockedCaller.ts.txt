@@ -1,0 +1,5 @@
+import axios from "axios";
+
+// A caller of a route that exists only inside a block comment in the route file.
+// Same rule as the line-commented one: a commented-out route is not a route.
+export const pokeBlocked = (id: string) => axios.post(`/product/api/widgets/${id}/blocked`, {});

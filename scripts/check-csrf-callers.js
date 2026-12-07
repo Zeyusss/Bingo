@@ -39,6 +39,7 @@
 // tests/unit/csrf-callers.spec.ts, which is what makes CI enforce it.
 const fs = require("fs");
 const path = require("path");
+const { stripComments } = require("./lib/strip-comments");
 
 const CSRF_MIDDLEWARE = /(userCsrf|sellerCsrf|adminCsrf|anyCsrf|requireCsrf\s*\()/;
 const TOKEN_SOURCE = /(csrfHeadersFor\s*\(|csrfFetch\s*\(|withCsrfRetry\s*\()/;
@@ -86,7 +87,11 @@ const guardedPaths = (root) => {
     // its handlers is still a router, and the check should not depend on where
     // someone put it.
     if (!/\/src\//.test(file)) continue;
-    const source = fs.readFileSync(file, "utf8");
+    // A registration inside a comment is not a registration: it is ordinary to
+    // leave one in a file, and reading it as a route turns the run red on
+    // something that is not there. Strings are left alone, so a path containing
+    // `//` is still read as a path.
+    const source = stripComments(fs.readFileSync(file, "utf8"));
     const skipWhenNoSession = new Set();
     for (const decl of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*requireCsrf\s*\(([^;]*?)\)\s*;/g)) {
       if (/skipWhenNoSession/.test(decl[2])) skipWhenNoSession.add(decl[1]);

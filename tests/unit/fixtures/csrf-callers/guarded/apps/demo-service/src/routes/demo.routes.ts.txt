@@ -14,4 +14,17 @@ const POKE = "/widgets/:id/poke";
 router.post("/widgets/:id/twist", userCsrf, twistWidget);
 router.post(POKE, userCsrf, pokeWidget);
 
+// A commented-out registration is not a registration. Leaving one in a file is
+// ordinary, and reading it as a route turns the run red on something that does
+// not exist.
+// router.post("/widgets/:id/commented", userCsrf, pokeWidget);
+/*
+router.post("/widgets/:id/blocked", userCsrf, pokeWidget);
+*/
+
+// A `//` inside a string is not the start of a comment. A reader that cuts the
+// line at the first `//` loses the registration after it, and the route then goes
+// unread.
+const DOCS = "https://example.com/docs"; router.post("/widgets/:id/docs", userCsrf, pokeWidget);
+
 export default router;
