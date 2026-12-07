@@ -244,7 +244,7 @@ describe("settlePendingRefund", () => {
     ]);
     expect(titles(deps)).toEqual([
       "Cancelled order refund needs manual settling",
-      "We could not refund this order automatically",
+      "We still owe you this refund",
     ]);
     expect(deps.prisma.notifications.create.mock.calls[0][0].data.receiverId).toBe("admin-1");
   });
@@ -259,7 +259,7 @@ describe("settlePendingRefund", () => {
     const buyer = deps.prisma.notifications.create.mock.calls
       .map((call: any[]) => call[0].data)
       .find((data: any) => data.receiverId === "user-1");
-    expect(buyer.title).toBe("We could not refund this order automatically");
+    expect(buyer.title).toBe("We still owe you this refund");
     // What the buyer IS told, in full, so the copy cannot drift into something
     // else true-sounding while the banned phrases stay absent.
     expect(buyer.message).toBe(
@@ -386,7 +386,7 @@ describe("settlePendingRefund", () => {
     ]);
     expect(titles(deps)).toEqual([
       "Cancelled order refund needs manual settling",
-      "We could not refund this order automatically",
+      "We still owe you this refund",
     ]);
   });
 });
@@ -423,7 +423,7 @@ describe("settlePendingRefund", () => {
     expect(deps.processRefund).not.toHaveBeenCalled();
     expect(titles(deps)).toEqual([
       "Cancelled order refund needs manual settling",
-      "We could not refund this order automatically",
+      "We still owe you this refund",
     ]);
   });
 
@@ -549,7 +549,7 @@ describe("an admin alert with no admin account to receive it", () => {
     ]);
     // The buyer is still told (their notice is the only one written); the admin
     // notice is the one that had nowhere to go.
-    expect(titles(deps)).toEqual(["We could not refund this order automatically"]);
+    expect(titles(deps)).toEqual(["We still owe you this refund"]);
     expect(deps.logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("no admin account exists to tell"),
     );

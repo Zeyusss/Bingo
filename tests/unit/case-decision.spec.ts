@@ -197,7 +197,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     // stringContaining here would let through.
     expect(prisma.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        title: "We could not refund this order automatically",
+        title: "We still owe you this refund",
         // Cash on delivery: the refund is handed over, so the message must not
         // tell this buyer to watch a card statement.
         message:

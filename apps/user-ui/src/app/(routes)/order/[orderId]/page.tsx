@@ -106,14 +106,16 @@ const page = () => {
     try {
       setDisputing(true);
       await axiosInstance.post(`/order/api/dispute-delivery/${orderId}`, { note });
-      toast.success("We opened a case for this order. The seller will be in touch.");
+      toast.success(
+        "We reported the problem to the seller. They will be in touch, and the order will not be marked as received automatically."
+      );
       setOrder((prev: any) => ({
         ...prev,
         deliveryDisputedAt: new Date().toISOString(),
       }));
     } catch (error: any) {
       if (!(error as any)?.__timeoutToastShown) {
-        toast.error(error?.response?.data?.message || "Could not open a case.");
+        toast.error(error?.response?.data?.message || "Could not report the problem. Try again.");
       }
     } finally {
       setDisputing(false);
@@ -392,7 +394,7 @@ const page = () => {
             className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
           >
             {disputing && <Loader2 className="w-4 h-4 animate-spin" />}
-            {disputing ? "Opening a case..." : "There's a problem"}
+            {disputing ? "Reporting..." : "There's a problem"}
           </button>
           <p className="text-xs text-gray-500 w-full">
             Confirming releases the payment to the seller. If you do nothing,
@@ -402,8 +404,8 @@ const page = () => {
       )}
       {order?.deliveryDisputedAt && isPendingCod && (
         <div className="mb-4 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
-          A case is open for this order. It will not be marked as received
-          while the case is open.
+          You reported a problem with this delivery. The order will not be
+          marked as received automatically until our team resolves it.
         </div>
       )}
       {canCancel && (
