@@ -1,105 +1,157 @@
 import prisma from "@packages/libs/prisma";
 
-export const updateUserAnalytics = async (event: any) => {
-  try {
-    const existingData = await prisma.userAnalytics.findUnique({
-      where: {
-        userId: event.userId,
-      },
-      select: { actions: true },
+// How many times a merge is re-read and retried when another write lands on the
+// row first. Each attempt re-reads, so the bound is how many competing writes one
+// event tolerates: the consumer runs one event at a time inside a batch, and the
+// contention is another instance or the order service writing the same buyer.
+const MAX_MERGE_ATTEMPTS = 10;
+
+// The merge itself, with no I/O: what the `actions` array looks like once this
+// event is in it. It never mutates the array it is handed - the caller keeps
+// using that array as the value it compares against.
+const mergeAction = (stored: any[], event: any): any[] => {
+  const updatedActions = [...stored];
+  const actionExisits = updatedActions.some(
+    (entry: any) =>
+      entry.productId === event.productId && entry.action === event.action
+  );
+
+  // store 'product_view' for recommendations
+  if (event.action === "product_view") {
+    updatedActions.push({
+      productId: event?.productId,
+      shopId: event.shopId,
+      action: "product_view",
+      timestamp: new Date(),
     });
-    let updatedActions: any = existingData?.actions || [];
-
-    const actionExisits = updatedActions.some(
-      (entry: any) =>
-        entry.productId === event.productId && entry.action === event.action
-    );
-
-    // store 'product_view' for recommendations
-    if (event.action === "product_view") {
-      updatedActions.push({
-        productId: event?.productId,
-        shopId: event.shopId,
-        action: "product_view",
-        timestamp: new Date(),
-      });
-    } else if (
-      // No "purchase" here. The order service writes the purchase action itself
-      // when an order completes, and this consumer is fed by the storefront
-      // beacon, which no longer accepts a purchase: an event claiming one would
-      // either be forged or count the same sale twice.
-      ["add_to_cart", "add_to_wishlist"].includes(event.action) &&
-      !actionExisits
-    ) {
-      updatedActions.push({
-        productId: event?.productId,
-        shopId: event.shopId,
-        action: event?.action,
-        timestamp: new Date(),
-      });
-    }
-    // remove "add to cart" when "remove from cart" is triggered
-    else if (event.action === "remove_from_cart") {
-      updatedActions = updatedActions.filter(
-        (entry: any) =>
-          !(
-            entry.productId === event.productId &&
-            entry.action === "add_to_cart"
-          )
-      );
-    }
-
-    // remove "add to wishlist" when "remove from wishlist" is triggered
-    else if (event.action === "remove_from_wishlist") {
-      updatedActions = updatedActions.filter(
-        (entry: any) =>
-          !(
-            entry.productId === event.productId &&
-            entry.action === "add_to_wishlist"
-          )
-      );
-    }
-
-    // keep only  the last 100 actions (prevent storage overload)
-    if (updatedActions.length > 100) {
-      updatedActions.splice(0, updatedActions.length - 100);
-    }
-    const extraFields: Record<string, any> = {};
-
-    if (event.country) {
-      extraFields.country = event.country;
-    }
-
-    if (event.city) {
-      extraFields.city = event.city;
-    }
-
-    if (event.device) {
-      extraFields.device = event.device;
-    }
-
-    // update or create user analytics
-    await prisma.userAnalytics.upsert({
-      where: { userId: event.userId },
-      update: {
-        lastVisited: new Date(),
-        actions: updatedActions,
-        ...extraFields,
-      },
-      create: {
-        userId: event?.userId,
-        lastVisited: new Date(),
-        lastTrained: new Date(),
-        actions: updatedActions,
-        ...extraFields,
-      },
+  } else if (
+    // No "purchase" here. The order service writes the purchase action itself
+    // when an order completes, and this consumer is fed by the storefront
+    // beacon, which no longer accepts a purchase: an event claiming one would
+    // either be forged or count the same sale twice.
+    ["add_to_cart", "add_to_wishlist"].includes(event.action) &&
+    !actionExisits
+  ) {
+    updatedActions.push({
+      productId: event?.productId,
+      shopId: event.shopId,
+      action: event?.action,
+      timestamp: new Date(),
     });
-
-    // update product analytics
-    await updateProductAnalytics(event);
-  } catch (error) {
-    console.error("Error storing user Analytics:", error);
   }
+  // remove "add to cart" when "remove from cart" is triggered
+  else if (event.action === "remove_from_cart") {
+    return updatedActions.filter(
+      (entry: any) =>
+        !(
+          entry.productId === event.productId &&
+          entry.action === "add_to_cart"
+        )
+    );
+  }
+
+  // remove "add to wishlist" when "remove from wishlist" is triggered
+  else if (event.action === "remove_from_wishlist") {
+    return updatedActions.filter(
+      (entry: any) =>
+        !(
+          entry.productId === event.productId &&
+          entry.action === "add_to_wishlist"
+        )
+    );
+  }
+
+  // keep only  the last 100 actions (prevent storage overload)
+  if (updatedActions.length > 100) {
+    updatedActions.splice(0, updatedActions.length - 100);
+  }
+
+  return updatedActions;
+};
+
+const extraFieldsFrom = (event: any) => {
+  const extraFields: Record<string, any> = {};
+  if (event.country) extraFields.country = event.country;
+  if (event.city) extraFields.city = event.city;
+  if (event.device) extraFields.device = event.device;
+  return extraFields;
+};
+
+// A merge that cannot be written is reported, not swallowed. The caller logs it
+// per event; what it must never do is leave an event looking applied.
+const writeUserAnalytics = async (event: any) => {
+  const extraFields = extraFieldsFrom(event);
+
+  for (let attempt = 1; attempt <= MAX_MERGE_ATTEMPTS; attempt++) {
+    const existing = await prisma.userAnalytics.findUnique({
+      where: { userId: event.userId },
+      select: { actions: true, updatedAt: true },
+    });
+
+    const stored = Array.isArray(existing?.actions)
+      ? (existing.actions as any[])
+      : [];
+    const nextActions = mergeAction(stored, event);
+    const lastVisited = new Date();
+
+    if (!existing) {
+      try {
+        await prisma.userAnalytics.create({
+          data: {
+            userId: event?.userId,
+            lastVisited,
+            lastTrained: lastVisited,
+            actions: nextActions,
+            ...extraFields,
+          },
+        });
+        return;
+      } catch (error: any) {
+        // Another event for the same buyer created the row between the read and
+        // this write. The unique index on userId is what catches it; the retry
+        // merges into the row that won instead of replacing it.
+        if (error?.code === "P2002") continue;
+        throw error;
+      }
+    }
+
+    // Compare-and-swap. The write only lands if the row is still the one this
+    // attempt read: `actions` is the value being merged, so a writer that changed
+    // it makes the filter miss, and this attempt's copy is thrown away instead of
+    // overwriting theirs. `updatedAt` is carried for the row whose `actions` is
+    // absent (null), which a Json `equals` filter cannot match here.
+    const guard: Record<string, any> = {
+      userId: event.userId,
+      updatedAt: existing.updatedAt,
+    };
+    if (Array.isArray(existing.actions)) {
+      guard.actions = { equals: existing.actions };
+    }
+
+    const { count } = await prisma.userAnalytics.updateMany({
+      where: guard,
+      data: {
+        lastVisited,
+        actions: nextActions,
+        ...extraFields,
+      },
+    });
+
+    if (count > 0) return;
+  }
+
+  throw new Error(
+    `userAnalytics for user ${event.userId} was not written: ` +
+      `${MAX_MERGE_ATTEMPTS} attempts each found the row changed by another write. ` +
+      `The ${event.action} event for product ${event.productId} was not recorded.`,
+  );
+};
+
+export const updateUserAnalytics = async (event: any) => {
+  await writeUserAnalytics(event);
+
+  // update product analytics
+  await updateProductAnalytics(event);
 };
 
 export const updateProductAnalytics = async (event: any) => {
