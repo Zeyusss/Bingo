@@ -360,7 +360,10 @@ const incrementStats = async (
   // path 'totalVisitors' would create a conflict at 'totalVisitors'" - and it
   // answers it with ok: 1 and a writeErrors array, so a caller reading `n` sees a
   // cap miss while every visitor total stays at zero.
-  update.$setOnInsert = { createdAt: now, ...(isNewVisitor ? {} : { totalVisitors: 0 }) };
+  // Only the insert carries it: on the update path `upsert` is false, so a
+  // `$setOnInsert` there could never apply and would only make a reader work out why
+  // it is present.
+  if (create) update.$setOnInsert = { createdAt: now, ...(isNewVisitor ? {} : { totalVisitors: 0 }) };
 
   // The create path is an insert and the update path is `upsert: false`, because
   // MongoDB refuses `$expr` in an upsert's query predicate at all - code 224, "$expr
@@ -390,7 +393,22 @@ const incrementStats = async (
   // that was refused (row 428).
   const refused = Array.isArray(answer?.writeErrors) && answer.writeErrors.length > 0;
   const unacknowledged = Boolean(answer?.writeConcernError);
-  if (refused || unacknowledged) return false;
+  if (refused || unacknowledged) {
+    // The answer carries the reason and the caller only ever sees a boolean, so a
+    // systematic refusal - a bad field type, a document the server keeps rejecting,
+    // a conflict like the code-40 one - was diagnosed from the generic terminal
+    // message, which names no cause. That blindness is what let a conflict hide
+    // behind a cap miss. One line per refusal, with the code and the server's own
+    // wording per entry, and the command this was building.
+    const entries = [
+      ...(Array.isArray(answer?.writeErrors) ? answer.writeErrors : []),
+      ...(answer?.writeConcernError ? [answer.writeConcernError] : []),
+    ].map((entry: any) => `code ${entry?.code ?? "?"}: ${entry?.errmsg ?? entry?.errInfo ?? "no message"}`);
+    console.error(
+      `shopAnalytics ${create ? "insert" : "update"} for shop ${shopId} was refused: ${entries.join("; ")}`,
+    );
+    return false;
+  }
   return Number(answer?.n ?? 0) > 0;
 };
 

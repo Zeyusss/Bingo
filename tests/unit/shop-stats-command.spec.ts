@@ -167,3 +167,21 @@ it("retries a duplicate-key writeError and lands the event", async () => {
   expect(rows).toHaveLength(1);
   expect(rows[0].countryStats.Egypt).toBe(2);
 });
+
+it("logs a refusal with the server's code and wording, not only the bound", async () => {
+  // The caller only sees a boolean, so without this line a systematic refusal is
+  // diagnosed from "did not match or was refused after 3 attempts", which names no
+  // cause. That is what hid the code-40 conflict behind a cap miss.
+  const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+  answers = Array.from({ length: MAX_INCREMENT_ATTEMPTS }, () => ({
+    n: 0,
+    writeErrors: [{ index: 0, code: 40, errmsg: "Updating the path 'totalVisitors' would create a conflict at 'totalVisitors'" }],
+  }));
+
+  await expect(updateShopAnalytics(visit())).rejects.toThrow(/did not match or was refused/);
+
+  const lines = logged.mock.calls.map((call) => String(call[0]));
+  expect(lines.some((line) => line.includes("code 40") && line.includes("would create a conflict"))).toBe(true);
+  expect(lines.some((line) => line.includes(SHOP))).toBe(true);
+  logged.mockRestore();
+});
