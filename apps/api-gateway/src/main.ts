@@ -13,6 +13,7 @@ import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import { createRateLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
+import { warnIfNoAdmin } from "./libs/no-admin-warning";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { v4 as uuidv4 } from 'uuid';
 
@@ -397,6 +398,10 @@ initializeConfig()
     });
     server.on("error", console.error);
     installGracefulShutdown({ service: "api-gateway", server });
+    // After the listener on purpose: a database round-trip must not stand between
+    // a deploy and a gateway that can serve. It logs one advisory line when no
+    // admin can sign in, and never rejects.
+    void warnIfNoAdmin();
   })
   .catch((err) => {
     console.error('Failed to initialize config:', err);
