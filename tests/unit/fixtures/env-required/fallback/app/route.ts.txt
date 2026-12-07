@@ -1,0 +1,12 @@
+// The same shape, but the read has a fallback: the process starts and behaves
+// without it, so it is optional whatever it is used for.
+import { NextResponse } from "next/server";
+
+const INBOX = process.env.CONTACT_INBOX_EMAIL || "ops@example.test";
+
+export async function POST() {
+  if (!INBOX) {
+    return NextResponse.json({ error: "not accepting messages" }, { status: 503 });
+  }
+  return NextResponse.json({ ok: true });
+}

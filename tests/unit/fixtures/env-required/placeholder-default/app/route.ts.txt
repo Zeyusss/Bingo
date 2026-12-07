@@ -1,0 +1,4 @@
+// A placeholder fallback: the process starts and fails visibly, so this is not
+// a silent destination and not a requirement either.
+export const label = process.env.SITE_LABEL || "changeme";
+export const port = process.env.PORT || 6007;
