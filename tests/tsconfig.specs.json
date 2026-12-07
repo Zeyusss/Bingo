@@ -32,5 +32,9 @@
     "rootDir": "..",
     "allowJs": false
   },
-  "include": ["unit/**/*.ts", "unit/**/*.tsx"]
+  // The integration specs are here for the same reason the unit specs are: nothing
+ // else compiles them, ts-jest transpiles without diagnostics, and a spec the
+ // compiler rejects runs green. They are compared by scripts/typecheck-specs.js,
+ // not merely counted.
+ "include": ["unit/**/*.ts", "unit/**/*.tsx", "integration/**/*.ts"]
 }

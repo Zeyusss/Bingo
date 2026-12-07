@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Type-check the spec tree against a recorded baseline of its own errors.
 //
-// No project in this repo compiles tests/unit. tsconfig.json is a solution file
+// No project in this repo compiles the spec tree. tsconfig.json is a solution file
 // with no files, scripts/typecheck.js covers every service and the two browser
 // packages, and apps/auth-service/tsconfig.spec.json covers that app's specs
-// inside src. The jest transform does not close the gap either: it runs ts-jest
+// inside src. The specs under tests/integration are in the same position and are
+// compared here too, so a spec that does not compile fails the run rather than
+// passing in the suite and appearing in a log. The jest transform does not close the gap either: it runs ts-jest
 // with diagnostics off and isolatedModules on, so it transpiles each file alone
 // and reports nothing. A spec the parser rejects runs green.
 //
@@ -21,9 +23,9 @@
 //
 //     node --max-old-space-size=2048 scripts/typecheck-specs.js [--list-outside]
 //
-// Errors outside tests/unit are counted, never compared: this config reads those
-// files without each app's own tsconfig, so what it says about them is not the
-// claim the type-check job makes. The count is printed and the list is behind
+// Errors outside the spec scopes (tests/unit and tests/integration) are counted,
+// never compared: this config reads those files without each app's own tsconfig,
+// so what it says about them is not the claim the type-check job makes. The count is printed and the list is behind
 // --list-outside, because 279 lines of context in every run is how a team learns to
 // scroll past the part of the log that matters. A gate people skip has stopped
 // working whatever its exit code says.
@@ -39,7 +41,14 @@ const { spawnSync } = require("node:child_process");
 const ROOT = path.join(__dirname, "..");
 const CONFIG = "tests/tsconfig.specs.json";
 const BASELINE = "tests/typecheck/spec-errors.baseline.json";
-const SCOPE = "tests/unit/";
+// The spec scopes this check compares. tests/integration used to sit outside
+// them, so its errors were counted and printed and failed nothing - an
+// integration spec that did not compile ran green in the suite and left the gate
+// green too. Widening the include without widening this would only have moved
+// those errors from "not compiled" to "compiled and ignored".
+const SCOPES = ["tests/unit/", "tests/integration/"];
+const SCOPE_LABEL = SCOPES.join(" and ");
+const isInScope = (file) => SCOPES.some((scope) => file.startsWith(scope));
 
 // Every error tsc reported, as file, code and message. The line and column are
 // deliberately not part of the identity: they move whenever anything above them
@@ -117,10 +126,10 @@ function runCompiler({ rootDir = ROOT } = {}) {
 function audit({ rootDir = ROOT, output, status } = {}) {
   const run = output === undefined ? runCompiler({ rootDir }) : { output, status };
   const all = parseErrors(run.output).map((error) => ({ ...error, message: normalise(error.message, rootDir) }));
-  const inScope = all.filter((error) => error.file.startsWith(SCOPE));
-  const outside = all.length - inScope.length;
+  const scoped = all.filter((error) => isInScope(error.file));
+  const outside = all.length - scoped.length;
   const baseline = JSON.parse(fs.readFileSync(path.join(rootDir, BASELINE), "utf8"));
-  const { added, fixed, total } = compare(inScope, baseline);
+  const { added, fixed, total } = compare(scoped, baseline);
   const findings = [
     ...added.map((error) => ({ kind: "NEW_ERROR", ...error })),
     ...fixed.map((error) => ({ kind: "STALE_BASELINE", ...error })),
@@ -138,17 +147,17 @@ function audit({ rootDir = ROOT, output, status } = {}) {
     total,
     baseline: baseline.errors.reduce((sum, entry) => sum + entry.count, 0),
     outside,
-    outsideErrors: all.filter((error) => !error.file.startsWith(SCOPE)),
+    outsideErrors: all.filter((error) => !isInScope(error.file)),
     findings,
     status: run.status,
   };
 }
 
 function report(result, { listOutside = false } = {}) {
-  console.log(`spec type-check: ${result.total} error(s) under ${SCOPE}, ${result.baseline} recorded in the baseline`);
+  console.log(`spec type-check: ${result.total} error(s) under ${SCOPE_LABEL}, ${result.baseline} recorded in the baseline`);
   if (result.outside > 0) {
     console.log(
-      `${result.outside} error(s) outside ${SCOPE} were counted, not compared: this config reads those files without each app's own tsconfig, so the type-check job is what compares them. --list-outside prints them.`,
+      `${result.outside} error(s) outside ${SCOPE_LABEL} were counted, not compared: this config reads those files without each app's own tsconfig, so the type-check job is what compares them. --list-outside prints them.`,
     );
     if (listOutside) {
       for (const error of result.outsideErrors) console.log(`  outside  ${error.file}  ${error.code} ${error.message}`);
