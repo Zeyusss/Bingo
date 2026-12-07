@@ -583,7 +583,6 @@ describe("createPaymentIntent", () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({
       status: "error",
-      message: "The payment for this order has already gone through.",
       // Its own code, and a sentence true of an order nobody paid for. The
       // probe that found this used exactly this shape: a real unpaid row, not
       // a null lookup.

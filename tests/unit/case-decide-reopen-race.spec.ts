@@ -10,7 +10,6 @@
 // conflict there is the answer ("the winner recorded it"), not an error.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn() },
     orders: {
       update: jest.fn(),
       findUnique: jest.fn(),

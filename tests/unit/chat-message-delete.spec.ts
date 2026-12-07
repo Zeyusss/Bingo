@@ -292,7 +292,6 @@ describe("deleteMessage", () => {
       conversationId: "conv-1",
       senderId: "user-1",
       senderType: "user",
-      conversationId: "conv-1",
       createdAt: new Date("2026-12-06T09:00:00.000Z"),
       deletedAt: null,
     });
