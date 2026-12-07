@@ -229,6 +229,23 @@ describe("the caller scan", () => {
     expect(files(result)).toContain("constPathCaller.ts");
   });
 
+  it("does not read a call inside a comment", () => {
+    // The other half of the same rule: a commented-out call sends nothing, so it
+    // cannot be a caller that forgot its token.
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).not.toContain("commentedCall.ts");
+  });
+
+  it("still reads a call on a line that holds a string with //", () => {
+    const result = scanCsrfCallers(tree);
+
+    expect(files(result)).toContain("docsCallLine.ts");
+  });
+
   it("does not read a registration inside a comment", () => {
     // A commented-out registration is not a registration, in a line comment or a
     // block comment. Reading one turns the run red on a route that does not exist,

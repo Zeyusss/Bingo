@@ -146,7 +146,10 @@ const tokenModules = (root) => {
   const out = new Set();
   for (const file of walk(path.join(root, "apps"))) {
     if (!/-ui\/src\//.test(file)) continue;
-    const source = fs.readFileSync(file, "utf8");
+    // A commented-out call is not a call, for the same reason a commented-out
+    // registration is not a route. Comments are blanked in place, so the line
+    // numbers this reports are the file's own.
+    const source = stripComments(fs.readFileSync(file, "utf8"));
     if (TOKEN_SOURCE.test(source) && INTERCEPTOR.test(source)) out.add(file);
   }
   return out;
@@ -395,7 +398,10 @@ const scanCsrfCallers = (root) => {
 
   for (const file of walk(path.join(root, "apps"))) {
     if (!/-ui\/src\//.test(file)) continue;
-    const source = fs.readFileSync(file, "utf8");
+    // A commented-out call is not a call, for the same reason a commented-out
+    // registration is not a route. Comments are blanked in place, so the line
+    // numbers this reports are the file's own.
+    const source = stripComments(fs.readFileSync(file, "utf8"));
     const names = bindings(file, source, tokenMods, index);
     let match;
     CALL.lastIndex = 0;
