@@ -1,0 +1,355 @@
+#!/usr/bin/env node
+// Required environment variables that nobody documented.
+//
+// A variable the code refuses a request over, and that is set nowhere, is a
+// service that looks healthy and turns every visitor away. The contact form was
+// the case that named this check: the route answered 503 to everyone when its
+// inbox variable was unset, the variable was in no .env.example, and DEPLOY.md's
+// one mention of it sat inside a paragraph that ended by saying it was fixed in
+// the code - the opposite of true.
+//
+// ---------------------------------------------------------------------------
+// What "required" means, and how it is told apart from optional
+//
+// Not a hand-written list, and not "the code mentions process.env". A variable
+// is required when both of these hold, read from the code:
+//
+//   1. It is read with no fallback. The read is `process.env.NAME`,
+//      `process.env["NAME"]`, or destructured from `process.env`, and nothing
+//      follows it that supplies a value when it is unset: no `|| default`, no
+//      `?? default`. A read with a fallback is optional, whatever it is used
+//      for - the process starts without it and behaves.
+//
+//   2. Its value decides a refusal. The variable, or the const it is bound to,
+//      is tested in an `if` condition - truthiness, `!x`, `x === ""`,
+//      `x.length === 0` - and the branch that test controls refuses: it answers
+//      a request with a 5xx (or sendApiError with one), or it stops the process
+//      at boot (`process.exit(1)`, a throw). Both are the shape where an unset
+//      variable is not a missing feature but a wall: the visitor gets an error,
+//      or the service never comes up.
+//
+// A read passed straight into a helper - parseTrustProxy(process.env.X) - is
+// neither: the default may live inside the helper, and this reader does not
+// follow a call into its body. Those are counted as undecided and printed under
+// --show-undecided, not as findings. Guessing there would either invent
+// requirements or excuse real ones.
+//
+// ---------------------------------------------------------------------------
+// What counts as documented
+//
+// Two files, both of which a deploy needs:
+//
+//   .env.example  a line `NAME=`, not commented out. The file is the list of
+//                 variables a deploy is expected to set.
+//   DEPLOY.md     an entry: a line whose text starts with the name - a bullet,
+//                 a table cell, or a `NAME=`/`NAME:` line - followed by its
+//                 value or its description.
+//
+// A mention inside a sentence is not an entry. DEPLOY.md's contact-form
+// paragraph names CONTACT_INBOX_EMAIL in the middle of a line about rate
+// limiting, and a reader looking for what to set finds nothing to set. The
+// check says so rather than counting the mention.
+//
+// Exit: 1 when a required variable is missing from either file, 0 when every
+// one of them is documented in both. --json prints the same result as an object.
+//
+// Run from the repo root: node scripts/env-required-check.js [--json]
+
+const fs = require("fs");
+const path = require("path");
+
+const ROOTS = ["apps", "packages"];
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".next", "coverage", ".turbo"]);
+const EXTENSIONS = [".ts", ".tsx", ".js", ".mjs", ".cjs"];
+
+const ENV_READ = /process\.env(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\])/g;
+const DESTRUCTURED = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*process\.env\b/g;
+const REFUSAL =
+  /sendApiError\s*\([^)]*\b5\d\d\b|status\s*:\s*5\d\d\b|\.status\s*\(\s*5\d\d\s*\)|process\.exit\s*\(\s*[1-9]\s*\)|\bthrow\b/;
+
+function walk(dir, out) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      walk(path.join(dir, entry.name), out);
+    } else if (EXTENSIONS.some((extension) => entry.name.endsWith(extension))) {
+      out.push(path.join(dir, entry.name));
+    }
+  }
+  return out;
+}
+
+function lineIndex(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+  return (offset) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (starts[mid] <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+// The block a read sits in: the nearest enclosing braces, found by walking back
+// and counting. It is the function body for the shapes this reads, which is all
+// the refusal test needs.
+function enclosingBlock(code, offset) {
+  let depth = 0;
+  for (let i = offset - 1; i >= 0; i--) {
+    if (code[i] === "}") depth++;
+    else if (code[i] === "{") {
+      if (depth === 0) {
+        let d = 0;
+        for (let j = i; j < code.length; j++) {
+          if (code[j] === "{") d++;
+          else if (code[j] === "}") {
+            d--;
+            if (d === 0) return { start: i, end: j };
+          }
+        }
+        return { start: i, end: code.length };
+      }
+      depth--;
+    }
+  }
+  return { start: 0, end: code.length };
+}
+
+// The name a read lands in, when the statement binds one: `const INBOX = ...`,
+// `const { INBOX } = ...`. Used to follow the value into the condition that
+// tests it.
+function boundName(code, offset) {
+  const before = code.slice(Math.max(0, offset - 300), offset);
+  const statement = before.slice(Math.max(before.lastIndexOf(";"), before.lastIndexOf("{"), before.lastIndexOf("}")) + 1);
+  const simple = statement.match(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*[^;]*$/);
+  if (simple) return simple[1];
+  const destructured = statement.match(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*[^;]*$/);
+  if (destructured) {
+    const names = destructured[1]
+      .split(",")
+      .map((part) => part.trim().split(":").pop().trim())
+      .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
+    if (names.length === 1) return names[0];
+  }
+  return null;
+}
+
+// A fallback on the same statement: `|| x`, `?? x`. A read followed by a call or
+// a comparison is not a fallback.
+function hasFallback(code, end) {
+  let at = end;
+  while (at < code.length && /[ \t]/.test(code[at])) at++;
+  if (code.startsWith("||", at) || code.startsWith("??", at)) return true;
+  return false;
+}
+
+// Does a condition in this block test the name and refuse when it is missing?
+function decidesRefusal(code, block, name) {
+  const body = code.slice(block.start, block.end);
+  const word = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
+  const conditions = /(?:if|while)\s*\(/g;
+  let m;
+  while ((m = conditions.exec(body))) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < body.length; i++) {
+      if (body[i] === "(") depth++;
+      else if (body[i] === ")") {
+        depth--;
+        if (depth === 0) {
+          close = i;
+          break;
+        }
+      }
+    }
+    if (close < 0) continue;
+    if (!word.test(body.slice(open + 1, close))) continue;
+    let at = close + 1;
+    while (at < body.length && /\s/.test(body[at])) at++;
+    let branch;
+    if (body[at] === "{") {
+      let d = 0;
+      let end = -1;
+      for (let i = at; i < body.length; i++) {
+        if (body[i] === "{") d++;
+        else if (body[i] === "}") {
+          d--;
+          if (d === 0) {
+            end = i;
+            break;
+          }
+        }
+      }
+      branch = end < 0 ? "" : body.slice(at + 1, end);
+    } else {
+      const end = body.indexOf(";", at);
+      branch = body.slice(at, end < 0 ? undefined : end);
+    }
+    if (REFUSAL.test(branch)) return true;
+  }
+  return false;
+}
+
+// An entry, not a mention: the name starts the line, a bullet, or a table cell.
+function documentedInDeploy(text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const entry = new RegExp("^`?" + escaped + "`?(?:\\s|=|:|\\||$)");
+  return text.split("\n").some((line) => {
+    const stripped = line
+      .trim()
+      .replace(/^(?:[-*+]|\d+\.)\s+/, "")
+      .replace(/^\|/, "")
+      .trim();
+    return entry.test(stripped);
+  });
+}
+
+function documentedInEnvExample(text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const entry = new RegExp("^\\s*" + escaped + "\\s*=");
+  return text.split("\n").some((line) => entry.test(line));
+}
+
+function readFileIfPresent(file) {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {{ rootDir?: string, roots?: string[] }} [options]
+ * @returns {{ required: any[], findings: any[], undecided: any[] }}
+ */
+function scan({ rootDir = process.cwd(), roots = ROOTS } = {}) {
+  const files = [];
+  for (const root of roots) walk(path.join(rootDir, root), files);
+
+  const reads = [];
+  for (const file of files) {
+    const code = fs.readFileSync(file, "utf8");
+    const lineOf = lineIndex(code);
+    const relative = path.relative(rootDir, file).split(path.sep).join("/");
+    const record = (name, at, end) => {
+      const block = enclosingBlock(code, at);
+      const bound = boundName(code, at);
+      reads.push({
+        name,
+        file: relative,
+        line: lineOf(at),
+        fallback: hasFallback(code, end),
+        required: false,
+        bound,
+        block,
+        code,
+      });
+    };
+    let m;
+    ENV_READ.lastIndex = 0;
+    while ((m = ENV_READ.exec(code))) record(m[1] || m[2], m.index, m.index + m[0].length);
+    DESTRUCTURED.lastIndex = 0;
+    while ((m = DESTRUCTURED.exec(code))) {
+      const at = m.index + m[0].length;
+      for (const part of m[1].split(",")) {
+        const name = (part.trim().split(":").pop() || "").trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) record(name, at, at);
+      }
+    }
+  }
+
+  const envExample = readFileIfPresent(path.join(rootDir, ".env.example"));
+  const deploy = readFileIfPresent(path.join(rootDir, "DEPLOY.md"));
+
+  const required = [];
+  const undecided = [];
+  for (const read of reads) {
+    if (read.fallback) continue;
+    const name = read.bound || read.name;
+    const refuses = read.bound
+      ? decidesRefusal(read.code, read.block, read.bound)
+      : decidesRefusal(read.code, read.block, read.name);
+    if (!refuses) {
+      undecided.push({ ...read, why: read.bound ? `read into ${read.bound}, not used to refuse` : "not used to refuse" });
+      continue;
+    }
+    const inEnvExample = envExample === null ? false : documentedInEnvExample(envExample, read.name);
+    const inDeploy = deploy === null ? false : documentedInDeploy(deploy, read.name);
+    required.push({
+      name: read.name,
+      file: read.file,
+      line: read.line,
+      envExample: inEnvExample,
+      deploy: inDeploy,
+    });
+  }
+
+  // One row per variable: a variable read in five places is one variable.
+  const byName = new Map();
+  for (const item of required) {
+    const existing = byName.get(item.name);
+    if (existing) {
+      existing.sites.push(`${item.file}:${item.line}`);
+      existing.envExample = existing.envExample || item.envExample;
+      existing.deploy = existing.deploy || item.deploy;
+    } else {
+      byName.set(item.name, {
+        name: item.name,
+        sites: [`${item.file}:${item.line}`],
+        envExample: item.envExample,
+        deploy: item.deploy,
+      });
+    }
+  }
+
+  const variables = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const findings = variables.filter((variable) => !variable.envExample || !variable.deploy);
+  return { required: variables, findings, undecided };
+}
+
+function main() {
+  const json = process.argv.includes("--json");
+  const showUndecided = process.argv.includes("--show-undecided");
+  const rootDir = process.cwd();
+  const result = scan({ rootDir });
+
+  if (json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(
+      `\nenv required: ${result.required.length} variable(s) the code refuses over and sets nowhere by default`,
+    );
+    for (const variable of result.findings) {
+      const missing = [];
+      if (!variable.envExample) missing.push(".env.example has no entry");
+      if (!variable.deploy) missing.push("DEPLOY.md has no entry (a mention inside a sentence is not one)");
+      console.log(`  UNDOCUMENTED ${variable.name}  (${variable.sites.join(", ")})`);
+      console.log(`      ${missing.join("; ")}`);
+    }
+    if (showUndecided) {
+      for (const read of result.undecided) {
+        console.log(`  undecided ${read.name}  (${read.file}:${read.line})  ${read.why}`);
+      }
+    }
+    console.log(
+      `\ndocumented: ${result.required.length - result.findings.length} of ${result.required.length} required variable(s) in both files`,
+    );
+  }
+
+  return result.findings.length > 0 ? 1 : 0;
+}
+
+if (require.main === module) process.exit(main());
+
+module.exports = { scan };
