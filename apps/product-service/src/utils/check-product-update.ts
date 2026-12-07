@@ -1,3 +1,5 @@
+import { isPiasterAmount, PIASTER_AMOUNT_MESSAGE } from "./piaster-amount";
+
 // Checks for a product edit that need the stored product as well as the request.
 // A request can send only one of the two prices, so each is compared with the
 // value that will actually be stored. Returns an error message, or null when fine.
@@ -14,6 +16,14 @@ export function checkProductUpdate(
   }
   if (stock !== undefined && parseInt(stock) > 1_000_000) {
     return "stock is too large";
+  }
+  // Each price is money, so it has to be payable in piasters. Checked on what the
+  // request sends: a stored price is not re-judged by an edit that leaves it alone.
+  if (regular_price && !isPiasterAmount(parseFloat(regular_price))) {
+    return `regular_price ${PIASTER_AMOUNT_MESSAGE}`;
+  }
+  if (sale_price && !isPiasterAmount(parseFloat(sale_price))) {
+    return `sale_price ${PIASTER_AMOUNT_MESSAGE}`;
   }
   const regular = regular_price ? parseFloat(regular_price) : existing.regular_price;
   // A product with no discount stores its regular price as its sale price. If
