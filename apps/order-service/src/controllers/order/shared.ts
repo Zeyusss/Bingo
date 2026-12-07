@@ -9,7 +9,7 @@ import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent, takeFirstCouponUse } from "../../utils/coupon-data";
-import { releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
+import { countHeldCouponUses, releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { refundRecord } from "../../utils/order-refund-record";
@@ -748,8 +748,23 @@ export const completeOrders = async (
             // session creation is advisory. Concurrent checkouts with the
             // same code serialize on the coupon document write above, so the
             // loser of that race retries and sees this redemption committed.
-            const mine = await tx.coupon_redemptions.count({
-              where: { couponId, userId },
+            // The same definition of a held use every other reader answers from
+            // (coupon-claim.ts:8-12): redemptions plus the claims the buyer's
+            // other checkouts hold. Counting redemptions alone let a buyer with
+            // the last use claimed in another checkout complete this one too, so
+            // the limit was exceeded by exactly the checkouts that ran at once.
+            //
+            // The order's own session is excluded, and that exclusion is the
+            // whole reason this is not a plain count: the claim this transaction
+            // is converting is still live here - it is deleted at :765 and the
+            // redemption written at :768, both below - so counting it would
+            // refuse the buyer's own last legitimate use at completion. It is the
+            // same exclusion admission takes (coupon-claim.ts:303-305).
+            const mine = await countHeldCouponUses({
+              prisma: tx,
+              couponId,
+              userId,
+              ownSessions: order.sessionId ? [order.sessionId] : [],
             });
             if (mine >= coupon.perUserLimit) {
               // The same refusal as the cap: the discount is not honoured, so
