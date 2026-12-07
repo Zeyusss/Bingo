@@ -15,6 +15,8 @@ jest.mock("@packages/libs/prisma", () => ({
     address: { findUnique: jest.fn() },
     discount_codes: { findUnique: jest.fn() },
     products: { findMany: jest.fn() },
+    ledger_entries: { findFirst: jest.fn() },
+    order_cases: { findFirst: jest.fn() },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -94,6 +96,9 @@ beforeEach(() => {
   db.discount_codes.findUnique.mockImplementation((args: any) =>
     Promise.resolve(selectFrom(couponRow, args?.select)),
   );
+  // No hand payout and no case unless a case sets one.
+  db.ledger_entries.findFirst.mockResolvedValue(null);
+  db.order_cases.findFirst.mockResolvedValue(null);
 });
 
 describe("getOrderDetails coupon", () => {
@@ -146,5 +151,44 @@ describe("getOrderDetails coupon", () => {
 
     expect(db.discount_codes.findUnique).not.toHaveBeenCalled();
     expect(res.json.mock.calls[0][0].order.couponCode).toBeNull();
+  });
+});
+
+describe("getOrderDetails refund method and failure", () => {
+  it("says a hand payout went back in cash, from the ledger row that recorded it", async () => {
+    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+
+    const { res } = await run();
+
+    // A case's `manual_settled` is not enough: the "provider already paid it"
+    // branch closes a case the same way and paid nothing by hand. The ledger row
+    // is what says cash left a counter.
+    expect(db.ledger_entries.findFirst).toHaveBeenCalledWith({
+      where: { orderId: oid, entryType: "cod_settlement" },
+      select: { id: true },
+    });
+    expect(res.json.mock.calls[0][0].order.refundMethod).toBe("cash");
+  });
+
+  it("leaves a card refund on the card wording", async () => {
+    const { res } = await run();
+
+    expect(res.json.mock.calls[0][0].order.refundMethod).toBe("card");
+  });
+
+  it("reports a failed case's refund, which the order's own status cannot say", async () => {
+    db.order_cases.findFirst.mockResolvedValue({ refundStatus: "failed" });
+
+    const { res } = await run();
+
+    expect(res.json.mock.calls[0][0].order.refundFailed).toBe(true);
+  });
+
+  it("reports no failure once the case settled", async () => {
+    db.order_cases.findFirst.mockResolvedValue({ refundStatus: "manual_settled" });
+
+    const { res } = await run();
+
+    expect(res.json.mock.calls[0][0].order.refundFailed).toBe(false);
   });
 });

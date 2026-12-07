@@ -1,5 +1,6 @@
 import {
   orderAfterCancel,
+  refundFailedLine,
   refundLabel,
   refundLine,
   refundStatusOf,
@@ -109,5 +110,37 @@ describe("the buyer-facing words", () => {
       expect(/^[A-Z]/.test(line)).toBe(true);
       expect(line.endsWith(".")).toBe(true);
     }
+  });
+
+  it("does not promise a statement for cash handed over", () => {
+    const cash = refundLine("refunded", "cash");
+    expect(cash).toBe(
+      "It was handed back to you in cash, so there is nothing to wait for on a statement.",
+    );
+    expect(cash).not.toContain("5 to 10 business days");
+    expect(cash).not.toContain("statement, depending on your bank");
+  });
+
+  it("keeps the card sentence byte for byte for a card refund", () => {
+    const card =
+      "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank.";
+    // Absent and "card" both mean the card wording: every row written before the
+    // method existed carries no method at all.
+    expect(refundLine("refunded", "card")).toBe(card);
+    expect(refundLine("refunded")).toBe(card);
+    expect(refundLine("refunded", null)).toBe(card);
+  });
+
+  it("says the automatic refund failed, and says it only when it did", () => {
+    // The order can still read Paid with no refund status at all, so this line is
+    // the only thing on the page that can carry the failure.
+    const line = refundFailedLine({ refundFailed: true });
+    expect(line).toBe(
+      "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.",
+    );
+    expect(line).not.toContain("5 to 10 business days");
+    expect(refundFailedLine({ refundFailed: false })).toBeNull();
+    expect(refundFailedLine({})).toBeNull();
+    expect(refundFailedLine({ refundStatus: "refunded" })).toBeNull();
   });
 });
