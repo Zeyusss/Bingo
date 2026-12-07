@@ -22,6 +22,9 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     message: {
       create: jest.fn(async (args: any) => {
+        // Remembered so the read below can answer with the row this insert was
+        // refused for, the way the real index would.
+        (global as any).__lastAttempted = args.data;
         const duplicate = (global as any).__duplicateNext;
         if (duplicate) {
           const error: any = new Error("E11000 duplicate key");
@@ -30,6 +33,19 @@ jest.mock("@packages/libs/prisma", () => ({
         }
         created.push(args.data.content);
         return { id: "m1", ...args.data };
+      }),
+      // Row 433's two-phase path reads the row under the key when the insert is
+      // answered by the index. In this spec a duplicate means the socket already
+      // stored this row, so the row under the key holds the same content and the
+      // consumer skips it - which is what "leaves the unseen set alone" asserts.
+      findUnique: jest.fn(async ({ where }: any) => {
+        const key = where?.conversationId_clientMessageId;
+        if (!key) return null;
+        const attempted = (global as any).__lastAttempted;
+        if (attempted && attempted.clientMessageId === key.clientMessageId) {
+          return { content: attempted.content };
+        }
+        return null;
       }),
     },
   },

@@ -206,3 +206,28 @@ it("skips a replay of the content-suffixed key", async () => {
 
   expect(rows).toHaveLength(afterFirst);
 });
+
+it("stores the same sender and millisecond in two different conversations", async () => {
+  // The unique index is [conversationId, clientMessageId], so the same key in two
+  // conversations is two rows, not a collision. Nothing in the two-phase path may
+  // turn that into a skip.
+  const first = { ...message("hello"), conversationId: "c1" };
+  const second = { ...message("hello"), conversationId: "c2" };
+
+  await runBatch!(batchFor([first, second]));
+
+  expect(rows.map((row) => row.conversationId)).toEqual(["c1", "c2"]);
+});
+
+it("still stores a message that carries a client id once, and skips its replay", async () => {
+  // Row 383's path, unchanged by row 433's: a message with its own client id is
+  // keyed on that id alone and a replay is answered by the index. This is here so
+  // the two-phase fallback cannot drift into it.
+  const withId = { ...message("I can pay today"), clientMessageId: "client-abc" };
+
+  await runBatch!(batchFor([withId], 7));
+  await runBatch!(batchFor([withId], 7));
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0].clientMessageId).toBe("client-abc");
+});
