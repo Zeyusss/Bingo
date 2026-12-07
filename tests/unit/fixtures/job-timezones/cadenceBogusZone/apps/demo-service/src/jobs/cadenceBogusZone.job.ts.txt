@@ -1,0 +1,13 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// A cadence call, so the fixed-hour rule asks nothing of it, with a clock the
+// process does not know: the registration guard refuses this at boot, so a scan
+// that stayed silent here would disagree with the runtime about the same call.
+export const cadenceBogusZoneJob = scheduleJob(
+  "demo-cadence-bogus-zone",
+  "*/15 * * * *",
+  async () => {
+    return undefined;
+  },
+  { timezone: "local" },
+);

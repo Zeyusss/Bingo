@@ -1,0 +1,13 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// The expression arrives as a constant, so the scheduleJob call below carries no
+// cron literal. scripts/check-job-timezones.js reads text, so it finds nothing to
+// read here and reports nothing: silence that means "not covered", not "fine".
+// scheduleJob reads the value when the job is registered, which is the half that
+// catches this shape - the fixture exists so neither half can be dropped
+// quietly.
+const CLEANUP_SCHEDULE = "0 3 * * *";
+
+export const cleanupJob = scheduleJob("demo-constant", CLEANUP_SCHEDULE, async () => {
+  return undefined;
+});

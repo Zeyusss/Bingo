@@ -1,0 +1,12 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// The control for the case above: a cadence call naming a real clock is fine in
+// both halves, so the scan is asking about the value and not about cadence.
+export const cadenceRealZoneJob = scheduleJob(
+  "demo-cadence-real-zone",
+  "*/15 * * * *",
+  async () => {
+    return undefined;
+  },
+  { timezone: "UTC" },
+);
