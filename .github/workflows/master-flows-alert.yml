@@ -1,0 +1,73 @@
+name: Master flows alert
+
+# E2E flows is the only suite that places a real paid order, cancels it through
+# the real endpoint and checks the refund, stock and totals. A run that does not
+# finish tests none of that, and a cancelled run says nothing to anyone: on
+# 2026-12-06, 10 of the 25 E2E flows runs on master were cancelled while every
+# run that finished was green, so "no failure" and "no confirmation" looked the
+# same from outside.
+#
+# A run cannot report its own cancellation - cancelling a run cancels its jobs,
+# including a dependent job guarded with `if: always()` - so this is a separate
+# workflow, triggered when an E2E flows run completes, and it reports every
+# conclusion on master other than success. It opens one issue per run and
+# comments on that issue if the same run is reported twice.
+#
+# No secret: it uses the workflow's own token with `issues: write`.
+
+on:
+  workflow_run:
+    workflows: ["E2E flows"]
+    types: [completed]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  alert:
+    if: >-
+      github.event.workflow_run.head_branch == 'master' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const short = run.head_sha.slice(0, 8);
+            const title = `master E2E flows ${run.conclusion} on ${short}`;
+            const body = [
+              `The \`E2E flows\` run on master for \`${run.head_sha}\` finished **${run.conclusion}**, so this commit has no passing smoke run: the paid order, its cancellation and the refund were not confirmed.`,
+              ``,
+              `- run: ${run.html_url}`,
+              `- event: \`${run.event}\`, branch \`${run.head_branch}\`, attempt ${run.run_attempt}`,
+              `- commit: ${run.head_sha}`,
+              ``,
+              `A cancelled run is not a failure and not a pass: it usually means a newer push to master superseded this one in the \`E2E flows\` concurrency group. Re-run it from the run page, or push a follow-up commit, so this sha gets a finished run.`,
+            ].join('\n');
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = issues.data.find((issue) => issue.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+              core.info(`commented on #${existing.number}`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+              core.info(`opened #${created.data.number}`);
+            }
