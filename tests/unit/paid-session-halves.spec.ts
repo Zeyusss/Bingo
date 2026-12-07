@@ -19,7 +19,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 const completeOrders = jest.fn();
-const handlePaidOrderOutOfStock = jest.fn();
+const handlePaidOrderCannotComplete = jest.fn();
 const tellBuyerAboutTheRefund = jest.fn();
 class OutOfStockError extends Error {}
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -29,9 +29,10 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   // instead of throwing in production.
   logger: { info: jest.fn(), warning: jest.fn(), success: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: (...a: any[]) => completeOrders(...a),
-  handlePaidOrderOutOfStock: (...a: any[]) => handlePaidOrderOutOfStock(...a),
+  handlePaidOrderCannotComplete: (...a: any[]) => handlePaidOrderCannotComplete(...a),
   tellBuyerAboutTheRefund: (...a: any[]) => tellBuyerAboutTheRefund(...a),
   OutOfStockError,
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
 }));
 
 const processRefund = jest.fn();
@@ -267,7 +268,7 @@ describe("a paid order whose units are not held any more", () => {
 
     await run();
 
-    expect(handlePaidOrderOutOfStock).toHaveBeenCalledWith(
+    expect(handlePaidOrderCannotComplete).toHaveBeenCalledWith(
       expect.objectContaining({ productId: "p2", sessionId: "session-1" }),
     );
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(

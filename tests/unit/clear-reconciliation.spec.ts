@@ -30,6 +30,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: (...a: any[]) => completeOrders(...a),
   OutOfStockError,
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
 }));
 
 // The provider is asked for the charge's refunds, because a hand refund writes

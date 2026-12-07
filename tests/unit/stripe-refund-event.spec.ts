@@ -26,9 +26,10 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   },
   logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: jest.fn(),
-  handlePaidOrderOutOfStock: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
   tellBuyerAboutTheRefund: jest.fn(),
   OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error { couponCode = ""; orderId = ""; reason = "cap"; },
 }));
 
 import prisma from "@packages/libs/prisma";

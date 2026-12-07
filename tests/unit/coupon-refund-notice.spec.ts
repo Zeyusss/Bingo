@@ -1,0 +1,99 @@
+// The coupon branch of the refund path, which the wiring specs mock out: what
+// the money does, what the buyer is told, and the use the session held going
+// back. Deleting the template from that branch has to make this go red.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    products: { findUnique: jest.fn(), updateMany: jest.fn() },
+    coupon_claims: { findUnique: jest.fn(), deleteMany: jest.fn() },
+    coupon_user_usage: { updateMany: jest.fn() },
+    stock_reservations: {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    notifications: { create: jest.fn() },
+  },
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+const processRefund = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => processRefund(...a),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { sendEmail } from "@packages/mail";
+import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
+
+const db = prisma as any;
+const mail = sendEmail as any;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([
+    { id: "o1", total: 90, status: "pending_payment", paymentMethod: "Credit Card", items: [{ productId: "p1", quantity: 1 }] },
+  ]);
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.products.findUnique.mockResolvedValue({ title: "Blue kettle" });
+  db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
+  db.coupon_claims.findUnique.mockResolvedValue({ couponId: "d1", userId: "user-1" });
+  db.coupon_claims.deleteMany.mockResolvedValue({ count: 1 });
+  db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
+  processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
+});
+
+const details = {
+  reason: "coupon-unavailable" as const,
+  couponCode: "SAVE10",
+  sessionId: "session-1",
+  paymentReference: "pi_1",
+  userId: "user-1",
+};
+
+it("refunds under the coupon's own key, tells the buyer why, and gives the use back", async () => {
+  await handlePaidOrderCannotComplete(details);
+
+  // Its own idempotency key: a session that failed for both reasons cannot
+  // settle on the wrong one.
+  expect(processRefund).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "coupon-unavailable-session-1", total: 0 }),
+  );
+
+  // The coupon copy, not the sold-out copy.
+  expect(mail).toHaveBeenCalledWith(
+    "z@example.com",
+    expect.any(String),
+    "order-coupon-unavailable-refund",
+    expect.objectContaining({
+      coupon: "SAVE10",
+      amount: "90.00",
+      name: "Zeyad",
+      orderIds: ["o1"],
+      refunded: true,
+      refundLine: "Refunded to your card",
+    }),
+  );
+  expect(db.notifications.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      message: expect.stringContaining("The discount code on your order could no longer be applied"),
+    }),
+  });
+
+  // There is no product to name on this path, so nothing is looked up.
+  expect(db.products.findUnique).not.toHaveBeenCalled();
+
+  // The session ended without a sale, so the use its checkout held goes back.
+  expect(db.coupon_claims.deleteMany).toHaveBeenCalledWith({
+    where: { sessionId: "session-1" },
+  });
+});

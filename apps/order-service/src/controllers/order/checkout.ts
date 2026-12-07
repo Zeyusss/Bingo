@@ -8,7 +8,7 @@ import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSes
 import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { releaseCouponClaim } from "../../utils/coupon-claim";
-import { completeOrders, OutOfStockError } from "./shared";
+import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { sendSessionGone } from "./payment";
 import { pathParam } from "@packages/middleware/params";
 
@@ -200,6 +200,48 @@ export const confirmCashOnDelivery = async (
     } catch (error) {
       if (error instanceof OutOfStockError) {
         return sendApiError(res, 409, "Not enough stock for one of the items.");
+      }
+      // The code was taken by a checkout that committed first. Nothing has been
+      // charged on a cash order, so the buyer is asked to try again without it
+      // rather than being charged a total they did not agree to.
+      if (error instanceof CouponCapReachedError) {
+        // The checkout is over without a sale, so the use it held goes back -
+        // the same give-back the blocked-seller path makes. Without it the
+        // buyer's allowance stays spent on a code we just told them to remove,
+        // and the code reads as one live use against its cap for every other
+        // buyer until the claim expires.
+        try {
+          await releaseCouponClaim({ prisma, sessionId });
+        } catch (releaseError) {
+          console.error(
+            "Could not release the coupon claim of a refused COD session %s; its expiry will:",
+            sessionId,
+            releaseError,
+          );
+        }
+        // Both session keys go, as they do on the blocked-seller refusal ten
+        // lines above. Left in place, the same session could be confirmed again
+        // once the cap frees inside the claim's life: completeOrders would then
+        // write a redemption for an order the buyer was told had been refused,
+        // against an allowance already given back.
+        try {
+          await redis.del(`payment-session:${sessionId}`);
+          await redis.del(`payment-session-user:${req.user.id}`);
+        } catch (error) {
+          // The refusal has already released the claim, so the state is right
+          // either way; this keeps "the refusal always answers 409" true rather
+          // than turning a cache error into a 500.
+          console.error(
+            "Could not delete the session keys of a refused COD session %s:",
+            sessionId,
+            error,
+          );
+        }
+        return sendApiError(
+          res,
+          409,
+          "This coupon is no longer available. Remove it and check out again.",
+        );
       }
       throw error;
     }

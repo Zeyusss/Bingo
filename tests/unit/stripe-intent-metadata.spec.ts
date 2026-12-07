@@ -17,14 +17,15 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 const completeOrders = jest.fn();
-const handlePaidOrderOutOfStock = jest.fn();
+const handlePaidOrderCannotComplete = jest.fn();
 class OutOfStockError extends Error {}
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
   logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: (...a: any[]) => completeOrders(...a),
-  handlePaidOrderOutOfStock: (...a: any[]) => handlePaidOrderOutOfStock(...a),
+  handlePaidOrderCannotComplete: (...a: any[]) => handlePaidOrderCannotComplete(...a),
   OutOfStockError,
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
 }));
 
 import prisma from "@packages/libs/prisma";

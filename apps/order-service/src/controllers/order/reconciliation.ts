@@ -12,7 +12,7 @@ import {
   totalByProduct,
   type OrderLine,
 } from "../../utils/reconciliation-stock";
-import { completeOrders, OutOfStockError } from "./shared";
+import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { refundOutcome } from "../../utils/reconciliation-money";
 
@@ -295,6 +295,16 @@ export const clearReconciliation = async (
           res,
           409,
           "The order could not be completed: its units ran out between the check and the completion. Nothing was changed and the reconciliation stamp is still on it.",
+        );
+      }
+      if (error instanceof CouponCapReachedError) {
+        logger.warning(
+          `Reconciliation clear refused for order ${order.id}: coupon ${error.couponCode} can no longer be applied (${error.reason}). Nothing was changed.`,
+        );
+        return sendApiError(
+          res,
+          409,
+          "The order could not be completed: its coupon can no longer be applied. Nothing was changed and the reconciliation stamp is still on it.",
         );
       }
       throw error;

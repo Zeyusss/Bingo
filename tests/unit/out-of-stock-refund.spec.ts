@@ -31,7 +31,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { sendEmail } from "@packages/mail";
-import { handlePaidOrderOutOfStock } from "../../apps/order-service/src/controllers/order/shared";
+import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
 
 const db = prisma as any;
 const mail = sendEmail as any;
@@ -56,13 +56,13 @@ const details = {
   userId: "user-1",
 };
 
-describe("handlePaidOrderOutOfStock", () => {
+describe("handlePaidOrderCannotComplete", () => {
   it("closes abandoned orders, not just pending ones", async () => {
     db.orders.findMany.mockResolvedValue([
       { id: "o1", total: 120, status: "abandoned", items: [{ productId: "p1", quantity: 2 }] },
       { id: "o2", total: 80, status: "abandoned", items: [{ productId: "p2", quantity: 1 }] },
     ]);
-    await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
     expect(db.orders.findMany).toHaveBeenCalledWith({
       where: { sessionId: "session-1", status: { in: ["abandoned"] } },
@@ -107,7 +107,7 @@ describe("handlePaidOrderOutOfStock", () => {
     ]);
     db.users.findFirst.mockResolvedValue({ id: "admin-1" });
 
-    await handlePaidOrderOutOfStock(details);
+    await handlePaidOrderCannotComplete(details);
 
     expect(processRefund).not.toHaveBeenCalled();
     expect(db.orders.updateMany).not.toHaveBeenCalled();
@@ -127,7 +127,7 @@ describe("handlePaidOrderOutOfStock", () => {
     db.orders.findMany.mockResolvedValue([
       { id: "o1", total: 120, status: "pending_payment", paymentMethod: "Credit Card", fundsFrozenAt: null, openCaseId: null },
     ]);
-    await handlePaidOrderOutOfStock(details);
+    await handlePaidOrderCannotComplete(details);
     expect(processRefund).toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalled();
   });
@@ -138,7 +138,7 @@ describe("handlePaidOrderOutOfStock", () => {
     db.orders.findMany.mockResolvedValue([
       { id: "o1", total: 120, status: "pending_payment", paymentMethod: "Paymob", items: [] },
     ]);
-    await handlePaidOrderOutOfStock(details);
+    await handlePaidOrderCannotComplete(details);
     expect(processRefund).toHaveBeenCalledWith(
       expect.objectContaining({ paymentMethod: "Paymob" }),
     );
@@ -149,7 +149,7 @@ describe("handlePaidOrderOutOfStock", () => {
       { id: "o1", total: 120, status: "abandoned", items: [] },
       { id: "o2", total: 80, status: "abandoned", items: [] },
     ]);
-    await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
     expect(db.notifications.create).toHaveBeenCalled();
     expect(db.notifications.create.mock.calls[0][0].data.message).toContain("200");
@@ -161,13 +161,13 @@ describe("handlePaidOrderOutOfStock", () => {
   it("keeps a failed refund on record as pending", async () => {
     processRefund.mockRejectedValue(new Error("stripe down"));
 
-    await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
   });
 
   it("still defaults to pending_payment for the normal path", async () => {
-    await handlePaidOrderOutOfStock(details);
+    await handlePaidOrderCannotComplete(details);
 
     // Each order is claimed on its own status, so the first claim is for the
     // order that was pending_payment.
@@ -176,7 +176,7 @@ describe("handlePaidOrderOutOfStock", () => {
 });
 
 it("gives the reserved stock back when the payment could not be filled", async () => {
-  await handlePaidOrderOutOfStock({ ...details, statuses: ["pending_payment"] });
+  await handlePaidOrderCannotComplete({ ...details, statuses: ["pending_payment"] });
 
   expect(db.products.updateMany).toHaveBeenCalledWith({
     where: { id: "p1", reservedStock: { gte: 2 } },
@@ -192,7 +192,7 @@ it("does not release an abandoned order the cron already released", async () => 
   db.orders.findMany.mockResolvedValue([
     { id: "o1", total: 120, status: "abandoned", items: [{ productId: "p1", quantity: 2 }] },
   ]);
-  await handlePaidOrderOutOfStock({ ...details, statuses: ["abandoned"] });
+  await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
   expect(db.products.updateMany).not.toHaveBeenCalled();
 });
@@ -205,7 +205,7 @@ it("does not release an order another run already claimed", async () => {
   ]);
   db.orders.updateMany.mockResolvedValue({ count: 0 });
 
-  await handlePaidOrderOutOfStock({ ...details, statuses: ["pending_payment"] });
+  await handlePaidOrderCannotComplete({ ...details, statuses: ["pending_payment"] });
 
   expect(db.products.updateMany).not.toHaveBeenCalled();
 });

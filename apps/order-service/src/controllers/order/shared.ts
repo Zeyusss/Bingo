@@ -9,6 +9,7 @@ import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent } from "../../utils/coupon-data";
+import { releaseCouponClaim } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { refundRecord } from "../../utils/order-refund-record";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
@@ -49,6 +50,23 @@ export class OutOfStockError extends Error {
   }
 }
 
+// The code cannot be honoured at completion: its cap, or the buyer's own limit,
+// was taken by a checkout that committed first. Nothing about the order has been
+// written when this leaves completeOrders - the transaction rolls back - so the
+// caller decides what a refusal means for money that has already moved. What
+// must not happen is what used to happen: the order completing with a discount
+// nobody counted.
+export class CouponCapReachedError extends Error {
+  constructor(
+    public readonly couponCode: string,
+    public readonly orderId: string,
+    public readonly reason: "cap" | "per-user",
+  ) {
+    super(`Coupon ${couponCode} can no longer be applied to order ${orderId} (${reason})`);
+    this.name = "CouponCapReachedError";
+  }
+}
+
 // Everything that happens once an order is accepted (paid by card, or placed as
 // cash on delivery): update the orders, take stock, record analytics, send the
 // confirmation email and the notifications.
@@ -56,8 +74,15 @@ export class OutOfStockError extends Error {
 // tell the buyer. The refund call is idempotent per checkout session, so a
 // repeated webhook does not refund twice, and the buyer is told only by the
 // run that actually closes the orders.
-export const handlePaidOrderOutOfStock = async (details: {
-  productId: string;
+export const handlePaidOrderCannotComplete = async (details: {
+  // Two ways a paid order cannot complete, and they are not the same news for
+  // the buyer: the units ran out, or the discount code could no longer be
+  // applied. Everything else - the refund, the close, the release, the notice -
+  // is the same, so it lives here once.
+  reason?: "out-of-stock" | "coupon-unavailable";
+  // Out of stock only: the product the buyer is told about.
+  productId?: string;
+  couponCode?: string;
   sessionId: string;
   paymentReference: string;
   userId: string;
@@ -70,6 +95,13 @@ export const handlePaidOrderOutOfStock = async (details: {
 }) => {
   const { processRefund } = require("../../utils/processRefund");
   const statuses = details.statuses?.length ? details.statuses : ["pending_payment"];
+  const couponUnavailable = details.reason === "coupon-unavailable";
+  // The refund is idempotent per key, and the key names the reason so a session
+  // that failed for both reasons cannot settle on the wrong one.
+  const refundKey = couponUnavailable ? "coupon-unavailable" : "out-of-stock";
+  const what = couponUnavailable
+    ? `coupon ${details.couponCode ?? "(unknown)"} could not be applied`
+    : `product ${details.productId}`;
 
   // What was owed, read before the orders are closed.
   const cancelled = await prisma.orders
@@ -114,12 +146,13 @@ export const handlePaidOrderOutOfStock = async (details: {
   if (held.length > 0) {
     const heldIds = held.map((order) => order.id);
     logger.error(
-      `Payment captured but out of stock, and a case holds the money: product ${details.productId}, session ${details.sessionId}, order(s) ${heldIds.join(", ")}. Nothing was refunded or cancelled; the case decision owns the refund.`,
+      `Payment captured but the order cannot complete (${refundKey}), and a case holds the money: ${what}, session ${details.sessionId}, order(s) ${heldIds.join(", ")}. Nothing was refunded or cancelled; the case decision owns the refund.`,
     );
     await tellAdminACaseHoldsTheRefund({
       orderIds: heldIds,
       sessionId: details.sessionId,
       productId: details.productId,
+      couponCode: details.couponCode,
     });
     return;
   }
@@ -127,7 +160,7 @@ export const handlePaidOrderOutOfStock = async (details: {
   let refunded = false;
   try {
     const result = await processRefund({
-      id: `out-of-stock-${details.sessionId}`,
+      id: `${refundKey}-${details.sessionId}`,
       // Read from the order: a payment taken by another provider must never be
       // sent to the Stripe refund API.
       paymentMethod: cancelled[0]?.paymentMethod ?? null,
@@ -136,11 +169,11 @@ export const handlePaidOrderOutOfStock = async (details: {
     });
     refunded = result?.refunded === true;
     logger.info(
-      `Payment captured but out of stock, refund issued: product ${details.productId}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
+      `Payment captured but the order cannot complete (${refundKey}), refund issued: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
     );
   } catch (error: any) {
     logger.error(
-      `Payment captured but out of stock and the refund failed: product ${details.productId}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. Settle by hand. ${error?.message}`,
+      `Payment captured but the order cannot complete (${refundKey}) and the refund failed: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. Settle by hand. ${error?.message}`,
     );
   }
 
@@ -181,20 +214,37 @@ export const handlePaidOrderOutOfStock = async (details: {
   // second notification or send a second email.
   if (closedCount === 0) return;
 
+  // The session is over without a sale, so the use its checkout held goes back.
+  // Nothing else gives it back on this path: the claim would sit against the
+  // code's cap for every other buyer until it expired, and against the buyer's
+  // own allowance with it. Releasing twice is harmless - the second call finds
+  // no claim and moves no allowance.
+  try {
+    await releaseCouponClaim({ prisma, sessionId: details.sessionId });
+  } catch (error: any) {
+    logger.error(
+      `Could not release the coupon claim of session ${details.sessionId} after a ${refundKey} refusal: ${error?.message || error}`,
+    );
+  }
+
   if (releasedItems.length > 0) {
     await releaseReservation({
       sessionId: details.sessionId,
       items: releasedItems,
-      reason: `out of stock, session ${details.sessionId}`,
+      reason: `${refundKey}, session ${details.sessionId}`,
     });
   }
 
   await tellBuyerAboutTheRefund({
     userId: details.userId,
     productId: details.productId,
+    couponCode: details.couponCode,
     orderIds: cancelled.map((order) => order.id),
     amount,
     refunded,
+    ...(couponUnavailable
+      ? { reason: "coupon-unavailable" as const, template: "order-coupon-unavailable-refund" }
+      : {}),
   });
 };
 
@@ -204,15 +254,20 @@ export const handlePaidOrderOutOfStock = async (details: {
 const tellAdminACaseHoldsTheRefund = async (details: {
   orderIds: string[];
   sessionId: string;
-  productId: string;
+  productId?: string;
+  couponCode?: string;
 }) => {
   try {
     const admin = await adminRecipient(logger);
     if (!admin) return;
     await prisma.notifications.create({
       data: {
-        title: "An out-of-stock refund is held by a case",
-        message: `Product ${details.productId} ran out after the buyer paid on session ${details.sessionId}, but order(s) ${details.orderIds.join(", ")} have a case holding the money. Nothing was refunded or cancelled here: the case's decision moves the money.`,
+        title: details.couponCode
+          ? "A coupon refund is held by a case"
+          : "An out-of-stock refund is held by a case",
+        message: details.couponCode
+          ? `Coupon ${details.couponCode} could no longer be applied after the buyer paid on session ${details.sessionId}, but order(s) ${details.orderIds.join(", ")} have a case holding the money. Nothing was refunded or cancelled here: the case's decision moves the money.`
+          : `Product ${details.productId} ran out after the buyer paid on session ${details.sessionId}, but order(s) ${details.orderIds.join(", ")} have a case holding the money. Nothing was refunded or cancelled here: the case's decision moves the money.`,
         creatorId: admin.id,
         receiverId: admin.id,
         redirect_link: "/dashboard/orders",
@@ -230,30 +285,37 @@ const tellAdminACaseHoldsTheRefund = async (details: {
 // with the amount and what happens next.
 export const tellBuyerAboutTheRefund = async (details: {
   userId: string;
-  productId: string;
+  // Out of stock only: a coupon refusal has no product to name.
+  productId?: string;
   orderIds: string[];
   amount: number;
   refunded: boolean;
   // A seller who cannot fulfil gets an apology, not a sold-out notice.
   template?: string;
   subject?: string;
-  reason?: "out-of-stock" | "seller-unavailable";
+  couponCode?: string;
+  reason?: "out-of-stock" | "seller-unavailable" | "coupon-unavailable";
 }) => {
   let productTitle = "One of the items in your order";
-  try {
-    const product = await prisma.products.findUnique({
-      where: { id: details.productId },
-      select: { title: true },
-    });
-    if (product?.title) productTitle = product.title;
-  } catch {
-    // The title is a nicety; the refund message still makes sense without it.
+  if (details.productId) {
+    try {
+      const product = await prisma.products.findUnique({
+        where: { id: details.productId },
+        select: { title: true },
+      });
+      if (product?.title) productTitle = product.title;
+    } catch {
+      // The title is a nicety; the refund message still makes sense without it.
+    }
   }
 
   const unavailable = details.reason === "seller-unavailable";
+  const couponUnavailable = details.reason === "coupon-unavailable";
   const what = unavailable
     ? "The shop you ordered from can no longer sell on Bingo"
-    : `${productTitle} sold out after you paid`;
+    : couponUnavailable
+      ? "The discount code on your order could no longer be applied"
+      : `${productTitle} sold out after you paid`;
 
   try {
     await prisma.notifications.create({
@@ -298,6 +360,7 @@ export const tellBuyerAboutTheRefund = async (details: {
         {
           name: buyer.name || "there",
           product: productTitle,
+          coupon: details.couponCode ?? null,
           orderIds: details.orderIds,
           amount: details.amount.toFixed(2),
           refunded: details.refunded,
@@ -475,9 +538,12 @@ export const completeOrders = async (
           });
           const capReached =
             coupon?.maxUses != null && (coupon?.usedCount ?? 0) >= coupon.maxUses;
+          if (capReached) {
+            throw new CouponCapReachedError(order.couponCode, order.id, "cap");
+          }
           let counted = false;
           let couponDataError = false;
-          if (coupon && !capReached) {
+          if (coupon) {
             const redeemed = await tx.discount_codes.updateMany({
               where: { id: couponId, usedCount: coupon.usedCount },
               data: { usedCount: { increment: 1 } },
@@ -499,13 +565,10 @@ export const completeOrders = async (
               where: { couponId, userId },
             });
             if (mine >= coupon.perUserLimit) {
-              counted = false;
-              // Hand the global use straight back; this redemption never happened.
-              await tx.discount_codes.updateMany({
-                where: { id: couponId, usedCount: { gt: 0 } },
-                data: { usedCount: { decrement: 1 } },
-              });
-              logger.error(`Coupon ${order.couponCode} hit its per-user limit between checkout and payment (order ${order.id}, user ${userId}); the discount was honored but not counted. Reconcile manually.`);
+              // The same refusal as the cap: the discount is not honoured, so
+              // the order does not complete with it. The increment above is
+              // undone by the rollback, not by a second write here.
+              throw new CouponCapReachedError(order.couponCode, order.id, "per-user");
             }
           }
           if (counted) {
@@ -518,11 +581,11 @@ export const completeOrders = async (
             await tx.coupon_redemptions.create({
               data: { couponId, userId, orderId: order.id },
             });
-          } else if (!couponDataError && (coupon?.perUserLimit == null || capReached)) {
-            // The order still completes: the buyer already paid the discounted
-            // price and cannot be un-charged here. Flag it instead of quietly
-            // recording past the cap.
-            logger.error(`Coupon ${order.couponCode} hit its usage cap between checkout and payment (order ${order.id}); the discount was honored but not counted. Reconcile manually.`);
+          } else if (!couponDataError) {
+            // Not a data error and not counted: the compare-and-set lost, which
+            // means another writer moved this code's count in the same instant.
+            // The use is not ours to take, so the discount is not ours to give.
+            throw new CouponCapReachedError(order.couponCode, order.id, "cap");
           }
         }
 
