@@ -4,6 +4,7 @@ import { ValidationError } from "@packages/error-handler";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { auditAdminAction } from "../../utils/admin-audit";
 import { pathParam } from "@packages/middleware/params";
+import { readMessages, type MessageRow } from "@packages/libs/message-read";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -57,13 +58,18 @@ export const getAdminChats = async (req: Request, res: Response, next: NextFunct
     ]);
     const ids = conversations.map((c) => c.id);
 
-    const [participants, lastMessages, counts] = await Promise.all([
+    const [participants, lastReads, counts] = await Promise.all([
       prisma.participant.findMany({ where: { conversationId: { in: ids } } }),
-      // One small query per conversation. `distinct` is not done by the
-      // database on Mongo, it would load every message into Node.
+      // Row 119: one read per conversation, through the one door for message
+      // rows. `distinct` is not done by the database on Mongo - it would load
+      // every message into Node - so this stays one conversation at a time, and
+      // the door costs two queries per conversation: the typed read and the raw
+      // one that carries the body. That is what makes a conversation whose
+      // newest row stores a body that is not text answerable here instead of
+      // failing the whole list with P2023.
       Promise.all(
         ids.map((id) =>
-          prisma.message.findFirst({ where: { conversationId: id }, orderBy: { createdAt: "desc" } }),
+          readMessages({ where: { conversationId: id }, orderBy: { createdAt: "desc" }, take: 1 }),
         ),
       ),
       Promise.all(
@@ -81,9 +87,11 @@ export const getAdminChats = async (req: Request, res: Response, next: NextFunct
     ]);
     const userMap = new Map(users.map((u) => [u.id, u]));
     const sellerMap = new Map(sellers.map((s) => [s.id, s]));
-    const lastMap = new Map(
-      lastMessages.filter((m): m is NonNullable<typeof m> => Boolean(m)).map((m) => [m.conversationId, m]),
-    );
+    const lastMap = new Map<string, MessageRow>();
+    ids.forEach((id, index) => {
+      const row = lastReads[index]?.rows[0];
+      if (row) lastMap.set(id, row);
+    });
 
     const chats = conversations.map((group, index) => {
       const mine = participants.filter((p) => p.conversationId === group.id);
@@ -127,8 +135,12 @@ export const getAdminChatMessages = async (req: Request, res: Response, next: Ne
     }
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 100));
-    const [messages, total] = await Promise.all([
-      prisma.message.findMany({
+    // Row 119: the same one door as the list above. The page comes back whole;
+    // a row whose stored body is not text is in it with `content: null`, which
+    // is the body this endpoint has to answer with rather than a 500 that hides
+    // the thread from the admin.
+    const [{ rows: messages }, total] = await Promise.all([
+      readMessages({
         where: { conversationId },
         orderBy: { createdAt: "asc" },
         skip: (page - 1) * limit,

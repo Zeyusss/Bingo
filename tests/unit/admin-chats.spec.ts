@@ -6,7 +6,7 @@ jest.mock("@packages/libs/prisma", () => ({
     sellers: { findMany: jest.fn() },
     conversationGroup: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
     participant: { findMany: jest.fn() },
-    message: { findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn() },
+    message: { findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn() },
   },
 }));
 jest.mock("../../apps/admin-service/src/utils/admin-audit", () => ({
@@ -16,6 +16,7 @@ jest.mock("../../apps/admin-service/src/utils/admin-audit", () => ({
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
 import { getAdminChats, getAdminChatMessages } from "../../apps/admin-service/src/controllers/admin/chats";
+import { storedContentAnswer } from "../support/message-content-fake";
 
 const db = prisma as any;
 const cid = "64b7f0f0f0f0f0f0f0f0f0a1";
@@ -29,8 +30,17 @@ const makeRes = () => {
   return res;
 };
 
+// The newest message of the conversation, through the two steps the one door
+// sends: the typed read without `content`, then the raw document that carries
+// it. A fake that answers only the first step is not covering the read.
+const newestMessage = (row: { id: string } & Record<string, unknown>) => {
+  db.message.findMany.mockResolvedValue([row]);
+  db.message.aggregateRaw.mockImplementation(storedContentAnswer([row]));
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(console, "error").mockImplementation(() => {});
   db.conversationGroup.findMany.mockResolvedValue([{ id: cid, updatedAt: new Date("2026-12-01") }]);
   db.conversationGroup.count.mockResolvedValue(1);
   db.participant.findMany.mockResolvedValue([
@@ -38,15 +48,20 @@ beforeEach(() => {
     { conversationId: cid, sellerId: sid },
   ]);
   db.message.findMany.mockResolvedValue([]);
-  db.message.findFirst.mockResolvedValue({ id: "m1", conversationId: cid, content: "secret", deletedAt: new Date(), senderType: "user", createdAt: new Date() });
+  db.message.aggregateRaw.mockImplementation(storedContentAnswer([]));
   db.message.count.mockResolvedValue(3);
   db.users.findMany.mockResolvedValue([{ id: uid, name: "Sara", email: "s@x.com" }]);
   db.sellers.findMany.mockResolvedValue([{ id: sid, name: "Omar", shop: { id: "s1", name: "Shop" } }]);
   db.shops.findMany.mockResolvedValue([]);
 });
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
 describe("getAdminChats", () => {
   it("lists chats with customer, seller, count, and hides deleted last message text", async () => {
+    newestMessage({ id: "m1", conversationId: cid, content: "secret", deletedAt: new Date(), senderType: "user", createdAt: new Date() });
     const res = makeRes();
     await getAdminChats({ query: {} } as any, res, jest.fn());
     const body = res.json.mock.calls[0][0];
@@ -64,8 +79,9 @@ describe("getAdminChats", () => {
     const res = makeRes();
     await getAdminChats({ query: { q: "sara" } } as any, res, jest.fn());
     expect(db.users.findMany).toHaveBeenCalled();
-    expect(db.message.findMany).not.toHaveBeenCalled();
     expect(db.conversationGroup.findMany.mock.calls[0][0].where).toEqual({ id: { in: [cid] } });
+    // The last-message read follows the narrowed set and nothing else.
+    expect(db.message.findMany.mock.calls.every((call: any[]) => call[0].where.conversationId === cid)).toBe(true);
   });
 });
 
@@ -76,10 +92,31 @@ describe("getAdminChats search text", () => {
     expect(where.OR[0].name.contains).toBe("\\(a\\.\\*");
     expect(db.shops.findMany.mock.calls[0][0].where.name.contains).toBe("\\(a\\.\\*");
   });
-  it("looks up the last message with one findFirst per conversation", async () => {
+  it("reads the last message through the one door, one read per conversation", async () => {
     await getAdminChats({ query: {} } as any, makeRes(), jest.fn());
-    expect(db.message.findFirst).toHaveBeenCalledTimes(1);
-    expect(db.message.findFirst.mock.calls[0][0]).toMatchObject({ where: { conversationId: cid }, orderBy: { createdAt: "desc" } });
+    expect(db.message.findMany).toHaveBeenCalledTimes(1);
+    expect(db.message.findMany.mock.calls[0][0]).toMatchObject({
+      where: { conversationId: cid },
+      orderBy: { createdAt: "desc" },
+      take: 1,
+      omit: { content: true },
+    });
+  });
+
+  it("answers with the conversation when its newest body is not text", async () => {
+    // Row 119 in admin-service: the full-row findFirst this replaced threw P2023
+    // here and the whole list answered nothing.
+    newestMessage({ id: "m1", conversationId: cid, content: { a: 1 }, deletedAt: null, senderType: "user", createdAt: new Date() });
+
+    const res = makeRes();
+    const next = jest.fn();
+    await getAdminChats({ query: {} } as any, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].chats[0]).toMatchObject({
+      conversationId: cid,
+      lastMessage: { content: null, deleted: false, senderType: "user" },
+    });
   });
 });
 
@@ -101,12 +138,38 @@ describe("getAdminChatMessages", () => {
 
   it("marks deleted messages and records the view", async () => {
     db.conversationGroup.findUnique.mockResolvedValue({ id: cid });
-    db.message.findMany.mockResolvedValue([
-      { id: "m1", conversationId: cid, content: "secret", deletedAt: new Date(), senderType: "user", createdAt: new Date() },
-    ]);
+    newestMessage({
+      id: "m1",
+      conversationId: cid,
+      content: "secret",
+      deletedAt: new Date(),
+      senderType: "user",
+      createdAt: new Date(),
+    });
     const res = makeRes();
     await getAdminChatMessages({ params: { conversationId: cid }, query: {} } as any, res, jest.fn());
     expect(res.json.mock.calls[0][0].messages[0]).toMatchObject({ id: "m1", deleted: true });
     expect(auditAdminAction).toHaveBeenCalledWith(expect.anything(), "chat.view", { type: "chat", id: cid }, { page: 1 });
+  });
+
+  it("answers with the thread when one of its bodies is not text", async () => {
+    db.conversationGroup.findUnique.mockResolvedValue({ id: cid });
+    newestMessage({
+      id: "m1",
+      conversationId: cid,
+      content: { a: 1 },
+      deletedAt: null,
+      senderType: "user",
+      createdAt: new Date(),
+    });
+
+    const res = makeRes();
+    const next = jest.fn();
+    await getAdminChatMessages({ params: { conversationId: cid }, query: {} } as any, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].messages).toEqual([
+      expect.objectContaining({ id: "m1", content: null, deleted: false }),
+    ]);
   });
 });
