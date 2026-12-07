@@ -229,23 +229,6 @@ describe("the caller scan", () => {
     expect(files(result)).toContain("constPathCaller.ts");
   });
 
-  it("does not read a call inside a comment", () => {
-    // The other half of the same rule: a commented-out call sends nothing, so it
-    // cannot be a caller that forgot its token.
-    const result = scanCsrfCallers(tree);
-    const reported = [...result.violations, ...result.undecided].map((entry) =>
-      path.basename(entry.split(":")[0]),
-    );
-
-    expect(reported).not.toContain("commentedCall.ts");
-  });
-
-  it("still reads a call on a line that holds a string with //", () => {
-    const result = scanCsrfCallers(tree);
-
-    expect(files(result)).toContain("docsCallLine.ts");
-  });
-
   it("does not read a registration inside a comment", () => {
     // A commented-out registration is not a registration, in a line comment or a
     // block comment. Reading one turns the run red on a route that does not exist,
@@ -264,13 +247,46 @@ describe("the caller scan", () => {
     // same line as the registration is not a comment, and a reader that cuts the
     // line there loses the route and passes a tokenless caller.
     //
-    // This one and its call-side twin do not fail on the reader before the
-    // stripper existed - there was no stripper to break them. They are guards
-    // against a bad one, not reproducers of the gap, and they should not be
-    // counted as proof that the gap was closed.
+    // This one does not fail on the reader before the stripper existed - there was
+    // no stripper to break it. It is a guard against a bad one, not a reproducer of
+    // the gap, and it should not be counted as proof that the gap was closed.
     const result = scanCsrfCallers(tree);
 
     expect(files(result)).toContain("docsCaller.ts");
+  });
+
+  it("does not resolve a constant that a suffix is added to", () => {
+    // `BASE + "/:id/take"` starts with a name that resolves. Taking the first term
+    // registers a guarded path that does not exist, the real route goes unread, and
+    // the run passes - a guarded path in the wrong place, which is worse than the
+    // skip it replaced because nothing shows up as unresolved.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-concat-"));
+    fs.mkdirSync(path.join(root, "apps/demo-service/src/routes"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "apps/demo-service/src/routes/concat.routes.ts"),
+      [
+        'import { Router } from "express";',
+        'import { anyCsrf } from "../../../../packages/middleware/csrf";',
+        'import { takeWidget } from "../controllers/widget";',
+        "",
+        "const router = Router();",
+        'const BASE = "/demo/api/tail";',
+        "",
+        'router.post(BASE + "/:id/take", anyCsrf, takeWidget);',
+        "",
+        "export default router;",
+        "",
+      ].join("\n"),
+    );
+
+    const code = report(root, () => undefined, () => undefined);
+    const result = scanCsrfCallers(root);
+
+    expect(code).toBe(1);
+    expect(result.unresolvedRoutes).toHaveLength(1);
+    expect(result.unresolvedRoutes[0]).toContain('BASE + "/:id/take"');
+    // And it is not registered as a guarded path at its first term.
+    expect(result.guardedPaths.join(" ")).not.toContain("/demo/api/tail");
   });
 
   it("reports a registration whose path it cannot read", () => {

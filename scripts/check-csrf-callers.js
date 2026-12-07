@@ -110,6 +110,16 @@ const guardedPaths = (root) => {
         /^\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*(?:["'`]([^"'`]+)["'`]|([A-Za-z_$][\w$]*))/,
       );
       if (!head) continue;
+      // Only a path that is the whole first argument can be read. `BASE + "/:id/take"`
+      // starts with a name that resolves, and taking the first term registers a
+      // guarded path that does not exist: the real route then goes unread while the
+      // run reports a route nobody calls, which is worse than the skip it replaced.
+      const openAt = part.indexOf("(");
+      const firstArg = part.slice(openAt + 1).split(",")[0].trim();
+      if (!/^\s*[,)]/.test(part.slice(head[0].length))) {
+        unresolved.push(`${path.relative(root, file)} ${firstArg}`);
+        continue;
+      }
       const routePath = head[2] !== undefined ? head[2] : constants.get(head[3]);
       // A registration whose path this reader cannot resolve is reported, not
       // skipped: a skipped registration is a route the check says nothing about
@@ -146,10 +156,7 @@ const tokenModules = (root) => {
   const out = new Set();
   for (const file of walk(path.join(root, "apps"))) {
     if (!/-ui\/src\//.test(file)) continue;
-    // A commented-out call is not a call, for the same reason a commented-out
-    // registration is not a route. Comments are blanked in place, so the line
-    // numbers this reports are the file's own.
-    const source = stripComments(fs.readFileSync(file, "utf8"));
+    const source = fs.readFileSync(file, "utf8");
     if (TOKEN_SOURCE.test(source) && INTERCEPTOR.test(source)) out.add(file);
   }
   return out;
@@ -398,10 +405,12 @@ const scanCsrfCallers = (root) => {
 
   for (const file of walk(path.join(root, "apps"))) {
     if (!/-ui\/src\//.test(file)) continue;
-    // A commented-out call is not a call, for the same reason a commented-out
-    // registration is not a route. Comments are blanked in place, so the line
-    // numbers this reports are the file's own.
-    const source = stripComments(fs.readFileSync(file, "utf8"));
+    // Comments are NOT stripped here, unlike the route reader. This reader reads
+    // .tsx as well as .ts, and the walker knows strings but not JSX: a `//` in JSX
+    // text would blank the rest of the line and lose a real call, and an apostrophe
+    // in JSX text would open a quote that never closes and leave the rest of the
+    // file unstripped. Both are fail-opens, and they are a row of their own.
+    const source = fs.readFileSync(file, "utf8");
     const names = bindings(file, source, tokenMods, index);
     let match;
     CALL.lastIndex = 0;

@@ -1,6 +1,0 @@
-import axios from "axios";
-
-// The docs page is at "https://example.com/widgets" and this call is live on the
-// same line as that string. A reader that cuts the line at the first `//` loses
-// the call and passes a request that sends no token.
-const DOCS = "https://example.com/widgets"; export const twist = (id: string) => axios.post(`/product/api/widgets/${id}/twist`, {});
