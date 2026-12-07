@@ -9,7 +9,6 @@ import {
   Headphones,
   CheckCircle
 } from 'lucide-react';
-import { FaFacebookF, FaLinkedinIn, FaInstagram, FaTwitter } from 'react-icons/fa';
 import Footer from "../../../shared/components/homepage/Footer";
 
 interface ContactForm {
@@ -353,49 +352,11 @@ const ContactPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Social Media */}
-            <div className="bg-white rounded-lg shadow-lg p-6">
-              <h4 className="text-xl font-semibold text-gray-900 mb-4">Follow Us</h4>
-              <p className="text-gray-600 mb-4">Stay connected for updates, tips, and handmade inspiration.</p>
-              <div className="flex gap-3">
-                <a
-                  href="https://www.facebook.com/bingo-awaken"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-10 h-10 bg-blue-600 text-white rounded-full flex items-center justify-center hover:bg-blue-700 transition-colors"
-                  aria-label="Facebook"
-                >
-                  <FaFacebookF size={18} />
-                </a>
-                <a
-                  href="https://www.linkedin.com/company/bingo-awaken"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-10 h-10 bg-blue-700 text-white rounded-full flex items-center justify-center hover:bg-blue-800 transition-colors"
-                  aria-label="LinkedIn"
-                >
-                  <FaLinkedinIn size={18} />
-                </a>
-                <a
-                  href="https://www.instagram.com/bingo-awaken"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-10 h-10 bg-pink-600 text-white rounded-full flex items-center justify-center hover:bg-pink-700 transition-colors"
-                  aria-label="Instagram"
-                >
-                  <FaInstagram size={18} />
-                </a>
-                <a
-                  href="https://twitter.com/bingo-awaken"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-10 h-10 bg-sky-500 text-white rounded-full flex items-center justify-center hover:bg-sky-600 transition-colors"
-                  aria-label="Twitter"
-                >
-                  <FaTwitter size={18} />
-                </a>
-              </div>
-            </div>
+            {/* No social accounts. The four links that stood here pointed at
+                "bingo-awaken" on Facebook, LinkedIn, Instagram and X. The X and
+                LinkedIn profiles return "Page not found", and nothing is indexed
+                for the handle anywhere, so there is nothing true to link to. The
+                card comes back when there are real accounts. */}
           </div>
         </div>
       </section>
