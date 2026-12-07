@@ -10,7 +10,7 @@ const db = {
 };
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: db }));
 jest.mock("../../apps/auth-service/src/controllers/auth/shared", () => ({
-  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  logger: { info: jest.fn(), error: jest.fn(), debug: jest.fn() },
   stripe: {},
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));

@@ -42,7 +42,7 @@ const makeApi = (intent: any) => ({
   charges: { retrieve: jest.fn() },
   refunds: { list: jest.fn().mockResolvedValue({ data: [], has_more: false }) },
 });
-const makeLog = () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn(), warn: jest.fn() });
+const makeLog = () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() });
 
 // Money taken and nothing given back.
 const heldCharge = {

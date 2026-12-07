@@ -14,7 +14,7 @@ import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError,
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
-import { recordReconciliation } from "../../utils/reconciliation-queue";
+import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
@@ -71,7 +71,11 @@ const keepRefunds = (list: any[]): AllocatableRefund[] =>
   list.filter(countsAsRefunded).map(asAllocatableRefund);
 
 // Reads every refund on the charge, not just the first page.
-const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[] | null> => {
+// The refunds on a charge, raw. Two questions are asked of them - what the
+// allocation plan may place, and whether the money has actually moved - so the
+// list is read once and both ask the same objects, rather than two reads that can
+// see different lists.
+const readChargeRefundList = async (charge: Stripe.Charge): Promise<any[] | null> => {
   const inline = (charge as any)?.refunds?.data;
   // An inline list is only the whole list when it says something. A payload that
   // arrives with an empty array while the charge reports money refunded is not a
@@ -120,13 +124,18 @@ const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[
       );
     }
 
-    return keepRefunds(collected);
+    return collected;
   } catch (error) {
     logger.error(
       `Could not read the refund list for charge ${charge.id}: ${(error as Error)?.message}. Recording the payment as unattributed rather than guessing.`
     );
     return null;
   }
+};
+
+const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[] | null> => {
+  const collected = await readChargeRefundList(charge);
+  return collected === null ? null : keepRefunds(collected);
 };
 
 // create order
@@ -1253,6 +1262,10 @@ export const createOrder = async (
           status: true,
           refundStatus: true,
           refundedMinor: true,
+          // What a person already has to send for this order, if anyone has priced
+          // it. The unsettled-refund write below must not overwrite an amount that
+          // was decided by something other than this handler.
+          refundOwedMinor: true,
           userId: true,
           // The plan places a split pool in creation order, so the order that
           // absorbs a truncated remainder is the newest one by its real creation
@@ -1283,6 +1296,11 @@ export const createOrder = async (
       const fullyRefunded = intentTotalMinor > 0 && refundedMinor >= intentTotalMinor;
 
       const changed = { count: 0 };
+      // How an unsettled full refund was split, for the sentence below: the orders
+      // the reconciliation job will settle from the provider's answer, and the ones
+      // a person has to confirm.
+      let settledByTheJob = 0;
+      let confirmedByAPerson = 0;
       // Which orders a partial refund was recorded on, for the sentence below:
       // "no order was marked" is only true when nothing could place the money.
       let placedOn: string[] = [];
@@ -1297,7 +1315,25 @@ export const createOrder = async (
       // True when the payment was marked for a person to look at.
       let markedUnattributed = false;
 
-      if (fullyRefunded) {
+      // A charge that says it is refunded in full is asked one more question
+      // before anything is written: are the refunds themselves settled? Stripe
+      // counts a refund in `amount_refunded`, and sets charge.refunded, as soon as
+      // the refund is created - a refund created pending or requires_action is in
+      // that figure and can still fail. Read off the figure alone, this handler
+      // marks every order "refunded", which stops the one thing that was watching
+      // the refund (the reconciliation job only scans "pending") and tells the
+      // buyer their money is back before it is.
+      const refundsNow = fullyRefunded ? await readChargeRefundList(charge) : null;
+      const unsettledStatuses = [
+        ...new Set(
+          (refundsNow ?? [])
+            .filter(refundIsUnsettled)
+            .map((refund: any) => String(refund?.status ?? "unknown"))
+        ),
+      ];
+      const settledInFull = fullyRefunded && refundsNow !== null && unsettledStatuses.length === 0;
+
+      if (settledInFull) {
         // Every order on the payment was refunded in full, so each one's own total
         // is what it has refunded. The charge's figure is the sum across all of
         // them, and writing it on each order told every order it had refunded the
@@ -1331,6 +1367,85 @@ export const createOrder = async (
               updatedAt: new Date(),
             },
           });
+          changed.count += result.count;
+        }
+      } else if (fullyRefunded) {
+        // The charge says the whole amount came back, but the refunds say it has
+        // not - or they could not be read at all, and "cannot tell" is not "the
+        // money is back". The orders are recorded as waiting on the refund rather
+        // than refunded: "pending" is the state the reconciliation job keeps
+        // checking and the refund queue prices, so the money is still somebody's to
+        // finish, and the order is blocked from shipping either way. refundedMinor
+        // is deliberately not written - it is what a case decision caps itself at,
+        // and the money has not moved.
+        const why =
+          refundsNow === null
+            ? "Stripe reports this payment refunded in full, but its refund list could not be read, so the money is not recorded as back."
+            : `Stripe has a refund on this payment that has not settled (${unsettledStatuses.join(", ")}), so the money is not back yet.`;
+        for (const order of refundedOrders) {
+          const orderMinor = orderTotalMinor(order.total);
+          // Which state to write is decided by who watches it. The reconciliation
+          // job only sweeps orders that are Cancelled with refundStatus "pending",
+          // so a paid order parked on "pending" would sit where nothing looks at
+          // it, and "cannot tell" would quietly become "nobody will". A cancelled
+          // order gets "pending" and the job settles it from the provider's answer;
+          // any other order gets "manual", which the refund queue lists and where
+          // the settle route asks the provider before it records anything - so the
+          // refund cannot be paid out by hand on top of a refund that is still
+          // coming.
+          const watchedByTheJob = order.status === "Cancelled";
+          // An amount already on the row is not this handler's to change. The
+          // order's total is all this handler can compute, and writing it over an
+          // amount something else recorded - a case's agreed figure, or the price
+          // the queue put on the row - turns a decided number into the whole order.
+          const recordedOwed = (order as any).refundOwedMinor;
+          const owesNothingYet = recordedOwed === null || recordedOwed === undefined;
+          const result = await prisma.orders.updateMany({
+            where: {
+              id: order.id,
+              AND: [{
+                OR: [
+                  // "manual_pending" is a case decision's own state: the case holds
+                  // the agreed amount and its own settle route, and its write is
+                  // guarded on that exact status. Rewriting the row here moved it out
+                  // from under the case, which then matched nothing when it went to
+                  // settle and recorded a settlement it had not written - and a
+                  // provider refund that later failed left the full total payable by
+                  // hand on top of the refund the case had already decided.
+                  { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+                  { refundStatus: { isSet: false } },
+                ],
+              }],
+            },
+            data: {
+              refundStatus: watchedByTheJob ? "pending" : "manual",
+              refundNote: watchedByTheJob
+                ? why
+                : `${why} A person has to confirm it at the payment provider before this order is settled.`,
+              ...(owesNothingYet
+                ? {
+                    refundOwedMinor: Math.max(
+                      0,
+                      orderMinor - Math.round(Number(order.refundedMinor ?? 0))
+                    ),
+                  }
+                : {}),
+              updatedAt: new Date(),
+            },
+          });
+          if (result.count === 1) {
+            if (watchedByTheJob) settledByTheJob += 1;
+            else confirmedByAPerson += 1;
+          } else {
+            // The guard matched nothing, which for this write means the row is one
+            // this handler must not touch: a case owns it ("manual_pending"), or it
+            // is already refunded or disputed. The row is left exactly where it is,
+            // and the event is written down with the order's own state, because a
+            // silent skip and a write that landed read the same in the log.
+            logger.warning(
+              `[stripe] charge.refunded ${charge.id}: order ${order.id} was left alone. Its refund is ${String(order.refundStatus ?? "unset")}, which a case or another writer owns, so the provider's unsettled refund was not recorded on it.`
+            );
+          }
           changed.count += result.count;
         }
       } else {
@@ -1404,6 +1519,9 @@ export const createOrder = async (
               status: true,
               refundStatus: true,
               refundedMinor: true,
+              // Kept identical to the first read: the plan is rebuilt from these rows
+              // and typed by the first one's shape.
+              refundOwedMinor: true,
               userId: true,
               // Same creation order the first read used, so the rebuilt plan splits
               // a truncated pool the same way.
@@ -1538,7 +1656,11 @@ export const createOrder = async (
 
       const amount = (refundedMinor / 100).toFixed(2);
       const expected = (intentTotalMinor / 100).toFixed(2);
-      const headline = fullyRefunded ? "Refund recorded" : "Partial refund on a payment";
+      const headline = settledInFull
+        ? "Refund recorded"
+        : fullyRefunded
+          ? "Refund not settled yet"
+          : "Partial refund on a payment";
       // "Could not be placed on any order" is only the truth when the money is
       // missing. When the orders already record more than the charge shows, the
       // money was not added because there was nothing honest to add it to, and
@@ -1552,9 +1674,11 @@ export const createOrder = async (
       const unplacedSentence = recordAhead
         ? ` The orders on this payment record more refunded than Stripe says moved, so the ${(unplacedMinor / 100).toFixed(2)} was not added and someone needs to check the difference in Stripe.`
         : "";
-      const detail = fullyRefunded
+      const detail = settledInFull
         ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
-        : placedOn.length > 0
+        : fullyRefunded
+          ? `Stripe reports ${amount} ${String(charge.currency ?? "").toUpperCase()} refunded in full on payment ${intentId}, but ${refundsNow === null ? "its refund list could not be read" : `the refund is still ${unsettledStatuses.join(", ")}`}. ${settledByTheJob > 0 ? `${settledByTheJob} cancelled order(s) are waiting on the reconciliation job, which keeps checking until the provider settles it. ` : ""}${confirmedByAPerson > 0 ? `${confirmedByAPerson} order(s) are in the refund queue for a person to confirm at the provider. ` : ""}No order is marked refunded, and all of them are blocked from shipping.`
+          : placedOn.length > 0
           ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedSentence}${markedUnattributed ? " The payment is marked unattributed, so a case on it is on hold until someone clears the mark." : ""}`
           : recordAhead
             ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}). The orders on it already record more than that, so nothing new was recorded and every case on them is on hold until someone checks the difference in Stripe.`
@@ -1593,7 +1717,7 @@ export const createOrder = async (
         // still reads Paid, so the only trace was a seller's dashboard. A
         // refunded order is not a cancelled one, and the buyer's page now shows
         // the refund line on it too.
-        if (changed.count > 0) {
+        if (changed.count > 0 && settledInFull) {
           // One notice per order, to the buyer of that order, carrying that order's
           // own figure. The charge's amount is the sum across every order on the
           // payment: naming one order with it told that buyer they were refunded
@@ -3462,6 +3586,8 @@ export const settleManualOrderRefund = async (
         total: true,
         refundedMinor: true,
         refundAttempts: true,
+        // Who to tell once the money is back, and what rail it went back on.
+        userId: true,
         // What the provider question needs: which rail, and which payment.
         paymentMethod: true,
         paymentIntentId: true,
@@ -3527,7 +3653,7 @@ export const settleManualOrderRefund = async (
       if (providerState === "succeeded") {
         // The money did move and only the status write was lost. Record that,
         // rather than a second payout for the same refund.
-        await prisma.orders.updateMany({
+        const marked = await prisma.orders.updateMany({
           // The status it read: a sweep that moved the row meanwhile loses here.
           where: { id: orderId, refundStatus: order.refundStatus as string },
           data: {
@@ -3543,6 +3669,47 @@ export const settleManualOrderRefund = async (
         logger.info(
           `[refund-queue] Order ${order.id}: the provider had already refunded it, so it was marked refunded instead of recording a hand payout.`
         );
+        if (marked.count !== 1) {
+          // Someone else settled or moved the row between the read and the write.
+          // Nothing was written and nothing is announced: the row's new state is
+          // the one that owns the notice, and this click did not create it.
+          return sendApiError(
+            res,
+            409,
+            "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
+          );
+        }
+        // The buyer is told here because this is where the money is known to be
+        // back. The webhook used to announce a refund the moment Stripe created it,
+        // which told buyers their money had returned while the refund could still
+        // fail; it now stays quiet until the refunds are settled, and a paid order
+        // whose refund settles on its own waits in the queue for a person. This is
+        // that person's click, so this is the announcement - once, on the write that
+        // landed, with the words the rest of the product uses.
+        try {
+          if (order.userId) {
+            const copy = buyerRefundCopy.refunded({
+              lead: `Order ${order.id} was refunded`,
+              scope: "order",
+              method: "card",
+            });
+            await prisma.notifications.create({
+              data: {
+                title: copy.title,
+                message: copy.message,
+                creatorId: order.userId,
+                receiverId: order.userId,
+                redirect_link: `/order/${order.id}`,
+              },
+            });
+          }
+        } catch (notifyError) {
+          // The refund is recorded; a notice that failed is not a reason to report
+          // the settlement as failed and have a person click again.
+          logger.error(
+            `Could not tell user ${order.userId} that order ${order.id} was refunded: ${(notifyError as Error)?.message}`
+          );
+        }
         return res.status(200).json({
           settled: true,
           providerRefund: true,

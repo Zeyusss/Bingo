@@ -15,7 +15,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
-  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: jest.fn(),
   handlePaidOrderCannotComplete: jest.fn(),
   tellBuyerAboutTheRefund: jest.fn(),

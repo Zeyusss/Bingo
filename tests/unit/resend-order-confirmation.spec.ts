@@ -6,7 +6,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: { orders: { findUnique: jest.fn(), updateMany: jest.fn() } },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
-  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   stripe: {},
   completeOrders: jest.fn(),
   handlePaidOrderCannotComplete: jest.fn(),

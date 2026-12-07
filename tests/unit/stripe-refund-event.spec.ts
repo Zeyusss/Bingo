@@ -24,7 +24,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
     charges: { retrieve: jest.fn() },
     refunds: { list: jest.fn() },
   },
-  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: jest.fn(),
   handlePaidOrderCannotComplete: jest.fn(),
   tellBuyerAboutTheRefund: jest.fn(),
@@ -120,6 +120,190 @@ describe("charge.refunded", () => {
         updatedAt: expect.any(Date),
       },
     });
+  });
+
+  it("does not mark the orders refunded while the refund on the charge is still pending", async () => {
+    // Stripe counts a refund in amount_refunded, and sets charge.refunded, as soon
+    // as the refund is created - a pending refund is in that figure and can still
+    // fail. Read off the figure, the orders would be marked refunded, every watcher
+    // would stop, and the buyer would be told their money is back before it is.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled" }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "pending", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const orderWrite = writes.find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("pending");
+    // Nothing is recorded as refunded: it is what a case decision caps itself at.
+    expect(orderWrite.data.refundedMinor).toBeUndefined();
+    expect(String(orderWrite.data.refundNote)).toMatch(/has not settled/i);
+    // The buyer is not told their money is back, because it is not.
+    const buyerNotices = db.notifications.create.mock.calls.filter(
+      (c: any) => c[0].data.title === "Your payment was refunded",
+    );
+    expect(buyerNotices).toHaveLength(0);
+    // A person is told, and told the right thing.
+    const notices = db.notifications.create.mock.calls.map((c: any) => String(c[0].data.title));
+    expect(notices).toContain("Refund not settled yet");
+    expect(notices).not.toContain("Refund recorded");
+  });
+
+  it("sends a paid order to the refund queue, because the sweep only watches cancelled ones", async () => {
+    // The reconciliation job's own query is status "Cancelled" with refundStatus
+    // "pending": a paid order parked on "pending" would sit where nothing looks at
+    // it. "manual" is the state the refund queue lists, and the settle route asks
+    // the provider before it records a hand payout.
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "requires_action", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const orderWrite = writes.find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("manual");
+    expect(String(orderWrite.data.refundNote)).toMatch(/confirm it at the payment provider/i);
+    expect(orderWrite.data.refundOwedMinor).toBe(25000);
+  });
+
+  it("does not reprice an amount the row already carries", async () => {
+    // The order's total is all this handler can compute, and the row may already
+    // carry an amount a case agreed or the queue priced. Writing the total over it
+    // turns a decided figure into the whole order, and a case's agreed amount is
+    // what a hand payout would then be recorded at.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, status: "Paid", refundStatus: "manual", refundOwedMinor: 9000, total: 250 },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "pending", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const orderWrite = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((w: any) => w.data?.refundStatus);
+    // The status still moves - the money is not back - but the amount is left as
+    // the row recorded it.
+    expect(orderWrite.data.refundStatus).toBe("manual");
+    expect(orderWrite.data.refundOwedMinor).toBeUndefined();
+  });
+
+  it("does not record an unsettled refund on a row a case owns", async () => {
+    // The row here is a case's: it decided a hand refund of 9000 on a 250.00 order
+    // and its own settle route is guarded on "manual_pending". The updateMany mock
+    // reads the guard and answers the way a store would, so the case below is
+    // decided by the guard rather than by a number the test chose: drop
+    // "manual_pending" from the exclusion and the write matches, the row is
+    // rewritten to "manual" with the full total owed, and the case that later
+    // settles it matches nothing.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, status: "Paid", refundStatus: "manual_pending", refundOwedMinor: 9000 },
+    ]);
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      // The row a case owns is present and reads "manual_pending", so only the
+      // exclusion decides it: the absent-field branch is for a row with no status
+      // at all, which this one is not.
+      const excluded: string[] = args.where?.AND?.[0]?.OR?.[0]?.refundStatus?.notIn ?? [];
+      return { count: excluded.includes("manual_pending") ? 0 : 1 };
+    });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "pending", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const orderWrite = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.where.AND[0].OR[0].refundStatus.notIn).toContain("manual_pending");
+    // And the code read the zero: the row was left alone and written down as left
+    // alone, rather than being counted as one of the orders it marked.
+    const logged = (logger.warning as jest.Mock).mock.calls.map((c: any[]) => String(c[0]));
+    expect(logged.some((line: string) => /order o1 was left alone/.test(line))).toBe(true);
+  });
+
+  it("says nothing was marked when the guard matches no row", async () => {
+    // The guard is what keeps this handler off a row something else owns, so the
+    // branch where it matches nothing is the one that has to be read. The mock
+    // resolves 0 here rather than the usual 1: with a mock that only ever answers
+    // 1, the case's row is written and the count is never looked at.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, status: "Paid", refundStatus: "manual_pending", refundOwedMinor: 9000 },
+    ]);
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "pending", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const notices = db.notifications.create.mock.calls.map((c: any) => c[0].data);
+    // Nothing was written, so the buyer is not told their money is back.
+    expect(
+      notices.filter((n: any) => n.title === "Your payment was refunded")
+    ).toHaveLength(0);
+    // And no admin notice either, which is the rule this handler already had: a
+    // full refund that changed nothing is the same thing to a reader as a second
+    // delivery of the same event, and "0 order(s) are marked refunded" reads like
+    // a refund nobody acted on. Silence is right; a skip that looks like a write is
+    // not, so the line below is the record.
+    expect(notices).toHaveLength(0);
+    const logged = (logger.warning as jest.Mock).mock.calls.map((c: any[]) => String(c[0]));
+    expect(logged.some((line: string) => /order o1 was left alone/.test(line))).toBe(true);
+    expect(logged.some((line: string) => /manual_pending/.test(line))).toBe(true);
+  });
+
+  it("does take a case's row once the provider has actually settled the refund", async () => {
+    // The asymmetry is the point. While the refund is unsettled the case's agreed
+    // amount is still the commitment, so the row is the case's. Once every refund
+    // on the charge has succeeded the money is back: leaving the row at
+    // "manual_pending" would send a person to pay a refund the provider already
+    // paid.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, status: "Paid", refundStatus: "manual_pending", refundOwedMinor: 9000 },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const orderWrite = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("refunded");
+    expect(orderWrite.data.refundOwedMinor).toBeNull();
+  });
+
+  it("records the orders as waiting when the refund list cannot be read at all", async () => {
+    // "Cannot tell" is not "the money is back": an unreadable list takes the same
+    // branch, and the reconciliation job asks the provider and settles it either way.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled" }]);
+    charges.retrieve.mockRejectedValue(new Error("stripe is unreachable"));
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const orderWrite = writes.find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("pending");
+    expect(String(orderWrite.data.refundNote)).toMatch(/could not be read/i);
+  });
+
+  it("marks the orders refunded once every refund on the charge has succeeded", async () => {
+    // The control: the gate must not hold back a refund the provider has paid out.
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const orderWrite = writes.find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("refunded");
+    expect(orderWrite.data.refundedMinor).toBe(250_00);
   });
 
   it("gives each order on a fully refunded payment its own total", async () => {

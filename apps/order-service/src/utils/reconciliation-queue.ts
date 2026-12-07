@@ -131,6 +131,28 @@ export type MoneyState = "refunded" | "not_taken" | "held" | "unknown";
  * the charge is `succeeded` and together they cover what was captured. Anything
  * pending, requires_action, failed or canceled still holds money.
  */
+/**
+ * Whether a refund is still holding money.
+ *
+ * The statuses and what each means for the money, in one place:
+ *   succeeded         the money moved, and it is not holding anything.
+ *   pending           the provider accepted the refund and has not paid it out; it
+ *                     can still fail, so the money is not back.
+ *   requires_action   waiting on the buyer's bank; outstanding, not failed.
+ *   failed, canceled  the money did not move and will not move by itself.
+ *   anything else     a status this code does not know, which is not treated as
+ *                     settled either: an unknown answer is not "the money is back".
+ *
+ * One function, because two readers ask it: the reconciliation queue decides what
+ * to escalate from it, and the charge.refunded webhook decides whether an order may
+ * be marked refunded from it. Two copies would eventually disagree about a status
+ * neither had seen when it was written.
+ */
+export const refundIsUnsettled = (refund: any): boolean => {
+  const status = refund?.status;
+  return status !== "succeeded" && status !== "failed" && status !== "canceled";
+};
+
 export const moneyStateOfCharge = (charge: any, refunds: any[]): MoneyState => {
   if (!charge) return "unknown";
   // A charge that captured nothing is money that never left, whatever the intent
@@ -147,10 +169,7 @@ export const moneyStateOfCharge = (charge: any, refunds: any[]): MoneyState => {
   // towards the total - Stripe keeps those in the list for ever, so blocking on
   // them would leave a charge whose later refund succeeded escalating daily and
   // never settling.
-  const hasUnsettled = refunds.some((refund) => {
-    const status = refund?.status;
-    return status !== "succeeded" && status !== "failed" && status !== "canceled";
-  });
+  const hasUnsettled = refunds.some(refundIsUnsettled);
   if (hasUnsettled) return "held";
   const returnedMinor = refunds
     .filter((refund) => refund?.status === "succeeded")
