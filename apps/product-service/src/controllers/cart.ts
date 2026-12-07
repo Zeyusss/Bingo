@@ -418,6 +418,21 @@ export const removeFromCart = async (req: Request, res: Response) => {
       });
     }
 
+    // Whether the line the buyer clicked was in the cart when this request
+    // arrived. Read before the prune, because the prune is allowed to take it: a
+    // line whose product died is exactly what the prune removes, and it runs two
+    // statements before the delete below. Without this the count below cannot
+    // tell a click on a line the prune ate from a click on a line that was never
+    // there - and it told the first one it was not in the cart at all.
+    const lineWhenItArrived = await prisma.cart_items.findMany({
+      where: {
+        userId,
+        productId,
+        ...(variantKey === undefined ? {} : { variantKey })
+      },
+      select: { id: true }
+    });
+
     // Housekeeping on a write path, placed after this handler's own validation so
     // a request that is about to be rejected does not pay for a cart read and a
     // product lookup. It must never fail the write the buyer asked for, so a
@@ -443,7 +458,14 @@ export const removeFromCart = async (req: Request, res: Response) => {
     // load. Say what happened instead. The client already treats a 4xx as a
     // refusal and keeps the line on screen (apps/user-ui/src/store/index.tsx),
     // so nothing has to change there for this to reach the buyer.
-    if (!removed?.count) {
+    // A zero here means this delete matched nothing, which is not the same as the
+    // buyer's line not being there: the prune above removes lines whose product is
+    // gone, and when the prune is what took the clicked line, this delete is
+    // guaranteed to miss. A click that was right when it arrived was answered
+    // "that item is not in your cart" - and the client toasts it and keeps the line
+    // on screen. So the refusal is only for a click whose line was already gone
+    // when the request arrived.
+    if (!removed?.count && lineWhenItArrived.length === 0) {
       // 400 with a code, not a 404: 404 in this file already means "Product not
       // found" at both of its uses, and this is a request the server understood
       // and refused, the same shape as the INVALID_OPTIONS refusal above.

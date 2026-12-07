@@ -67,6 +67,23 @@ it("refuses a variant line that is already gone, and keeps the key in the select
   expect(typeof where.variantKey).toBe("string");
 });
 
+it("answers success when the prune was what took the line the buyer clicked", async () => {
+  // The prune runs before the delete and removes lines whose product is gone, so
+  // when it is what took the clicked line this delete is guaranteed to miss. The
+  // click was right when it arrived: telling that buyer the item was not in their
+  // cart is the refusal the count was added to stop, applied to the wrong case.
+  cartFindMany.mockResolvedValue([{ id: "line1" }]);
+  cartDeleteMany.mockResolvedValue({ count: 0 });
+  const r = res();
+
+  await removeFromCart(req(), r);
+
+  expect(r.statusCode).toBe(200);
+  expect(r.body?.success).toBe(true);
+  expect(r.body?.code).toBeUndefined();
+  expect(String(r.body?.message ?? "")).toMatch(/removed/i);
+});
+
 it("keeps the selector exactly as it was when no key is given", async () => {
   cartDeleteMany.mockResolvedValue({ count: 2 });
   const r = res();

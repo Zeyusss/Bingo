@@ -1,12 +1,13 @@
 // Cart update refuses 0 and negative quantities the way add does. It used to
 // answer 200 "Item removed" and delete the line, so a typo emptied the cart.
 const deleteMany = jest.fn();
+const findMany = jest.fn();
 const updateMany = jest.fn();
 const findUnique = jest.fn();
 const aggregate = jest.fn();
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { cart_items: { deleteMany, updateMany, aggregate }, products: { findUnique } },
+  default: { cart_items: { deleteMany, findMany, updateMany, aggregate }, products: { findUnique } },
 }));
 import { removeFromCart, updateCartItemQuantity } from "../../apps/product-service/src/controllers/cart";
 
@@ -23,6 +24,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   findUnique.mockResolvedValue({ id: PID, stock: 20 });
   updateMany.mockResolvedValue({ count: 1 });
+  // The remove path reads the line before the prune, so it can tell a click the
+  // prune ate from a click on a line that was never there.
+  findMany.mockResolvedValue([{ id: "line1" }]);
   aggregate.mockResolvedValue({ _sum: { quantity: null } });
 });
 
