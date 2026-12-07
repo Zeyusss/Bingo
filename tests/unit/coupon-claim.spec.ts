@@ -119,7 +119,6 @@ const claimWith = async (args: any) => {
       couponId: args.couponId ?? base.couponId,
       userId: args.userId ?? base.userId,
       perUserLimit: args.perUserLimit,
-      ownSessions: [args.sessionId, args.replacedSessionId].filter(Boolean),
     });
   }
   return claimCouponForCheckout(args);
@@ -177,15 +176,29 @@ describe("claimCouponForCheckout", () => {
     expect(other.ok).toBe(true);
   });
 
-  it("does not let an expired claim hold the last use", async () => {
+  it("holds the last use for an expired claim until the sweep gives it back", async () => {
+    // An expired claim nobody has swept yet still holds its use in the stored
+    // count, the way a live one does: the seed counts every claim row because
+    // the give-back counts every row it deletes, and the give-back cannot know
+    // which rows the seed saw. This test used to assert the opposite - that the
+    // seed ignored expired claims - which is the mismatch that left the count
+    // one low for every row the sweep handed back and let the per-user limit
+    // fail open.
     const stale = new Date(Date.now() - CLAIM_TTL_MS - 1000);
-    const { prisma } = makePrisma({
+    const { prisma, store } = makePrisma({
       claims: [{ id: "claim-old", couponId: "c1", userId: "u1", sessionId: "s0", expiresAt: stale }],
     });
 
-    const result = await claimWith({ ...base, prisma, perUserLimit: 1 });
+    const refused = await claimWith({ ...base, prisma, perUserLimit: 1 });
+    expect(refused).toEqual({ ok: false, reason: "per-user" });
+    expect(store.usages[0].count).toBe(1);
 
-    expect(result.ok).toBe(true);
+    // The sweep is what gives it back, and then the use is free again.
+    await sweepExpiredCouponClaims({ prisma });
+    expect(store.usages[0].count).toBe(0);
+
+    const afterSweep = await claimWith({ ...base, prisma, perUserLimit: 1 });
+    expect(afterSweep.ok).toBe(true);
   });
 
   it("does not count the replaced checkout against the buyer who is replacing it", async () => {
@@ -384,7 +397,6 @@ describe("the buyer's allowance", () => {
           couponId: base.couponId,
           userId: base.userId,
           perUserLimit: 2,
-          ownSessions: [sessionId],
         });
         return claimCouponForCheckout({
           ...base,
@@ -472,6 +484,42 @@ describe("the buyer's allowance", () => {
     expect(store.usages[0].count).toBe(0);
     const claim = await claimWith({ ...base, prisma, perUserLimit: 1 });
     expect(claim.ok).toBe(true);
+  });
+
+  it("seeds the allowance from every claim row, so the sweep cannot leave it low", async () => {
+    // One claim that expired unswept and one live claim: the seed counts both,
+    // and the sweep hands back exactly the one row it removes. At master the
+    // seed counted the live claim only, so the stored count sat one below the
+    // rows the give-back would move - the per-user limit failed open.
+    const stale = new Date(Date.now() - 1000);
+    const fresh = new Date(Date.now() + CLAIM_TTL_MS);
+    const { prisma, store } = makePrisma({
+      claims: [
+        { id: "old", couponId: "c1", userId: "u1", sessionId: "s-old", expiresAt: stale },
+        { id: "live", couponId: "c1", userId: "u1", sessionId: "s-live", expiresAt: fresh },
+      ],
+    });
+
+    await ensureCouponUsageDocument({ prisma, couponId: "c1", userId: "u1", perUserLimit: 3 });
+    expect(store.usages[0].count).toBe(2);
+
+    await sweepExpiredCouponClaims({ prisma });
+    expect(store.usages[0].count).toBe(1);
+  });
+
+  it("seeds a buyer with redemptions and no claim once, and never again", async () => {
+    // A regression pin, not a red-first case: the seed already counted
+    // redemption rows and still does. The second call finds the document and
+    // returns, which is what makes a wrong count permanent rather than a blip -
+    // the seed never repairs it.
+    const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
+
+    await ensureCouponUsageDocument({ prisma, couponId: "c1", userId: "u1", perUserLimit: 3 });
+    expect(store.usages[0].count).toBe(1);
+
+    await ensureCouponUsageDocument({ prisma, couponId: "c1", userId: "u1", perUserLimit: 3 });
+    expect(store.usages).toHaveLength(1);
+    expect(store.usages[0].count).toBe(1);
   });
 });
 
