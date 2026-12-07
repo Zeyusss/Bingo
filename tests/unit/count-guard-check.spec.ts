@@ -274,6 +274,25 @@ describe("the guarded-write check", () => {
     expect(masked).not.toContain("\\{");
   });
 
+  it("finds a write whose call sits inside a template expression", () => {
+    // Call sites were read off the mask that blanks a template whole, so a write
+    // written inside `${...}` did not exist as far as any rule was concerned.
+    const { findings } = run("caught-write-in-template-expression");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("A");
+    expect(findings[0].fn).toBe("stampAndLabel");
+    // The line as well as the function: a case that pins length, rule and fn but
+    // not where the finding sits would still pass if the reader started reporting
+    // a different write in the same function.
+    expect(findings[0].line).toBe(5);
+  });
+
+  it("does not turn a call written in template prose into a finding", () => {
+    // The other direction: prose is text, and keeping expressions must not make
+    // a call that was never written look written.
+    expect(run("out-of-scope-write-in-template-text").findings).toHaveLength(0);
+  });
+
   it("has no dead or ambiguous entry in the repo's own allow-list", () => {
     // The self-check the check runs on itself: every entry must match exactly one
     // write in the tree it ships with.

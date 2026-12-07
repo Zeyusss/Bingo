@@ -1,0 +1,4 @@
+// The call is text, not code: it sits in the prose of a template literal and
+// nothing is written. Keeping expressions must not turn this into a finding.
+export const note = (orderId: string) =>
+  `no write here: prisma.orders.updateMany({ where: { id: orderId, status: "abandoned" } }) is the shape we would use`;
