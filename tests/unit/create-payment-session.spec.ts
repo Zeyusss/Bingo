@@ -209,6 +209,149 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_user_usage;
   });
 
+  // A guard, not a regression case. This fixture mocks resolveCouponFromDb to
+  // return a coupon eligible in two shops, which the real resolver cannot do: it
+  // keeps only lines whose shop belongs to the coupon's seller, and one seller has
+  // one shop. The point is that the allocation here no longer depends on that rule
+  // two files away staying true - if a coupon ever does span shops, this path
+  // already spends it once instead of once per shop.
+  it("spends the coupon once across the cart", async () => {
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE20",
+      discount: 20,
+      discountAmount: 20,
+      discountType: "flat",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a", "product-b"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-2", perUserLimit: null, maxUses: null, usedCount: 0 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
+
+    const { res } = await call(undefined, { coupon: { code: "SAVE20" } });
+
+    expect(res.status).toHaveBeenCalledWith(201);
+
+    const totals = db.orders.create.mock.calls.map((call: any[]) => call[0].data.total);
+    // 100 - 20 in the first shop, 30 - 0 in the second.
+    expect(totals.sort((a: number, b: number) => a - b)).toEqual([30, 80]);
+    // Which is exactly the 130 subtotal less the 20 the session total subtracted.
+    expect(totals.reduce((sum: number, value: number) => sum + value, 0)).toBe(110);
+
+    // The facts a refund or a fee calculation reads, pinned: the intent charges
+    // what the orders add up to, and only the order that was discounted carries
+    // the code, for the amount it actually took.
+    // The session's totalAmount is what the payment intent is minted from when
+    // the buyer pays (payment.ts:420-442), so pinning it pins the charge.
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(storedSession.totalAmount).toBe(
+      totals.reduce((sum: number, value: number) => sum + value, 0),
+    );
+    const stamped = db.orders.create.mock.calls.map((call: any[]) => call[0].data);
+    const carrying = stamped.filter((order: any) => order.couponCode);
+    expect(carrying).toHaveLength(1);
+    expect(carrying[0].couponCode).toBe("SAVE20");
+    expect(carrying[0].discountAmount).toBe(20);
+    expect(
+      stamped.filter((order: any) => !order.couponCode).every((order: any) => order.discountAmount === 0),
+    ).toBe(true);
+
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+    delete (db as any).coupon_user_usage;
+  });
+
+  // The carry-forward half of the same guard, on a fixture the real resolver
+  // cannot produce either. A coupon worth more than the first shop's eligible
+  // total has to reach the second shop, or the orders sum to more than the
+  // session charged; an allocation that only capped the first shop would pass the
+  // case above and fail this one.
+  it("carries the rest of the coupon to the next shop", async () => {
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE20",
+      discount: 20,
+      discountAmount: 20,
+      discountType: "flat",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a", "product-b"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-3", perUserLimit: null, maxUses: null, usedCount: 0 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "claim-3" }),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-3" }),
+    };
+
+    // 10 of eligible lines in one shop, 100 in the other. The richer shop comes
+    // first in the cart on purpose: the split is by shop id, not by the order the
+    // buyer happened to add things, so the small shop still absorbs its 10 first.
+    const thinFirstShop = [
+      { id: "product-b", quantity: 1, sale_price: 100, shopId: "shop-b", selectedOptions: {} },
+      { id: "product-a", quantity: 1, sale_price: 10, shopId: "shop-a", selectedOptions: {} },
+    ];
+    mockedResolveCart.mockResolvedValue({ cart: thinFirstShop, subtotal: 110 });
+
+    const { res } = await call(thinFirstShop, { coupon: { code: "SAVE20" } });
+
+    expect(res.status).toHaveBeenCalledWith(201);
+
+    const byShop = new Map(
+      db.orders.create.mock.calls.map((call: any[]) => [call[0].data.shopId, call[0].data.total]),
+    );
+    // The first shop can only absorb 10 of the 20; the rest goes on.
+    expect(byShop.get("shop-a")).toBe(0);
+    expect(byShop.get("shop-b")).toBe(90);
+    // Which is the 110 subtotal less the 20 the session charged. A cap on the
+    // first shop alone leaves 100 here and sums to 100 against a charge of 90.
+    const totals = [...byShop.values()];
+    expect(totals.reduce((sum: number, value: number) => sum + value, 0)).toBe(90);
+
+    // The intent charges exactly what the orders add up to, and the 20 is split
+    // across them rather than written whole on each.
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(storedSession.totalAmount).toBe(
+      totals.reduce((sum: number, value: number) => sum + value, 0),
+    );
+    const stamped = db.orders.create.mock.calls.map((call: any[]) => call[0].data);
+    const byShopStamp = new Map(stamped.map((order: any) => [order.shopId, order]));
+    // The 20 is split 10 and 10, so both orders carry the code, each for the part
+    // it took, and the two discounts add up to the coupon rather than to twice it.
+    expect((byShopStamp.get("shop-a") as any).couponCode).toBe("SAVE20");
+    expect((byShopStamp.get("shop-a") as any).discountAmount).toBe(10);
+    expect((byShopStamp.get("shop-b") as any).couponCode).toBe("SAVE20");
+    expect((byShopStamp.get("shop-b") as any).discountAmount).toBe(10);
+    expect(
+      stamped.reduce((sum: number, order: any) => sum + Number(order.discountAmount ?? 0), 0),
+    ).toBe(20);
+
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+    delete (db as any).coupon_user_usage;
+  });
+
   it("holds no use when the coupon takes nothing off", async () => {
     // The code resolves but its discount is 0, so the order it belongs to carries
     // no coupon code. A claim here would spend the buyer's allowance on a

@@ -1169,7 +1169,30 @@ export const createPaymentSession = async (
             }
           }
 
-          for (const shopId in cartByShop) {
+          // The coupon's value is spent once across the cart: each shop's order
+          // takes what is left of it, capped at that shop's own eligible lines,
+          // so the orders' discounts add up to exactly what the session total
+          // subtracted.
+          //
+          // Nothing reachable changes today. The resolver keeps only the lines
+          // whose shop belongs to the coupon's seller (resolve-coupon.ts:79) and
+          // shops.sellerId is unique (prisma/schema.prisma:120), so one coupon is
+          // eligible in one shop and this loop discounts one order. The remainder
+          // is here so this path does not depend on that invariant staying true:
+          // without it the code is correct by an argument about two other files,
+          // and a coupon that ever spans sellers would write its full value off
+          // every shop it touches - discounts the session total never subtracted,
+          // and every per-order fee or refund figure taken from those totals wrong
+          // with them. Locally correct now, rather than correct by argument.
+          let couponDiscountLeft = Number(validatedCoupon?.discountAmount ?? 0);
+
+          // Sorted, so a cart that ever does split a coupon splits it the same way
+          // twice. The buyer pays the same either way, but the split would decide
+          // how much of the coupon sits on each shop's order, and that is what a
+          // per-shop refund or a per-order fee is computed from. Object key order
+          // is the cart's insertion order, which nobody could answer a seller's
+          // question from.
+          for (const shopId of Object.keys(cartByShop).sort()) {
             const shopItems = cartByShop[shopId];
 
             const orderTotalBeforeDiscount = shopItems.reduce(
@@ -1189,11 +1212,14 @@ export const createPaymentSession = async (
               .reduce((sum, item) => sum + item.quantity * item.sale_price, 0);
             const shopDiscount =
               discountedTotalHere > 0
-                ? Math.min(
-                    validatedCoupon!.discountAmount || 0,
-                    discountedTotalHere,
-                  )
+                ? Math.min(couponDiscountLeft, discountedTotalHere)
                 : 0;
+            // The rest of the coupon goes to the next shop in the cart. The
+            // coupon is capped at the cart's eligible total when it is validated,
+            // so this reaches zero by the last eligible shop rather than leaving
+            // a discount the buyer never got.
+            couponDiscountLeft =
+              Math.round((couponDiscountLeft - shopDiscount) * 100) / 100;
             const orderTotal = Math.max(
               0,
               orderTotalBeforeDiscount - shopDiscount,
