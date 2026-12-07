@@ -167,7 +167,7 @@ export default function OrderActivity() {
                 Customer Orders Distribution
               </CardTitle>
               <p className="text-sm text-gray-600">
-                No orders or visitors yet • Start selling to see distribution
+                No orders or visits yet • Start selling to see distribution
                 data
               </p>
             </div>
@@ -204,7 +204,7 @@ export default function OrderActivity() {
             <p className="text-sm text-gray-600">
               Global order activity & conversion rates •{" "}
               {countLabel(totalOrders, "order", "orders")} from{" "}
-              {countLabel(totalVisitors, "visitor", "visitors")}
+              {countLabel(totalVisitors, "visit", "visits")}
             </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-purple-600">
@@ -218,7 +218,7 @@ export default function OrderActivity() {
           {unplacedRows && unplacedRows.length > 0 && (
             <p className="text-xs text-gray-500">
               {countLabel(unplacedOrders, "order", "orders")} from{" "}
-              {countLabel(unplacedVisitors, "visitor", "visitors")} in{" "}
+              {countLabel(unplacedVisitors, "visit", "visits")} in{" "}
               {countLabel(unplacedRows.length, "country", "countries")} the map cannot
               place, counted above:{" "}
               {unplacedRows.map((row: WorldActivityData) => row.country).join(", ")}
@@ -245,7 +245,7 @@ export default function OrderActivity() {
                   {topCountry.orders.toLocaleString()} orders
                 </div>
                 <div className="flex items-center gap-4 text-xs text-gray-500">
-                  <span>{countLabel(topCountry.visitors, "visitor", "visitors")}</span>
+                  <span>{countLabel(topCountry.visitors, "visit", "visits")}</span>
                   <span>{countLabel(topCountry.cities.length, "city", "cities")}</span>
                   <span>{topCountry.conversionRate}% conversion</span>
                 </div>
@@ -314,7 +314,7 @@ export default function OrderActivity() {
                 {totalOrders.toLocaleString()} orders
               </div>
               <div className="text-xs text-gray-500">
-                from {countLabel(totalVisitors, "visitor", "visitors")}
+                from {countLabel(totalVisitors, "visit", "visits")}
               </div>
             </motion.div>
           </div>
@@ -361,7 +361,7 @@ export default function OrderActivity() {
                         </div>
                         <div className="flex items-center gap-1">
                           <Users className="h-3 w-3" />
-                          Visitors: {loc.visitors.toLocaleString()}
+                          Visits: {loc.visitors.toLocaleString()}
                         </div>
                         <div className="flex items-center gap-1">
                           <TrendingUp className="h-3 w-3" />
@@ -406,7 +406,7 @@ export default function OrderActivity() {
                           {item.country}
                         </div>
                         <div className="text-sm text-gray-500">
-                          {countLabel(item.visitors, "visitor", "visitors")} •{" "}
+                          {countLabel(item.visitors, "visit", "visits")} •{" "}
                           {countLabel(item.cities.length, "city", "cities")}
                         </div>
                       </div>
@@ -428,7 +428,7 @@ export default function OrderActivity() {
               <div className="flex items-center gap-2">
                 <Monitor className="h-4 w-4 text-gray-600" />
                 <h4 className="font-semibold text-gray-900">
-                  Device Usage Breakdown
+                  Visits by Device
                 </h4>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
