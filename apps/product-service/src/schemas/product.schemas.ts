@@ -1,4 +1,5 @@
 import { z } from "zod/v3";
+import { isPiasterAmount, PIASTER_AMOUNT_MESSAGE } from "../utils/piaster-amount";
 
 const objectId = z
   .string()
@@ -33,6 +34,7 @@ const optionalSalePrice = z.preprocess(
   z.coerce
     .number({ invalid_type_error: "sale_price must be a number" })
     .positive("sale_price must be greater than 0")
+    .refine(isPiasterAmount, `sale_price ${PIASTER_AMOUNT_MESSAGE}`)
     .optional(),
 );
 
@@ -138,7 +140,8 @@ export const createProductSchema = z
     sale_price: optionalSalePrice,
     regular_price: z.coerce
       .number({ invalid_type_error: "regular_price must be a number" })
-      .positive("regular_price must be greater than 0"),
+      .positive("regular_price must be greater than 0")
+      .refine(isPiasterAmount, `regular_price ${PIASTER_AMOUNT_MESSAGE}`),
     customProperties: z
       .union([z.record(z.unknown()), z.array(z.unknown())])
       .optional()
