@@ -41,6 +41,8 @@ interface Order {
   couponCode?: CouponCode;
   createdAt: string;
   shippingAddress?: ShippingAddress;
+  // A refunded order has had the money taken back, so it is not paid either.
+  refundStatus?: string | null;
   items: OrderItem[];
 }
 
@@ -141,6 +143,11 @@ const Page = () => {
   const orderId = params.id as string;
 
   const [order, setOrder] = useState<Order | null>(null);
+  // Paid is the only status that has had the money, and a refunded order has had
+  // it taken back, so neither a cash order waiting for the cash nor a refunded
+  // one may wear the word. Keyed on the status rather than on pending_payment, so
+  // a status added later cannot start claiming it.
+  const paid = order?.status === "Paid" && !order?.refundStatus;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   // What the seller promises the buyer when the order ships. Empty means the
@@ -332,18 +339,25 @@ const Page = () => {
                 <span className="font-semibold text-gray-700 font-[Work Sans]">
                   Payment Status:
                 </span>
+                {/* Green is the page's verdict on the money, so it follows the
+                    same predicate as the label below: a refunded order still
+                    reads Paid in the database and must not wear green. */}
                 <span
                   className={`font-bold font-[Work Sans] ${
-                    order.status === "Paid"
-                      ? "text-green-600"
-                      : "text-yellow-600"
+                    paid ? "text-green-600" : "text-yellow-600"
                   }`}
                 >
                   {order.status}
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-gray-700 font-[Work Sans]">Total Paid:</span>
+                {/* The line holds the order's total, so that is what it is called
+                    until the money has arrived. "Total Paid" over a pending cash
+                    order, or over a coupon order whose total is zero, told the
+                    seller they had been paid when they had not. */}
+                <span className="font-semibold text-gray-700 font-[Work Sans]">
+                  {paid ? "Total Paid:" : "Order total:"}
+                </span>
                 <span className="font-bold text-orange-600 font-[Work Sans]">
                   {formatEgp(order.total)}
                 </span>
