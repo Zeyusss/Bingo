@@ -33,7 +33,7 @@ const RefundsTable = ({
         <th className="px-4 py-3">Still owed</th>
         <th className="px-4 py-3">Why it needs a person</th>
         <th className="px-4 py-3">Last attempt</th>
-        <th className="px-4 py-3">Settle</th>
+        <th className="px-4 py-3 sticky right-0 bg-gray-50 drop-shadow-[-14px_0_8px_rgba(0,0,0,0.25)]">Settle</th>
       </tr>
     </thead>
     <tbody>
@@ -110,7 +110,7 @@ const RefundsTable = ({
                 </div>
               )}
             </td>
-            <td className="px-4 py-3 whitespace-nowrap">
+            <td className="px-4 py-3 whitespace-nowrap sticky right-0 bg-white drop-shadow-[-14px_0_8px_rgba(0,0,0,0.25)]">
               {/* The server says which rows a person can settle: a manual one,
                   and a pending one the retry job has stopped retrying. A
                   "manual_pending" refund is a case decision's own state, and
