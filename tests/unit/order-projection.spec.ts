@@ -26,6 +26,8 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    ledger_entries: { findFirst: jest.fn() },
+    order_cases: { findFirst: jest.fn() },
   },
 }));
 
@@ -166,6 +168,11 @@ const BUYER_KEYS = [
   "id",
   "items",
   "paymentMethod",
+  // How the refund was paid and whether it failed: the buyer's page says "cash"
+  // or "card" from the settlement row and reads the case's refundStatus for a
+  // failed attempt, so both come from this projection.
+  "refundFailed",
+  "refundMethod",
   "refundStatus",
   "sessionId",
   "shippingAddress",
@@ -175,7 +182,14 @@ const BUYER_KEYS = [
 ].sort();
 
 const STAFF_KEYS = BUYER_KEYS.filter(
-  (key) => key !== "sessionId" && key !== "shippingAddressId" && key !== "deliveryDisputedAt",
+  (key) =>
+    key !== "sessionId" &&
+    key !== "shippingAddressId" &&
+    key !== "deliveryDisputedAt" &&
+    // The refund's method and failure are the buyer's own page: staff screens
+    // read the order's refundStatus and the case, not these two.
+    key !== "refundMethod" &&
+    key !== "refundFailed",
 );
 
 const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
@@ -183,6 +197,8 @@ const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 beforeEach(() => {
   jest.clearAllMocks();
   db.orders.findUnique.mockResolvedValue(fullOrderRow());
+  db.ledger_entries.findFirst.mockResolvedValue(null);
+  db.order_cases.findFirst.mockResolvedValue(null);
   db.orders.findMany.mockResolvedValue([fullOrderRow()]);
   db.shops.findUnique.mockResolvedValue({ id: "6512a1b2c3d4e5f60718293c" });
   db.address.findUnique.mockResolvedValue({
@@ -217,6 +233,16 @@ describe("the order a buyer gets", () => {
     const order = await runDetail("user");
 
     expect(Object.keys(order).sort()).toEqual(BUYER_KEYS);
+  });
+
+  it("says the refund was cash when the settlement row exists, and that it failed when the case says so", async () => {
+    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+    db.order_cases.findFirst.mockResolvedValue({ refundStatus: "failed" });
+
+    const order = await runDetail("user");
+
+    expect(order.refundMethod).toBe("cash");
+    expect(order.refundFailed).toBe(true);
   });
 
   it("keeps the six address fields and nothing else from the address row", async () => {

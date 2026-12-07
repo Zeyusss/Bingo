@@ -7,7 +7,6 @@
 // it: the page printed the order status and a total and left the buyer to work
 // out why nothing had been paid. This drives the real page with a declined order
 // and looks at the screen.
-import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({
@@ -38,8 +37,6 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 
-const CARD_LINE =
-  "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank.";
 const CASH_LINE = "It was handed back to you in cash, so there is nothing to wait for on a statement.";
 const FAILED_LINE = "The automatic refund did not go through.";
 
