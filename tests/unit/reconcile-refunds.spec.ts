@@ -119,6 +119,27 @@ describe("settlePendingRefund", () => {
     deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
     await settlePendingRefund(makeOrder(), deps);
     expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+    // And the log does not claim the reconciliation either: an operator reading
+    // "refunded at the provider" for a run that wrote nothing is the same false
+    // record as the notice, without a buyer to correct it.
+    expect(deps.logger.info).not.toHaveBeenCalledWith(expect.stringContaining("Reconciled refund"));
+  });
+
+  it("says nothing when the retry's own write matched no row", async () => {
+    // The attempt claim wins, and then the status write finds the order already
+    // moved off "pending" by another writer. Nothing was issued by this run, so
+    // nothing may be announced: the notice is a message to a buyer, and the log
+    // line is the record an operator reads instead of the row.
+    const deps = makeDeps();
+    deps.prisma.orders.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValue({ count: 0 });
+
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("skipped");
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+    expect(deps.logger.info).not.toHaveBeenCalledWith(expect.stringContaining("issued"));
   });
 
   it("retries the refund when the provider definitely has none, then tells the buyer", async () => {

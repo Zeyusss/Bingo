@@ -1058,8 +1058,12 @@ export const settlePendingRefund = async (
       where: { id: order.id, refundStatus: 'pending' },
       data: { refundStatus: 'refunded', refundedMinor: orderTotalMinor(order.total) },
     });
-    deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
+    // Only the run that actually flipped the order writes or says anything: a
+    // zero-count match means another writer moved the row first, so this run
+    // reconciled nothing and a log line claiming it did would be a false record of
+    // a write that never happened.
     if (marked.count === 1) {
+      deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
       await notifyBuyer('refunded');
@@ -1167,13 +1171,19 @@ export const settlePendingRefund = async (
     }
 
     if (result.refunded) {
-      await db.orders.updateMany({
+      const marked = await db.orders.updateMany({
         where: { id: order.id, refundStatus: 'pending' },
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
         // a later decision pay the order's whole total again.
         data: { refundStatus: 'refunded', refundedMinor: orderTotalMinor(order.total) },
       });
+      // The same guard its siblings use: another writer may have moved the order
+      // off "pending" since it was read, and then this run issued nothing - so it
+      // must not log that it did, and must not tell the buyer a refund is back on
+      // the strength of a write that matched no row. The caller ignores the state,
+      // so returning "skipped" changes nothing downstream.
+      if (marked.count !== 1) return { state: 'skipped' };
       deps.logger.info(`[order-lifecycle] Retried the refund for order ${order.id}: issued.`);
       await notifyBuyer('refunded');
       return { state: 'refunded' };
