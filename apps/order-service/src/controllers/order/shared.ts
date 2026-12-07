@@ -13,6 +13,7 @@ import { releaseCouponClaim } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { refundRecord } from "../../utils/order-refund-record";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
+import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -750,36 +751,16 @@ export const completeOrders = async (
             },
           });
 
-          const existingAnalytics = await prisma.userAnalytics.findUnique({
-            where: { userId },
+          // The purchase joins the buyer's action history through the same
+          // compare-and-swap the storefront beacon uses (row 576). This used to
+          // read the array, append in memory and write the whole array back, so an
+          // event that landed between the read and this write was overwritten -
+          // and nothing retried it, because the order had already been reported
+          // placed. Both writers now send the same guard.
+          await mergeUserAnalyticsAction(prisma, {
+            userId,
+            action: { action: "purchase", productId, shopId: order.shopId },
           });
-          const newAction = {
-            productId,
-            shopId: order.shopId,
-            action: "purchase",
-            timeStamp: Date.now(),
-          };
-          const currentActions = Array.isArray(existingAnalytics?.actions)
-            ? (existingAnalytics.actions as Prisma.JsonArray)
-            : [];
-
-          if (existingAnalytics) {
-            await prisma.userAnalytics.update({
-              where: { userId },
-              data: {
-                lastVisited: new Date(),
-                actions: [...currentActions, newAction],
-              },
-            });
-          } else {
-            await prisma.userAnalytics.create({
-              data: {
-                userId,
-                lastVisited: new Date(),
-                actions: [newAction],
-              },
-            });
-          }
         } catch (analyticsError) {
           logger.error(`Analytics failed for order ${order.id}: ${analyticsError}`);
         }
