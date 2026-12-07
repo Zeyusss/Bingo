@@ -148,6 +148,14 @@
     "stamp-legacy-product-deleted-at.mjs": {
       "kind": "tool",
       "why": "A one-off stamp of deletedAt on legacy products. Nothing to enforce on every build."
+    },
+    "check-spec-parse-gate.mjs": {
+      "kind": "tool",
+      "why": "A gate with no ci.yml step of its own: it runs as the first command of `npm run test:unit`, which the unit-tests job runs, so it fails the unit step rather than a step of its own, and the register's guard kind - which requires a step that names the script - cannot hold it. It parses every spec through scripts/jest-syntactic-transform.js before jest transpiles it, fails on any parse diagnostic, and refuses when jest.unit.config.js has stopped using that transform."
+    },
+    "jest-syntactic-transform.js": {
+      "kind": "library",
+      "why": "A jest transform, imported by jest.unit.config.js and required by check-spec-parse-gate.mjs: not runnable alone and not a check in its own right. It parses a spec and hands it to ts-jest, so the parse is a property of every unit run rather than a separate gate. Wiring it into a ci.yml step would not turn it into one, because it reads no repository of its own and reports nothing unless jest calls it."
     }
   }
 }

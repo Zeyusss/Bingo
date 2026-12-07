@@ -4,19 +4,21 @@ module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/tests/unit"],
   transform: {
-    // .tsx too: the address picker and other UI components need a render test
+    // .tsx too: the address picker and other UI components need a render test.
+    // The transform is this repo's, not ts-jest's directly: it fails a spec that does
+    // not parse before ts-jest transpiles it, so a spec with a syntax error cannot
+    // pass here. Why that is not a ts-jest option, and why the check must not depend
+    // on `isolatedModules` below, is at the top of scripts/jest-syntactic-transform.js.
     "^.+\\.tsx?$": [
-      "ts-jest",
+      "<rootDir>/scripts/jest-syntactic-transform.js",
       {
-        diagnostics: false,
         tsconfig: { isolatedModules: true, importHelpers: false, jsx: "react-jsx" },
       },
     ],
     // sanitize-html 2.18 pulls htmlparser2 12, which is ESM-only; compile it for Jest
     "^.+\\.js$": [
-      "ts-jest",
+      "<rootDir>/scripts/jest-syntactic-transform.js",
       {
-        diagnostics: false,
         tsconfig: { allowJs: true, isolatedModules: true, importHelpers: false },
       },
     ],
