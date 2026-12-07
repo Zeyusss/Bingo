@@ -16,7 +16,7 @@ import {
   canTransition,
 } from "../../utils/case-rules";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { liveAdminIs, unset } from "@packages/libs/mongo/unset";
+import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
@@ -1148,12 +1148,16 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
       }
 
       const target = await tx.users.findFirst({
-        // The same filter the pool uses: an admin who cannot sign in cannot follow
-        // the case, so handing it to one is a silent version of "nobody owns it".
-        where: { id: adminId, ...liveAdminIs },
-        select: { id: true },
+        // The same rule the pool uses, and judged the same way: the role is the
+        // filter and the flags are read here, so an admin row whose isDeleted or
+        // isBlocked is absent - written before the column existed - counts as live
+        // rather than being silently refused as not an admin.
+        where: { id: adminId, role: "admin" },
+        select: { id: true, isDeleted: true, isBlocked: true },
       });
-      if (!target) return { kind: "notAdmin" as const };
+      if (!target || target.isDeleted === true || target.isBlocked === true) {
+        return { kind: "notAdmin" as const };
+      }
 
       if (orderCase.ownerAdminId === adminId) {
         return { kind: "unchanged" as const, ownerAdminId: adminId };

@@ -41,12 +41,11 @@ beforeEach(() => {
   // is asked cannot tell a filtered query from an unfiltered one, so this one
   // only returns a row when the where carries the filter - dropping it from the
   // query makes the happy path fail for the right reason.
+  // The row comes back with its flags and the code judges them, which is the
+  // shape the handler reads: the where carries the role, not the flags.
   prisma.__tx.users.findFirst.mockImplementation(async (args: any) =>
-    args?.where?.role === "admin" &&
-    args?.where?.id &&
-    args?.where?.isDeleted?.not === true &&
-    args?.where?.isBlocked === false
-      ? { id: args.where.id }
+    args?.where?.role === "admin" && args?.where?.id
+      ? { id: args.where.id, isDeleted: false, isBlocked: false }
       : null,
   );
 });
@@ -54,13 +53,20 @@ beforeEach(() => {
 // Same idea for the pool: only a query that asks for admins gets admins back.
 const adminDb = (rows: Array<{ id: string }>) => ({
   users: {
-    findMany: jest.fn(async (args: any) =>
-      args?.where?.role === "admin" &&
-      args?.where?.isDeleted?.not === true &&
-      args?.where?.isBlocked === false
-        ? rows
-        : [],
-    ),
+    findMany: jest.fn(async (args: any) => {
+      const where = args?.where ?? {};
+      if (where.role !== "admin") return [];
+      // The flags are matched the way this client matches them on a required
+      // Boolean: only a row carrying false satisfies either spelling, and a row
+      // with the field absent satisfies neither. A fake that ignores the where
+      // would let a clause-shaped regression pass.
+      return rows.filter((row: any) => {
+        if (where.isBlocked === false && row.isBlocked !== false) return false;
+        if (where.isDeleted === false && row.isDeleted !== false) return false;
+        if (where.isDeleted?.not === true && row.isDeleted !== false) return false;
+        return true;
+      });
+    }),
   },
 });
 
@@ -230,16 +236,47 @@ describe("the pool is only admins who can still sign in", () => {
   it("asks the pool for live admins, not every admin row", async () => {
     const db = adminDb([{ id: "a" }]);
     await pickCaseOwner(db, () => 0);
-    expect(db.users.findMany.mock.calls[0][0].where).toEqual({
-      role: "admin",
-      isBlocked: false,
-      isDeleted: { not: true },
-    });
+    // The role is the only filter: the flags are read and judged in code, because
+    // this client cannot express "absent or false" on a required Boolean and a
+    // clause here would drop every admin row written before the column existed.
+    expect(db.users.findMany.mock.calls[0][0].where).toEqual({ role: "admin" });
     // The pool is read in id order, so the pick is a function of the admins that
     // exist rather than of whatever order the database returns them in: without
     // it the same random draw can land on a different admin between two runs and
     // nothing here would notice.
     expect(db.users.findMany.mock.calls[0][0].orderBy).toEqual({ id: "asc" });
+  });
+
+  it("keeps an admin whose flags are absent, because absent means the default", async () => {
+    // A row written before isDeleted and isBlocked existed carries neither, and
+    // this client has no filter that matches an absent required field. Judged in
+    // code, absent is live - otherwise the pool is empty and every case opens
+    // unowned with only a warning.
+    const db = adminDb([{ id: "a" }, { id: "b", isDeleted: undefined, isBlocked: undefined }]);
+    expect(await pickCaseOwner(db, () => 0.9)).toBe("b");
+
+    prisma.__tx.users.findFirst.mockResolvedValue({ id: "e".repeat(24) });
+    const r = res();
+    await reassignCase(
+      { params: { id: "a".repeat(24) }, body: { adminId: "e".repeat(24) }, user: { id: "f".repeat(24) } } as any,
+      r,
+      jest.fn(),
+    );
+    expect(r.status).toHaveBeenCalledWith(200);
+  });
+
+  it("drops an admin who is deleted or blocked, whichever flag says so", async () => {
+    const db = adminDb([{ id: "gone", isDeleted: true }, { id: "blocked", isBlocked: true }, { id: "live" }]);
+    expect(await pickCaseOwner(db, () => 0)).toBe("live");
+
+    prisma.__tx.users.findFirst.mockResolvedValue({ id: "e".repeat(24), isBlocked: true });
+    const r = res();
+    await reassignCase(
+      { params: { id: "a".repeat(24) }, body: { adminId: "e".repeat(24) }, user: { id: "f".repeat(24) } } as any,
+      r,
+      jest.fn(),
+    );
+    expect(r.status).toHaveBeenCalledWith(409);
   });
 
   it("refuses to hand a case to an admin who cannot sign in", async () => {
@@ -265,8 +302,6 @@ describe("the pool is only admins who can still sign in", () => {
     expect(prisma.__tx.users.findFirst.mock.calls[0][0].where).toEqual({
       id: "e".repeat(24),
       role: "admin",
-      isBlocked: false,
-      isDeleted: { not: true },
     });
     expect(next).not.toHaveBeenCalled();
   });

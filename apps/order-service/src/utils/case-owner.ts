@@ -10,21 +10,32 @@
 // this field: the release is the case decision's and the order's refund record's,
 // so handing a case to another admin cannot produce a second release.
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { liveAdminIs } from "@packages/libs/mongo/unset";
 
 const logger = createLogger("order-service");
 
 /** The admins a case can be given to. Ordered by id so the pool is stable. */
 export const adminPool = async (db: any): Promise<string[]> => {
   const admins = await db.users.findMany({
-    // An admin who cannot sign in cannot follow a case, and nothing would surface
-    // it: the case would sit with an owner who never sees it. Deleted and blocked
-    // accounts are out of the pool for the same reason they are out of the queue.
-    where: { ...liveAdminIs },
-    select: { id: true },
+    // The role is the filter; the two flags are read and judged here rather than
+    // in the where. An admin who cannot sign in cannot follow a case, and nothing
+    // would surface it: the case would sit with an owner who never sees it, so
+    // deleted and blocked accounts are out of the pool for the same reason they
+    // are out of the queue.
+    //
+    // The flags are not in the where because users.isDeleted and users.isBlocked
+    // are required Booleans with a default, and a default applies when a document
+    // is written, not to documents already stored. This client has no filter that
+    // matches an absent required field - measured in packages/libs/mongo/unset.ts,
+    // and { isDeleted: null } is refused outright - so a clause here silently
+    // drops every admin row written before the column existed, and every case
+    // would open unowned. Absent means the default, so absent is live.
+    where: { role: "admin" },
+    select: { id: true, isDeleted: true, isBlocked: true },
     orderBy: { id: "asc" },
   });
-  return (admins ?? []).map((row: any) => row.id);
+  return (admins ?? [])
+    .filter((row: any) => row?.isDeleted !== true && row?.isBlocked !== true)
+    .map((row: any) => row.id);
 };
 
 /**
