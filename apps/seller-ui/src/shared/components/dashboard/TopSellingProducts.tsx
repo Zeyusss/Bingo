@@ -141,8 +141,14 @@ export default function TopSellingProducts() {
   return (
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
       <CardHeader>
-        <div className="flex items-center justify-between">
-          <div>
+        {/* The header wraps rather than letting the badge sit beside a sentence
+            that ends mid-phrase. At 1024 the subtitle stops at "net of refunds
+            allocated" and a badge at its right edge made the line read as
+            "allocated 87 sold by line value" - the one sentence on this card that
+            must not be ambiguous. Below lg the badge takes its own row; the
+            subtitle keeps its full width and its full text either way. */}
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 basis-full lg:basis-auto">
             <CardTitle className="flex items-center gap-2">
               <Package className="h-5 w-5 text-orange-600" />
               Top Selling Products
@@ -156,7 +162,7 @@ export default function TopSellingProducts() {
               subtitle wraps, which is fine, but the badge used to break between
               the number and "sold". The number is a figure and reads as broken
               when it is split. */}
-          <div className="flex shrink-0 items-center gap-1 text-sm text-orange-600">
+          <div className="flex shrink-0 items-center gap-1 text-sm text-orange-600 lg:ml-auto">
             <TrendingUp className="h-4 w-4" />
             <span className="whitespace-nowrap font-medium">
               {totalSold.toLocaleString()} sold
