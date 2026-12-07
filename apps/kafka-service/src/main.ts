@@ -13,7 +13,24 @@ import {
 
 const consumer = kafka.consumer({ groupId: "user-events-group" });
 
-type QueuedEvent = { event: any; topic: string; partition: number; offset: string };
+type QueuedEvent = {
+  event: any;
+  topic: string;
+  partition: number;
+  offset: string;
+  // Row 137: how many passes have tried this event's write and failed. A failed
+  // write used to be logged and left behind - the offset moved past it and
+  // nothing ever tried it again. It is retried on every pass now, and this
+  // counter is what keeps a payload the store will never accept from holding
+  // its partition forever.
+  attempts?: number;
+};
+
+// Forty passes of the 3-second tick, about two minutes: long enough to ride out
+// a store restart or a burst of write conflicts, short enough that an event the
+// store refuses for good cannot wedge a partition or grow the queue without
+// bound. What the cap costs is said in the log line, not left implied.
+const MAX_WRITE_ATTEMPTS = 40;
 
 const eventQueue: QueuedEvent[] = [];
 
@@ -23,56 +40,104 @@ const eventQueue: QueuedEvent[] = [];
 // one case it exists for, while disconnect raced the commit.
 let inFlight: Promise<void> | null = null;
 
+const validActions = [
+  "add_to_wishlist",
+  "add_to_cart",
+  "product_view",
+  "remove_from_cart",
+  "remove_from_wishlist",
+  // "purchase" is not a beacon action: the order service records a purchase
+  // when an order completes, so this consumer has nothing to add for one.
+];
+
+// One event's writes, as the batch retries them. Both handlers throw now
+// (analytics.service.ts, row 137): they used to catch their own errors and
+// return, so this batch could not tell a stored event from a lost one.
+const applyEvent = async (event: any) => {
+  if (event.action === "shop_visit") {
+    await updateShopAnalytics(event);
+    return;
+  }
+  if (!event.action || !validActions.includes(event.action)) return;
+  await updateUserAnalytics(event);
+};
+
 const runBatch = async () => {
   const queued = [...eventQueue];
   eventQueue.length = 0;
-  const events = queued.map((q) => q.event);
-  for (const event of events) {
-    if (event.action === "shop_visit") {
-      try {
-        await updateShopAnalytics(event);
-      } catch (error) {
-        console.error("Error processing shop analytics:", error);
-      }
-    }
-    const validActions = [
-      "add_to_wishlist",
-      "add_to_cart",
-      "product_view",
-      "remove_from_cart",
-      "remove_from_wishlist",
-      // "purchase" is not a beacon action: the order service records a purchase
-      // when an order completes, so this consumer has nothing to add for one.
-    ];
-    if (!event.action || !validActions.includes(event.action)) {
+
+  // The newest offset this pass may commit, per partition: the last one whose
+  // write landed. A failure stops that partition there, so a later offset is
+  // never committed past the gap.
+  const commitUpTo = new Map<
+    string,
+    { topic: string; partition: number; offset: bigint }
+  >();
+  const blocked = new Set<string>();
+  const retry: QueuedEvent[] = [];
+
+  for (const q of queued) {
+    const key = `${q.topic}:${q.partition}`;
+    // Everything behind a failed event waits with it: committing a newer offset
+    // in the same partition would skip the one that failed.
+    if (blocked.has(key)) {
+      retry.push(q);
       continue;
     }
     try {
-      await updateUserAnalytics(event);
+      await applyEvent(q.event);
     } catch (error) {
-      console.error("Error processing event:", error);
+      blocked.add(key);
+      const attempts = (q.attempts ?? 0) + 1;
+      if (attempts >= MAX_WRITE_ATTEMPTS) {
+        console.error(
+          `[kafka-service] abandoning ${key}@${q.offset} after ${attempts} failed writes; its offset is committed past and the event is lost:`,
+          error,
+        );
+        // The decision to move past it has to be recorded, or the offset stays
+        // behind and a restart replays the same doomed event for another two
+        // minutes.
+        commitUpTo.set(key, {
+          topic: q.topic,
+          partition: q.partition,
+          offset: BigInt(q.offset),
+        });
+        continue;
+      }
+      retry.push({ ...q, attempts });
+      console.error(
+        `[kafka-service] ${key}@${q.offset} was not written (attempt ${attempts}/${MAX_WRITE_ATTEMPTS}); it is retried on the next pass and its offset stays behind:`,
+        error,
+      );
+      continue;
     }
+    commitUpTo.set(key, {
+      topic: q.topic,
+      partition: q.partition,
+      offset: BigInt(q.offset),
+    });
   }
+
+  // Back at the front, in their original order, so the next pass retries them
+  // before anything that arrived while they were waiting.
+  if (retry.length > 0) eventQueue.unshift(...retry);
+
   // Acknowledge only after the batch ran: with auto-commit, a crash between
-  // push and process would lose the events silently.
-  const latestByPartition = new Map<string, { topic: string; partition: number; offset: bigint }>();
-  for (const q of queued) {
-    const key = `${q.topic}:${q.partition}`;
-    const offset = BigInt(q.offset);
-    const current = latestByPartition.get(key);
-    if (!current || offset > current.offset) latestByPartition.set(key, { topic: q.topic, partition: q.partition, offset });
-  }
+  // push and process would lose the events silently. A partition whose event
+  // failed is not committed at all, so those records are redelivered.
+  if (commitUpTo.size === 0) return;
   try {
     await consumer.commitOffsets(
-      [...latestByPartition.values()].map(({ topic, partition, offset }) => ({
+      [...commitUpTo.values()].map(({ topic, partition, offset }) => ({
         topic,
         partition,
         offset: (offset + 1n).toString(),
       })),
     );
   } catch (error) {
-    // The events are processed; a failed commit only means they are
-    // delivered again, and the handlers tolerate repeats.
+    // The events are processed; a failed commit only means they are delivered
+    // again, and the analytics writes are applied twice - the at-least-once
+    // cost that was already here, unchanged by this patch.
     console.error("Error committing users-events offsets:", error);
   }
 };

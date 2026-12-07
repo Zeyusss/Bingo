@@ -1,5 +1,10 @@
 import prisma from "@packages/libs/prisma";
 
+// Row 137: these handlers used to catch their own errors and return, which meant
+// the batch in main.ts could not see a failed write at all - it logged the event
+// as handled and committed its offset past it. A logged error is not a retry.
+// They throw now, and the batch decides what a failure costs: the event is
+// retried on the next pass and its offset stays behind until it lands.
 export const updateUserAnalytics = async (event: any) => {
   try {
     const existingData = await prisma.userAnalytics.findUnique({
@@ -99,6 +104,7 @@ export const updateUserAnalytics = async (event: any) => {
     await updateProductAnalytics(event);
   } catch (error) {
     console.error("Error storing user Analytics:", error);
+    throw error;
   }
 };
 
@@ -156,6 +162,7 @@ export const updateProductAnalytics = async (event: any) => {
     });
   } catch (error) {
     console.error("Error updating product analytics:", error);
+    throw error;
   }
 };
 
@@ -206,7 +213,14 @@ export const updateShopAnalytics = async (event: any) => {
             },
           });
         } catch (error) {
+          // Row 137: this used to log and carry on, so a visitor whose row could
+          // not be written was never recorded - and since the row is the
+          // increment's guard, that buyer was counted again on their next visit.
+          // It throws now: the event is retried, the row lands, and the guard
+          // makes the second attempt's increment a no-op. The retry is safe
+          // because `isNewVisitor` is re-read from the row, not remembered.
           console.log("Error tracking unique visitor:", error);
+          throw error;
         }
       }
 
@@ -259,5 +273,6 @@ export const updateShopAnalytics = async (event: any) => {
     });
   } catch (error) {
     console.error("Error updating shop analytics:", error);
+    throw error;
   }
 };
