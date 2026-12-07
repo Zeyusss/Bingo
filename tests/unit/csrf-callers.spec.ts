@@ -116,5 +116,8 @@ describe("the caller scan", () => {
     const result = scanCsrfCallers(ROOT);
 
     expect(result.violations).toEqual([]);
+    // The CLI fails the run on an undecided call, so the spec has to assert the
+    // same thing: two gates for one guarantee that disagree is worse than one.
+    expect(result.undecided).toEqual([]);
   });
 });

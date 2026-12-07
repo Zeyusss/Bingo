@@ -89,7 +89,7 @@ const guardedPaths = (root) => {
     }
     const parts = source.split(/(?=\b(?:router|app)\.(?:get|post|put|patch|delete)\s*\()/);
     for (const part of parts) {
-      const head = part.match(/^\b(?:router|app)\.(?:get|post|put|patch|delete)\s*\(\s*["'`]([^"'`]+)["'`]/);
+      const head = part.match(/^\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*["'`]([^"'`]+)["'`]/);
       if (!head) continue;
       const end = part.indexOf(");");
       const registration = end === -1 ? part : part.slice(0, end + 1);
@@ -103,10 +103,11 @@ const guardedPaths = (root) => {
         return /csrf/i.test(name);
       });
       if (!guardedByReal) continue;
-      const segments = head[1].split("/").filter(Boolean);
-      const where = `${path.relative(root, file)} ${head[1]}`;
+      const method = head[1].toUpperCase();
+      const segments = head[2].split("/").filter(Boolean);
+      const where = `${path.relative(root, file)} ${head[2]}`;
       if (!segments.some((segment) => !isParam(segment))) unverifiable.push(where);
-      else shapes.push({ segments, where });
+      else shapes.push({ segments, where, method });
     }
   }
   return { shapes, unverifiable };
@@ -332,16 +333,30 @@ const scanCsrfCallers = (root) => {
         // target held in a variable is undecided whatever the method is - the
         // method is often in that same variable.
       }
+      // What method the call sends. A plain fetch whose second argument is an
+      // identifier hides its method in that object, and reading it as a GET made
+      // the one fixture written to catch a variable target disappear.
+      let callerMethod = null;
+      if (member) callerMethod = member.method.toUpperCase();
+      else {
+        const stated = args.match(/method\s*:\s*["'`]([A-Za-z]+)["'`]/);
+        if (stated) callerMethod = stated[1].toUpperCase();
+        else if (!args.trim().includes(",")) callerMethod = "GET";
+      }
       if (!isHttp || carriesToken) continue;
       // Only the call's own arguments can carry the token, or a wrapper around
       // the whole call: a mention eight lines away belongs to some other call.
       if (TOKEN_HINT.test(args)) continue;
       if (enclosingTokenSource(source, match.index)) continue;
 
-      const hit = isLiteral ? shapes.find((shape) => matchesRoute(targetSegments, shape.segments)) : undefined;
+      const routeHit = isLiteral ? shapes.find((shape) => matchesRoute(targetSegments, shape.segments)) : undefined;
+      // The method decides a route that ends in a param: a GET to
+      // /admin/api/sliders/active is not a write to /sliders/:sliderId, and
+      // matching on the path alone called it one.
+      const hit = routeHit && (callerMethod === null || routeHit.method === callerMethod) ? routeHit : undefined;
       if (hit) {
         violations.push(`${where} writes to a guarded path (${hit.where}) with no CSRF token`);
-      } else if (!isLiteral || target.includes("${")) {
+      } else if (!isLiteral || (routeHit && (callerMethod === null || target.includes("${")))) {
         undecided.push({ where, file: path.relative(root, file), text: args });
       }
     }
