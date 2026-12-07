@@ -38,60 +38,56 @@ export const updateUserAnalytics = async (event: any) => {
 };
 
 export const updateProductAnalytics = async (event: any) => {
-  try {
-    if (!event.productId) return;
+  if (!event.productId) return;
 
-    const updateFields: any = {};
+  const updateFields: any = {};
 
-    if (event.action === "product_view") updateFields.views = { increment: 1 };
-    if (event.action === "add_to_cart")
-      updateFields.cartAdds = { increment: 1 };
-    if (event.action === "remove_from_cart")
-      updateFields.cartAdds = { decrement: 1 };
-    if (event.action === "add_to_wishlist")
-      updateFields.wishListAdds = { increment: 1 };
-    if (event.action === "remove_from_wishlist")
-      updateFields.wishListAdds = { decrement: 1 };
-    // `purchases` is not incremented from an event. The order service owns that
-    // counter: it increments it by the quantity of each line, once, from the order
-    // it just committed. A beacon event could only inflate it - the beacon knows a
-    // session, not a sale.
+  if (event.action === "product_view") updateFields.views = { increment: 1 };
+  if (event.action === "add_to_cart")
+    updateFields.cartAdds = { increment: 1 };
+  if (event.action === "remove_from_cart")
+    updateFields.cartAdds = { decrement: 1 };
+  if (event.action === "add_to_wishlist")
+    updateFields.wishListAdds = { increment: 1 };
+  if (event.action === "remove_from_wishlist")
+    updateFields.wishListAdds = { decrement: 1 };
+  // `purchases` is not incremented from an event. The order service owns that
+  // counter: it increments it by the quantity of each line, once, from the order
+  // it just committed. A beacon event could only inflate it - the beacon knows a
+  // session, not a sale.
 
-    // Removing something never takes a counter below zero.
-    if (event.action === "remove_from_cart") {
-      await prisma.productAnalytics.updateMany({
-        where: { productId: event.productId, cartAdds: { gt: 0 } },
-        data: { cartAdds: { decrement: 1 }, lastViewedAt: new Date() },
-      });
-      return;
-    }
-    if (event.action === "remove_from_wishlist") {
-      await prisma.productAnalytics.updateMany({
-        where: { productId: event.productId, wishListAdds: { gt: 0 } },
-        data: { wishListAdds: { decrement: 1 }, lastViewedAt: new Date() },
-      });
-      return;
-    }
-
-    await prisma.productAnalytics.upsert({
-      where: { productId: event.productId },
-      update: {
-        lastViewedAt: new Date(),
-        ...updateFields,
-      },
-      create: {
-        productId: event.productId,
-        shopId: event.shopId || null,
-        views: event.action === "product_view" ? 1 : 0,
-        cartAdds: event.action === "add_to_cart" ? 1 : 0,
-        wishListAdds: event.action === "add_to_wishlist" ? 1 : 0,
-        purchases: 0,
-        lastViewedAt: new Date(),
-      },
+  // Removing something never takes a counter below zero.
+  if (event.action === "remove_from_cart") {
+    await prisma.productAnalytics.updateMany({
+      where: { productId: event.productId, cartAdds: { gt: 0 } },
+      data: { cartAdds: { decrement: 1 }, lastViewedAt: new Date() },
     });
-  } catch (error) {
-    console.error("Error updating product analytics:", error);
+    return;
   }
+  if (event.action === "remove_from_wishlist") {
+    await prisma.productAnalytics.updateMany({
+      where: { productId: event.productId, wishListAdds: { gt: 0 } },
+      data: { wishListAdds: { decrement: 1 }, lastViewedAt: new Date() },
+    });
+    return;
+  }
+
+  await prisma.productAnalytics.upsert({
+    where: { productId: event.productId },
+    update: {
+      lastViewedAt: new Date(),
+      ...updateFields,
+    },
+    create: {
+      productId: event.productId,
+      shopId: event.shopId || null,
+      views: event.action === "product_view" ? 1 : 0,
+      cartAdds: event.action === "add_to_cart" ? 1 : 0,
+      wishListAdds: event.action === "add_to_wishlist" ? 1 : 0,
+      purchases: 0,
+      lastViewedAt: new Date(),
+    },
+  });
 };
 
 // Shop breakdowns live in three JSON maps and are incremented by reading the map,
@@ -206,6 +202,11 @@ export const updateShopAnalytics = async (event: any) => {
   if (!event.shopId) return;
 
   let isNewVisitor = false;
+  // A failed unique-visitor write must not stop the visit from being counted, so
+  // it is carried past the stats write and thrown afterwards rather than logged
+  // and dropped: a visitor count that is low for good is the drift the drain
+  // reports, and it cannot report what was swallowed here.
+  let visitorError: unknown = null;
 
   if (event.action === "shop_visit") {
     if (event.userId) {
@@ -238,10 +239,12 @@ export const updateShopAnalytics = async (event: any) => {
           },
         });
       } catch (error) {
-        console.log("Error tracking unique visitor:", error);
+        visitorError = error;
       }
     }
   }
 
   await writeShopStats(event, isNewVisitor);
+
+  if (visitorError) throw visitorError;
 };

@@ -6,12 +6,14 @@ requireEnv("DATABASE_URL", "INTERNAL_SERVICE_TOKEN");
 
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 import {
   updateUserAnalytics,
   updateShopAnalytics,
 } from "./services/analytics.service";
 
 const consumer = kafka.consumer({ groupId: "user-events-group" });
+const logger = createLogger("kafka-service");
 
 type QueuedEvent = { event: any; topic: string; partition: number; offset: string };
 
@@ -27,11 +29,18 @@ const runBatch = async () => {
   const queued = [...eventQueue];
   eventQueue.length = 0;
   const events = queued.map((q) => q.event);
+  // An event whose counters could not be written is not retried: the batch
+  // commits its offsets either way, on purpose, because a redelivery of a
+  // half-applied batch is worse. What that costs is a number that is low for
+  // good, so the count is said out loud once per batch - a per-event console
+  // line is a line nobody reads and leaves no way to know how much drifted.
+  let notRecorded = 0;
   for (const event of events) {
     if (event.action === "shop_visit") {
       try {
         await updateShopAnalytics(event);
       } catch (error) {
+        notRecorded += 1;
         console.error("Error processing shop analytics:", error);
       }
     }
@@ -50,8 +59,14 @@ const runBatch = async () => {
     try {
       await updateUserAnalytics(event);
     } catch (error) {
+      notRecorded += 1;
       console.error("Error processing event:", error);
     }
+  }
+  if (notRecorded > 0) {
+    await logger.error(
+      `[kafka-service] ${notRecorded} of ${events.length} user events in this batch were not recorded, so the analytics for them are low by that many and will not be corrected: the batch commits its offsets either way.`,
+    );
   }
   // Acknowledge only after the batch ran: with auto-commit, a crash between
   // push and process would lose the events silently.

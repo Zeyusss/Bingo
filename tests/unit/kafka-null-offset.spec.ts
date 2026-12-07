@@ -19,6 +19,13 @@ jest.mock("@packages/libs/kafka", () => ({
 
 // main.ts imports the lifecycle module, which imports the log producer; neither
 // is under test here, and the producer needs Kafka credentials at construction.
+// main.ts also builds a logger at import time, and the logger module constructs
+// a Kafka producer the moment it is loaded; the producer is not under test here.
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  __esModule: true,
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
 jest.mock("@packages/libs/lifecycle", () => ({
   __esModule: true,
   installGracefulShutdown: jest.fn(),
