@@ -156,13 +156,19 @@ const VerificationManagementPage = () => {
     }
   };
 
+  // A verification record can arrive without a name, an email or a shop - the
+  // seller may not have created one yet - and calling toLowerCase() on an
+  // absent field threw during render, which took the whole list down into its
+  // error state because of one malformed row. Each field is only searched when
+  // it is a string, and an empty search box matches everything.
   const filteredVerifications =
-    verifications?.verifications?.filter(
-      (verification: any) =>
-        verification.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        verification.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        verification.shop.name.toLowerCase().includes(searchTerm.toLowerCase())
-    ) || [];
+    verifications?.verifications?.filter((verification: any) => {
+      const term = searchTerm.trim().toLowerCase();
+      if (!term) return true;
+      return [verification.name, verification.email, verification.shop?.name].some(
+        (field) => typeof field === "string" && field.toLowerCase().includes(term)
+      );
+    }) || [];
 
   return (
     <div className="p-6 min-h-screen">
@@ -262,15 +268,24 @@ const VerificationManagementPage = () => {
                     >
                       <div className="flex items-center justify-between mb-2">
                         <h3 className="font-medium text-gray-900">
-                          {verification.name}
+                          {/* A seller with no name yet is identified by the
+                              address they signed up with: the admin needs to
+                              know who this is, and a blank title reads as a
+                              rendering fault rather than as a record. */}
+                          {verification.name || verification.email}
                         </h3>
                         {getStatusIcon(verification.verificationStatus)}
                       </div>
-                      <p className="text-sm text-gray-600 mb-1">
-                        {verification.email}
-                      </p>
+                      {/* The email is only a second line when the title is a
+                          name; when it is the title, printing it twice in one
+                          card is noise. */}
+                      {verification.name && (
+                        <p className="text-sm text-gray-600 mb-1">
+                          {verification.email}
+                        </p>
+                      )}
                       <p className="text-sm text-gray-500">
-                        {verification.shop.name}
+                        {verification.shop?.name ?? "No shop name"}
                       </p>
                       <p className="text-xs text-gray-400 mt-2">
                         Submitted:{" "}
