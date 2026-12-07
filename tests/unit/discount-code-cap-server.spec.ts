@@ -13,6 +13,12 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    discountCodeClaims: {
+      create: jest.fn().mockResolvedValue({}),
+      findUnique: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     discount_codes: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -101,7 +107,14 @@ it("counts only the seller's own codes", async () => {
   // Prisma cannot express as a filter.
   const read = db.discount_codes.findMany.mock.calls[0][0];
   expect(read.where.sellerId).toBe("seller-1");
-  expect(read.where.OR).toEqual([{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }]);
+  // Three arms: absent, a stored null, and an expiry still in the future. The
+  // first two are how a code with no expiry is stored (the create omits the
+  // field) and the third is the only one that can rule a code out.
+  expect(read.where.OR).toEqual([
+    { expiresAt: { isSet: false } },
+    { expiresAt: null },
+    { expiresAt: { gt: expect.any(Date) } },
+  ]);
   expect(read.select).toEqual({
     discountType: true,
     expiresAt: true,

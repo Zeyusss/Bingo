@@ -5,6 +5,10 @@ import { NextFunction, Response } from "express";
 import { createDiscountCodesSchema } from "../../schemas/product.schemas";
 import { pathParam } from "@packages/middleware/params";
 import {
+  releaseDiscountCodeClaim,
+  takeDiscountCodeClaim,
+} from "../../utils/discount-code-claim";
+import {
   MAX_ACTIVE_DISCOUNT_CODES,
   canCreateDiscountCode,
 } from "@packages/utils/discount-code";
@@ -49,63 +53,89 @@ export const createDiscountCodes = async (
     // number the seller is shown and the number the server enforces cannot
     // disagree.
     //
-    // Read before the create, so this is a limit on a seller acting one at a
-    // time, not on a burst: two creates that overlap both read the same count and
-    // both create, and the unique index on discountCode only answers the same code
-    // sent twice, not eight different ones sent at once. So the cap this enforces
-    // is the one the page enforces - it is no longer a suggestion the API ignores
-    // - and the burst is a separate defect with its own row, because closing it
-    // needs a counter that is incremented atomically and recomputed when a code
-    // expires or is spent, which is a design rather than this fix.
+    // The count and the create happen under the seller's claim, because a read
+    // before the create is not a limit: two creates that overlap would both read
+    // the same count and both create, and the unique index on discountCode only
+    // answers the same code sent twice, not eight different ones sent at once.
+    // The claim is a row keyed uniquely on the seller, so the second concurrent
+    // create cannot take it; it refuses instead of counting a number that is
+    // about to change. It is not a counter - the codes collection stays the only
+    // place that says how many codes are active, so the two cannot drift.
     // The read is narrowed to the codes that could still be live: an expiry in
     // the past is not active under the same predicate the count uses, so it is
     // filtered at the store rather than counted and then discarded. It cannot be
     // a count(): "its uses are spent" compares usedCount against maxUses, which
     // Prisma cannot express as a filter, so the liveness rule has to run over
     // four fields of the rows that survive the expiry filter.
-    const existingCodes = await prisma.discount_codes.findMany({
-      where: {
-        sellerId: req.seller.id,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-      select: { discountType: true, expiresAt: true, maxUses: true, usedCount: true },
-    });
-    if (!canCreateDiscountCode(existingCodes)) {
+    const claim = await takeDiscountCodeClaim(req.seller.id);
+    if (!claim) {
+      // Held by a create for this same shop that has not finished. Refusing is
+      // the point: the count the other request is about to change is not one
+      // this request may read and act on.
       return next(
         new ValidationError(
-          `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
+          "Another discount code is being saved for this shop right now. Please try again in a moment.",
         ),
       );
     }
 
-
     let discount_code;
     try {
-      discount_code = await prisma.discount_codes.create({
-        data: {
-          public_name,
-          discountType,
-          discountValue,
-          discountCode,
-          ...(expiresAt ? { expiresAt } : {}),
-          // Null means unlimited; the checkout reads these two fields.
-          ...(maxUses ? { maxUses } : {}),
-          ...(perUserLimit ? { perUserLimit } : {}),
+      const existingCodes = await prisma.discount_codes.findMany({
+        where: {
           sellerId: req.seller.id,
+          // A code with no expiry is the normal case: the create omits the
+          // field, so it is absent rather than null. Both spellings are listed,
+          // and the isSet arm is what makes the null arm safe to write - a bare
+          // null on an optional field matches a stored null and no absent field,
+          // which is the trap unset() exists for.
+          OR: [
+            { expiresAt: { isSet: false } },
+            { expiresAt: null },
+            { expiresAt: { gt: new Date() } },
+          ],
         },
+        select: { discountType: true, expiresAt: true, maxUses: true, usedCount: true },
       });
-    } catch (error: any) {
-      // Two parallel creates can both pass the check above; the unique
-      // constraint lets one through, and the other lands here.
-      if (error?.code === "P2002") {
+      if (!canCreateDiscountCode(existingCodes)) {
         return next(
           new ValidationError(
-            "Discount code already available please use a different code!",
+            `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
           ),
         );
       }
-      throw error;
+
+      try {
+        discount_code = await prisma.discount_codes.create({
+          data: {
+            public_name,
+            discountType,
+            discountValue,
+            discountCode,
+            ...(expiresAt ? { expiresAt } : {}),
+            // Null means unlimited; the checkout reads these two fields.
+            ...(maxUses ? { maxUses } : {}),
+            ...(perUserLimit ? { perUserLimit } : {}),
+            sellerId: req.seller.id,
+          },
+        });
+      } catch (error: any) {
+        // The same code sent twice lands here; the unique index answers it.
+        if (error?.code === "P2002") {
+          return next(
+            new ValidationError(
+              "Discount code already available please use a different code!",
+            ),
+          );
+        }
+        throw error;
+      }
+    } finally {
+      // Released whichever way the create went, so a refused or failed create
+      // does not leave the seller locked out until the claim goes stale.
+      await releaseDiscountCodeClaim(req.seller.id, claim);
     }
+
     res.status(201).json({
       success: true,
       discount_code,
