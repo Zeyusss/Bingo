@@ -70,5 +70,8 @@ it("labels the panel's total the same way as the header", () => {
 it("does not leave the best-seller figure reading as net either", () => {
   render(<TopSellingProducts />);
 
-  expect(screenText()).toContain("Best seller revenue (before refunds)");
+  // The words moved with the rest of the card (row 270): the figure now carries
+  // the same phrase as the header and the tile. What this case holds is that the
+  // best-seller figure names its basis at all, not which spelling it uses.
+  expect(screenText()).toContain("Best seller revenue (paid orders, before refunds)");
 });
