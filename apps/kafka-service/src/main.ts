@@ -23,16 +23,27 @@ const eventQueue: QueuedEvent[] = [];
 // one case it exists for, while disconnect raced the commit.
 let inFlight: Promise<void> | null = null;
 
+// The reason for the drop, kept with the offset so the one line says why as well as
+// where. First line of the message only, trimmed, so the record stays one greppable line.
+const describe = (error: unknown): string => {
+  const message = error instanceof Error ? error.message : String(error);
+  const first = message.split("\n")[0].trim() || "no message";
+  return first.length > 200 ? `${first.slice(0, 200)}...` : first;
+};
+
 const runBatch = async () => {
   const queued = [...eventQueue];
   eventQueue.length = 0;
-  const events = queued.map((q) => q.event);
-  for (const event of events) {
+  // Every event whose write failed, kept so the commit can say what it is covering.
+  const dropped: { q: QueuedEvent; reason: string }[] = [];
+  for (const q of queued) {
+    const event = q.event;
     if (event.action === "shop_visit") {
       try {
         await updateShopAnalytics(event);
       } catch (error) {
         console.error("Error processing shop analytics:", error);
+        dropped.push({ q, reason: describe(error) });
       }
     }
     const validActions = [
@@ -51,6 +62,7 @@ const runBatch = async () => {
       await updateUserAnalytics(event);
     } catch (error) {
       console.error("Error processing event:", error);
+      dropped.push({ q, reason: describe(error) });
     }
   }
   // Acknowledge only after the batch ran: with auto-commit, a crash between
@@ -70,6 +82,25 @@ const runBatch = async () => {
         offset: (offset + 1n).toString(),
       })),
     );
+
+    // The commit above covers every event in this batch for its partition, including
+    // the ones whose write failed: their offsets move past them here and Kafka will
+    // not deliver them again. One line per dropped event, with the offset in it -
+    // the console.error above names the failure but not where the record was, which
+    // leaves the loss real and unrecoverable. With the offset a person can replay
+    // from it by hand, so this line is the difference between a lost event and a
+    // found one.
+    for (const { q, reason } of dropped) {
+      const committed = latestByPartition.get(`${q.topic}:${q.partition}`);
+      if (!committed || BigInt(q.offset) > committed.offset) continue;
+      console.error(
+        `[kafka-service] dropped ${q.topic}:${q.partition}@${q.offset}: its write failed and ` +
+          `${q.topic}:${q.partition}@${committed.offset} is committed past it, so this record will ` +
+          `not be redelivered. origin=${q.topic}/${q.partition}/${q.offset} ` +
+          `action=${(q.event as any)?.action ?? "none"} productId=${(q.event as any)?.productId ?? "none"} ` +
+          `userId=${(q.event as any)?.userId ?? "none"} reason=${reason}`,
+      );
+    }
   } catch (error) {
     // The events are processed; a failed commit only means they are
     // delivered again, and the handlers tolerate repeats.
