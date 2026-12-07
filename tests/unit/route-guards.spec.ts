@@ -717,7 +717,10 @@ describe("every state-changing route carries a limiter", () => {
 
   it("reads the gateway's own mounts rather than a list kept here", () => {
     const mounts = gatewayLimiterMounts();
-    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiLimiter", service: "order" });
+    // /order carries the api group's per-address backstop first and its own
+    // bucket second; the scanner reports the first limiter on a mount, which is
+    // the one that runs first.
+    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiBackstopLimiter", service: "order" });
     expect(mounts).toContainEqual({ prefix: "/api", limiter: "authRouteLimiter", service: "auth" });
   });
 

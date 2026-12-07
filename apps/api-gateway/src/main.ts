@@ -10,7 +10,7 @@ import { normalizeRoutePath } from "./normalize-path";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
-import { createRateLimiter, limitFromEnv } from "./rate-limiters";
+import { createRateLimiter, createApiBackstopLimiter, createApiRouteLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
 import { SITE_CONFIG_TIMEOUT_LINE, SITE_CONFIG_WAIT_MS, waitForConfig } from "./libs/site-config-wait";
@@ -204,13 +204,23 @@ const generalLimiter = createRateLimiter(
 
 
 
-const apiLimiter = createRateLimiter(
-  "api",
-  60 * 1000,
-  limitFromEnv("RATE_LIMIT_API_MAX", 200),
-  'API rate limit exceeded. Please reduce request frequency.',
-  HEALTH_PATHS
-);
+// The api group: one bucket per mount so a caller spending its budget on one
+// service cannot be refused on the others, plus a looser per-address backstop
+// over the whole group. Both numbers and the reasoning are in rate-limiters.ts.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  recommendation: createApiRouteLimiter("recommendation", HEALTH_PATHS),
+  chatting: createApiRouteLimiter("chatting", HEALTH_PATHS),
+  admin: createApiRouteLimiter("admin", HEALTH_PATHS),
+  order: createApiRouteLimiter("order", HEALTH_PATHS),
+  seller: createApiRouteLimiter("seller", HEALTH_PATHS),
+  product: createApiRouteLimiter("product", HEALTH_PATHS),
+  // The non-sensitive /api paths (logged-in-user, addresses, follows) used to
+  // share the one api bucket with the seven service mounts. They get their own
+  // now, which is the same fairness the mounts get.
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
 
 
 const dashboardLimiter = createRateLimiter(
@@ -325,7 +335,8 @@ for (const [path, target] of healthMounts) {
 // the refund moves off the response path.
 app.use(
   "/order/api/cancel-order",
-  apiLimiter,
+  apiBackstopLimiter,
+  apiRouteLimiters.order,
   // The resolver is not optional here: mounted this deep, the proxy would
   // otherwise forward only the part of the path below the mount, and the order
   // service would answer "Cannot PUT /<id>".
@@ -340,13 +351,13 @@ app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy(services.a
 app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/revenue', () => '/api/dashboard/revenue'))); // specific route for revenue
 app.use('/admin/api/dashboard', dashboardLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard', (req) => `/api/dashboard${req.url}`))); // high capacity for dashboards
 app.use('/order/api/get-recent-orders', dashboardLimiter, proxy(services.order, makeProxyOptions('/order/api/get-recent-orders', () => '/api/get-recent-orders'))); // high capacity for order dashboard
-app.use("/blogs", apiLimiter, proxy(services.blog, makeProxyOptions("/blogs")));
-app.use("/recommendation", apiLimiter, proxy(services.recommendation, makeProxyOptions("/recommendation")));
-app.use("/chatting", apiLimiter, proxy(services.chatting, makeProxyOptions("/chatting"))); // standard limits 
-app.use("/admin", apiLimiter, proxy(services.admin, makeProxyOptions("/admin"))); // standard limits
-app.use("/order", apiLimiter, proxy(services.order, makeProxyOptions("/order"))); // standard limits 
-app.use("/seller", apiLimiter, proxy(services.seller, makeProxyOptions("/seller"))); // standard limits 
-app.use("/product", apiLimiter, proxy(services.product, makeProxyOptions("/product"))); // standard limits
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/recommendation", apiBackstopLimiter, apiRouteLimiters.recommendation, proxy(services.recommendation, makeProxyOptions("/recommendation")));
+app.use("/chatting", apiBackstopLimiter, apiRouteLimiters.chatting, proxy(services.chatting, makeProxyOptions("/chatting"))); // standard limits
+app.use("/admin", apiBackstopLimiter, apiRouteLimiters.admin, proxy(services.admin, makeProxyOptions("/admin"))); // standard limits
+app.use("/order", apiBackstopLimiter, apiRouteLimiters.order, proxy(services.order, makeProxyOptions("/order"))); // standard limits
+app.use("/seller", apiBackstopLimiter, apiRouteLimiters.seller, proxy(services.seller, makeProxyOptions("/seller"))); // standard limits
+app.use("/product", apiBackstopLimiter, apiRouteLimiters.product, proxy(services.product, makeProxyOptions("/product"))); // standard limits
 // Only the sensitive auth paths get the strict limit; /refresh-token gets its
 // own dedicated one. Everything else under /api (logged-in-user, addresses,
 // follows...) uses the normal API limit.
@@ -370,9 +381,10 @@ const authRouteLimiter = (req: Request, res: Response, next: NextFunction) => {
   // lookup or they would fall through to the looser API limiter.
   const path = normalizeRoutePath(req.path);
   if (path === "/refresh-token") return refreshLimiter(req, res, next);
-  return strictAuthPaths.has(path)
-    ? authLimiter(req, res, next)
-    : apiLimiter(req, res, next);
+  if (strictAuthPaths.has(path)) return authLimiter(req, res, next);
+  // The group backstop first, then this group's own bucket. If the backstop
+  // refuses it answers and never calls this, which is the point.
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
 };
 
 app.use('/api', authRouteLimiter, proxy(services.auth, makeProxyOptions('/api', (req) => `/api${req.url}`))); // auth routes
