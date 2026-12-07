@@ -23,8 +23,9 @@ jest.mock("@packages/libs/prisma", () => ({
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("@packages/utils/unsubscribe-token", () => ({ unsubscribeUrlFor: jest.fn(() => "u") }));
 jest.mock("@packages/libs/ratings/standing-reviews", () => ({ refreshRatingsForOrder: jest.fn() }));
+const mockLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => mockLogger,
 }));
 jest.mock("@packages/libs/stripe/client", () => ({ stripeClientOptions: () => ({}) }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -47,6 +48,8 @@ const orderId = "order-1";
 // The one field the two runs disagree about, held by the double the way the
 // database holds it: only a write that succeeded moves it.
 let stamp: Date | null = null;
+// Set by a case that wants the stamp claim to match nothing.
+let loseStamp = false;
 
 const page = () => [
   {
@@ -65,14 +68,15 @@ const reminderSent = () =>
 beforeEach(() => {
   jest.clearAllMocks();
   stamp = null;
+  loseStamp = false;
   db.orders.findMany.mockImplementation(async () => page());
   db.orders.updateMany.mockImplementation(async (arg: any) => {
     if (arg.data && "deliveryConfirmReminderSentAt" in arg.data) {
-      // The rollback (a null stamp) is the write that fails in this scenario:
-      // that is the night the stamp stayed on and the buyer was never asked.
-      if (arg.data.deliveryConfirmReminderSentAt === null) {
-        throw new Error("mongo down");
-      }
+      // The stamp is only written after a send that landed, so a failed send
+      // leaves nothing to roll back; run one asserts the stamp stays null.
+      // `loseStamp` models the claim matching nothing - the field was already set -
+      // and not a store that stamped, because the guard is `AND: [unset(...)]`.
+      if (loseStamp) return { count: 0 };
       stamp = arg.data.deliveryConfirmReminderSentAt;
     }
     return { count: 1 };
@@ -96,5 +100,33 @@ describe("a receipt reminder whose send fails", () => {
 
     expect(reminderSent()).toBe(true);
     expect(stamp).toBeInstanceOf(Date);
+  });
+
+  it("says so when the reminder lands and the stamp was already taken", async () => {
+    // The other mistake this ordering accepts: two runs reach the same order, both
+    // send, one stamps and the other's claim matches nothing. The duplicate is the
+    // smaller harm, but the accepted cost used to leave no trace at all.
+    db.notifications.create.mockResolvedValue({});
+    loseStamp = true;
+
+    await confirmDeliveredReceiptsJob();
+
+    expect(reminderSent()).toBe(true);
+    expect(stamp).toBeNull(); // this run's claim wrote nothing
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "was sent but the stamp was already taken, so the buyer may have been reminded twice",
+      ),
+    );
+
+    // Run two, in the state the store is actually left in: the other run stamped
+    // the order in the same window, so this run's gate sees the stamp and sends
+    // nothing. The duplicate is behind us, not ahead.
+    loseStamp = false;
+    stamp = new Date();
+    db.notifications.create.mockClear();
+    await confirmDeliveredReceiptsJob();
+
+    expect(reminderSent()).toBe(false);
   });
 });

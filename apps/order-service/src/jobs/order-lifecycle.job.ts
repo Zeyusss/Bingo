@@ -822,6 +822,15 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           });
           if (claimedReminder(stamped)) {
             logger.info(`[order-lifecycle] Sent receipt reminder for COD order ${order.id}.`);
+          } else {
+            // The send landed and the stamp was already taken, so another run
+            // stamped this order in the same window: the duplicate has already
+            // happened, not later. The comment above accepts it as the smaller
+            // harm; what was missing is that the accepted cost left no trace, in a
+            // file where every other guarded write's zero gets a line of its own.
+            logger.info(
+              `[order-lifecycle] Receipt reminder for COD order ${order.id} was sent but the stamp was already taken, so the buyer may have been reminded twice.`,
+            );
           }
         }
       } catch (orderError) {
