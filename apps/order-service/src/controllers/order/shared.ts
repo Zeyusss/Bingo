@@ -759,7 +759,12 @@ export const completeOrders = async (
           // placed. Both writers now send the same guard.
           await mergeUserAnalyticsAction(prisma, {
             userId,
-            action: { action: "purchase", productId, shopId: order.shopId },
+            action: {
+              action: "purchase",
+              productId,
+              shopId: order.shopId,
+              source: "order",
+            },
           });
         } catch (analyticsError) {
           logger.error(`Analytics failed for order ${order.id}: ${analyticsError}`);
