@@ -1,0 +1,16 @@
+// Rule B's shape, except the catch propagates: next(error) reaches the error
+// handler exactly as `throw` does, so nothing is swallowed. This is the form
+// most of the repo's controllers use, and the first cut read it as a swallow
+// because it only looked for the word throw.
+export const markRead = async (prisma: any, req: any, res: any, next: any) => {
+  try {
+    await prisma.notifications.update({
+      where: { id: req.params.id, status: "Unread" },
+      data: { status: "Read" },
+    });
+    res.status(200).json({ ok: true });
+  } catch (error) {
+    console.error("could not mark the notification read", error);
+    return next(error);
+  }
+};

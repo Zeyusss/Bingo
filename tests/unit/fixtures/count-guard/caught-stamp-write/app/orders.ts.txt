@@ -1,0 +1,9 @@
+// A write whose filter is the id alone but whose data records state. A miss
+// leaves the transition unrecorded, so it is a finding even though the where
+// has no guard of its own.
+export const markSweepAttempt = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId },
+    data: { sweepAttemptedAt: new Date() },
+  });
+};

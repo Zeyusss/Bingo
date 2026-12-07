@@ -1,0 +1,20 @@
+// Rule B, the other shape: the write carries its own .catch(), which logs and
+// lets the run carry on. The second write rethrows from its handler, so the
+// failure reaches the caller and is not swallowed.
+export const settle = async (prisma: any, logger: any, orderId: string) => {
+  await prisma.orders
+    .update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    })
+    .catch((error: any) => logger.error(`could not settle ${orderId}: ${error}`));
+
+  await prisma.orders
+    .update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    })
+    .catch((error: any) => {
+      throw error;
+    });
+};

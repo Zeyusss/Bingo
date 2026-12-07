@@ -1,0 +1,28 @@
+// Guard fields the first cut could not see, because it matched a list of names
+// instead of reading the where. Every one of these is a state guard: a miss
+// means the row is there in another state and the write did nothing.
+export const compareAndSwap = async (prisma: any, now: Date, input: any) => {
+  await prisma.users.updateMany({
+    where: { id: input.userId, password: input.storedHash },
+    data: { password: input.nextHash },
+  });
+
+  await prisma.locks.updateMany({
+    where: { id: input.lockId, lockedAt: null },
+    data: { lockedAt: now },
+  });
+
+  await prisma.products.updateMany({
+    where: { id: input.productId, version: input.version },
+    data: { version: input.version + 1 },
+  });
+
+  await prisma.stock.updateMany({
+    where: { sku: input.sku, stock: { gte: 1 } },
+    data: { stock: { decrement: 1 } },
+  });
+
+  await prisma.reservations.deleteMany({
+    where: { expiresAt: { lt: now } },
+  });
+};

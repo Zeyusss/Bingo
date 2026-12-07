@@ -1,0 +1,5 @@
+// No guard at all: there is no where to miss, so there is no count to read.
+export const purge = async (prisma: any) => {
+  await prisma.notifications.deleteMany({ where: {} });
+  await prisma.notifications.deleteMany({});
+};
