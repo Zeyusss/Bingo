@@ -1,12 +1,13 @@
 // Entry for tests/e2e/coupon-claim-races.mjs: runs N claims of one code in parallel
 // through the real claimCouponForCheckout, against the real database, and prints
 // what was admitted. Bundled by the check, never run on its own.
+import { randomBytes } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { claimCouponForCheckout, ensureCouponUsageDocument } from '../../apps/order-service/src/utils/coupon-claim';
 
 const [mode, nRaw, tag] = process.argv.slice(2);
 const n = Number(nRaw);
-const hex = () => [...Array(24)].map(() => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
+const hex = () => randomBytes(12).toString('hex');
 
 (async () => {
   const prisma: any = new PrismaClient();
