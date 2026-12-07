@@ -256,8 +256,11 @@ describe("createPaymentSession", () => {
     // The facts a refund or a fee calculation reads, pinned: the intent charges
     // what the orders add up to, and only the order that was discounted carries
     // the code, for the amount it actually took.
-    // The session's totalAmount is what the payment intent is minted from when
-    // the buyer pays (payment.ts:420-442), so pinning it pins the charge.
+    // The session's totalAmount is what the session stores. The confirm step reads
+    // it back as expectedTotal (payment.ts:452) and compares the client's amount
+    // against it with a tolerance of 0.01; the intent is then minted from it in
+    // minor units, Math.round(expectedTotal * 100) at payment.ts:474, so pinning
+    // it pins the charge. Line numbers are those of 3a3b66cc.
     const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
     expect(storedSession.totalAmount).toBe(
       totals.reduce((sum: number, value: number) => sum + value, 0),
