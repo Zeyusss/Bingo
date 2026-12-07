@@ -145,6 +145,11 @@ export default function TopSellingProducts() {
   // says the word rather than the number: a total that silently leaves money out
   // is the one thing a refunds line must not do.
   const refundsUnattributed = data?.refundsUnattributed ?? false;
+  // Row 846: the totals are over every product with a sale and the rows are the
+  // top five of them, so the two can disagree by design. The card says which is
+  // which instead of letting a seller add up five rows and fail to reach the
+  // number above them.
+  const productsWithSales = data?.productsWithSales ?? 0;
   const basis = basisFor(refundsTotal);
 
   return (
@@ -205,6 +210,17 @@ export default function TopSellingProducts() {
                     : ""}
                 </div>
               )}
+              {refundsTotal > 0 && (
+                // Row 846: this figure is the orders' own money, not a sum of the
+                // rows below it, so a refund on a line whose product the seller
+                // has deleted is inside it and has no row to sit beside. Saying so
+                // is the difference between a total that reconciles and one that
+                // looks wrong.
+                <div className="mt-1 text-xs text-orange-700">
+                  Refunds are each order&apos;s own money, so a refund on a line of
+                  a product you have deleted is counted here and has no row below.
+                </div>
+              )}
             </div>
             <div className="bg-gradient-to-r from-green-50 to-emerald-50 p-4 rounded-lg">
               <div className="flex items-center gap-2 mb-2">
@@ -228,7 +244,23 @@ export default function TopSellingProducts() {
             <p className="text-sm text-gray-500">
               Revenue per product: {basis}.
             </p>
-            {items.map((product: TopProduct, index: number) => (
+            {productsWithSales > items.length && (
+              <p className="text-sm text-gray-500">
+                The totals above cover all {productsWithSales} products with sales.
+                These {items.length === 1 ? "row is" : "rows are"} the top{" "}
+                {items.length} by revenue.
+              </p>
+            )}
+            {items.length === 0 ? (
+              // Row 846: a heading and a caption over nothing says nothing. The
+              // second sentence is the one a seller who deleted their catalogue
+              // needs: the totals do not count what they deleted, so a zero here
+              // is not a claim that nothing was ever sold.
+              <p className="text-sm text-gray-500">
+                No product you still have has sold yet, so there is nothing to
+                rank. Products you have deleted are not counted on this card.
+              </p>
+            ) : items.map((product: TopProduct, index: number) => (
               <motion.div
                 key={product.id}
                 className="flex items-center space-x-4 p-4 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors"
