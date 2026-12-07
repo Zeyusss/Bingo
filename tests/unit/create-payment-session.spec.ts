@@ -14,6 +14,10 @@ jest.mock("stripe", () => {
     }
   };
 }, { virtual: true });
+// The real error classes, so a test can build a genuine Stripe refusal while the
+// client itself stays mocked.
+const realStripeErrors = jest.requireActual("stripe").errors;
+(jest.requireMock("stripe") as any).errors = realStripeErrors;
 
 jest.mock("../../apps/order-service/src/utils/resolve-cart-pricing", () => {
   const actual = jest.requireActual(
@@ -1514,6 +1518,64 @@ describe("createPaymentSession", () => {
       expect(res.status).toHaveBeenCalledWith(201);
       // Provably dead: the ordinary path runs, so a replaced checkout whose
       // intent was already cancelled does not leave its stock held forever.
+      expect(db.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: "order-old",
+            status: "pending_payment",
+            AND: expect.any(Array),
+          }),
+        }),
+      );
+    });
+
+    it("does not walk away from an intent on a plain object claiming resource_missing", async () => {
+      makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+      // A wrapped error carrying Stripe's code is not Stripe's answer. Walking
+      // away from it abandoned an order whose intent can still charge.
+      const stripeMock = (globalThis as any).__stripe;
+      const wrapped: any = new Error("socket hang up");
+      wrapped.code = "resource_missing";
+      stripeMock.paymentIntents.cancel.mockRejectedValueOnce(wrapped);
+      stripeMock.paymentIntents.retrieve.mockResolvedValueOnce({ status: "requires_action" });
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      // The closing write carries the AND clause; asserting on the bare shape
+      // would pass whether the orders were closed or not.
+      expect(db.orders.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: "order-old",
+            status: "pending_payment",
+            AND: expect.any(Array),
+          }),
+        }),
+      );
+    });
+
+    it("walks away when Stripe itself says the intent is gone", async () => {
+      makeStock(
+        [{ id: "row-old", sessionId: "old-session", productId: "product-a", quantity: 2, state: "held" }],
+        { "product-a": { stock: 0, reservedStock: 2 }, "product-b": { stock: 10, reservedStock: 0 } },
+      );
+      // Provably dead: Stripe said the intent does not exist, so there is
+      // nothing left that could charge and the replaced checkout may close.
+      const stripeMock = (globalThis as any).__stripe;
+      stripeMock.paymentIntents.cancel.mockRejectedValueOnce(
+        new realStripeErrors.StripeInvalidRequestError(
+          { code: "resource_missing", statusCode: 404 },
+          "No such payment_intent",
+        ),
+      );
+
+      const { res } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(201);
       expect(db.orders.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
