@@ -39,6 +39,7 @@ import { releaseReservation } from "../../apps/order-service/src/utils/stock-res
 import redis from "@packages/libs/redis";
 import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
+import { netRevenueOf } from "../../packages/utils/order-status";
 
 const db = prisma as any;
 const cache = redis as any;
@@ -459,6 +460,87 @@ describe("charge.refunded", () => {
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
 
+  it("marks an order a partial-refund event refunded in full, so the money is not counted as revenue", async () => {
+    // Two orders of 400 on one payment, and a settled refund of 400.00 naming o2.
+    // The charge is not refunded in full, so this is the partial branch - but o2 is
+    // now refunded in full, and the row has to say so. netRevenueOf reads
+    // refundedMinor === totalMinor under a status that is not "refunded" as the
+    // reservation the writer leaves behind and returns the full total, so without the
+    // status o2 keeps counting as revenue that came back, and the cancel guard, which
+    // refuses when refundStatus is set, stays open on it.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 400 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 40000, status: "succeeded", metadata: { orderId: "o2" } }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 40000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const onO2 = writes.filter((w: any) => w.where?.id === "o2");
+    // The figure, then the status: the second write is the one that carries the fix.
+    expect(onO2).toHaveLength(2);
+    expect(onO2[0].data).toEqual({ refundedMinor: 40000, updatedAt: expect.any(Date) });
+    expect(onO2[1]).toEqual({
+      where: {
+        id: "o2",
+        // Under the figure the first write set, so this write can never lower one.
+        refundedMinor: 40000,
+        OR: [
+          { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+          { refundStatus: { isSet: false } },
+        ],
+      },
+      data: {
+        refundStatus: "refunded",
+        refundedMinor: 40000,
+        refundOwedMinor: null,
+        refundNote: null,
+        updatedAt: expect.any(Date),
+      },
+    });
+    // And the row those writes leave behind reads as no revenue, which is the read
+    // this row is blocking.
+    expect(
+      netRevenueOf({ total: 400, refundedMinor: 40000, refundStatus: "refunded" }),
+    ).toBe(0);
+  });
+
+  it("does not mark an order refunded while the refund that covers it is still pending", async () => {
+    // The figure is recorded - the money is on its way - but Stripe's own status says
+    // it has not settled, and a status write here would tell the buyer it is back.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 400 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 40000, status: "pending", metadata: { orderId: "o2" } }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 40000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const onO2 = writes.filter((w: any) => w.where?.id === "o2");
+    expect(onO2).toHaveLength(1);
+    expect(onO2[0].data).toEqual({ refundedMinor: 40000, updatedAt: expect.any(Date) });
+  });
+
+  it("does not mark an order refunded when the refund covers less than its total", async () => {
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 400 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 10000, status: "succeeded", metadata: {} }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    const onO1 = writes.filter((w: any) => w.where?.id === "o1");
+    expect(onO1).toHaveLength(1);
+    expect(onO1[0].data).toEqual({ refundedMinor: 10000, updatedAt: expect.any(Date) });
+  });
+
   it("splits a partial refund that names no order in proportion to the orders", async () => {
     // Two orders worth the same, one 300.00 refund and nothing saying whose: each
     // gets half, and the sum is exact.
@@ -789,7 +871,11 @@ describe("charge.refunded", () => {
     const written = db.orders.updateMany.mock.calls
       .map((c: any) => c[0])
       .filter((w: any) => typeof w.data?.refundedMinor === "number");
-    expect(written.map((w: any) => w.data.refundedMinor)).toEqual([20000]);
+    // The figure, then the status: 200.00 is this order's own total, so the list has
+    // refunded it in full and the row has to say so - the same figure is written
+    // again under a guard that keeps the status write from lowering it.
+    expect(written.map((w: any) => w.data.refundedMinor)).toEqual([20000, 20000]);
+    expect(written[1].data.refundStatus).toBe("refunded");
     // And the remainder the orders could not take is still named as the third
     // case, not as a list that could not be read.
     expect(logged).toContain("could not be placed on any live order");
