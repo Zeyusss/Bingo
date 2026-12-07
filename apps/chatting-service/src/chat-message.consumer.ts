@@ -1,7 +1,9 @@
 import {kafka, kafkaEnabled} from "@packages/libs/kafka";
+import {createHash} from "crypto";
 import prisma from "@packages/libs/prisma";
 import {Consumer, EachBatchPayload, KafkaMessage} from "kafkajs";
 import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
+import { readMessage } from "@packages/libs/message-read";
 
 interface BufferedMessage {
     conversationId : string;
@@ -16,9 +18,22 @@ interface BufferedMessage {
     clientMessageId? : string;
 }
 
-const idempotencyKey = (msg: BufferedMessage): string =>
-    msg.clientMessageId?.trim() ||
+const clientIdOf = (msg: BufferedMessage): string | undefined =>
+    msg.clientMessageId?.trim() || undefined;
+
+// The key the previous build wrote for a message that carried no client id. It
+// is tried first, so a row written by an instance still on that build - or one
+// already in the topic from before the id existed - is answered by the unique
+// index exactly as it was before this change.
+const legacyKey = (msg: BufferedMessage): string =>
     `legacy:${msg.senderId}:${msg.createdAt}`;
+
+// What this build writes when the legacy key is already held by a *different*
+// message: same sender, same millisecond, different content. Two byte-identical
+// messages in one millisecond still share a key, which is the one case this
+// cannot tell apart from a replay.
+const contentKey = (msg: BufferedMessage): string =>
+    `${legacyKey(msg)}:${createHash("sha256").update(msg.content).digest("hex")}`;
 
 const TOPIC = "chat.new_message";
 const GROUP_ID = "chat-message-db-writer";
@@ -40,6 +55,70 @@ const isValidMessage = (parsed: any): parsed is BufferedMessage => {
 // Prisma reports a unique-index hit as P2002; the raw Mongo error is 11000.
 const isDuplicateKey = (error: any) =>
     error?.code === "P2002" || error?.code === 11000;
+// Two phases, because the fallback key has to do two jobs that pull in opposite
+// directions: absorb an at-least-once redelivery of a message the previous build
+// wrote, and separate two different messages one sender wrote in the same
+// millisecond. The old key goes first. When the row under it holds the same
+// content, this is a redelivery and it is skipped exactly as before; when it
+// holds different content, this is a second message, and the content-suffixed
+// key stores it. A replay of that suffixed key is answered by the index too.
+const storeMessage = async (msg: BufferedMessage): Promise<boolean> => {
+    const insert = (clientMessageId: string) =>
+        prisma.message.create({
+            data: {
+                conversationId: msg.conversationId,
+                senderId: msg.senderId,
+                senderType: msg.senderType,
+                content: msg.content,
+                // Row 383: the same key the socket wrote the row under, so a
+                // redelivery is answered by the unique index instead of stored
+                // twice.
+                clientMessageId,
+                createdAt: new Date(msg.createdAt),
+            },
+        });
+
+    const clientId = clientIdOf(msg);
+    if (clientId) {
+        try {
+            await insert(clientId);
+            return true;
+        } catch (error) {
+            // A real write failure (database down) must still redeliver, so only
+            // a duplicate is swallowed.
+            if (!isDuplicateKey(error)) throw error;
+            return false;
+        }
+    }
+
+    try {
+        await insert(legacyKey(msg));
+        return true;
+    } catch (error) {
+        if (!isDuplicateKey(error)) throw error;
+        // The legacy key is taken. Read the row it holds: the same content is the
+        // redelivery this key exists to absorb, different content is a second
+        // message in the same millisecond.
+        const existing = await readMessage({
+            where: {
+                conversationId_clientMessageId: {
+                    conversationId: msg.conversationId,
+                    clientMessageId: legacyKey(msg),
+                },
+            },
+        });
+        if (existing?.content === msg.content) return false;
+    }
+
+    try {
+        await insert(contentKey(msg));
+        return true;
+    } catch (error) {
+        if (!isDuplicateKey(error)) throw error;
+        return false;
+    }
+};
+
 export async function startConsumer(){
     if(!kafkaEnabled){
         console.log("Kafka is off, chat consumer not started");
@@ -89,26 +168,8 @@ export async function startConsumer(){
                 // wedge the partition: the unique index answers P2002, the
                 // offset resolves, and the next message still gets written.
                 for (const { msg, offset } of valid) {
-                    let storedHere = true;
-                    try {
-                        await prisma.message.create({
-                            data: {
-                                conversationId: msg.conversationId,
-                                senderId: msg.senderId,
-                                senderType: msg.senderType,
-                                content: msg.content,
-                                // Row 383: the same key the socket wrote the row
-                                // under, so a redelivery is answered by the
-                                // unique index instead of stored twice.
-                                clientMessageId: idempotencyKey(msg),
-                                createdAt: new Date(msg.createdAt),
-                            },
-                        });
-                    } catch (error) {
-                        // A real write failure (database down) must still
-                        // redeliver, so only a duplicate is swallowed.
-                        if (!isDuplicateKey(error)) throw error;
-                        storedHere = false;
+                    const storedHere = await storeMessage(msg);
+                    if (!storedHere) {
                         console.log(`chat-message.consumer: message already stored in ${msg.conversationId}, skipping`);
                     }
 

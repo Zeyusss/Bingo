@@ -161,6 +161,23 @@ export const readMessages = async (args: MessageReadArgs): Promise<MessageRead> 
   return { rows: merged, coerced, unavailable };
 };
 
+/**
+ * The one row a unique key names, read through the same door.
+ *
+ * A single-row read is still a message read: it selects a body, so it goes
+ * through `readMessages` and takes the first row, and its `content` comes from
+ * the raw document like every other read here. Nothing outside this module
+ * reads the message model.
+ */
+export type MessageReadUniqueArgs = Omit<MessageReadArgs, "where"> & {
+  where: Prisma.messageWhereUniqueInput;
+};
+
+export const readMessage = async (args: MessageReadUniqueArgs): Promise<MessageRow | undefined> => {
+  const { rows } = await readMessages({ ...args, take: 1 } as MessageReadArgs);
+  return rows[0];
+};
+
 const NOTHING_SAID = "Say something to start a conversation";
 
 /**
