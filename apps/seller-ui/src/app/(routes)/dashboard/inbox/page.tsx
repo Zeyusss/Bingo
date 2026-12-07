@@ -500,10 +500,16 @@ const ChatPageInner = () => {
                 newMsg.id ? list.filter((msg: any) => msg.id !== newMsg.id) : list;
 
               if (isOwnMessage) {
-                const filteredMessages = old.filter(
-                  (msg: any) => !msg.isOptimistic
-                );
-                return [...withoutSameId(filteredMessages), settled];
+                // Row 466: settle the bubble this tab drew, not every bubble in
+                // the thread. The echo names it by clientMessageId. Without a
+                // name there is nothing to match on, so the older behaviour -
+                // take every optimistic bubble off, since one of them may be the
+                // one that failed - stays as the fallback.
+                const withoutOwnBubble = (list: any[]) =>
+                  newMsg.clientMessageId
+                    ? list.filter((msg: any) => msg.id !== newMsg.clientMessageId)
+                    : list.filter((msg: any) => !msg.isOptimistic);
+                return [...withoutSameId(withoutOwnBubble(old)), settled];
               }
               return [...withoutSameId(old), settled];
             }
@@ -603,15 +609,21 @@ const ChatPageInner = () => {
     }
     setSendError(null);
 
+    // Row 466: the id of the bubble this tab draws, sent with the message. The
+    // echo of a send names it, so one echo settles one bubble instead of taking
+    // every optimistic bubble in the thread off the screen. Nothing on this page
+    // resends a message: there is no retry, no queue and no send-failure handler,
+    // so the id is not a deduplication key for a retry - the server's own index
+    // still holds that.
+    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
       fromUserId: seller.id,
       toUserId: selectedChat.user.id,
       messageBody: message,
       conversationId: selectedChat.conversationId,
       senderType: "seller",
+      clientMessageId: tempMessageId,
     };
-
-    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const optimisticMessage = {
       id: tempMessageId,
       content: message,
@@ -669,15 +681,16 @@ const ChatPageInner = () => {
     }
 
     setSendError(null);
+    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
       fromUserId: seller.id,
       toUserId: selectedChat.user.id,
       messageBody: imageUrl,
       conversationId: selectedChat.conversationId,
       senderType: "seller",
+      // Same id on an image: it is a bubble this tab drew too.
+      clientMessageId: tempMessageId,
     };
-
-    const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const optimisticMessage = {
       id: tempMessageId,
       content: imageUrl,
