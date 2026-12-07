@@ -27,7 +27,7 @@ import {
   recordHelpAnswer,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
-import { escalateCaseToAdmin } from "../../utils/case-escalation";
+import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const logger = createLogger("order-service");
@@ -238,7 +238,13 @@ const handCaseBackAfterAnswer = async (
     // sellerAnsweredAt is what the sweep's second pass reads: open is a status its
     // due-seller pass never looks at, so an answered case has to be findable by
     // something, or it waits for an admin who was never told.
-    data: { status: "open", sellerAnsweredAt: input.now },
+    //
+    // The answer also clears the escalation stamp, because it starts a new round.
+    // A case whose clock ran out was handed to an admin, and the seller answering
+    // afterwards is the case coming back: without this the answer would inherit
+    // the old round's stamp and reach nobody - the direct hand-off below and the
+    // sweep's second pass both test that the stamp is unset.
+    data: { status: "open", sellerAnsweredAt: input.now, escalatedAt: null, escalatedReason: null },
   });
   if (moved.count !== 1) return;
   await tx.case_events.create({
@@ -405,6 +411,10 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     // After the commit, deliberately: a notice that cannot be written must not
     // roll back an answer the seller gave. The lease makes the retry safe, and the
     // sweep's second pass is what picks it up if this fails.
+    //
+    // The read below asks for a case whose escalation stamp is unset, and the
+    // answer's own write is what guarantees that: it cleared the stamp the round
+    // that just ended had left behind.
     try {
       const answeredCase = await prisma.order_cases.findFirst({
         where: { helpRequestId: helpRequest.id, status: "open", AND: [unset("escalatedAt")] },
@@ -419,7 +429,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
         });
         if (!escalation.ok) {
           logger.warning(
-            `Help request ${helpRequest.id}: the seller answered and the case could not be handed to an admin yet (${escalation.reason}); the sweep retries.`,
+            `Help request ${helpRequest.id}: the seller answered and the case could not be handed to an admin (${escalation.reason}). ${refusalFollowUp(escalation.reason)}`,
           );
         }
       }
@@ -638,12 +648,24 @@ export const requestSellerAnswer = async (req: Request, res: Response, next: Nex
     }
     // Asking again from awaiting_seller is allowed and resets the clock: that is
     // what chasing a silent seller looks like.
+    //
+    // A new clock is a new round, so the escalation stamp from the round that just
+    // ended is cleared. Without this, a case that reached an admin once could never
+    // reach one again: the sweep's page and its claim both test that the stamp is
+    // unset, so a re-chased case would sit past its new deadline forever with
+    // nobody told. The case's own record keeps the earlier escalation as an event.
     const now = new Date();
     const dueAt = adminRequestDueAt(now);
     await prisma.$transaction(async (tx: any) => {
       await tx.order_cases.update({
         where: { id: orderCase.id },
-        data: { status: "awaiting_seller", adminRequestAt: now, adminRequestDueAt: dueAt },
+        data: {
+          status: "awaiting_seller",
+          adminRequestAt: now,
+          adminRequestDueAt: dueAt,
+          escalatedAt: null,
+          escalatedReason: null,
+        },
       });
       await tx.case_events.create({
         data: {
@@ -729,7 +751,23 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       }
       await tx.order_cases.update({
         where: { id: orderCase.id },
-        data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null, refundStatus: null, decisionAmountMinor: null },
+        // Reopening starts a new round of the case's life, so the stamp from the
+        // round that ended is cleared: the sweep's page and its claim both read the
+        // stamp as "this round already reached a person", and a reopened case that
+        // kept it could never reach one again. sellerAnsweredAt goes too, because it
+        // names the round that ended - left in place, the answered-case pass would
+        // tell the admin who just reopened the case that a seller had answered it.
+        data: {
+          status: "open",
+          reopenedAt: now,
+          reopenedBy: adminId,
+          decidedAt: null,
+          refundStatus: null,
+          decisionAmountMinor: null,
+          escalatedAt: null,
+          escalatedReason: null,
+          sellerAnsweredAt: null,
+        },
       });
       // The order leaves the queue with the decision that put it there: a
       // reopened case has no hand refund waiting, and a row nobody can clear is

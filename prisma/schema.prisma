@@ -1025,13 +1025,24 @@ model order_cases {
   sweepAttemptedAt  DateTime?
   sweepAttempts     Int?
   // Set when the sweep asked for a full refund and the answer cannot change by
-  // asking again (order_refund_blocked, nothing_left). The case then waits for a
-  // person instead of taking a slot on every page.
+  // asking again (order_refund_blocked, nothing_left).
+  //
+  // HISTORY ONLY. Nothing writes it any more and no query reads it. It was the
+  // give-up mark of the pass that decided cases itself, and the sweep escalates
+  // now: a case it gave up on is a case past its clock that nobody has seen, which
+  // is exactly what that pass exists to hand to a person. Its reason code
+  // (sweepGaveUpReason below) is still readable; the rows that carry it are read
+  // like any other case awaiting the seller.
   sweepGaveUpAt     DateTime?
-  // When the seller's clock ran out and the sweep handed the case to an admin
-  // instead of deciding it. The stamp is what keeps the next run from telling the
-  // admin again, and the reason says what the clock was. A case is never decided
-  // by a machine: a seller who was never told cannot be silent.
+  // When this case was last handed to a person, for the round of the seller's
+  // clock it was on then. The reason says what that clock was.
+  //
+  // Not a latch. A case can need a person more than once: an admin who chases a
+  // seller again starts a fresh 48 hours, a seller who answers after the clock ran
+  // out puts the case back in front of an admin, and a reopened case begins again.
+  // The writes that start a round clear this stamp, so "unset" means "this round
+  // has not reached a person" - which is what the sweep's page and its claim test.
+  // The earlier hand-offs are not lost: each is an `escalated` case_events row.
   escalatedAt       DateTime?
   escalatedReason   String?
   // The claim taken before an admin is told, and when it runs out. A lease rather
@@ -1043,6 +1054,11 @@ model order_cases {
   // Set when a seller's answer moved this case out of awaiting_seller. The sweep's
   // second pass reads it: a case that reached open on an answer still has to reach
   // a person, and open is a status the due-seller pass never looks at.
+  //
+  // It also names the round the answer began, so the answer clears escalatedAt and
+  // a reopen clears this - a reopened case is not the round its old answer belongs
+  // to, and left in place it would tell the admin who reopened the case that a
+  // seller had just answered it.
   sellerAnsweredAt  DateTime?
   sweepGaveUpReason String?
   updatedAt         DateTime  @updatedAt

@@ -296,11 +296,13 @@ describe("the case sweep's optional-column clauses", () => {
     expect(sweepAttemptClaimWhere('case-1', 2)).toEqual({ id: 'case-1', sweepAttempts: 2 });
   });
 
-  it('leaves a decided, given-up or escalated case out of the page through both arms', () => {
+  it('leaves a decided or escalated case out of the page through both arms', () => {
     const where = autoDecideWhere(new Date('2026-03-05T09:00:00Z'));
-    // escalatedAt is the stamp the escalation writes: without its clause, a case
-    // that already reached an admin reaches them again on every run.
-    expect(where.AND).toEqual([unset('decidedAt'), unset('sweepGaveUpAt'), unset('escalatedAt')]);
+    // escalatedAt is the stamp the escalation writes for one round of the clock:
+    // without its clause, a case that already reached an admin reaches them again on
+    // every run. sweepGaveUpAt is deliberately absent - it is the old sweep's
+    // give-up mark, nothing writes it, and the pass escalates those cases now.
+    expect(where.AND).toEqual([unset('decidedAt'), unset('escalatedAt')]);
     expect(bareNullArms(where)).toEqual([]);
   });
 });

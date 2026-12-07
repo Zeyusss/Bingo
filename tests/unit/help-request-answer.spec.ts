@@ -184,8 +184,17 @@ it("answers a request whose buyer has opened a case, and hands the case back to 
   // And the case leaves awaiting_seller, conditioned on the field it sets.
   const move = prisma.order_cases.updateMany.mock.calls[0][0];
   expect(move.where).toEqual({ id: "case-1", status: "awaiting_seller", AND: [expect.anything()] });
-  // sellerAnsweredAt is the marker the sweep's second pass reads.
-  expect(move.data).toEqual({ status: "open", sellerAnsweredAt: expect.any(Date) });
+  // sellerAnsweredAt is the marker the sweep's second pass reads, and the answer
+  // clears the round's escalation stamp as it writes it: a case whose clock ran out
+  // was handed to an admin already, and the answer is the case coming back. Without
+  // the clear, the hand-off below and the sweep's second pass both test for an
+  // unstamped case, so the answer would reach nobody.
+  expect(move.data).toEqual({
+    status: "open",
+    sellerAnsweredAt: expect.any(Date),
+    escalatedAt: null,
+    escalatedReason: null,
+  });
   const event = prisma.case_events.create.mock.calls[0][0].data;
   expect(event).toMatchObject({
     caseId: "case-1",

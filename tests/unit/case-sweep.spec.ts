@@ -24,6 +24,9 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
 }));
 jest.mock("../../apps/order-service/src/utils/case-escalation", () => ({
   escalateCaseToAdmin: jest.fn(async () => ({ ok: true })),
+  // The real sentence-builder: the sweep logs it, and a stub would let the log say
+  // anything at all without a test noticing.
+  refusalFollowUp: jest.requireActual("../../apps/order-service/src/utils/case-escalation").refusalFollowUp,
 }));
 
 const { setFundsFrozen, decideCase } = require("../../apps/order-service/src/utils/case-decision");
@@ -53,12 +56,21 @@ describe("the sweep never decides a case whose money is not held", () => {
     expect(where.fundsFrozenAt).toEqual({ not: null });
   });
 
-  it("treats a never-written decidedAt as undecided, and leaves a decided, given-up or escalated case out", () => {
+  it("treats a never-written decidedAt as undecided, and leaves a decided or escalated case out", () => {
     const where = autoDecideWhere(now);
     // The escalated arm is what keeps a case that already reached an admin from
     // reaching them again on every run: the stamp is written by the escalation, and
     // this query is the only reader that matters.
-    expect(where.AND).toEqual([unset("decidedAt"), unset("sweepGaveUpAt"), unset("escalatedAt")]);
+    expect(where.AND).toEqual([unset("decidedAt"), unset("escalatedAt")]);
+  });
+
+  it("asks for a case the old sweep gave up on, because the pass hands it to a person now", () => {
+    // The stamp meant "a full refund can never apply here", which was the reasoning
+    // of the pass that refunded. That pass escalates now, so a case it gave up on is
+    // a case past its clock that nobody has seen - exactly what has to reach an
+    // admin. Nothing writes the stamp any more, so keeping the clause would leave
+    // every row the old sweep abandoned unreachable for good.
+    expect(JSON.stringify(autoDecideWhere(now))).not.toContain("sweepGaveUpAt");
   });
 
   it("finds open cases with no freeze through both arms of the null test", () => {
