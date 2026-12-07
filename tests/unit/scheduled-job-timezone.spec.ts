@@ -132,7 +132,9 @@ describe("the fixture trees", () => {
   });
 
   it("passes the run where every fixed-hour job names its clock", () => {
-    expect(report(clean, () => undefined, () => undefined)).toBe(0);
+    // The fixture states its own floor: the repo's is sized for eleven job files,
+    // and a two-file fixture is not the repo.
+    expect(report(clean, () => undefined, () => undefined, { minJobFiles: 1, minScheduledCalls: 1 })).toBe(0);
   });
 
   it("keeps an options object whose string ends in a backslash", () => {
@@ -166,5 +168,19 @@ describe("this repository", () => {
     expect(expression(found!)).toBe("0 3 * * *");
     expect(namesAClock(found!)).toBe(true);
     expect(found!.args[3]).toContain("UTC");
+  });
+});
+
+// The same defect as an empty csrf scan, in the job scanner: every offender it
+// would report lives in a file it opened, so a walk that opens none reports none.
+// The floor is what makes "every fixed-hour job names its clock" mean something.
+describe("an empty scan is a failure", () => {
+  it("refuses a root with no job files", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-empty-"));
+    fs.mkdirSync(path.join(root, "apps"), { recursive: true });
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(report(root, (line: string) => out.push(line), (line: string) => err.push(line))).toBe(1);
+    expect(err.join("\n")).toContain("floor");
   });
 });

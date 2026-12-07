@@ -567,9 +567,31 @@ const splitAllowlisted = (root, undecided) => {
 
 // The exit code, so the spec can assert that an undecided call fails the run
 // rather than printing a line nobody gates on.
-const report = (root, out = console.log, err = console.error) => {
+// A scan that reads nothing passes every comparison it makes: with no guarded
+// paths and no clients, all five failure lists are empty and the run prints
+// "every caller of a guarded write sends a token" about an empty set. Measured on
+// 8797c941: 139 guarded paths and 3 token-carrying clients. The floors sit just
+// under those, so a real deletion still passes and a scan that stopped reading
+// the tree does not. Lower them only when the tree has genuinely shrunk, and say
+// why in the same commit; never to turn a red run green.
+const MIN_GUARDED_PATHS = 130;
+const MIN_TOKEN_CLIENTS = 2;
+
+// The floors are the real tree's; a fixture tree states its own, because a
+// two-file fixture is not the repo and a floor sized for the repo would only ever
+// be lowered to make a fixture pass.
+const report = (root, out = console.log, err = console.error, { minGuardedPaths = MIN_GUARDED_PATHS, minTokenClients = MIN_TOKEN_CLIENTS } = {}) => {
   const result = scanCsrfCallers(root);
   out(`csrf callers: ${result.guardedPaths.length} guarded paths, ${result.tokenModules.length} token-carrying clients`);
+  // The floor is reported with the rest rather than instead of it: a small tree
+  // that also has a real violation should print both, and only an empty scan has
+  // nothing else to print.
+  const underFloor = result.guardedPaths.length < minGuardedPaths || result.tokenModules.length < minTokenClients;
+  if (underFloor) {
+    err(
+      `csrf callers: the scan read ${result.guardedPaths.length} guarded path(s) and ${result.tokenModules.length} token-carrying client(s), under the floor of ${minGuardedPaths} and ${minTokenClients}. Every list below is empty because nothing was read, not because every caller is clean.`
+    );
+  }
   if (result.unverifiableRoutes.length) {
     out(`${result.unverifiableRoutes.length} guarded route(s) with no literal segment to match on:`);
     for (const route of result.unverifiableRoutes) out(`  ? ${route}`);
@@ -599,6 +621,7 @@ const report = (root, out = console.log, err = console.error) => {
     for (const route of result.unresolvedRoutes) err(`  ? ${route}`);
   }
   if (
+    underFloor ||
     result.violations.length ||
     result.undecided.length ||
     result.unusedAllowlist.length ||
