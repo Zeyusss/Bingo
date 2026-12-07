@@ -1413,3 +1413,86 @@ describe("row 119: a stored body that is not text", () => {
     }
   });
 });
+
+// Row 466: the seller inbox drew a bubble for every send and never told the
+// server which bubble it was. Two things followed. The server had nothing but
+// its own sender+millisecond fallback to dedupe on, so a seller who sent again
+// after a lost ack gave the buyer the same message twice; and the echo of one
+// send took every optimistic bubble in the thread off the screen, so a second
+// message sent in the same breath vanished until the page refetched.
+describe("row 466: a seller's send carries the id of the bubble it drew", () => {
+  const openTheThread = async () => {
+    socket.readyState = WebSocket.OPEN;
+    context.wsReady = true;
+    render(<SellerInbox />);
+    await settle();
+    fireEvent.click(screen.getAllByText("Buyer")[0]);
+    await settle();
+  };
+
+  const sendText = async (text: string) => {
+    fireEvent.change(screen.getByLabelText("draft"), { target: { value: text } });
+    fireEvent.click(screen.getByText("send"));
+    await settle();
+  };
+
+  // The page also sends MARK_AS_SEEN frames over the same socket, so the frame
+  // under test is picked by its body rather than by its position.
+  const sentMessages = () =>
+    socket.send.mock.calls
+      .map((call: any[]) => JSON.parse(call[0]))
+      .filter((frame: any) => typeof frame.messageBody === "string");
+
+  const echo = async (payload: any) => {
+    await act(async () => {
+      socket.onmessage?.({ data: JSON.stringify({ type: "NEW_MESSAGE", payload }) });
+    });
+    await settle();
+  };
+
+  it("sends the clientMessageId the bubble was drawn with", async () => {
+    await openTheThread();
+    await sendText("hello");
+
+    const sent = sentMessages()[0];
+    expect(typeof sent.clientMessageId).toBe("string");
+    expect(sent.clientMessageId).not.toHaveLength(0);
+  });
+
+  it("sends it on an image too", async () => {
+    await openTheThread();
+    fireEvent.click(screen.getByText("send-image"));
+    await settle();
+
+    const sent = sentMessages()[0];
+    expect(typeof sent.clientMessageId).toBe("string");
+    expect(sent.clientMessageId).not.toHaveLength(0);
+  });
+
+  it("settles only the bubble the echo names, so a second message stays on screen", async () => {
+    await openTheThread();
+    await sendText("first");
+    await sendText("second");
+
+    // Ten rows on the page plus the two bubbles this tab drew.
+    const before = document.querySelectorAll("[data-message-id]").length;
+    expect(before).toBe(12);
+
+    const first = sentMessages()[0];
+    await echo({
+      id: "m-new",
+      conversationId: "c1",
+      content: "first",
+      senderType: "seller",
+      senderId: "s1",
+      createdAt: "2026-12-06T09:40:00.000Z",
+      clientMessageId: first.clientMessageId,
+    });
+
+    // One bubble became its stored row; the other is still waiting for its own
+    // echo. On base the first echo took both off the screen, which is how a
+    // seller lost a message they had sent from their own thread.
+    expect(document.querySelector('[data-message-id="m-new"]')).toBeTruthy();
+    expect(document.querySelectorAll("[data-message-id]").length).toBe(before);
+  });
+});
