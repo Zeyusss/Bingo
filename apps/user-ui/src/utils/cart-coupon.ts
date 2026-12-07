@@ -80,6 +80,8 @@ const COUPON_REFUSALS = [
   "This coupon has expired.",
   "Coupon code isn't valid!",
   "No eligible product in cart for this coupon, or coupon does not belong to this shop.",
+  "Invalid coupon type.",
+  "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.",
 ];
 
 /** Whether a checkout's refusal was about the coupon. */

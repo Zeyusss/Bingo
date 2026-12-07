@@ -151,3 +151,49 @@ it("leaves a valid coupon alone when the refusal is about something else", async
   expect(totalRow.textContent).toContain("100 EGP");
   expect(screen.queryByText(/Coupon "SAVE20" was removed/)).toBeNull();
 });
+
+it("drops the discount when the server calls the coupon type invalid", async () => {
+  // resolve-coupon.ts:137. A coupon whose type this checkout cannot apply is a
+  // verdict on the code for this attempt, so the summary may not keep subtracting
+  // it - the same state as the already-used refusal, reached by a different
+  // sentence.
+  await applyCoupon();
+  postMock.mockRejectedValue({
+    response: { status: 400, data: { success: false, message: "Invalid coupon type." } },
+  });
+
+  checkout();
+
+  await waitFor(() => expect(screen.queryByText(/Discount \(SAVE20\)/)).toBeNull());
+  const totalRow = screen.getByText("Total").parentElement as HTMLElement;
+  expect(totalRow.textContent).toContain("110 EGP");
+  await waitFor(() => expect(screen.getByText(/Coupon "SAVE20" was removed/)).toBeTruthy());
+  expect(screen.getByText(/Invalid coupon type\./)).toBeTruthy();
+});
+
+it("drops the discount when the buyer's own checkout is still holding the coupon", async () => {
+  // coupon-claim.ts:31-32, answered as a 400 at payment.ts:1223-1229. This is the
+  // sentence the row was filed for: the use is held by a checkout in flight, and
+  // before this the summary kept subtracting a discount that checkout would not
+  // give, because the sentence was not in the list.
+  await applyCoupon();
+  postMock.mockRejectedValue({
+    response: {
+      status: 400,
+      data: {
+        success: false,
+        message:
+          "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.",
+      },
+    },
+  });
+
+  checkout();
+
+  await waitFor(() => expect(screen.queryByText(/Discount \(SAVE20\)/)).toBeNull());
+  expect(screen.queryByText("-10 EGP")).toBeNull();
+  const totalRow = screen.getByText("Total").parentElement as HTMLElement;
+  expect(totalRow.textContent).toContain("110 EGP");
+  await waitFor(() => expect(screen.getByText(/Coupon "SAVE20" was removed/)).toBeTruthy());
+  expect(screen.getByText(/still in progress/)).toBeTruthy();
+});
