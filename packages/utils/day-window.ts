@@ -79,6 +79,93 @@ export const businessDayWindow = (
   return { start, end: new Date(nextStart.getTime() - 1) };
 };
 
+/**
+ * The instant the clock in `timeZone` reads 00:00 on the first of a month. Same
+ * two-pass offset correction as `startOfDayIn`: the offset at the naive instant,
+ * then again at the corrected one, because a DST change between them moves it.
+ */
+const startOfMonthIn = (timeZone: string, year: number, month: number): Date => {
+  const midnightAsIfUtc = Date.UTC(year, month - 1, 1, 0, 0, 0);
+  const first = midnightAsIfUtc - offsetMinutesAt(new Date(midnightAsIfUtc), timeZone) * 60000;
+  const second = midnightAsIfUtc - offsetMinutesAt(new Date(first), timeZone) * 60000;
+  return new Date(second);
+};
+
+/** One business month: the label a chart prints, and the window it stands for. */
+export type BusinessMonth = { label: string; start: Date; end: Date };
+
+/**
+ * The last `months` business months, oldest first, ending with the one `now` falls
+ * in.
+ *
+ * The admin revenue chart bucketed with date-fns startOfMonth/endOfMonth, which is
+ * the *server's* local month: the server runs in UTC, so a sale at 00:30 in Cairo on
+ * the 1st was plotted in the previous month's column. Same defect as the seller's
+ * daily chart, one size up - and the same consequence, an admin reconciling against
+ * a month that does not match the month the money came in.
+ */
+export const businessMonthsIn = (
+  months: number,
+  now: Date = new Date(),
+  timeZone: string = BUSINESS_TIME_ZONE,
+): BusinessMonth[] => {
+  const p = partsIn(now, timeZone);
+  const current = p.year * 12 + (p.month - 1);
+  const out: BusinessMonth[] = [];
+  for (let back = months - 1; back >= 0; back--) {
+    const index = current - back;
+    const year = Math.floor(index / 12);
+    const month = (index % 12) + 1;
+    const next = index + 1;
+    out.push({
+      label: MONTHS[month - 1],
+      start: startOfMonthIn(timeZone, year, month),
+      // One millisecond before the next month starts: a month with a DST change in
+      // it is not 30 days long, and the next start is the only true end.
+      end: new Date(startOfMonthIn(timeZone, Math.floor(next / 12), (next % 12) + 1).getTime() - 1),
+    });
+  }
+  return out;
+};
+
+/** One business day: the label a chart prints, and the window it stands for. */
+export type BusinessDay = { label: string; start: Date; end: Date };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * The last `days` business days, oldest first, ending with the one `now` falls in.
+ *
+ * The seller's revenue chart bucketed with date-fns `startOfDay`/`endOfDay`, which
+ * is the *server's* local day: the server runs in UTC, so a sale at 00:30 in Cairo
+ * fell in the previous day's column and the label beside it was the previous day's
+ * date - row 418's defect, on the chart. Here the label and the window are both the
+ * business day, read from the timezone database, so the columns are the seller's
+ * own days and the numbers do not move under them at 02:00.
+ *
+ * Each day is found from a noon anchor rather than by stepping 24 hours from a
+ * midnight: on a DST change a day is 23 or 25 hours long, and 24 hours before
+ * midnight is 23:00 or 01:00 of the previous day - noon is inside that day either
+ * way. The window itself is `businessDayWindow`, so consecutive days meet exactly.
+ */
+export const businessDaysIn = (
+  days: number,
+  now: Date = new Date(),
+  timeZone: string = BUSINESS_TIME_ZONE,
+): BusinessDay[] => {
+  const todayStart = startOfDayIn(timeZone, now);
+  const out: BusinessDay[] = [];
+  for (let back = days - 1; back >= 0; back--) {
+    const noon = new Date(todayStart.getTime() - back * 24 * 60 * 60 * 1000 + 12 * 60 * 60 * 1000);
+    const p = partsIn(noon, timeZone);
+    out.push({
+      label: `${MONTHS[p.month - 1]} ${String(p.day).padStart(2, "0")}`,
+      ...businessDayWindow(noon, timeZone),
+    });
+  }
+  return out;
+};
+
 /** The window as a Prisma date filter: `createdAt: businessDayWhere()`. */
 export const businessDayWhere = (now: Date = new Date()): { gte: Date; lte: Date } => {
   const { start, end } = businessDayWindow(now);

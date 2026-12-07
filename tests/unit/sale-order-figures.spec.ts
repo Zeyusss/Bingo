@@ -14,13 +14,13 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    shops: { findUnique: jest.fn() },
+    shops: { findUnique: jest.fn(), findMany: jest.fn() },
     products: { findMany: jest.fn(), count: jest.fn() },
     orders: { findMany: jest.fn(), count: jest.fn(), aggregate: jest.fn() },
     order_items: { findMany: jest.fn() },
     shopAnalytics: { findUnique: jest.fn() },
     users: { findUnique: jest.fn(), count: jest.fn() },
-    sellers: { count: jest.fn() },
+    sellers: { findMany: jest.fn() },
     $runCommandRaw: jest.fn(),
   },
 }));
@@ -63,6 +63,7 @@ const orderClauseOf = (where: any) => where?.order ?? where;
 beforeEach(() => {
   jest.clearAllMocks();
   db.shops.findUnique.mockResolvedValue({ id: "shop1" });
+  db.shops.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([
     { id: "p1", title: "Lamp", category: "home", ratings: 4, images: [] },
   ]);
@@ -76,7 +77,7 @@ beforeEach(() => {
   db.shopAnalytics.findUnique.mockResolvedValue(null);
   db.users.findUnique.mockResolvedValue(null);
   db.users.count.mockResolvedValue(0);
-  db.sellers.count.mockResolvedValue(0);
+  db.sellers.findMany.mockResolvedValue([]);
   db.$runCommandRaw.mockResolvedValue({ ok: 1 });
 });
 
@@ -163,7 +164,8 @@ describe("seller dashboard, orders today", () => {
 describe("admin dashboard, orders today", () => {
   it("counts only orders that took money", async () => {
     db.users.count.mockResolvedValue(3);
-    db.sellers.count.mockResolvedValue(1);
+    db.sellers.findMany.mockResolvedValue([{ id: "s1" }]);
+    db.shops.findMany.mockResolvedValue([{ id: "shop1" }]);
 
     // The module's database ping races a 3s timer that it never clears; fake
     // timers keep that timer from holding the suite open after the test.

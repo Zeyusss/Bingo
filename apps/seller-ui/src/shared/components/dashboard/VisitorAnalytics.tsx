@@ -23,6 +23,10 @@ import { Button } from "./ui/Button";
 
 interface VisitorData {
   totalVisitors: number;
+  /** Visits: the population every country share below is a share of. */
+  visits?: number;
+  /** Visits that carried a city: the population the city shares are over. */
+  cityVisits?: number;
   topCountry: {
     country: string;
     visitors: number;
@@ -148,9 +152,14 @@ export default function VisitorAnalytics() {
         locations: [],
       };
 
-  const { totalVisitors, topCountry, topState, countries, locations } =
-    visitorData;
+  const { totalVisitors, visits, topCountry, topState, countries, locations } = visitorData;
 
+  // What the country shares are a share of. An older server does not send it, so it
+  // is summed from the rows on screen - the same rows the percentages were computed
+  // from, so the card cannot disagree with itself. The city shares name their
+  // population in words ("of city visits") and print no count, so there is no city
+  // total to keep beside them.
+  const visitCount = visits ?? countries.reduce((n, c) => n + c.visitors, 0);
 
   const getCityCount = (cities: string[] | undefined) => {
     if (!cities || !Array.isArray(cities)) return 0;
@@ -202,9 +211,13 @@ export default function VisitorAnalytics() {
               <Users className="h-5 w-5 text-gray-700" />
               Visitor Analytics
             </CardTitle>
+            {/* Two numbers, and neither of them is a "total": the headline counts
+                distinct visitors and the breakdowns beneath count visits, so a
+                country row can be larger than the visitor count without either
+                number being wrong. "Total" claimed they added up (row 553). */}
             <p className="text-sm text-gray-600">
-              Real visitor insights • Total: {totalVisitors.toLocaleString()}{" "}
-              visitors
+              Unique visitors: {totalVisitors.toLocaleString()} • Visits:{" "}
+              {visitCount.toLocaleString()}
             </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-gray-600">
@@ -234,7 +247,7 @@ export default function VisitorAnalytics() {
                     <div className="text-lg font-bold text-gray-900">
                       {topCountry.percentage}%
                     </div>
-                    <div className="text-xs text-gray-500">of total</div>
+                    <div className="text-xs text-gray-500">of visits</div>
                   </div>
                 </div>
                 <div className="text-xl font-bold text-gray-900 mb-1">
@@ -271,7 +284,7 @@ export default function VisitorAnalytics() {
                     <div className="text-lg font-bold text-gray-900">
                       {topState.percentage}%
                     </div>
-                    <div className="text-xs text-gray-500">of total</div>
+                    <div className="text-xs text-gray-500">of city visits</div>
                   </div>
                 </div>
                 <div className="text-xl font-bold text-gray-900 mb-1">
@@ -324,7 +337,7 @@ export default function VisitorAnalytics() {
                     <div className="font-bold text-gray-900">
                       {country.percentage}%
                     </div>
-                    <div className="text-xs text-gray-500">of total</div>
+                    <div className="text-xs text-gray-500">of visits</div>
                   </div>
                 </motion.div>
               ))}
@@ -367,7 +380,7 @@ export default function VisitorAnalytics() {
                     <div className="font-bold text-gray-900">
                       {location.percentage}%
                     </div>
-                    <div className="text-xs text-gray-500">of total</div>
+                    <div className="text-xs text-gray-500">of city visits</div>
                   </div>
                 </motion.div>
               ))}

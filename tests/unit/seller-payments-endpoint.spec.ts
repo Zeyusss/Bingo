@@ -131,6 +131,43 @@ describe("getSellerPayments summary", () => {
   });
 });
 
+describe("the refunds behind the net figure (row 407)", () => {
+  it("reports what was taken and what went back, and the two explain the net", async () => {
+    const rows = [
+      pageOrder("kept", 1000),
+      // A fully refunded order: still `Paid`, worth nothing to the shop.
+      { ...pageOrder("refunded", 400), refundedMinor: 40000, refundStatus: "refunded" },
+      // Partly refunded: keeps 750 of its 1000.
+      { ...pageOrder("part", 1000), refundedMinor: 25000, refundStatus: "pending" },
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    // 2400 through the shop, 650 given back, 1750 kept.
+    expect(res.body.summary.grossRevenue).toBe(2400);
+    expect(res.body.summary.refundsTotal).toBe(650);
+    expect(res.body.summary.totalRevenue).toBe(1750);
+    // The two lines the page prints beside the net have to add up to it, or the
+    // explanation is its own disagreement.
+    expect(res.body.summary.grossRevenue - res.body.summary.refundsTotal).toBeCloseTo(
+      res.body.summary.totalRevenue,
+      10,
+    );
+  });
+
+  it("does not count a reservation as money returned", async () => {
+    const rows = [{ ...pageOrder("reserved", 500), refundedMinor: 50000, refundStatus: "manual_pending" }];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.summary.totalRevenue).toBe(500);
+    expect(res.body.summary.grossRevenue).toBe(500);
+    expect(res.body.summary.refundsTotal).toBe(0);
+  });
+});
+
 describe("what the summary counts is what the shop kept (row 407)", () => {
   // A row of data where the old arithmetic is wrong, in the shape a refund makes:
   // three orders of 1,000 EGP, one untouched, one refunded in full, one refunded

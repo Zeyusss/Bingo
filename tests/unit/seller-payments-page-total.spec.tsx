@@ -97,6 +97,45 @@ describe("seller payments totals", () => {
   });
 });
 
+describe("the refunds behind the total (row 407)", () => {
+  it("prints what went back, so the net figure has a visible cause", async () => {
+    http.get.mockResolvedValue({
+      data: {
+        payments: [pageRow("o1", 1000, 100)],
+        pagination: { page: 1, limit: 10, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
+        summary: {
+          totalRevenue: 1750,
+          grossRevenue: 2400,
+          refundsTotal: 650,
+          totalPayments: 3,
+          platformFeeTotal: 175,
+          sellerEarnings: 1575,
+        },
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("Refunds: 650.00 EGP");
+      expect(text).toContain("before refunds 2,400.00 EGP");
+      expect(text).toContain("1,750.00 EGP");
+    });
+  });
+
+  it("says nothing about refunds when there are none", async () => {
+    http.get.mockResolvedValue(payload([pageRow("o1", 1000, 100)]));
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(document.body.textContent || "").toContain("25,000.00");
+    });
+    expect(document.body.textContent || "").not.toContain("Refunds:");
+  });
+});
+
 describe("an order whose fee was never recorded", () => {
   it("says so in both columns, and says the totals leave it out", async () => {
     // The column defaults to 0, so a card order reading 0 cannot be told apart

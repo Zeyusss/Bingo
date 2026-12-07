@@ -1,15 +1,11 @@
 import prisma from "@packages/libs/prisma";
-import {
-  subMonths,
-  startOfMonth,
-  endOfMonth,
-  format,
-} from "date-fns";
 import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
-import { businessDayWhere } from "@packages/utils/day-window";
+import { businessDayWhere, businessMonthsIn } from "@packages/utils/day-window";
+import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
+import { notDeletedRequired } from "@packages/libs/mongo/unset";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -21,15 +17,10 @@ const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
 };
 
 export async function fetchRevenueData() {
-  const now = new Date();
-  const months = Array.from({ length: 6 }).map((_, i) => {
-    const date = subMonths(now, 5 - i);
-    return {
-      label: format(date, "MMM"),
-      start: startOfMonth(date),
-      end: endOfMonth(date),
-    };
-  });
+  // The business's months, not the server's: the columns used to be UTC calendar
+  // months, so a sale at 00:30 in Cairo on the 1st was plotted in the previous
+  // month (the seller chart's defect, one size up).
+  const months = businessMonthsIn(6);
 
   const data = await Promise.all(
     months.map(async (m) => {
@@ -165,9 +156,19 @@ async function checkKafka(): Promise<{ health: string; lag: number }> {
 }
 
 export async function fetchSystemStats() {
-  const [totalUsers, activeSellers, ordersToday, dbLatency] = await Promise.all([
-    prisma.users.count(),
-    prisma.sellers.count(),
+  const [totalUsers, activeShopIds, ordersToday, dbLatency] = await Promise.all([
+    // Row 417: the users list shows non-deleted accounts by default (blocked
+    // ones included, with a flag), so the card counts the same set and the two
+    // agree. It used to be users.count() with no predicate, which added every
+    // deleted account the platform has ever had.
+    prisma.users.count({ where: { ...notDeletedRequired } }),
+    // Row 411: "Active Sellers" counts the sellers a buyer can reach - verified,
+    // not blocked, not deleted, shop not deleted - by asking the function the
+    // storefront asks, so the card and the catalogue cannot disagree about who
+    // is active. It used to be sellers.count() with no predicate: every seller
+    // row that ever existed. A seller has at most one shop, so the number of
+    // visible shops is the number of visible sellers.
+    visibleShopIds(),
     prisma.orders.count({
       where: {
         // Cairo midnight to Cairo midnight (row 418). It used to be the server's
@@ -185,7 +186,7 @@ export async function fetchSystemStats() {
   // not answer, so a failure is not reported as a fast 0ms.
   return {
     totalUsers,
-    activeSellers,
+    activeSellers: activeShopIds.length,
     ordersToday,
     databaseReachable: dbLatency !== null,
     databaseLatencyMs: dbLatency,

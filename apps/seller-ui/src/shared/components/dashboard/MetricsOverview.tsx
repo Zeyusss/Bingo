@@ -67,15 +67,21 @@ export const MetricsOverview: React.FC = () => {
       // day and not the reader's. The card used to count the server's local day,
       // so for two hours every night it was counting yesterday (row 418). The
       // label names the clock, so a seller in another country is not misled.
-      title: "Paid orders today",
+      title: "Orders placed today",
       value: stats?.ordersToday || 0,
-      description: "Paid today, Cairo midnight to midnight",
+      description: "Placed today, Cairo midnight to midnight, and paid",
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
+      // Net of refunds, and the description says what came back: the card used to
+      // read "All time earnings" over a gross sum, and after the sum was netted it
+      // still gave no reason for being smaller than the totals on the payments
+      // page (row 407).
       title: "Total Revenue",
       value: formatEgp(stats?.totalRevenue || 0),
-      description: "All time earnings",
+      description: stats?.refundsTotal
+        ? `All time, net of ${formatEgp(stats.refundsTotal)} refunds`
+        : "All time earnings",
       icon: <DollarSign className="h-5 w-5" />,
     },
     {

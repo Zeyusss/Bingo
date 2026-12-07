@@ -470,14 +470,16 @@ export const getSellerDetails = async (
     // reason it is unsafe there: what leaves is a number, not a row field, so no
     // column the view dropped can ride out inside it.
     let totalShopSales = 0;
-    let totalBuyerPurchases = 0;
+    // Distinct buyers, not orders (row 422): a buyer who ordered forty times is
+    // one buyer. Counted over the same sale orders as the sales total.
+    const buyerIds = new Set<string>();
     if (seller.shop && seller.shop.orders) {
       for (const order of seller.shop.orders) {
         // The shared predicate, not a second spelling of it: this loop used to
         // decide "is this a sale" on its own, which is how the two drifted.
         if (!countsAsSale(order)) continue;
         totalShopSales += netRevenueOf(order);
-        totalBuyerPurchases += 1;
+        if (order.userId) buyerIds.add(String(order.userId));
       }
     }
 
@@ -485,7 +487,21 @@ export const getSellerDetails = async (
     if (seller.shop && seller.shop.products) {
       for (const prod of seller.shop.products) {
         if (!prod.isDeleted) {
-          totalProductValue += prod.sale_price || 0;
+          // Row 423: the sale price when there is one, the regular price
+          // otherwise - sale_price is optional, so `|| 0` read 0 for every shop
+          // not running a discount. A sale price is capped at the regular price,
+          // the rule the cart and the charge use.
+          const regular = Number(prod.regular_price);
+          const sale = prod.sale_price;
+          const hasRegular = Number.isFinite(regular);
+          totalProductValue +=
+            sale != null
+              ? hasRegular
+                ? Math.min(sale, regular)
+                : sale
+              : hasRegular
+                ? regular
+                : 0;
         }
       }
     }
@@ -511,7 +527,7 @@ export const getSellerDetails = async (
       success: true,
       seller: pickFields(seller, sellerView("adminDetail")),
       totalShopSales,
-      uniqueBuyersCount: totalBuyerPurchases,
+      uniqueBuyersCount: buyerIds.size,
       totalProductValue,
       totalPurchasesAnalytics,
     });

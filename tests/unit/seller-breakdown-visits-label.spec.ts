@@ -14,8 +14,12 @@ const ANALYTICS = read("apps/seller-ui/src/shared/components/dashboard/VisitorAn
 const ACTIVITY = read("apps/seller-ui/src/shared/components/dashboard/OrderActivity.tsx");
 
 describe("breakdown cards say visits, the headline says visitors", () => {
-  it("the headline total is still visitors", () => {
-    expect(ANALYTICS).toMatch(/Total: \{totalVisitors\.toLocaleString\(\)\}\{" "\}\s*visitors/);
+  it("the headline names distinct visitors, and its own visit count", () => {
+    // Row 553 replaced "Total: N visitors" with both numbers: the count that is
+    // distinct visitors and the count the shares beneath it are shares of.
+    expect(ANALYTICS).toMatch(/Unique visitors: \{totalVisitors\.toLocaleString\(\)\}/);
+    expect(ANALYTICS).toContain("Visits:");
+    expect(ANALYTICS).not.toContain("Total:");
   });
 
   it("the country and city breakdowns count visits", () => {

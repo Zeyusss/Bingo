@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { netRevenueOf } from "@packages/utils/order-status";
 
 // Row 296. The seller's abandonment card used to load every order for the shop
 // with `include: { items: true }` and add up the line items in JS. Row 271 took
@@ -153,4 +154,62 @@ export const fetchProductLineTotals = async (
   }
 
   return totals;
+};
+
+// Row 416. fetchProductLineTotals(shopId, "Paid") is gross: a refunded order keeps
+// the status Paid, so its lines counted at full value on the card that tells a
+// seller what they earned. A seller's earnings are what they keep, so this returns
+// how much to take off each product.
+//
+// The rule, since a refund belongs to the order and not to a line: an order's
+// refund is spread across its lines in proportion to each line's value. The
+// order's kept share is netRevenueOf(order) / order.total (the one definition of
+// "net" the money cards use), and each line keeps that share of price x quantity.
+// An order with no refund has share 1 and takes nothing off, so unrefunded shops
+// read exactly what they read before.
+//
+// Only orders that could have been refunded are read (refundedMinor above zero, an
+// unattributed refund, or status "refunded"), so the bulk of the history stays in
+// the aggregate and out of this process (row 296).
+export const fetchRefundedLineDeductions = async (
+  shopId: string,
+): Promise<Map<string, number>> => {
+  const refunded = await prisma.orders.findMany({
+    where: {
+      shopId,
+      status: "Paid",
+      isDeleted: false,
+      OR: [
+        { refundedMinor: { gt: 0 } },
+        { refundUnattributedAt: { isSet: true } },
+        { refundStatus: "refunded" },
+      ],
+    },
+    select: {
+      id: true,
+      total: true,
+      refundedMinor: true,
+      refundStatus: true,
+      refundUnattributedAt: true,
+    },
+  });
+  const deductions = new Map<string, number>();
+  if (refunded.length === 0) return deductions;
+
+  const items = await prisma.order_items.findMany({
+    where: { orderId: { in: refunded.map((order) => order.id) } },
+    select: { orderId: true, productId: true, quantity: true, price: true },
+  });
+  const byOrder = new Map(refunded.map((order) => [order.id, order]));
+
+  for (const item of items) {
+    const order = byOrder.get(item.orderId);
+    if (!order) continue;
+    const total = Number(order.total ?? 0);
+    if (!(total > 0)) continue;
+    const kept = Math.min(1, Math.max(0, netRevenueOf(order) / total));
+    const gross = item.price * item.quantity;
+    deductions.set(item.productId, (deductions.get(item.productId) ?? 0) + gross * (1 - kept));
+  }
+  return deductions;
 };

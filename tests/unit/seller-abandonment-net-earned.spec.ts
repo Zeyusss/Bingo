@@ -1,0 +1,84 @@
+// Row 416. The seller's abandonment card said "Revenue Earned" over the lines of
+// every Paid order at full value, and a refunded order keeps the status Paid, so
+// money handed back still counted as earned on the screen whose purpose is to
+// justify chasing carts. Earned is now what the seller keeps: each refunded
+// order's refund is spread across its lines in proportion to line value, using the
+// same netRevenueOf the money cards use. An order with no refund changes nothing.
+jest.mock("@packages/libs/prisma", () => {
+  const { fakePrisma } = require("./support/fake-order-aggregate");
+  return { __esModule: true, default: fakePrisma };
+});
+
+import { getSellerAbandonmentAnalytics } from "../../apps/order-service/src/controllers/order/analytics";
+import { reset, state } from "./support/fake-order-aggregate";
+
+const run = async () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  await getSellerAbandonmentAnalytics({ seller: { id: "seller-1" } } as any, res, jest.fn());
+  return res.json.mock.calls[0][0];
+};
+
+const earnedOf = (body: any, productId: string) =>
+  body.products.find((p: any) => p.productId === productId)?.revenueEarned;
+
+beforeEach(() => {
+  reset();
+  state.products = [{ id: "p-1", title: "Lamp" }, { id: "p-2", title: "Rug" }];
+});
+
+describe("seller abandonment, Revenue Earned", () => {
+  it("a shop with no refunds reads exactly the gross sums", async () => {
+    state.orders = [{ id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100 }];
+    state.items = [{ orderId: "o1", productId: "p-1", quantity: 2, price: 50 }];
+    const body = await run();
+    expect(earnedOf(body, "p-1")).toBe(100);
+    expect(body.totalRevenueEarned).toBe(100);
+  });
+
+  it("a fully refunded order earns nothing", async () => {
+    state.orders = [
+      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100, refundStatus: "refunded", refundedMinor: 10000 },
+    ];
+    state.items = [{ orderId: "o1", productId: "p-1", quantity: 2, price: 50 }];
+    const body = await run();
+    expect(earnedOf(body, "p-1")).toBe(0);
+    expect(body.totalRevenueEarned).toBe(0);
+  });
+
+  it("a half-refunded order keeps half, spread over its lines by value", async () => {
+    state.orders = [
+      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100, refundedMinor: 5000 },
+      { id: "o2", shopId: "shop-1", status: "Paid", isDeleted: false, total: 40 },
+    ];
+    state.items = [
+      { orderId: "o1", productId: "p-1", quantity: 1, price: 75 },
+      { orderId: "o1", productId: "p-2", quantity: 1, price: 25 },
+      { orderId: "o2", productId: "p-1", quantity: 1, price: 40 },
+    ];
+    const body = await run();
+    // o1 kept 50%: p-1 keeps 37.5 of 75, p-2 keeps 12.5 of 25. o2 is untouched.
+    expect(earnedOf(body, "p-1")).toBe(77.5);
+    expect(earnedOf(body, "p-2")).toBe(12.5);
+    expect(body.totalRevenueEarned).toBe(90);
+  });
+
+  it("the refund reservation (refundedMinor equal to the total, status not refunded) is not money back", async () => {
+    state.orders = [
+      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100, refundedMinor: 10000 },
+    ];
+    state.items = [{ orderId: "o1", productId: "p-1", quantity: 2, price: 50 }];
+    const body = await run();
+    expect(earnedOf(body, "p-1")).toBe(100);
+  });
+
+  it("an unattributed refund is not counted as earned at full value", async () => {
+    state.orders = [
+      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100, refundUnattributedAt: new Date() },
+    ];
+    state.items = [{ orderId: "o1", productId: "p-1", quantity: 2, price: 50 }];
+    const body = await run();
+    expect(earnedOf(body, "p-1")).toBe(0);
+  });
+});

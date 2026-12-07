@@ -1,6 +1,5 @@
 import prisma from "@packages/libs/prisma";
-import { format, startOfDay, endOfDay, subDays } from "date-fns";
-import { businessDayWhere } from "@packages/utils/day-window";
+import { businessDayWhere, businessDaysIn } from "@packages/utils/day-window";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import {
   NET_MONEY_SELECT,
@@ -8,6 +7,7 @@ import {
   netSaleOrderWhere,
   saleOrderWhere,
 } from "@packages/utils/order-status";
+import { splitPercentages } from "@packages/utils/percent-split";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -124,15 +124,10 @@ export async function fetchShopRevenueData(
   period: "7d" | "30d" | "90d" = "30d",
 ) {
   const days = period === "7d" ? 7 : period === "30d" ? 30 : 90;
-  const now = new Date();
-  const dataPoints = Array.from({ length: days }).map((_, i) => {
-    const date = subDays(now, days - 1 - i);
-    return {
-      label: format(date, "MMM dd"),
-      start: startOfDay(date),
-      end: endOfDay(date),
-    };
-  });
+  // The seller's days, not the server's: the columns used to be UTC days with UTC
+  // dates on them, so a sale at 00:30 in Cairo was plotted on the previous day
+  // (row 418's defect, on the chart).
+  const dataPoints = businessDaysIn(days);
 
   const startDate = dataPoints[0].start;
   const endDate = dataPoints[dataPoints.length - 1].end;
@@ -226,6 +221,7 @@ export async function fetchShopStats(sellerId: string) {
       activeListings: 0,
       ordersToday: 0,
       totalRevenue: 0,
+      refundsTotal: 0,
       conversionRate: 0,
       shopHiddenReason: null,
     };
@@ -318,11 +314,20 @@ export async function fetchShopStats(sellerId: string) {
     select: { ratings: true },
   });
 
+  const totalRevenue = revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+  // The refunds behind the gap between what the shop took and what it kept. The
+  // card leads with the net figure, which is what the seller is paid on; this is
+  // the cause of it being lower than the money that passed through, and the card
+  // names it rather than leaving a smaller number unexplained (row 407).
+  const refundsTotal =
+    revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0) - totalRevenue;
+
   return {
     totalProducts,
     activeListings,
     ordersToday,
-    totalRevenue: revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0),
+    totalRevenue,
+    refundsTotal,
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,
     shopHiddenReason: hiddenReason,
@@ -475,6 +480,8 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
   if (!shopAnalytics) {
     return {
       totalVisitors: 0,
+      visits: 0,
+      cityVisits: 0,
       topCountry: null,
       topState: null,
       countries: [],
@@ -561,7 +568,15 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
     .sort((a, b) => b.visitors - a.visitors);
 
   return {
+    // Two populations, reported separately because the card shows both: the
+    // headline is distinct signed-in visitors (one uniqueShopVisitors row per shop
+    // and user), and every breakdown beneath it counts visits. A country row can
+    // therefore be larger than the visitor count without either being wrong - they
+    // answer different questions - so each share is reported with the number it is
+    // a share of (row 553).
     totalVisitors,
+    visits: actualCountryTotal,
+    cityVisits: locationTotal,
     topCountry: countries[0] || null,
     topState: locations[0] || null,
     countries: countries.slice(0, 5),
@@ -596,11 +611,6 @@ export async function fetchShopDeviceUsage(sellerId: string) {
   }
 
   const deviceStats = shopAnalytics.deviceStats as Record<string, number>;
-  const totalDevices = Object.values(deviceStats).reduce(
-    (sum, count) => sum + count,
-    0,
-  );
-
   const deviceCategories = {
     Phone: 0,
     Tablet: 0,
@@ -623,31 +633,18 @@ export async function fetchShopDeviceUsage(sellerId: string) {
     }
   });
 
+  // Row 427: the three shares are split together so they add up to 100. Rounding
+  // each on its own printed 33 / 33 / 33 for three equal buckets.
+  const [phone, tablet, computer] = splitPercentages([
+    deviceCategories.Phone,
+    deviceCategories.Tablet,
+    deviceCategories.Computer,
+  ]);
+
   return [
-    {
-      id: "Phone",
-      label: "Phone",
-      value:
-        totalDevices > 0
-          ? Math.round((deviceCategories.Phone / totalDevices) * 100)
-          : 0,
-    },
-    {
-      id: "Tablet",
-      label: "Tablet",
-      value:
-        totalDevices > 0
-          ? Math.round((deviceCategories.Tablet / totalDevices) * 100)
-          : 0,
-    },
-    {
-      id: "Computer",
-      label: "Computer",
-      value:
-        totalDevices > 0
-          ? Math.round((deviceCategories.Computer / totalDevices) * 100)
-          : 0,
-    },
+    { id: "Phone", label: "Phone", value: phone },
+    { id: "Tablet", label: "Tablet", value: tablet },
+    { id: "Computer", label: "Computer", value: computer },
   ];
 }
 
