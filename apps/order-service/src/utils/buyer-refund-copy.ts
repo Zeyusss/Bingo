@@ -1,5 +1,6 @@
 import { REFUND_WAITING_TIME } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "./payment-method";
+import { MANUAL_REFUND_PROMISE_BUYER } from "@packages/utils/refund-copy";
 
 // One source for the words a buyer is told about a refund. Three places used to
 // write their own: the cancellation, the job that settles it afterwards, and the
@@ -45,8 +46,10 @@ export type BuyerRefundState = Exclude<SettleState, "skipped"> | "none";
 // all read from here. The money is still owed - the order records the amount and
 // the refund queue exists to pay it - so the message says that rather than only
 // what is happening, which reads as a refusal.
-export const MANUAL_REFUND_PROMISE_BUYER =
-  "You will still be refunded; our team has been told and will review it.";
+// The buyer's promise is printed by the buyer's own screens as well, and that app cannot import
+// this one, so the sentence lives in the shared package and is re-exported here for every caller
+// in this service.
+export { MANUAL_REFUND_PROMISE_BUYER };
 // Stored without a leading capital, so a sentence that has to splice it mid-line
 // does not get a capital letter in the middle and a proper noun is not mangled.
 export const MANUAL_REFUND_PROMISE_SELLER_CLAUSE =

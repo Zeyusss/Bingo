@@ -12,6 +12,8 @@ import {
   returnWindowDaysOf,
   validateDecision,
   allocateDecisionLines,
+  BUYER_REASON_SENTENCES,
+  buyerReasonSentence,
 } from "../../apps/order-service/src/utils/case-rules";
 
 const HOUR = 60 * 60 * 1000;
@@ -357,6 +359,32 @@ describe("a not-received case needs a promise and a parcel that is not still mov
     expect(result.unlockAt?.toISOString()).toBe(at("2026-04-01T12:00:00Z").toISOString());
   });
 });
+
+// Every refusal the buyer can be shown has one sentence, in one place, and none
+// of them sends the buyer to a support route the buyer's app does not have.
+it("gives every eligibility reason a buyer sentence, and points at no support route", () => {
+  const reasons = [
+    "no_help_request",
+    "locked",
+    "past_window",
+    "order_cancelled",
+    "order_refunded",
+    "case_already_open",
+    "funds_frozen",
+    "no_estimate",
+    "in_transit",
+  ] as const;
+
+  for (const reason of reasons) {
+    const sentence = buyerReasonSentence(reason);
+    expect(sentence).toBeTruthy();
+    expect(sentence as string).not.toMatch(/support/i);
+  }
+  expect(buyerReasonSentence(null)).toBeNull();
+  expect(buyerReasonSentence("something_else")).toBeNull();
+  expect(Object.keys(BUYER_REASON_SENTENCES).sort()).toEqual([...reasons].sort());
+});
+
 
 // Row 804: a refund belongs to the lines that came back.
 //

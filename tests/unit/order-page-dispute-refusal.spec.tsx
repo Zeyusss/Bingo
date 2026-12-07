@@ -1,13 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-// The buyer's order page after a refused delivery case (row 504).
+// The buyer's order page when reporting a problem (row 504, extended by row 831).
 //
-// The report button used to stay live after a refusal: the page toasted the
-// server's sentence and left its own state alone, so the order looked the same
-// as before the click and the buyer could click again for another refusal. What
-// a failed request has to leave on screen is the order as it actually is, and
-// only the server knows that, so the page asks it again.
+// The report entry point used to post the delivery stamp straight away and then
+// leave the screen alone whatever came back, so a refusal looked like nothing
+// had happened and invited another click. Row 831 folded the help request into
+// the same entry point: the ask is written first, the stamp second, and the page
+// has to stay honest about which of the two it knows landed.
 import React from "react";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
@@ -55,73 +55,179 @@ const deliveredCodOrder = () => ({
 });
 
 const REPORT_BUTTON = /problem/i;
+const HELP_PATH = "/help-request/";
 
-const openTheCaseForm = async () => {
-  const button = await screen.findByRole("button", { name: REPORT_BUTTON });
-  fireEvent.click(button);
-  return button;
+// The page reads the ask on mount as well as the order, so the mock answers by
+// path: counting every get as a refetch would count that legitimate read.
+const orderReads: any[] = [];
+const queueOrderReads = (...orders: any[]) => {
+  orderReads.length = 0;
+  orderReads.push(...orders);
+};
+const orderReadCount = () =>
+  getMock.mock.calls.filter(([url]) => !String(url).includes(HELP_PATH)).length;
+
+const openThePanel = async (type = "damaged") => {
+  fireEvent.click(await screen.findByRole("button", { name: REPORT_BUTTON }));
+  // No type is chosen for the buyer: the page already says whether the order
+  // arrived, so the panel opens on a placeholder and submit stays disabled.
+  const select = await screen.findByLabelText(/What went wrong\?/);
+  fireEvent.change(select, { target: { value: type } });
+  const box = await screen.findByLabelText(/What happened\?/);
+  fireEvent.change(box, { target: { value: "The parcel arrived damaged." } });
+  fireEvent.click(screen.getByRole("button", { name: /send to the seller/i }));
 };
 
 beforeEach(() => {
   jest.clearAllMocks();
-  (window as any).prompt = jest.fn(() => "");
+  orderReads.length = 0;
+  getMock.mockImplementation((url: string) => {
+    if (String(url).includes(HELP_PATH)) {
+      return Promise.resolve({
+        data: { helpRequest: null, openCase: null, canOpenCase: false, reason: null, unlockAt: null },
+      });
+    }
+    return Promise.resolve(orderReads.shift() ?? { data: { order: deliveredCodOrder() } });
+  });
 });
 
 afterEach(cleanup);
 
-it("refetches the order after a refusal, so the button stops being live", async () => {
+it("refetches the order when the ask itself is refused, and shows the server's sentence", async () => {
   // The first read is the page as the buyer found it; the second is the order
   // after the refusal, which is what the server has known all along.
-  getMock
-    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } })
-    .mockResolvedValueOnce({
-      data: { order: { ...deliveredCodOrder(), deliveryDisputedAt: new Date().toISOString() } },
-    });
-  postMock.mockRejectedValue({
-    response: { status: 400, data: { message: "A dispute is already open for this order." } },
-  });
-
-  render(<OrderPage />);
-  await openTheCaseForm();
-
-  await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
-  // The server's sentence is still what the buyer reads.
-  expect(toast.error).toHaveBeenCalledWith("A dispute is already open for this order.");
-  // And the page now shows the order it is in: no live button, the notice instead.
-  await waitFor(() => expect(screen.queryByRole("button", { name: REPORT_BUTTON })).toBeNull());
-  expect(screen.getByText(/You reported a problem with this delivery/)).toBeTruthy();
-});
-
-it("refetches after a gateway timeout without a second copy of its sentence", async () => {
-  // The interceptor already toasted the timeout, and the write may still be
-  // completing; the page must not toast again, and must still ask the order what
-  // happened rather than assume either answer.
-  const timeout = Object.assign(new Error("timeout"), {
-    response: { status: 504, data: { code: "upstream_timeout", message: "The server took too long." } },
-    __timeoutToastShown: true,
-  });
-  getMock
-    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } })
-    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } });
-  postMock.mockRejectedValue(timeout);
-
-  render(<OrderPage />);
-  await openTheCaseForm();
-
-  await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
-  expect(toast.error).not.toHaveBeenCalled();
-});
-
-it("does not refetch when the report landed, and shows the notice from the answer", async () => {
-  getMock.mockResolvedValueOnce({ data: { order: deliveredCodOrder() } });
-  postMock.mockResolvedValue({ data: { success: true } });
-
-  render(<OrderPage />);
-  await openTheCaseForm();
-
-  await waitFor(() => expect(screen.getByText(/You reported a problem with this delivery/)).toBeTruthy());
-  expect(toast.success).toHaveBeenCalledWith(
-    "We reported the problem to the seller. They will be in touch, and the order will not be marked as received automatically."
+  queueOrderReads(
+    { data: { order: deliveredCodOrder() } },
+    { data: { order: deliveredCodOrder() } }
   );
-  expect(getMock).toHaveBeenCalledTimes(1);
+  postMock.mockImplementation((url: string) => {
+    if (String(url).includes("/help-request")) {
+      return Promise.reject({
+        response: { status: 409, data: { message: "This order already has a case open." } },
+      });
+    }
+    return Promise.resolve({ data: { success: true } });
+  });
+
+  render(<OrderPage />);
+  await openThePanel();
+
+  await waitFor(() => expect(orderReadCount()).toBe(2));
+  expect(toast.error).toHaveBeenCalledWith("This order already has a case open.");
+  // Nothing was written, so nothing claims it was.
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+it("keeps the ask when only the stamp is refused, and says nothing about the refusal", async () => {
+  // The ask is the buyer's record of asking and it landed; the stamp is a second
+  // write. Reporting the stamp's failure would read as "your message did not go".
+  queueOrderReads(
+    { data: { order: deliveredCodOrder() } },
+    { data: { order: { ...deliveredCodOrder(), deliveryDisputedAt: new Date().toISOString() } } }
+  );
+  postMock.mockImplementation((url: string) => {
+    if (String(url).includes("/help-request")) {
+      return Promise.resolve({ data: { helpRequest: { id: "h1", createdAt: new Date().toISOString() } } });
+    }
+    return Promise.reject({
+      response: { status: 400, data: { message: "A dispute is already open for this order." } },
+    });
+  });
+
+  render(<OrderPage />);
+  await openThePanel();
+
+  await waitFor(() => expect(orderReadCount()).toBe(2));
+  expect(toast.error).not.toHaveBeenCalled();
+  // No auto-receive sentence: the stamp that causes it did not land.
+  expect(toast.success).toHaveBeenCalledWith("Your problem is recorded.");
+  await waitFor(() => expect(screen.getByText(/You reported a problem with this delivery/)).toBeTruthy());
+});
+
+it("does not refetch when both writes land, and shows the notice from the answer", async () => {
+  queueOrderReads({ data: { order: deliveredCodOrder() } });
+  postMock.mockImplementation((url: string) =>
+    String(url).includes("/help-request")
+      ? Promise.resolve({ data: { helpRequest: { id: "h1", createdAt: new Date().toISOString() } } })
+      : Promise.resolve({ data: { success: true } })
+  );
+
+  render(<OrderPage />);
+  await openThePanel();
+
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      "Your problem is recorded, and the order will not be marked as received automatically."
+    )
+  );
+  await waitFor(() => expect(screen.getByText(/You reported a problem with this delivery/)).toBeTruthy());
+  expect(orderReadCount()).toBe(1);
+});
+
+it("opens with no type chosen, and will not submit one the buyer did not pick", async () => {
+  queueOrderReads({ data: { order: deliveredCodOrder() } });
+
+  render(<OrderPage />);
+  fireEvent.click(await screen.findByRole("button", { name: REPORT_BUTTON }));
+  const select = (await screen.findByLabelText(/What went wrong\?/)) as HTMLSelectElement;
+
+  expect(select.value).toBe("");
+  const submit = screen.getByRole("button", { name: /send to the seller/i }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  expect(postMock).not.toHaveBeenCalled();
+});
+
+it("tells the buyer the seller was told, and when a case can open", async () => {
+  getMock.mockImplementation((url: string) =>
+    String(url).includes(HELP_PATH)
+      ? Promise.resolve({
+          data: {
+            helpRequest: {
+              id: "h1",
+              createdAt: "2026-12-01T10:00:00Z",
+              sellerNotifiedAt: "2026-12-01T10:00:05Z",
+              caseUnlockedAt: "2026-12-20T10:00:00Z",
+            },
+            openCase: null,
+            canOpenCase: false,
+            reason: "locked",
+            unlockAt: "2026-12-03T10:00:00Z",
+            reasonSentence: null,
+          },
+        })
+      : Promise.resolve({ data: { order: deliveredCodOrder() } })
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/The seller has been told\. A case can open on 20 Dec 2026\./)).toBeTruthy()
+  );
+});
+
+it("does not promise an unlock date that has already passed", async () => {
+  getMock.mockImplementation((url: string) =>
+    String(url).includes(HELP_PATH)
+      ? Promise.resolve({
+          data: {
+            helpRequest: {
+              id: "h1",
+              createdAt: "2026-12-01T10:00:00Z",
+              sellerNotifiedAt: "2026-12-01T10:00:05Z",
+              caseUnlockedAt: "2026-12-03T10:00:00Z",
+            },
+            openCase: null,
+            canOpenCase: false,
+            reason: "in_transit",
+            unlockAt: null,
+            reasonSentence: "The carrier still has this parcel, so a case cannot open yet.",
+          },
+        })
+      : Promise.resolve({ data: { order: deliveredCodOrder() } })
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/The seller has been told\./)).toBeTruthy());
+  expect(screen.queryByText(/A case can open on/)).toBeNull();
 });

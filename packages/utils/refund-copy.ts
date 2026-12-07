@@ -90,3 +90,56 @@ export const refundLabelFor = (state: RefundState): string => {
   if (state === "disputed") return "Payment disputed";
   return "Refund needs review";
 };
+
+// The buyer's refund words that more than one app has to print.
+//
+// The rest of the buyer refund copy lives in apps/order-service/src/utils/buyer-refund-copy.ts,
+// which is where a refund is decided. The buyer's app cannot import that file - it is another
+// app's source, and its tsconfig does not list it - so the sentences a buyer reads on both
+// screens live here and the order service re-exports them. One definition, so the two screens
+// cannot describe the same money two ways.
+
+// The promise a manual refund makes. The money is still owed - the order records the amount and
+// the refund queue exists to pay it - so the sentence says that rather than only what is
+// happening, which reads as a refusal.
+export const MANUAL_REFUND_PROMISE_BUYER =
+  "You will still be refunded; our team has been told and will review it.";
+
+// A refund a person paid by hand is money the buyer already has. No sentence in the product said
+// so: the card line talks about a statement and the manual line says the refund is still owed,
+// which stops being true the moment it is handed over. A case row marks that with manual_settled.
+export const MANUAL_REFUND_PAID_BUYER = "Our team has paid this refund to you.";
+
+/**
+ * The four refund words a case row carries, which are not the order's three.
+ *
+ * "manual_pending", "manual_settled" and "failed" are case-row states only: reconciliation-money.ts
+ * says so, and an order's own refundStatus never holds them. Mapping them onto the order's
+ * vocabulary is how a cash buyer ended up with no money line at all - "manual_pending" matched
+ * nothing, so the page printed nothing, and a refund the team had already paid by hand read
+ * exactly like one it had not touched.
+ */
+export type CaseRefundState = "manual_pending" | "manual_settled" | "refunded" | "failed";
+
+// A total map over the case row's states: a fifth state fails the build rather than reaching a
+// buyer with no words. Every line is the cash voice, because these states are only read for a cash
+// order - a card order records its own refundStatus on the order and reads refundLine there.
+export const caseCashRefundLine: Record<CaseRefundState, string> = {
+  // Decided and not yet paid: the manual promise, in the hand-over voice the order service's
+  // manual arm already uses.
+  manual_pending: `${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you.`,
+  // Paid by hand. Nothing here says "will": the money is already the buyer's.
+  manual_settled: MANUAL_REFUND_PAID_BUYER,
+  refunded: MANUAL_REFUND_PAID_BUYER,
+  // The automatic refund did not go through, so the money is still owed. The card's could-not voice
+  // describes a mechanism that never ran on a cash order.
+  failed: `${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you.`,
+};
+
+// The line for a case row's own refund status, or null for a row that has none (or one this build
+// does not know). Unknown values answer null rather than guessing a state, the same way
+// refundStatusOf does for the order.
+export const caseCashRefundLineFor = (state: string | null | undefined): string | null =>
+  state === "manual_pending" || state === "manual_settled" || state === "refunded" || state === "failed"
+    ? caseCashRefundLine[state]
+    : null;

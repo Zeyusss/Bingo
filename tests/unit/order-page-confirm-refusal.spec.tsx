@@ -58,16 +58,40 @@ const confirm = async () => {
   fireEvent.click(await screen.findByRole("button", { name: CONFIRM_BUTTON }));
 };
 
-beforeEach(() => jest.clearAllMocks());
+const HELP_PATH = "/help-request/";
+
+// The page reads the ask on mount as well as the order, so the mock answers by
+// path and only the order reads are counted as refetches.
+const orderReads: any[] = [];
+const queueOrderReads = (...orders: any[]) => {
+  orderReads.length = 0;
+  orderReads.push(...orders);
+};
+const orderReadCount = () =>
+  getMock.mock.calls.filter(([url]) => !String(url).includes(HELP_PATH)).length;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  orderReads.length = 0;
+  getMock.mockImplementation((url: string) => {
+    if (String(url).includes(HELP_PATH)) {
+      return Promise.resolve({
+        data: { helpRequest: null, openCase: null, canOpenCase: false, reason: null, unlockAt: null },
+      });
+    }
+    return Promise.resolve(orderReads.shift() ?? { data: { order: deliveredCodOrder() } });
+  });
+});
 
 afterEach(cleanup);
 
 it("refetches after a failed confirmation, so the button stops being live", async () => {
   // The second read is the order after the failure: the confirmation had landed
   // and only the answer was lost, so the order is Paid and neither button applies.
-  getMock
-    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } })
-    .mockResolvedValueOnce({ data: { order: { ...deliveredCodOrder(), status: "Paid" } } });
+  queueOrderReads(
+    { data: { order: deliveredCodOrder() } },
+    { data: { order: { ...deliveredCodOrder(), status: "Paid" } } }
+  );
   postMock.mockRejectedValue({
     response: { status: 400, data: { message: "This order cannot be confirmed." } },
   });
@@ -75,7 +99,7 @@ it("refetches after a failed confirmation, so the button stops being live", asyn
   render(<OrderPage />);
   await confirm();
 
-  await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(orderReadCount()).toBe(2));
   expect(toast.error).toHaveBeenCalledWith("This order cannot be confirmed.");
   await waitFor(() => expect(screen.queryByRole("button", { name: CONFIRM_BUTTON })).toBeNull());
 });
@@ -85,20 +109,21 @@ it("refetches after a gateway timeout without a second copy of its sentence", as
     response: { status: 504, data: { code: "upstream_timeout", message: "The server took too long." } },
     __timeoutToastShown: true,
   });
-  getMock
-    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } })
-    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } });
+  queueOrderReads(
+    { data: { order: deliveredCodOrder() } },
+    { data: { order: deliveredCodOrder() } }
+  );
   postMock.mockRejectedValue(timeout);
 
   render(<OrderPage />);
   await confirm();
 
-  await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(orderReadCount()).toBe(2));
   expect(toast.error).not.toHaveBeenCalled();
 });
 
 it("does not refetch when the confirmation lands, and marks the order paid", async () => {
-  getMock.mockResolvedValueOnce({ data: { order: deliveredCodOrder() } });
+  queueOrderReads({ data: { order: deliveredCodOrder() } });
   postMock.mockResolvedValue({ data: { success: true } });
 
   render(<OrderPage />);
@@ -108,5 +133,5 @@ it("does not refetch when the confirmation lands, and marks the order paid", asy
     expect(toast.success).toHaveBeenCalledWith("Thank you! The order is marked as received."),
   );
   await waitFor(() => expect(screen.queryByRole("button", { name: CONFIRM_BUTTON })).toBeNull());
-  expect(getMock).toHaveBeenCalledTimes(1);
+  expect(orderReadCount()).toBe(1);
 });
