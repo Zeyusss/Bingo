@@ -106,6 +106,13 @@ it("opens the case and claims the request with it", async () => {
   // The claim and the case row both go through the transaction client.
   expect(tx.help_requests.updateMany).toHaveBeenCalledTimes(1);
   expect(tx.order_cases.create).toHaveBeenCalledTimes(1);
+  // The owner is written by the same create, so the row cannot exist without one.
+  // Delete the ownerAdminId line from the create and this assertion fails; make the
+  // pick read prisma.users instead of tx.users and it fails too, because the pick
+  // throws, the catch answers null, and the case opens unowned.
+  expect(tx.order_cases.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ ownerAdminId: "admin-1" }),
+  });
   // And the outer client writes none of it: with any of these moved out of the
   // callback, the line below it fails.
   expect(prisma.help_requests.updateMany).not.toHaveBeenCalled();

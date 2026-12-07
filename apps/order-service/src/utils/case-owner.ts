@@ -16,7 +16,10 @@ const logger = createLogger("order-service");
 /** The admins a case can be given to. Ordered by id so the pool is stable. */
 export const adminPool = async (db: any): Promise<string[]> => {
   const admins = await db.users.findMany({
-    where: { role: "admin" },
+    // An admin who cannot sign in cannot follow a case, and nothing would surface
+    // it: the case would sit with an owner who never sees it. Deleted and blocked
+    // accounts are out of the pool for the same reason they are out of the queue.
+    where: { role: "admin", isDeleted: false, isBlocked: false },
     select: { id: true },
     orderBy: { id: "asc" },
   });

@@ -37,14 +37,25 @@ beforeEach(() => {
   // only returns a row when the where carries the filter - dropping it from the
   // query makes the happy path fail for the right reason.
   prisma.users.findFirst.mockImplementation(async (args: any) =>
-    args?.where?.role === "admin" && args?.where?.id ? { id: args.where.id } : null,
+    args?.where?.role === "admin" &&
+    args?.where?.id &&
+    args?.where?.isDeleted === false &&
+    args?.where?.isBlocked === false
+      ? { id: args.where.id }
+      : null,
   );
 });
 
 // Same idea for the pool: only a query that asks for admins gets admins back.
 const adminDb = (rows: Array<{ id: string }>) => ({
   users: {
-    findMany: jest.fn(async (args: any) => (args?.where?.role === "admin" ? rows : [])),
+    findMany: jest.fn(async (args: any) =>
+      args?.where?.role === "admin" &&
+      args?.where?.isDeleted === false &&
+      args?.where?.isBlocked === false
+        ? rows
+        : [],
+    ),
   },
 });
 
@@ -135,5 +146,71 @@ describe("reassigning a case", () => {
     expect(r.status).toHaveBeenCalledWith(400);
     expect(prisma.order_cases.findUnique).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+// An admin who cannot sign in cannot follow a case, and nothing would surface it:
+// the case would sit with an owner who never sees it. The filter is the fix, so
+// the query itself is what these assert.
+describe("the pool is only admins who can still sign in", () => {
+  it("asks the pool for live admins, not every admin row", async () => {
+    const db = adminDb([{ id: "a" }]);
+    await pickCaseOwner(db, () => 0);
+    expect(db.users.findMany.mock.calls[0][0].where).toEqual({
+      role: "admin",
+      isDeleted: false,
+      isBlocked: false,
+    });
+  });
+
+  it("refuses to hand a case to an admin who cannot sign in", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      id: "a".repeat(24),
+      ownerAdminId: null,
+      status: "open",
+    });
+    const r = res();
+    const next = jest.fn();
+    await reassignCase(
+      {
+        params: { id: "a".repeat(24) },
+        body: { adminId: "e".repeat(24) },
+        user: { id: "f".repeat(24) },
+      } as any,
+      r,
+      next,
+    );
+    // The target lookup has to carry the same filter as the pool. Dropping either
+    // flag from the query leaves an admin who cannot sign in eligible, and nothing
+    // would surface it: the case would sit with an owner who never sees it.
+    expect(prisma.users.findFirst.mock.calls[0][0].where).toEqual({
+      id: "e".repeat(24),
+      role: "admin",
+      isDeleted: false,
+      isBlocked: false,
+    });
+    expect(next).not.toHaveBeenCalled();
+  });
+});
+
+// A short hex id is the failure this validation exists to prevent: it passes a
+// loose pattern, Prisma throws on the malformed ObjectId, and the catch turns a
+// promised 400 into a 500.
+describe("reassigning a case: a malformed id is a 400, not a 500", () => {
+  it("answers 400 for a hex id that is too short to be an ObjectId", async () => {
+    const r = res();
+    const next = jest.fn();
+    await reassignCase(
+      {
+        params: { id: "a".repeat(24) },
+        body: { adminId: "abc123" },
+        user: { id: "f".repeat(24) },
+      } as any,
+      r,
+      next,
+    );
+    expect(r.status).toHaveBeenCalledWith(400);
+    expect(prisma.users.findFirst).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
   });
 });

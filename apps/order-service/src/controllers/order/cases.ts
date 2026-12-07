@@ -1130,7 +1130,9 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
     if (!orderCase) return sendApiError(res, 404, "That case does not exist.");
 
     const target = await prisma.users.findFirst({
-      where: { id: adminId, role: "admin" },
+      // The same filter the pool uses: an admin who cannot sign in cannot follow
+      // the case, so handing it to one is a silent version of "nobody owns it".
+      where: { id: adminId, role: "admin", isDeleted: false, isBlocked: false },
       select: { id: true },
     });
     if (!target) return sendApiError(res, 409, "That account is not an admin, so it cannot own a case.");
