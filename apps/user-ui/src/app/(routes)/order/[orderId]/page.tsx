@@ -117,6 +117,13 @@ const page = () => {
       if (!(error as any)?.__timeoutToastShown) {
         toast.error(error?.response?.data?.message || "Could not report the problem. Try again.");
       }
+      // A failed request leaves this page not knowing what happened: the problem
+      // may already have been reported, the click may have landed before its
+      // answer was lost, or the gateway may have given up waiting on work that
+      // then completed. The order is the only thing that knows, so ask it. Without
+      // this the refusal left the page exactly as it was, so "There's a problem"
+      // stayed live and every further click bought another refusal.
+      setReloadKey((key) => key + 1);
     } finally {
       setDisputing(false);
     }

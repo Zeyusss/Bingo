@@ -2159,10 +2159,19 @@ export const orderResponse = (order: any, view: Record<string, true>): Record<st
 
 export type OrderAudience = "buyer" | "seller" | "admin";
 
-/** The columns an order page may see. `shippingAddressId` is the buyer's own. */
+/**
+ * The columns an order page may see. `shippingAddressId` is the buyer's own, and
+ * so is `deliveryDisputedAt`: it says whether a delivery case is open, which is
+ * what decides if the buyer's page still offers "There's a problem". A case
+ * opened in another tab, or by a click whose answer was lost, is only readable
+ * from here - the page's own state cannot know it. The seller and admin screens
+ * do not render it, so it stays off their projection.
+ */
 export const orderLineView = (audience: OrderAudience): Record<string, true> => ({
   ...ORDER_LINE_VIEW,
-  ...(audience === "buyer" ? { ...ORDER_SESSION_VIEW, shippingAddressId: true } : {}),
+  ...(audience === "buyer"
+    ? { ...ORDER_SESSION_VIEW, shippingAddressId: true, deliveryDisputedAt: true }
+    : {}),
 });
 
 /** The line-item fields, and the personalisation only the seller has to make. */

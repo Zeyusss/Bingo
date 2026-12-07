@@ -156,6 +156,10 @@ const runDetail = async (role: "user" | "seller" | "admin") => {
 const BUYER_KEYS = [
   "couponCode",
   "createdAt",
+  // Whether a delivery case is open: the buyer's page decides from it whether
+  // "There's a problem" is still available, so it cannot come from page state
+  // alone.
+  "deliveryDisputedAt",
   "deliveryStatus",
   "discountAmount",
   "estimatedDeliveryAt",
@@ -171,7 +175,9 @@ const BUYER_KEYS = [
   "total",
 ].sort();
 
-const STAFF_KEYS = BUYER_KEYS.filter((key) => key !== "sessionId" && key !== "shippingAddressId");
+const STAFF_KEYS = BUYER_KEYS.filter(
+  (key) => key !== "sessionId" && key !== "shippingAddressId" && key !== "deliveryDisputedAt",
+);
 
 const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 
@@ -494,7 +500,12 @@ describe("the projection itself", () => {
 
     // The query is wider than either response (it carries the ids the access
     // checks compare), so the difference is the buyer's own checkout reference.
-    expect(Object.keys(buyer).filter((key) => !(key in seller)).sort()).toEqual(["sessionId"]);
+    // The buyer's own fields: the checkout reference and whether a delivery case
+    // is open, which is what decides if the page still offers the report button.
+    expect(Object.keys(buyer).filter((key) => !(key in seller)).sort()).toEqual([
+      "deliveryDisputedAt",
+      "sessionId",
+    ]);
     expect(Object.keys(seller).sort()).toEqual(Object.keys(admin).sort());
   });
 
