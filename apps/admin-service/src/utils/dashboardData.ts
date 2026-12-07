@@ -6,6 +6,7 @@ import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils
 import { businessDayWhere, businessMonthsIn } from "@packages/utils/day-window";
 import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
+import { splitPercentages } from "@packages/utils/percent-split";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -66,23 +67,19 @@ export async function fetchDeviceUsage() {
     else if (/tablet/i.test(a.device)) counts.Tablet++;
     else if (/computer|desktop|laptop/i.test(a.device)) counts.Computer++;
   }
-  const total = counts.Phone + counts.Tablet + counts.Computer;
+  // Row 690: the three shares are split together so they add up to 100. Rounding
+  // each on its own printed 33 / 33 / 33 for three equal buckets - 99% of the
+  // visits - because three independent roundings of one total need not meet it.
+  // A total of 0 gives three zeros, not an invented 100.
+  const [phone, tablet, computer] = splitPercentages([
+    counts.Phone,
+    counts.Tablet,
+    counts.Computer,
+  ]);
   return [
-    {
-      id: "Phone",
-      label: "Phone",
-      value: total ? Math.round((counts.Phone / total) * 100) : 0,
-    },
-    {
-      id: "Tablet",
-      label: "Tablet",
-      value: total ? Math.round((counts.Tablet / total) * 100) : 0,
-    },
-    {
-      id: "Computer",
-      label: "Computer",
-      value: total ? Math.round((counts.Computer / total) * 100) : 0,
-    },
+    { id: "Phone", label: "Phone", value: phone },
+    { id: "Tablet", label: "Tablet", value: tablet },
+    { id: "Computer", label: "Computer", value: computer },
   ];
 }
 
