@@ -21,6 +21,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
+import { orderRef } from "./help-request-answer";
 import {
   isDuplicateKey,
   isWriteConflict,
@@ -98,6 +99,66 @@ const tellBuyerAboutTheDecision = async (
   } catch (error: any) {
     logger.warning(
       `Could not tell user ${orderCase.userId} that order ${orderCase.orderId} was decided: ${error?.message || error}`,
+    );
+  }
+};
+
+/**
+ * The seller hears the same decision, because they are a party to it.
+ *
+ * The decision used to reach the buyer and nobody else: the seller learned that
+ * money had been refunded on their order by finding it in their balance, with no
+ * sentence saying why. The case is between the two of them, so both are told.
+ *
+ * Best effort on purpose, like the buyer's notice: a shop that cannot be read, or
+ * a notice that cannot be written, must not turn a recorded decision into an
+ * error an admin would retry.
+ */
+const tellSellerAboutTheDecision = async (
+  orderCase: { orderId: string; shopId?: string | null },
+  outcome: string,
+  amountMinor: number,
+  refundStatus: string,
+) => {
+  if (!orderCase.shopId) return;
+  const ref = orderRef(orderCase.orderId);
+  const amount = (amountMinor / 100).toFixed(2);
+  let title: string;
+  let message: string;
+  if (outcome === "replacement") {
+    title = "A case on your order was decided";
+    message = `A replacement was agreed for order ${ref}. No money was refunded.`;
+  } else if (outcome === "no_refund") {
+    title = "A case on your order was decided";
+    message = `The case on order ${ref} was reviewed and decided with no refund.`;
+  } else if (refundStatus === "manual_pending") {
+    title = "A case on your order was decided";
+    message = `A refund of ${amount} EGP was agreed for order ${ref}, and it is paid out to the buyer by hand. No action is needed from you.`;
+  } else {
+    title = "A case on your order was decided";
+    message = `A refund of ${amount} EGP was agreed for order ${ref}. No action is needed from you.`;
+  }
+  try {
+    const shop = await prisma.shops.findUnique({
+      where: { id: String(orderCase.shopId) },
+      select: { sellerId: true },
+    });
+    if (!shop?.sellerId) {
+      logger.warning(`Case on order ${orderCase.orderId} was decided and its shop has no seller to tell.`);
+      return;
+    }
+    await prisma.notifications.create({
+      data: {
+        title,
+        message,
+        creatorId: String(shop.sellerId),
+        receiverId: String(shop.sellerId),
+        redirect_link: "/dashboard/orders",
+      },
+    });
+  } catch (error: any) {
+    logger.warning(
+      `Could not tell the seller of order ${orderCase.orderId} that its case was decided: ${error?.message || error}`,
     );
   }
 };
@@ -682,6 +743,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     check.refunds ? check.amountMinor : 0,
     refundStatus,
     order.paymentMethod,
+  );
+  await tellSellerAboutTheDecision(
+    existing,
+    input.outcome,
+    check.refunds ? check.amountMinor : 0,
+    refundStatus,
   );
   return { ok: true, alreadyDecided: false, amountMinor: check.amountMinor, refundStatus };
 };

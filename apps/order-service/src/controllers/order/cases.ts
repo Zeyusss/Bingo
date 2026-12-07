@@ -27,6 +27,7 @@ import {
   recordHelpAnswer,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { escalateCaseToAdmin } from "../../utils/case-escalation";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const logger = createLogger("order-service");
@@ -162,8 +163,9 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
  *
  * The seller is told about a request by a notification that points here (row
  * 484): a notice with nowhere to answer from is a notice the seller can only
- * read. "Open" means no answer yet and no case on it - once the buyer has opened
- * a case, the request has left the seller's hands.
+ * read. "Open" means no answer yet. A case on the request does not take it off
+ * this list: the case is waiting on the same answer, and hiding the request from
+ * the only person who can give it is what let the sweep call a seller silent.
  */
 export const listSellerHelpRequests = async (req: any, res: Response, next: NextFunction) => {
   try {
@@ -173,7 +175,7 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
     const requests = await prisma.help_requests.findMany({
       where: {
         shopId: shop.id,
-        AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
+        AND: [unset("sellerFirstReplyAt")],
       },
       orderBy: { createdAt: "desc" },
       take: 50,
@@ -211,6 +213,50 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
 };
 
 /**
+ * The seller's answer hands an open case back to a person.
+ *
+ * A case sits at awaiting_seller while its clock runs, and the sweep escalates the
+ * ones that reach the end of it. The seller answering is the case leaving that
+ * state, so the answer moves it to open - the status the sweep never decides and
+ * an admin does - and records why on the case itself.
+ *
+ * The condition is the field it sets, the same way every other claim in this file
+ * works: a case decided in the meantime is not moved back to open, and a second
+ * answer from the same seller finds nothing at awaiting_seller and writes nothing.
+ */
+const handCaseBackAfterAnswer = async (
+  tx: any,
+  input: { helpRequestId: string; sellerId: string; answer: string; now: Date },
+) => {
+  const openCase = await tx.order_cases.findFirst({
+    where: { helpRequestId: input.helpRequestId, status: "awaiting_seller", AND: [unset("decidedAt")] },
+    select: { id: true },
+  });
+  if (!openCase) return;
+  const moved = await tx.order_cases.updateMany({
+    where: { id: openCase.id, status: "awaiting_seller", AND: [unset("decidedAt")] },
+    // sellerAnsweredAt is what the sweep's second pass reads: open is a status its
+    // due-seller pass never looks at, so an answered case has to be findable by
+    // something, or it waits for an admin who was never told.
+    data: { status: "open", sellerAnsweredAt: input.now },
+  });
+  if (moved.count !== 1) return;
+  await tx.case_events.create({
+    data: {
+      caseId: openCase.id,
+      at: input.now,
+      actorType: "seller",
+      actorId: input.sellerId,
+      kind: "seller_answered",
+      fromStatus: "awaiting_seller",
+      toStatus: "open",
+      reasonCode: "seller_answered",
+      note: `the seller answered "${input.answer}" on the request; the case waits for an admin`,
+    },
+  });
+};
+
+/**
  * The seller accepts or declines a help request.
  *
  * The answer is a line in the pair's own conversation (see
@@ -241,8 +287,16 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     if (!helpRequest || helpRequest.shopId !== shop.id) {
       return sendApiError(res, 404, "Help request not found.");
     }
-    if (helpRequest.caseOpenedAt) {
-      return sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.");
+    // A decided case has nothing left to answer. The claim below stopped checking
+    // caseOpenedAt, which is right, but nothing else checks the case's own state -
+    // so an answer on a decided case would record, tell the buyer the seller
+    // answered, and move nothing.
+    const caseOnRequest = await prisma.order_cases.findFirst({
+      where: { helpRequestId: helpRequest.id },
+      orderBy: { openedAt: "desc" },
+    });
+    if (caseOnRequest && (caseOnRequest.status === "decided" || caseOnRequest.status === "closed")) {
+      return sendApiError(res, 409, "This case has already been decided, so there is nothing left to answer here.");
     }
 
     const now = new Date();
@@ -275,12 +329,15 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
         const claim = await tx.help_requests.updateMany({
           where: {
             id: helpRequest.id,
-            AND: [unset("sellerFirstReplyAt"), unset("caseOpenedAt")],
+            // The case flag is not a condition here. A case on the request is
+            // what waits for this answer, so excluding it made the one person who
+            // could end the wait the one person who could not answer.
+            AND: [unset("sellerFirstReplyAt")],
           },
           data: { sellerFirstReplyAt: now },
         });
         if (claim.count === 0) return null;
-        return recordHelpAnswer(tx, {
+        const answered = await recordHelpAnswer(tx, {
           helpRequest: {
             id: helpRequest.id,
             orderId: helpRequest.orderId,
@@ -292,6 +349,17 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
           now,
           conversation,
         });
+        // The answer is the thing the case was waiting for, so the case leaves
+        // awaiting_seller in the same transaction. A case still sitting there
+        // would be escalated for a seller who answered, and the escalation is for
+        // one who did not.
+        await handCaseBackAfterAnswer(tx, {
+          helpRequestId: helpRequest.id,
+          sellerId: String(sellerId),
+          answer,
+          now,
+        });
+        return answered;
       });
     } catch (error: any) {
       // A write conflict is a lost claim, not a failure. Everything else is a
@@ -315,9 +383,6 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       // Deleted between the read above and the claim: the request is gone, and
       // that is the same answer the pre-read would have given.
       if (!after) return sendApiError(res, 404, "Help request not found.");
-      if (after.caseOpenedAt) {
-        return sendApiError(res, 409, "The buyer has opened a case, so there is nothing left to answer here.");
-      }
       if (after.sellerFirstReplyAt) {
         return sendApiError(res, 409, "This request was already answered.");
       }
@@ -335,6 +400,34 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     logger.info(
       `Help request ${helpRequest.id} on order ${helpRequest.orderId}: seller ${sellerId} answered "${answer}".`,
     );
+
+    // The case left awaiting_seller, so somebody has to be told it needs them.
+    // After the commit, deliberately: a notice that cannot be written must not
+    // roll back an answer the seller gave. The lease makes the retry safe, and the
+    // sweep's second pass is what picks it up if this fails.
+    try {
+      const answeredCase = await prisma.order_cases.findFirst({
+        where: { helpRequestId: helpRequest.id, status: "open", AND: [unset("escalatedAt")] },
+      });
+      if (answeredCase) {
+        const escalation = await escalateCaseToAdmin({
+          db: prisma,
+          orderCase: answeredCase,
+          now,
+          runId: `seller-answer ${helpRequest.id}`,
+          kind: "seller_answered",
+        });
+        if (!escalation.ok) {
+          logger.warning(
+            `Help request ${helpRequest.id}: the seller answered and the case could not be handed to an admin yet (${escalation.reason}); the sweep retries.`,
+          );
+        }
+      }
+    } catch (error: any) {
+      logger.error(
+        `Help request ${helpRequest.id}: the seller answered and telling an admin threw: ${error?.message || error}`,
+      );
+    }
 
     return res.status(200).json({
       answered: answer,

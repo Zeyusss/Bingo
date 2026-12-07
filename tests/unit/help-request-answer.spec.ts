@@ -18,6 +18,10 @@ const prisma: any = {
   participant: { createMany: jest.fn(), deleteMany: jest.fn() },
   message: { create: jest.fn() },
   notifications: { create: jest.fn() },
+  // The answer can move an open case back to a person, so the case tables are
+  // part of this transaction too.
+  order_cases: { findFirst: jest.fn(), updateMany: jest.fn() },
+  case_events: { create: jest.fn() },
 };
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
@@ -74,6 +78,10 @@ beforeEach(() => {
   prisma.conversationGroup.findFirst.mockResolvedValue({ id: "conv-1" });
   prisma.message.create.mockResolvedValue({ id: "msg-1" });
   prisma.notifications.create.mockResolvedValue({ id: "note-1" });
+  // No case unless a test asks for one.
+  prisma.order_cases.findFirst.mockResolvedValue(null);
+  prisma.order_cases.updateMany.mockResolvedValue({ count: 1 });
+  prisma.case_events.create.mockResolvedValue({ id: "event-1" });
   prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
 });
 
@@ -155,15 +163,61 @@ it("does not answer a request twice: the claim is what makes one line", async ()
   expect(res.status).toHaveBeenCalledWith(409);
 });
 
-it("does not answer a request whose buyer has opened a case", async () => {
+it("answers a request whose buyer has opened a case, and hands the case back to a person", async () => {
+  // The case was waiting on this answer. Refusing it here made the one person who
+  // could end the wait the one person who could not answer - and the sweep then
+  // called them silent 48 hours later.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+  prisma.order_cases.findFirst.mockResolvedValue({ id: "case-1" });
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
 
-  expect(prisma.message.create).not.toHaveBeenCalled();
-  expect(prisma.help_requests.updateMany).not.toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(409);
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.message.create).toHaveBeenCalledTimes(1);
+
+  // The claim no longer excludes a request with a case on it.
+  const claimWhere = prisma.help_requests.updateMany.mock.calls[0][0].where;
+  expect(JSON.stringify(claimWhere)).not.toContain("caseOpenedAt");
+
+  // And the case leaves awaiting_seller, conditioned on the field it sets.
+  const move = prisma.order_cases.updateMany.mock.calls[0][0];
+  expect(move.where).toEqual({ id: "case-1", status: "awaiting_seller", AND: [expect.anything()] });
+  // sellerAnsweredAt is the marker the sweep's second pass reads.
+  expect(move.data).toEqual({ status: "open", sellerAnsweredAt: expect.any(Date) });
+  const event = prisma.case_events.create.mock.calls[0][0].data;
+  expect(event).toMatchObject({
+    caseId: "case-1",
+    kind: "seller_answered",
+    actorType: "seller",
+    actorId: "seller-1",
+    fromStatus: "awaiting_seller",
+    toStatus: "open",
+  });
+});
+
+it("writes nothing about a case when the request has none", async () => {
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
+  expect(prisma.case_events.create).not.toHaveBeenCalled();
+});
+
+it("leaves a case alone when another writer decided it first", async () => {
+  // The move is conditioned on awaiting_seller and an undecided case, so a case
+  // decided between the read and the write is not dragged back to open.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+  prisma.order_cases.findFirst.mockResolvedValue({ id: "case-1" });
+  prisma.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.case_events.create).not.toHaveBeenCalled();
 });
 
 // The row is only written when its transaction commits, so a test can ask what
@@ -265,10 +319,10 @@ it("lists only the seller's own unanswered requests, with the order reference", 
 
   const where = prisma.help_requests.findMany.mock.calls[0][0].where;
   expect(where.shopId).toBe("shop-1");
-  // Open means unanswered and no case: once a case is open it has left the
-  // seller's hands.
+  // Open means unanswered. A case on the request does not take it off this list:
+  // the case is waiting on the same answer.
   expect(JSON.stringify(where)).toContain("sellerFirstReplyAt");
-  expect(JSON.stringify(where)).toContain("caseOpenedAt");
+  expect(JSON.stringify(where)).not.toContain("caseOpenedAt");
 
   const body = res.json.mock.calls[0][0];
   expect(body.requests[0]).toMatchObject({

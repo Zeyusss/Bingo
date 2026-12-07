@@ -213,7 +213,9 @@ describe("the status machine does not lie", () => {
     ["decided", "awaiting_seller", false],
     ["closed", "decided", false],
     ["open", "closed", false],
-    ["awaiting_seller", "open", false],
+    // The seller answering is what awaiting_seller was waiting for, and the case
+    // goes back in front of a person - the status the sweep never decides.
+    ["awaiting_seller", "open", true],
   ])("%s to %s is %s", (from, to, allowed) => {
     expect(canTransition(from, to)).toBe(allowed);
   });

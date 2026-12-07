@@ -15,6 +15,8 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn() },
     case_events: { create: jest.fn() },
     notifications: { create: jest.fn() },
+    // The seller's copy of the decision is resolved through their shop.
+    shops: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
@@ -852,5 +854,37 @@ describe("the freeze has one writer", () => {
       where: { id: "order-1" },
       data: { fundsFrozenAt: null, openCaseId: null },
     });
+  });
+});
+
+// The case is between the buyer and the seller, so both hear the decision. The
+// seller used to learn about a refund on their order by finding it in their
+// balance, with no sentence saying why.
+describe("the seller hears the decision too", () => {
+  it("tells the buyer and the seller, each in their own words", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, shopId: "shop-1" });
+    prisma.shops.findUnique.mockResolvedValue({ sellerId: "seller-1" });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    const notices = prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data);
+    expect(notices.map((notice: any) => notice.receiverId)).toEqual(["buyer-1", "seller-1"]);
+    // The seller is not told to watch their statement: the money is the buyer's.
+    expect(notices[1].message).toContain("A refund of 80.00 EGP was agreed for order");
+    expect(notices[1].message).toContain("No action is needed from you");
+    expect(notices[1].redirect_link).toBe("/dashboard/orders");
+  });
+
+  it("records the decision even when the shop cannot be read", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, shopId: "shop-1" });
+    prisma.shops.findUnique.mockRejectedValue(new Error("mongo is down"));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // A notice that cannot be written must not turn a recorded decision into an
+    // error an admin would retry.
+    expect(result).toMatchObject({ ok: true });
+    expect(prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.receiverId)).toEqual(["buyer-1"]);
   });
 });

@@ -286,7 +286,11 @@ const TRANSITIONS: Record<CaseStatus, CaseStatus[]> = {
   // asking again from awaiting_seller is allowed: it resets the due date, which
   // is what an admin chasing a silent seller does.
   open: ["awaiting_seller", "decided"],
-  awaiting_seller: ["awaiting_seller", "decided"],
+  // The seller answering is what awaiting_seller was waiting for, and it puts the
+  // case back in front of a person: "open" is the status the sweep never decides
+  // and an admin does. Asking again from here is still allowed, because a seller
+  // can answer twice and an admin can still chase.
+  awaiting_seller: ["awaiting_seller", "open", "decided"],
   // Reopening is an admin action on new facts, and it goes back to open.
   decided: ["closed", "open"],
   closed: ["open"],

@@ -1028,6 +1028,22 @@ model order_cases {
   // asking again (order_refund_blocked, nothing_left). The case then waits for a
   // person instead of taking a slot on every page.
   sweepGaveUpAt     DateTime?
+  // When the seller's clock ran out and the sweep handed the case to an admin
+  // instead of deciding it. The stamp is what keeps the next run from telling the
+  // admin again, and the reason says what the clock was. A case is never decided
+  // by a machine: a seller who was never told cannot be silent.
+  escalatedAt       DateTime?
+  escalatedReason   String?
+  // The claim taken before an admin is told, and when it runs out. A lease rather
+  // than a stamp written after the notice: a give-back is most likely to fail
+  // exactly when the notice failed, being the same database, and that leaves a
+  // case stamped, unnoticed and skipped by the sweep forever. A lease duplicates a
+  // notice after a crash, and a duplicate is recoverable while silence is not.
+  escalationLeaseUntil DateTime?
+  // Set when a seller's answer moved this case out of awaiting_seller. The sweep's
+  // second pass reads it: a case that reached open on an answer still has to reach
+  // a person, and open is a status the due-seller pass never looks at.
+  sellerAnsweredAt  DateTime?
   sweepGaveUpReason String?
   updatedAt         DateTime  @updatedAt
 
@@ -1052,6 +1068,7 @@ model case_events {
   actorType  String
   actorId    String?
   // opened | admin_requested | seller_answered | decision | auto_decision |
+  // escalated |
   // refund_issued | refund_failed | refund_attributed | refund_over_total |
   // refund_settled | reservation_release_skipped | reopened | closed
   kind       String

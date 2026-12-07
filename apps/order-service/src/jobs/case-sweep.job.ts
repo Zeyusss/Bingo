@@ -1,9 +1,9 @@
 // Two sweeps that keep the case record true without a person awake.
 //
-// 1. A seller who says nothing for 48 hours loses the case in the buyer's favour.
-//    The decision goes through decideCase, so it is claimed, refunded and
-//    recorded exactly like an admin's decision, and an admin can still override it
-//    afterwards.
+// 1. A seller's 48 hours running out escalates the case to a person. It does not
+//    decide it. A machine cannot know whether the seller was told, and a seller
+//    who was never notified cannot be silent - so the clock ends in a notification
+//    to an admin, stamped on the case so it happens once, and a person decides.
 // 2. The frozen state is repaired in both directions: an order still marked frozen
 //    whose case is decided or closed is released, and an open case whose order was
 //    never frozen gets its freeze. That pair is what stops an order sitting frozen
@@ -18,7 +18,8 @@ import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
-import { decideCase, setFundsFrozen } from "../utils/case-decision";
+import { setFundsFrozen } from "../utils/case-decision";
+import { escalateCaseToAdmin } from "../utils/case-escalation";
 import { escalateReconciliation } from "../utils/reconciliation-queue";
 import {
   HELP_NOTIFY_RETRY_AFTER_MS,
@@ -65,21 +66,6 @@ export const autoDecideOrder = () => [
 ];
 
 /**
- * The refusals that are permanent for the ask this sweep makes.
- *
- * decideCase answers `order_refund_blocked` when the money on the order cannot be
- * refunded at all - under a bank dispute, already refunded, a hand settlement in
- * progress, or a payment that cannot be attributed to an order - and
- * `nothing_left` when there is no refundable amount left. The sweep only ever asks
- * for a full refund, so trying either again on the next run cannot change the
- * answer: the case needs a person to decide it as no refund or a replacement.
- *
- * Every other refusal is retried: a case can be busy, mid-transition, or waiting
- * on a freeze this same sweep repairs.
- */
-export const AUTO_DECIDE_GIVE_UP = ["order_refund_blocked", "nothing_left"];
-
-/**
  * The claim taken before a decision is attempted.
  *
  * It carries the attempt count the run read, so two runs cannot both count the
@@ -105,9 +91,26 @@ export const autoDecideWhere = (now: Date) => ({
   fundsFrozenAt: { not: null },
   // A plain `decidedAt: null` matches nothing on Mongo when the column was never
   // written, which is every open case. Both arms are needed, through unset().
-  // A case the sweep has given up on is not asked again: its refusal is permanent
-  // for a full refund, and retrying it only spends a slot on every page.
-  AND: [unset("decidedAt"), unset("sweepGaveUpAt")],
+  // Cases the old sweep stamped as given up stay out: that stamp meant a full
+  // refund could never apply to them, and asking a machine again cannot change
+  // that. An escalated case has already reached a person, and telling them twice
+  // is how a queue stops being read.
+  AND: [unset("decidedAt"), unset("sweepGaveUpAt"), unset("escalatedAt")],
+});
+
+/**
+ * Cases a seller answered, which left awaiting_seller and therefore left the
+ * page the due-seller pass reads.
+ *
+ * A case that reaches open on an answer still needs a person, and nothing else
+ * tells one: without this pass the seller's answer replaces "refunded by a timer"
+ * with "waiting for an admin who was never told". The marker is a positive range
+ * test rather than `not: null`, which does not match an absent field on Mongo.
+ */
+export const answeredCaseWhere = (now: Date) => ({
+  status: "open",
+  sellerAnsweredAt: { gte: new Date(0) },
+  AND: [unset("decidedAt"), unset("escalatedAt")],
 });
 
 /** Orders still marked frozen whose case is no longer open. */
@@ -129,7 +132,8 @@ export const missingFreezeWhere = () => ({
 
 export type SweepResult = {
   runId: string;
-  decided: string[];
+  /** Cases handed to an admin this run, because the seller's clock ran out. */
+  escalated: string[];
   refused: Array<{ caseId: string; reason: string }>;
   released: string[];
   frozen: string[];
@@ -142,13 +146,26 @@ export const runCaseSweep = async (input: {
   prisma?: any;
   now?: Date;
   runId?: string;
-  decide?: typeof decideCase;
+  escalate?: (input: {
+    db: any;
+    orderCase: any;
+    now: Date;
+    runId: string;
+    kind?: "seller_clock_expired" | "seller_answered";
+  }) => Promise<{ ok: boolean; reason?: string }>;
 } = {}): Promise<SweepResult> => {
   const db = input.prisma ?? prisma;
   const now = input.now ?? new Date();
   const runId = input.runId ?? randomUUID();
-  const decide = input.decide ?? decideCase;
-  const result: SweepResult = { runId, decided: [], refused: [], released: [], frozen: [], failed: [] };
+  const escalate = input.escalate ?? escalateCaseToAdmin;
+  const result: SweepResult = {
+    runId,
+    escalated: [],
+    refused: [],
+    released: [],
+    frozen: [],
+    failed: [],
+  };
 
   const due = await db.order_cases.findMany({
     where: autoDecideWhere(now),
@@ -188,50 +205,50 @@ export const runCaseSweep = async (input: {
     }
 
     // One case that throws must not take the rest of the run with it: the freeze
-    // repairs below matter even when a decision cannot be made.
-    const decision = await decide({
-      caseId: orderCase.id,
-      actorId: "system",
-      actorType: "system",
-      outcome: "full_refund",
-      reasonCode: "seller_silent",
-      // Which sweep run decided it, so a bad sweep is traceable to the run that
-      // produced it rather than to "the job" in general.
-      note: `sweep run ${runId}`,
-      auto: true,
+    // repairs below matter even when a case cannot be escalated.
+    //
+    // What used to be here was an automatic full refund for a "silent" seller. It
+    // fired on a timer, refunded in full, and told nobody but the buyer - while the
+    // seller could not answer at all (the answer route and the seller's own list
+    // both hid a request once its case opened). A clock that ends in money moving
+    // has to end at a person.
+    const escalation = await escalate({
+      db,
+      orderCase,
       now,
+      runId,
     }).catch((error: any) => ({
       ok: false as const,
-      code: 409 as const,
-      reason: "decision_threw",
+      reason: "escalation_threw",
       message: String(error?.message || error),
     }));
-    if (decision.ok) {
-      result.decided.push(orderCase.id);
-      logger.info(`[case-sweep] run ${runId} decided ${orderCase.id} for the buyer after seller silence`);
+    if (escalation.ok) {
+      result.escalated.push(orderCase.id);
     } else {
-      result.refused.push({ caseId: orderCase.id, reason: decision.reason });
-      logger.warning(`[case-sweep] run ${runId} left ${orderCase.id} alone: ${decision.reason}`);
-      // A refusal that cannot change on its own is recorded on the case, so the
-      // page stops coming back to it and the next person to open it can see why
-      // the sweep stopped asking.
-      if (AUTO_DECIDE_GIVE_UP.includes(decision.reason)) {
-        try {
-          await db.order_cases.updateMany({
-            where: { id: orderCase.id, AND: [unset("sweepGaveUpAt")] },
-            data: { sweepGaveUpAt: now, sweepGaveUpReason: decision.reason },
-          });
-          logger.warning(
-            `[case-sweep] run ${runId} gave up on ${orderCase.id}: ${decision.reason} cannot change by asking again; it needs a person to decide it as no refund or a replacement.`,
-          );
-        } catch (giveUpError: any) {
-          result.failed.push({
-            id: orderCase.id,
-            step: "give-up",
-            error: String(giveUpError?.message || giveUpError),
-          });
-        }
-      }
+      result.refused.push({ caseId: orderCase.id, reason: escalation.reason ?? "escalation_failed" });
+      logger.error(
+        `[case-sweep] run ${runId} could not escalate ${orderCase.id}: ${escalation.reason}. It is still awaiting a person; the next run tries again.`,
+      );
+    }
+  }
+
+  // The second pass: cases a seller answered. Same escalation, different sentence.
+  const answered = await db.order_cases.findMany({
+    where: answeredCaseWhere(now),
+    orderBy: { sellerAnsweredAt: "asc" },
+    take: AUTO_DECIDE_BATCH,
+  });
+  for (const orderCase of answered) {
+    const escalation = await escalate({ db, orderCase, now, runId, kind: "seller_answered" }).catch(
+      (error: any) => ({ ok: false as const, reason: "escalation_threw", message: String(error?.message || error) }),
+    );
+    if (escalation.ok) {
+      result.escalated.push(orderCase.id);
+    } else {
+      result.refused.push({ caseId: orderCase.id, reason: escalation.reason ?? "escalation_failed" });
+      logger.error(
+        `[case-sweep] run ${runId} could not hand answered case ${orderCase.id} to an admin: ${escalation.reason}. The next run tries again.`,
+      );
     }
   }
 
@@ -297,7 +314,7 @@ export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () =
   try {
     const result = await runCaseSweep();
     if (
-      result.decided.length ||
+      result.escalated.length ||
       result.released.length ||
       result.frozen.length ||
       result.refused.length ||
