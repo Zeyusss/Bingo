@@ -97,10 +97,7 @@ import redis from "@packages/libs/redis";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { sendEmail } from "@packages/mail";
 import { stripe, logger as sharedLogger } from "../../apps/order-service/src/controllers/order/shared";
-import {
-  RECEIPT_REMINDER_LOST_TITLE,
-  settlePendingRefund,
-} from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
 import {
   cancelOrder,
@@ -609,16 +606,13 @@ const deliveredOrder = {
   deliveryConfirmReminderSentAt: null,
 };
 
-describe("row 603: the receipt-reminder rollback is read, not swallowed", () => {
-  it("raises a person when the stamp cannot be rolled back", async () => {
-    // The assertion that carries the behaviour: an admin notification exists,
-    // because the buyer will be confirmed at day 7 without ever being asked and
-    // nothing in the sweep can undo that.
+describe("row 603: the receipt reminder is stamped only after it is sent", () => {
+  it("leaves the stamp off when the reminder never landed, so the next run sends it again", async () => {
+    // The contract that replaced the rollback: a stamp is the promise that the
+    // buyer was asked, so a send that failed may not write one. There is nothing
+    // to roll back, and nothing is lost.
     db.orders.findMany.mockResolvedValue([deliveredOrder]);
-    db.orders.updateMany.mockImplementation(async (args: any) => {
-      if (args?.data?.deliveryConfirmReminderSentAt === null) throw new Error("write conflict");
-      return { count: 1 };
-    });
+    db.orders.updateMany.mockImplementation(async () => ({ count: 1 }));
     db.notifications.create.mockImplementation(async (args: any) => {
       if (args?.data?.title === "Did your order arrive?") throw new Error("notification write failed");
       return {};
@@ -626,34 +620,26 @@ describe("row 603: the receipt-reminder rollback is read, not swallowed", () => 
 
     await receiptJob();
 
-    const alert = db.notifications.create.mock.calls
-      .map((call: any[]) => call[0].data)
-      .find((data: any) => data.title === RECEIPT_REMINDER_LOST_TITLE);
-    expect(alert).toBeDefined();
-    expect(alert.receiverId).toBe("admin-1");
+    const stamps = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((args: any) => args?.data && "deliveryConfirmReminderSentAt" in args.data);
+    expect(stamps).toEqual([]);
+    expect(log.error).toHaveBeenCalledWith(
+      expect.stringContaining("nothing was stamped, so the next run sends it again"),
+    );
   });
 
-  it("says nothing to a person when there was nothing to roll back", async () => {
-    // Count 0 means the order is no longer Pending, and the day-7 auto-confirm
-    // only claims a Pending order: the buyer is not going to be confirmed unasked.
+  it("stamps the reminder once it has landed", async () => {
     db.orders.findMany.mockResolvedValue([deliveredOrder]);
-    db.orders.updateMany.mockImplementation(async (args: any) => {
-      if (args?.data?.deliveryConfirmReminderSentAt === null) return { count: 0 };
-      return { count: 1 };
-    });
-    db.notifications.create.mockImplementation(async (args: any) => {
-      if (args?.data?.title === "Did your order arrive?") throw new Error("notification write failed");
-      return {};
-    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    db.notifications.create.mockResolvedValue({});
 
     await receiptJob();
 
-    const alert = db.notifications.create.mock.calls
-      .map((call: any[]) => call[0].data)
-      .find((data: any) => data.title === RECEIPT_REMINDER_LOST_TITLE);
-    expect(alert).toBeUndefined();
-    expect(log.info).toHaveBeenCalledWith(
-      expect.stringContaining("no longer Pending, so the day-7 auto-confirm will not reach it"),
-    );
+    const stamp = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data && "deliveryConfirmReminderSentAt" in args.data);
+    expect(stamp?.data.deliveryConfirmReminderSentAt).toBeInstanceOf(Date);
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("Sent receipt reminder"));
   });
 });

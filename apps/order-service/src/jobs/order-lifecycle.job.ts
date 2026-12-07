@@ -790,52 +790,38 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
             logger.info(`[order-lifecycle] Auto-confirmed receipt for COD order ${order.id} 7 days after delivery.`);
           }
         } else if (deliveredMs >= RECEIPT_REMINDER_AFTER_MS && !order.deliveryConfirmReminderSentAt) {
+          // The reminder is sent before its stamp is written. The stamp used to
+          // come first and be put back when the send failed, and a rollback that
+          // failed itself left it in place: no later run sent the reminder, and at
+          // day 7 the order was confirmed without the buyer ever being asked. In
+          // this order a failed send leaves nothing to roll back and the next run
+          // tries again. The cost is the other mistake - a send that lands whose
+          // stamp then fails to write sends a second reminder - and a duplicate
+          // reminder is the smaller harm of the two.
+          try {
+            await prisma.notifications.create({
+              data: {
+                title: 'Did your order arrive?',
+                message: `Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will be marked as received automatically.`,
+                creatorId: order.userId,
+                receiverId: order.userId,
+                redirect_link: `/order/${order.id}`,
+              },
+            });
+          } catch (notifyError) {
+            // Nothing was stamped, so this is a reminder that will be tried again
+            // rather than one that was lost.
+            logger.error(
+              `[order-lifecycle] Receipt reminder for COD order ${order.id} failed; nothing was stamped, so the next run sends it again: ${notifyError}`,
+            );
+            continue;
+          }
           const stamped = await prisma.orders.updateMany({
             where: { id: order.id, AND: [unset('deliveryConfirmReminderSentAt')] },
             data: { deliveryConfirmReminderSentAt: new Date() },
           });
           if (claimedReminder(stamped)) {
-            try {
-              await prisma.notifications.create({
-                data: {
-                  title: 'Did your order arrive?',
-                  message: `Order ${order.id} was delivered a few days ago. Please confirm you received it, or tell us if there is a problem. If we do not hear from you, it will be marked as received automatically.`,
-                  creatorId: order.userId,
-                  receiverId: order.userId,
-                  redirect_link: `/order/${order.id}`,
-                },
-              });
-              logger.info(`[order-lifecycle] Sent receipt reminder for COD order ${order.id}.`);
-            } catch (notifyError) {
-              // The stamp is only there to stop a second reminder; if the
-              // notification never landed, put it back so the next run tries
-              // again. Otherwise the buyer is auto-confirmed at day 7 without
-              // ever being asked. The count says which of the two happened: a
-              // rollback that matched no row has nothing to roll back (the
-              // auto-confirm only claims a Pending order, so a row that is no
-              // longer Pending will not be confirmed unasked), and a rollback
-              // that failed leaves the stamp in place and needs a person.
-              const rolledBack = await prisma.orders
-                .updateMany({
-                  where: { id: order.id, status: 'Pending' },
-                  data: { deliveryConfirmReminderSentAt: null },
-                })
-                .catch((rollbackError: any) => {
-                  logger.error(
-                    `[order-lifecycle] Receipt reminder for COD order ${order.id} failed and its stamp could not be rolled back; the buyer may be auto-confirmed at day 7 without being asked: ${rollbackError}`,
-                  );
-                  return null;
-                });
-              if (rolledBack && rolledBack.count === 0) {
-                logger.info(
-                  `[order-lifecycle] Receipt reminder for COD order ${order.id} failed; the order is no longer Pending, so the day-7 auto-confirm will not reach it and there is nothing to roll back.`,
-                );
-              }
-              if (!rolledBack) {
-                await alertReceiptReminderLost(order.id);
-              }
-              logger.error(`[order-lifecycle] Receipt reminder for COD order ${order.id} failed; will retry next run: ${notifyError}`);
-            }
+            logger.info(`[order-lifecycle] Sent receipt reminder for COD order ${order.id}.`);
           }
         }
       } catch (orderError) {
@@ -907,37 +893,6 @@ export const alertRefundJobFailure = async (message: string) => {
     logger.info(`[order-lifecycle] Told admin ${adminUser.id}: ${REFUND_JOB_ALERT_TITLE}.`);
   } catch (notifyError) {
     logger.error(`[order-lifecycle] Could not alert the admin about the refund job: ${notifyError}`);
-  }
-};
-
-// The receipt reminder is stamped before it is sent, and its stamp is put back
-// when the notification fails. If that rollback cannot be written the stamp
-// stays: no later run sends the reminder, and at day 7 the order is confirmed
-// without the buyer ever being asked. Nothing in the sweep can repair that - the
-// row no longer says a reminder is owed - so a person has to ask the buyer.
-export const RECEIPT_REMINDER_LOST_TITLE = 'A delivery confirmation was never asked for';
-
-export const alertReceiptReminderLost = async (orderId: string) => {
-  try {
-    const adminUser = await adminRecipient(logger);
-    if (!adminUser) {
-      logger.error(
-        `[order-lifecycle] Order ${orderId}: its receipt reminder never reached the buyer and its stamp could not be rolled back, and no admin account exists to tell. It will be confirmed automatically at day 7.`,
-      );
-      return;
-    }
-    await prisma.notifications.create({
-      data: {
-        title: RECEIPT_REMINDER_LOST_TITLE,
-        message: `Order ${orderId} was delivered, but the message asking the buyer whether it arrived was never sent and the order no longer looks like it owes one. At day 7 it is marked received automatically. Ask the buyer yourself before then.`,
-        creatorId: adminUser.id,
-        receiverId: adminUser.id,
-        redirect_link: `/dashboard/orders`,
-      },
-    });
-    logger.info(`[order-lifecycle] Told admin ${adminUser.id} that order ${orderId} will be auto-confirmed without the buyer being asked.`);
-  } catch (notifyError) {
-    logger.error(`[order-lifecycle] Could not alert the admin about the lost receipt reminder for order ${orderId}: ${notifyError}`);
   }
 };
 
