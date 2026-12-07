@@ -1,7 +1,7 @@
 import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import type { ResolvedCartLine } from "./resolve-cart-pricing";
-import { sumLineAmounts } from "./money";
+import { sumLineAmounts, toPiastres } from "./money";
 
 export interface ValidatedCoupon {
   code: string;
@@ -112,7 +112,7 @@ export async function resolveCouponFromDb(
   return {
     code: discount.discountCode,
     discount: discount.discountValue,
-    discountAmount: Math.round(discountAmount * 100) / 100,
+    discountAmount: toPiastres(discountAmount),
     discountType: discount.discountType,
     discountedProductId: matchingLines[0].id,
     discountedProductIds: matchingLines.map((item) => item.id),
