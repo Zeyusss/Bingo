@@ -13,12 +13,13 @@ export const getAllProducts = async (
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
     const skip = (page - 1) * limit;
     const showDeleted = req.query.showDeleted === "true";
-    // an unwritten optional date is absent on Mongo, not null
+    // A product is a row with no starting_date; a row with one is an event (row
+    // 425). It used to require the ending date absent too, so a row with only an
+    // end date was in neither list. Splitting on starting_date alone is also how
+    // the seller side and the public shop already split them. An unwritten
+    // optional date is absent on Mongo, not null.
     const noDates = {
-      AND: [
-        { OR: [{ starting_date: null }, { starting_date: { isSet: false } }] },
-        { OR: [{ ending_date: null }, { ending_date: { isSet: false } }] },
-      ],
+      OR: [{ starting_date: null }, { starting_date: { isSet: false } }],
     };
     const where = showDeleted
       ? { isDeleted: true, ...noDates }
