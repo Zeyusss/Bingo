@@ -19,6 +19,12 @@ import { forwardedClientAddress, parseTrustProxy } from "@packages/utils/trust-p
 // anywhere.
 const INBOX = (process.env.CONTACT_INBOX_EMAIL ?? "").trim();
 
+// Logged once per process, on the first refusal, so an operator reading the logs
+// of a deployment that forgot the variable has a line naming it. Once, not on
+// every request: a form that refuses every visitor would otherwise write a line
+// per visitor, and the trace would be buried in itself.
+let warnedMissingInbox = false;
+
 const INQUIRY_TYPES = new Set(["general", "order", "product", "seller", "technical", "other"]);
 
 // Row 124. What sat here was a Map in this module, and it failed in both of the
@@ -147,6 +153,12 @@ export async function POST(request: Request) {
   // Before anything else: with no configured inbox there is nowhere to send to,
   // and a form that answers as if it sent is worse than one that refuses.
   if (!INBOX) {
+    if (!warnedMissingInbox) {
+      warnedMissingInbox = true;
+      console.warn(
+        "[contact] CONTACT_INBOX_EMAIL is not set: POST /api/contact is answering every request with 503 and sending nothing. Set it to the inbox the form should relay into.",
+      );
+    }
     return NextResponse.json(
       { error: "The contact form is not accepting messages right now. Please email us directly." },
       { status: 503 },

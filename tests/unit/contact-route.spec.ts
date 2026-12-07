@@ -145,6 +145,28 @@ it("refuses to send when no inbox is configured, and delivers nowhere", async ()
   expect(counters.get("ratelimit:contact-form:all")).toBeUndefined();
 });
 
+it("warns once that the inbox is missing, so an operator has a trace", async () => {
+  // A deployment that forgets the variable refuses every visitor and the only
+  // person who finds out is the visitor, so the first refusal writes a line
+  // naming the variable. Once, not per request: a busy site would otherwise bury
+  // the trace in itself.
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const POST = load(undefined, null);
+    const first = await post(POST);
+    const second = await post(POST);
+
+    expect(first.status).toBe(503);
+    expect(second.status).toBe(503);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0][0]);
+    expect(line).toContain("CONTACT_INBOX_EMAIL");
+    expect(line).toContain("503");
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 it("refuses a request with no message, and sends nothing", async () => {
   const res = await post(load(), { ...valid, message: "   " });
 
