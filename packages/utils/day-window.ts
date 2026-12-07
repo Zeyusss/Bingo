@@ -79,6 +79,55 @@ export const businessDayWindow = (
   return { start, end: new Date(nextStart.getTime() - 1) };
 };
 
+/**
+ * The instant the clock in `timeZone` reads 00:00 on the first of a month. Same
+ * two-pass offset correction as `startOfDayIn`: the offset at the naive instant,
+ * then again at the corrected one, because a DST change between them moves it.
+ */
+const startOfMonthIn = (timeZone: string, year: number, month: number): Date => {
+  const midnightAsIfUtc = Date.UTC(year, month - 1, 1, 0, 0, 0);
+  const first = midnightAsIfUtc - offsetMinutesAt(new Date(midnightAsIfUtc), timeZone) * 60000;
+  const second = midnightAsIfUtc - offsetMinutesAt(new Date(first), timeZone) * 60000;
+  return new Date(second);
+};
+
+/** One business month: the label a chart prints, and the window it stands for. */
+export type BusinessMonth = { label: string; start: Date; end: Date };
+
+/**
+ * The last `months` business months, oldest first, ending with the one `now` falls
+ * in.
+ *
+ * The admin revenue chart bucketed with date-fns startOfMonth/endOfMonth, which is
+ * the *server's* local month: the server runs in UTC, so a sale at 00:30 in Cairo on
+ * the 1st was plotted in the previous month's column. Same defect as the seller's
+ * daily chart, one size up - and the same consequence, an admin reconciling against
+ * a month that does not match the month the money came in.
+ */
+export const businessMonthsIn = (
+  months: number,
+  now: Date = new Date(),
+  timeZone: string = BUSINESS_TIME_ZONE,
+): BusinessMonth[] => {
+  const p = partsIn(now, timeZone);
+  const current = p.year * 12 + (p.month - 1);
+  const out: BusinessMonth[] = [];
+  for (let back = months - 1; back >= 0; back--) {
+    const index = current - back;
+    const year = Math.floor(index / 12);
+    const month = (index % 12) + 1;
+    const next = index + 1;
+    out.push({
+      label: MONTHS[month - 1],
+      start: startOfMonthIn(timeZone, year, month),
+      // One millisecond before the next month starts: a month with a DST change in
+      // it is not 30 days long, and the next start is the only true end.
+      end: new Date(startOfMonthIn(timeZone, Math.floor(next / 12), (next % 12) + 1).getTime() - 1),
+    });
+  }
+  return out;
+};
+
 /** One business day: the label a chart prints, and the window it stands for. */
 export type BusinessDay = { label: string; start: Date; end: Date };
 

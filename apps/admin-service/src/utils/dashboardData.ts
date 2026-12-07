@@ -1,15 +1,9 @@
 import prisma from "@packages/libs/prisma";
-import {
-  subMonths,
-  startOfMonth,
-  endOfMonth,
-  format,
-} from "date-fns";
 import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
-import { businessDayWhere } from "@packages/utils/day-window";
+import { businessDayWhere, businessMonthsIn } from "@packages/utils/day-window";
 import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
 
@@ -23,15 +17,10 @@ const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
 };
 
 export async function fetchRevenueData() {
-  const now = new Date();
-  const months = Array.from({ length: 6 }).map((_, i) => {
-    const date = subMonths(now, 5 - i);
-    return {
-      label: format(date, "MMM"),
-      start: startOfMonth(date),
-      end: endOfMonth(date),
-    };
-  });
+  // The business's months, not the server's: the columns used to be UTC calendar
+  // months, so a sale at 00:30 in Cairo on the 1st was plotted in the previous
+  // month (the seller chart's defect, one size up).
+  const months = businessMonthsIn(6);
 
   const data = await Promise.all(
     months.map(async (m) => {
