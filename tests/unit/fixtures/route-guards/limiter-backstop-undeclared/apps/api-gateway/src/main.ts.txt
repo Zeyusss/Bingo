@@ -1,0 +1,14 @@
+// The api backstop's declaration is gone while every mount line still names it. The
+// mount reader sees a backstop on each mount, so the mount rules report nothing and
+// the file has no backstop to run.
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));

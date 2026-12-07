@@ -1,0 +1,11 @@
+// The wrapper the exemption names is gone. That is not the same fact as "the
+// wrapper no longer calls the bucket", and saying the second when the first is true
+// sends the reader looking in the wrong place, so the check says which it is.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", proxy(services.auth, makeProxyOptions("/api")));

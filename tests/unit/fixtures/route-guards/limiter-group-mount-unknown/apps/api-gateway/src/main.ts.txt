@@ -1,0 +1,26 @@
+// A group under names this check has never seen: a guard limiter and a bucket
+// object called something else entirely, mounted together on one path. Nothing in
+// the file says "RouteLimiters" or "BackstopLimiter", so a rule that finds groups
+// by their names walks straight past it and reports a healthy tree. Two limiters on
+// one mount is what makes it a group, and that is what this reads.
+const webhookGuardLimiter = createDashboardBackstopLimiter(HEALTH_PATHS);
+const webhookLimiters = {
+  hook: createDashboardRouteLimiter("hook", HEALTH_PATHS),
+};
+
+// The api group, healthy, so this tree differs from a sound one in one place: the
+// register entry for auth-api is applied by the wrapper below, as it is in the file.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));
+
+app.use("/webhook-stripe", webhookGuardLimiter, webhookLimiters.hook, proxy(services.admin, makeProxyOptions("/webhook-stripe")));

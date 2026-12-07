@@ -238,12 +238,13 @@ jobs:
       #     and in the script;
       #   - the unlisted count at zero. Every run prints found / allow-listed /
       #     unlisted per rule, so the number to close is the one on the last run.
-      # Flipping this to --strict is a scheduled act, not an intention: the one
-      # site it would fail on is case-decision.ts:254 (row 693, deliberately
-      # unlisted). Close that site, watch the unlisted count reach zero on the
-      # run, then add --strict to the line below in its own PR.
+      # The count reached zero: rule A 47 found, 47 allow-listed, 0 unlisted.
+      # The two sites that were unlisted now have entries in the script -
+      # case-decision.ts (row 693) and refund-obligations.ts:134 - and each entry
+      # states what it covers and what it does not. --strict is on this line, so
+      # a write nobody has argued for fails the build instead of printing.
       - name: Guarded writes read their count
-        run: node scripts/count-guard-check.js
+        run: node scripts/count-guard-check.js --strict
 
       # Required, not advisory. The defect this catches is exactly the one that
       # bit us with CONTACT_INBOX_EMAIL: the code refuses to run without the

@@ -1,0 +1,24 @@
+// The api group, healthy, so this tree differs from a sound one in one place: the
+// register entry for auth-api is applied by the wrapper below, as it is in the file.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  blogs: createApiRouteLimiter("blogs", HEALTH_PATHS),
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, () => apiRouteLimiters.authApi(req, res, next));
+};
+
+app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));
+
+// A third group of per-mount buckets, declared and mounted the way the api and
+// dashboard groups are. Every rule in this check is written against a table of
+// groups, so a group missing from that table would be checked by none of them
+// while the run said ok - which is how the dashboard group landed.
+const webhookRouteLimiters = {
+  hook: createDashboardRouteLimiter("hook", HEALTH_PATHS),
+};
+
+app.use("/webhook/hook", webhookRouteLimiters.hook, proxy(services.admin, makeProxyOptions("/webhook/hook")));

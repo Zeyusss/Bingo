@@ -1,0 +1,6 @@
+// Two mounts of the same group. The first keeps both limiters the api group
+// mounts everywhere; the second has lost its own bucket and keeps only the
+// backstop. A reader that reports the first limiter on a line reports the same
+// thing for both, which is the regression this fixture exists to catch.
+app.use("/product", apiBackstopLimiter, apiRouteLimiters.product, proxy(services.product, makeProxyOptions("/product")));
+app.use("/order", apiBackstopLimiter, proxy(services.order, makeProxyOptions("/order")));

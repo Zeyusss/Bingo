@@ -86,7 +86,6 @@ const GUARDS = {
 const NON_GUARD =
   /(RateLimiter|Limiter|limit|rateLimit|cache|Cache|auditRoute|plainBodyFields|bodyParser|swaggerUi|accountAttemptGate|Csrf)/;
 
-
 // Markers a route mounts to widen one named rule, never an identity guard: they
 // decide nothing about who the caller is, they tell a guard further down that this
 // particular route asked for something. Listed rather than folded into the regex
@@ -131,6 +130,22 @@ const NON_GUARD_NAMES = new Set([
 // route refuses is a spec that drives it and asserts the 429, which is why
 // tests/unit/auth-write-limits.spec.ts exists next to this rule.
 const LIMITER_NAME = /(?:Limiter|RateLimiter|RateLimit|rateLimit|expressRateLimit)$/;
+
+// The name on a mount line, which is a different question from the name of a
+// route's middleware: the api group mounts a limiter off a map, so
+// `apiRouteLimiters.product` is a limiter whose last segment says nothing about
+// it. The object a dotted name hangs off is what has to say it is one, and a
+// plural map (`...Limiters`) is one.
+//
+// What this cannot see, and does not claim to: a limiter built inline on the
+// mount line (`app.use("/x", createApiRouteLimiter("x"), ...)`), one reached
+// through brackets (`apiRouteLimiters["product"]`), one spread in from an array,
+// or a head that is lowercase and does not end in a name this test knows. None of
+// those exists in main.ts today, and a mount written that way is reported with no
+// limiter at all - which fails closed, since a mount with no limiter cannot cover
+// an exemption.
+const LIMITER_MOUNT_NAME = /(?:Limiter|Limiters|RateLimiter|RateLimit|rateLimit|expressRateLimit)$/;
+const isLimiterOnMount = (name) => LIMITER_MOUNT_NAME.test(name.split(".")[0]);
 
 // The local factories that build a limiter, by exact name, for the case where one
 // is mounted directly instead of being wrapped. `accountWriteLimit` returns the
@@ -551,23 +566,444 @@ const LIMITER_BASES = new Set(["edge-limiter"]);
 function gatewayLimiterMounts(root = ROOT) {
   const file = path.join(root, "apps/api-gateway/src/main.ts");
   if (!fs.existsSync(file)) return [];
-  const src = fs.readFileSync(file, "utf8");
+  // Comments blanked first, same length and same line numbers: a mount that has
+  // been commented out is not a mount, and reading the raw text let a commented
+  // copy of a mount cover the live one beside it losing its backstop.
+  const src = blankRegexLiterals(stripComments(fs.readFileSync(file, "utf8")));
   const out = [];
-  const re = /app\.use\(\s*["'`]([^"'`]+)["'`]\s*,\s*([A-Za-z_$][\w$]*)\s*,/g;
+  const re = /app\.use\(\s*["'`]([^"'`]+)["'`]/g;
   let m;
   while ((m = re.exec(src))) {
-    if (!LIMITER_NAME.test(m[2])) continue;
+    const open = src.indexOf("(", m.index);
+    const close = matchParen(src, open);
+    if (close < 0) continue;
+    const args = splitTopLevel(src.slice(open + 1, close));
     // Which service this mount proxies to, so an entry cannot be covered by a
     // limiter sitting in front of a different service. `services.order` and
     // `process.env.ORDER_SERVICE_URL` are the two spellings in this file.
-    const tail = src.slice(m.index, src.indexOf(");", m.index) + 2);
+    const tail = src.slice(open, close + 1);
     const viaObject = /services\.([A-Za-z_$][\w$]*)/.exec(tail);
     const viaEnv = /process\.env\.([A-Z0-9_]+)_SERVICE_URL/.exec(tail);
-    out.push({
-      prefix: m[1],
-      limiter: m[2],
-      service: viaObject ? viaObject[1] : viaEnv ? viaEnv[1].toLowerCase().replace(/_/g, "-") : null,
-    });
+    const service = viaObject ? viaObject[1] : viaEnv ? viaEnv[1].toLowerCase().replace(/_/g, "-") : null;
+    // Every limiter on the line, in the order they run - not the first one.
+    // Reporting only the first hid the per-mount bucket behind the group
+    // backstop: deleting `apiRouteLimiters.product` from the /product mount left
+    // this reader saying exactly what it said before, so the check built to catch
+    // a mount losing its limiter could not see it happen.
+    for (const arg of args.slice(1)) {
+      const name = arg.trim();
+      if (!/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(name)) continue;
+      if (!isLimiterOnMount(name)) continue;
+      out.push({ prefix: m[1], limiter: name, service });
+    }
+  }
+  return out;
+}
+
+// Every bare identifier argument on every mount, in order, whether or not it is
+// named like a limiter. The reader above filters to names ending in Limiter,
+// which is right for the rules that ask which limiter a mount carries and wrong
+// for the accounting rule: a wrapper called `webhookGuard` that applies a
+// backstop and a bucket inside itself is invisible to a name filter, and that is
+// exactly where a group hides.
+function gatewayMountArguments(root = ROOT) {
+  const file = path.join(root, "apps/api-gateway/src/main.ts");
+  if (!fs.existsSync(file)) return [];
+  const src = blankRegexLiterals(stripComments(fs.readFileSync(file, "utf8")));
+  const out = [];
+  const re = /app\.use\(\s*["'`]([^"'`]+)["'`]/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const open = src.indexOf("(", m.index);
+    const close = matchParen(src, open);
+    if (close < 0) continue;
+    const args = splitTopLevel(src.slice(open + 1, close));
+    const names = args
+      .slice(1)
+      .map((a) => a.trim())
+      .filter((a) => /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(a));
+    if (names.length) out.push({ prefix: m[1], args: names });
+  }
+  return out;
+}
+
+// The groups of per-mount buckets this gateway runs: a loose per-address backstop
+// over the group, and one bucket per mount so a caller who spends its budget on one
+// service is not refused on the others. A group is two names and nothing else,
+// because every rule below is written against this table rather than against the
+// api group: a group added here is held to all of them the day it is added. A
+// group in the file that is missing from this table is reported rather than
+// skipped, which is what happened to the dashboard group when it was created - it
+// was outside every rule here and the run still said ok.
+const LIMITER_GROUPS = [
+  // The api group's buckets are named for the service they serve and mounted on a
+  // top-level path of the same name, so both halves of the naming are checked:
+  // `apiRouteLimiters.order` on /product/api/order-history passes the last-segment
+  // test - "order-history" names it - and is a product-service route spending the
+  // order service's budget.
+  { name: "api", backstop: "apiBackstopLimiter", buckets: "apiRouteLimiters", firstSegment: true },
+  // The dashboard group's mounts sit under /admin/api/dashboard and /order/api, so
+  // the first segment is the service, not the panel; only the last segment names
+  // the bucket there.
+  { name: "dashboard", backstop: "dashboardBackstopLimiter", buckets: "dashboardRouteLimiters", firstSegment: false },
+];
+
+// A bucket applied inside a mounted wrapper instead of on the mount line. The
+// api group mounts seven services with `app.use("<path>", apiBackstopLimiter,
+// apiRouteLimiters.<name>, ...)`, and /api is different: its mount runs
+// authRouteLimiter, which applies the group backstop and then the auth-api bucket
+// inside its own body. There is no mount line to carry that bucket, so it is named
+// here - and the wrapper's own body is read, because an exemption that is only
+// written down is the hole it was meant to cover.
+const LIMITER_WRAPPER_BUCKETS = [
+  {
+    group: "api",
+    bucket: "apiRouteLimiters.authApi",
+    mount: "/api",
+    wrapper: "authRouteLimiter",
+    applied: "apiRouteLimiters.authApi(",
+    reason:
+      "The /api mount runs authRouteLimiter, which applies the group backstop and then this bucket inside the wrapper; the bucket has no mount line of its own.",
+  },
+];
+
+// The body of a brace-delimited function, read by matching the brace rather than
+// by looking for a terminator string: an edit that adds `as const` or reformats the
+// object must not change what this reads.
+function matchBrace(src, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === "\\") {
+        i++;
+        continue;
+      }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function wrapperBody(src, name) {
+  const at = src.indexOf(`const ${name} = (`);
+  if (at < 0) return null;
+  const open = src.indexOf("{", at);
+  if (open < 0) return null;
+  const close = matchBrace(src, open);
+  return close < 0 ? null : src.slice(open, close + 1);
+}
+
+// The limiters this file mounts that are not part of a group: each is its own
+// budget on its own path, with nothing to split and nothing to bound. They are
+// named here, with the reason, because the accounting rule below reports every
+// limiter on every mount that is not accounted for - and "accounted for" has to
+// mean one of: a group backstop, a bucket of a group, a registered wrapper, or one
+// of these. A new limiter on a mount therefore fails the run until someone says
+// what it is, which is the same shape as the limiter register and the public
+// route allow-list. A non-limiter middleware mounted directly (a router, say)
+// belongs here too, with a reason saying what it is.
+const LIMITER_STANDALONE = [
+  {
+    name: "generalLimiter",
+    reason:
+      "The catch-all mount: every path no other mount answered, one budget for the site rather than a per-service one, so there are no siblings to be fair to.",
+  },
+  {
+    name: "monitoringLimiter",
+    reason:
+      "The two admin monitoring mounts share one budget. Row 708 owns splitting it; until that lands it is one limiter over two paths, not a group, and this entry is what says so.",
+  },
+  {
+    name: "webhookLimiter",
+    reason:
+      "The Stripe webhook mount: one route with its own budget, no siblings and no per-mount split to make.",
+  },
+];
+
+// A regex literal, blanked to spaces, with length and line numbers kept like
+// stripComments. A brace or paren walk over raw text takes a quote inside
+// `/['"]/` for a string opener and mis-slices everything after it, so a healthy
+// wrapper that compiles a pattern reported as one that no longer applies its
+// bucket. Only a `/` that can start a literal is treated as one: after a value it
+// is division, and after `return`, `case` and the like it is not.
+const REGEX_MAY_FOLLOW = new Set(["(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^", "\n"]);
+const REGEX_MAY_FOLLOW_WORD = /(?:^|[^\w$])(return|typeof|case|in|of|new|delete|void|throw|instanceof|do|else|yield|await)$/;
+
+function blankRegexLiterals(src) {
+  const out = src.split("");
+  let quote = null;
+  let last = "";
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      last = c;
+      continue;
+    }
+    if (c !== "/") {
+      if (!/\s/.test(c)) last = c;
+      continue;
+    }
+    const mayStart =
+      last === "" ||
+      REGEX_MAY_FOLLOW.has(last) ||
+      REGEX_MAY_FOLLOW_WORD.test(src.slice(Math.max(0, i - 12), i).replace(/\s+$/, ""));
+    if (!mayStart) continue;
+    let j = i + 1;
+    let inClass = false;
+    for (; j < src.length; j++) {
+      const d = src[j];
+      if (d === "\\") {
+        j++;
+        continue;
+      }
+      if (d === "\n") break;
+      if (d === "[") inClass = true;
+      else if (d === "]") inClass = false;
+      else if (d === "/" && !inClass) break;
+    }
+    if (j >= src.length || src[j] !== "/") continue;
+    for (let k = i; k <= j; k++) if (out[k] !== "\n") out[k] = " ";
+    i = j;
+    last = "/";
+  }
+  return out.join("");
+}
+
+// The keys of a group's bucket object. Read rather than listed, so a bucket added
+// to a group is covered by the rules below without anyone remembering to add it
+// here. Quoted keys count: a bucket written `"orphan": ...` is still a bucket, and
+// a reader that only saw bare keys would call that tree healthy. A file this
+// cannot read is a violation, not silence.
+function bucketNames(src, objectName) {
+  const at = src.indexOf(`const ${objectName} = {`);
+  if (at < 0) return null;
+  const open = src.indexOf("{", at);
+  const close = open < 0 ? -1 : matchBrace(src, open);
+  if (close < 0) return null;
+  const names = [...src.slice(open, close + 1).matchAll(/^\s*["']?([A-Za-z_$][\w$]*)["']?\s*:/gm)].map((m) => m[1]);
+  return names.length ? names : null;
+}
+
+// Six ways a group of buckets stops being a group, each of them invisible to a
+// reader that only reports what is on the mount line:
+//   - a mount that keeps the group backstop and loses its bucket, so one busy
+//     service refuses the others again;
+//   - a mount that keeps its bucket and loses the backstop, so its traffic stops
+//     counting against the group and one address's reach rises by a whole bucket;
+//   - a bucket credited to a mount that is not its own, which reads as coverage
+//     and is not;
+//   - a bucket the file defines that no mount carries.
+// Plus the ways the register and the table themselves go wrong: a wrapper that no
+// longer applies its bucket, a wrapper this cannot read, a register entry for a
+// bucket that no longer exists, and a group in the file that the table here does
+// not name - the last of which is how the dashboard group sat outside every rule
+// in this file for as long as it existed.
+function limiterBucketProblems(root = ROOT) {
+  const out = [];
+  const relative = "apps/api-gateway/src/main.ts";
+  const file = path.join(root, relative);
+  if (!fs.existsSync(file)) return out;
+  const src = fs.readFileSync(file, "utf8");
+  // Comments blanked, then regex literals blanked, both length- and
+  // line-preserving. Every read below runs on this: a brace walk over the raw text
+  // takes an apostrophe in a comment, or a quote in a regex, for an opening quote
+  // and loses the rest of the file; and a call left in a comment is not a call.
+  const plain = blankRegexLiterals(stripComments(src));
+  const mounts = gatewayLimiterMounts(root);
+  const where = (prefix) => ({ file: relative, line: 0, method: "USE", path: prefix });
+  const push = (rule, prefix, message) => out.push({ rule, route: where(prefix), message });
+  const registered = (full) => LIMITER_WRAPPER_BUCKETS.find((entry) => entry.bucket === full);
+
+  // The one thing that can leave a whole group unchecked while the run says ok.
+  // Every rule below is written against LIMITER_GROUPS, so a group in this file
+  // that the table does not name - the shape the dashboard group landed in - is
+  // reported here instead of passing silently.
+  const declaredBuckets = [...plain.matchAll(/const\s+([A-Za-z_$][\w$]*RouteLimiters)\s*=\s*\{/g)].map((m) => m[1]);
+  const declaredBackstops = [...plain.matchAll(/const\s+([A-Za-z_$][\w$]*BackstopLimiter)\s*=/g)].map((m) => m[1]);
+  for (const name of [...new Set([...declaredBuckets, ...declaredBackstops])]) {
+    const known = LIMITER_GROUPS.some((group) => group.buckets === name || group.backstop === name);
+    if (known) continue;
+    push(
+      "limiter-group-unregistered",
+      "",
+      `${relative} declares ${name}, which no group in this check's table names, so none of the group rules look at it; add the group to LIMITER_GROUPS with its backstop and its bucket object, or say here why it is not a group`,
+    );
+  }
+
+  // Every limiter on every mount has to be accounted for. A group is a backstop
+  // over per-mount buckets, so each mount's limiter list must be one of: a group
+  // backstop, a bucket of a group, a wrapper registered here, or one of the
+  // standalone limiters above. Anything else is reported - one limiter, two, or a
+  // wrapper that applies both inside itself and shows the mount nothing. The rule
+  // that enumerated the shapes a group can be built in was one shape short, and
+  // the shape it missed is where the next group hides.
+  const knownBuckets = new Set();
+  for (const group of LIMITER_GROUPS) {
+    for (const name of bucketNames(plain, group.buckets) || []) knownBuckets.add(`${group.buckets}.${name}`);
+  }
+  const accounted = (name) => {
+    if (LIMITER_GROUPS.some((group) => group.backstop === name)) return true;
+    if (knownBuckets.has(name)) return true;
+    if (LIMITER_WRAPPER_BUCKETS.some((entry) => entry.wrapper === name)) return true;
+    if (LIMITER_STANDALONE.some((entry) => entry.name === name)) return true;
+    return false;
+  };
+  const mountArgs = gatewayMountArguments(root);
+  for (const mount of mountArgs) {
+    for (const name of mount.args) {
+      if (accounted(name)) continue;
+      push(
+        "limiter-mount-unaccounted",
+        mount.prefix,
+        `the ${JSON.stringify(mount.prefix)} mount runs ${name}, which is not a group backstop, a bucket of a group, a wrapper registered here, or a standalone limiter this check names; if it is a group, add it to LIMITER_GROUPS, and if it is its own budget, add it to LIMITER_STANDALONE with what it is`,
+      );
+    }
+  }
+  // A standalone entry that no mount carries is a name kept for a limiter that is
+  // gone, and it would make the next unknown limiter easy to wave through. This one
+  // is about the file this repo ships, so it is not asked of a fixture tree.
+  for (const entry of root === ROOT ? LIMITER_STANDALONE : []) {
+    if (mountArgs.some((mount) => mount.args.includes(entry.name))) continue;
+    push(
+      "limiter-standalone-dead",
+      "",
+      `LIMITER_STANDALONE names ${entry.name}, which no mount in ${relative} carries any more; remove the entry with the limiter`,
+    );
+  }
+
+  for (const group of LIMITER_GROUPS) {
+    // A group the file never mentions is not in play here: these rules are about
+    // the groups the gateway runs, and a fixture tree that carries one group is
+    // not a tree with a missing group. The shipped file is held to carrying every
+    // group in the table by the spec, so this skip cannot hide a group leaving it.
+    if (!plain.includes(group.buckets) && !plain.includes(group.backstop)) continue;
+    // The declaration, not a mention: deleting it leaves every mount line still
+    // naming the backstop, so the rules below see coverage that cannot run.
+    if (!new RegExp(`\\bconst\\s+${group.backstop}\\s*=`).test(plain)) {
+      push(
+        "limiter-backstop-undeclared",
+        "",
+        `${relative} no longer declares ${group.backstop}, which the group's mounts still name; the group has no backstop to run and this check cannot tell what bounds it`,
+      );
+    }
+    const buckets = bucketNames(plain, group.buckets);
+    if (!buckets) {
+      push(
+        "limiter-bucket-unreadable",
+        "",
+        `${relative} has no ${group.buckets} object this check can read, so it cannot tell whether the group's buckets are still mounted; the buckets are what stop one busy mount refusing the others`,
+      );
+      continue;
+    }
+    const prefix = `${group.buckets}.`;
+    const bucketMounts = mounts.filter((mount) => mount.limiter.startsWith(prefix));
+    const mounted = new Set(bucketMounts.map((mount) => mount.limiter));
+    const carries = (p, limiter) => mounts.some((m) => m.prefix === p && m.limiter === limiter);
+
+    for (const mount of mounts.filter((m) => m.limiter === group.backstop)) {
+      if (!bucketMounts.some((other) => other.prefix === mount.prefix)) {
+        push(
+          "limiter-mount-bucket",
+          mount.prefix,
+          `the ${JSON.stringify(mount.prefix)} mount carries ${group.backstop} but no ${group.buckets} bucket, so this service shares the group's ceiling with every other mount again; mount its own bucket beside the backstop`,
+        );
+      }
+    }
+
+    for (const mount of bucketMounts) {
+      if (!carries(mount.prefix, group.backstop)) {
+        push(
+          "limiter-mount-backstop",
+          mount.prefix,
+          `the ${JSON.stringify(mount.prefix)} mount carries ${mount.limiter} but no ${group.backstop}, so its traffic stops counting against the group's backstop and one address's reach across the group rises by a whole bucket; mount the backstop first`,
+        );
+      }
+      // Which mount a bucket belongs to is the mount whose path names it. The last
+      // segment has to name the bucket - `product` on /product, `orders` on
+      // /order/api/get-recent-orders, `revenue` on /admin/api/dashboard/revenue -
+      // and for a group whose buckets are named for the service, the first segment
+      // has to be that name too, because /product/api/order-history names `order`
+      // in its last segment while belonging to product.
+      const name = mount.limiter.slice(prefix.length).toLowerCase();
+      const segments = mount.prefix.toLowerCase().split("/").filter(Boolean);
+      const first = segments[0] || "";
+      const last = segments[segments.length - 1] || "";
+      const namedByLast = last.includes(name);
+      const namedByFirst = !group.firstSegment || first === name;
+      if (!namedByLast || !namedByFirst) {
+        const which = !namedByLast
+          ? `its last segment ${JSON.stringify(last)} does not name it`
+          : `its first segment ${JSON.stringify(first)} is not the service it is named for`;
+        push(
+          "limiter-bucket-wrong-mount",
+          mount.prefix,
+          `${mount.limiter} is mounted on ${JSON.stringify(mount.prefix)}, where ${which}; that bucket's budget is being spent by another service, and the service it names has none`,
+        );
+      }
+    }
+
+    for (const name of buckets) {
+      const full = `${prefix}${name}`;
+      if (mounted.has(full)) continue;
+      const entry = registered(full);
+      if (!entry) {
+        push(
+          "limiter-bucket-unmounted",
+          "",
+          `${full} is defined but no mount carries it and no wrapper is registered for it, so one of the group's buckets is spending nothing; mount it or say where it is applied`,
+        );
+        continue;
+      }
+      const body = wrapperBody(plain, entry.wrapper);
+      if (body === null) {
+        push(
+          "limiter-bucket-exemption-unreadable",
+          entry.mount,
+          `the exemption for ${full} says ${entry.wrapper} applies it, but this check could not read that wrapper's body in ${relative}, so it cannot tell whether the bucket is applied at all; the wrapper is missing or in a shape this reader cannot follow`,
+        );
+        continue;
+      }
+      // The call anywhere in the body, not on the return line: applying it through
+      // a named callback is idiomatic and still applies it. A call in a comment is
+      // not one, and comments are already blanked here.
+      if (!body.includes(entry.applied)) {
+        push(
+          "limiter-bucket-exemption-stale",
+          entry.mount,
+          `the exemption for ${full} says ${entry.wrapper} applies it, but that wrapper's body no longer calls it in ${relative}; the mount is running the group backstop alone. Text left in a comment does not count`,
+        );
+      }
+    }
+  }
+
+  for (const entry of LIMITER_WRAPPER_BUCKETS) {
+    const group = LIMITER_GROUPS.find((g) => g.name === entry.group);
+    const name = group ? entry.bucket.slice(`${group.buckets}.`.length) : entry.bucket;
+    const buckets = group ? bucketNames(plain, group.buckets) : null;
+    if (buckets && buckets.includes(name)) continue;
+    push(
+      "limiter-bucket-exemption-dead",
+      entry.mount,
+      `the wrapper register names ${entry.bucket}, which ${relative} no longer defines; remove the entry with the bucket`,
+    );
   }
   return out;
 }
@@ -1482,7 +1918,7 @@ function checkRouteGuards(
   //     new route file ships its writes unread. The fixture trees are excluded for
   //     the same reason the per-route rule excludes them: their paths are copies of
   //     this repo's, not files the register is about.
-  if (root === ROOT) violations.push(...unscopedWrites(routes), ...deadCsrfExemptions(routes));
+  if (root === ROOT) violations.push(...unscopedWrites(routes), ...deadCsrfExemptions(routes), ...limiterBucketProblems(root));
 
   // 5. Every ALLOWED entry must still describe a route that exists.
   allowed.forEach((entry, i) => {
@@ -1573,6 +2009,13 @@ module.exports = {
   CSRF_NO_COOKIE_WRITES,
   carriesLimiter,
   gatewayLimiterMounts,
+  limiterBucketProblems,
+  wrapperBody,
+  bucketNames,
+  LIMITER_WRAPPER_BUCKETS,
+  LIMITER_GROUPS,
+  LIMITER_STANDALONE,
+  gatewayMountArguments,
   limiterProblems,
   LIMITER_BASELINE,
   collectRoutes,

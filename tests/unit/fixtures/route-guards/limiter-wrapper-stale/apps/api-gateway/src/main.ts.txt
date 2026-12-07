@@ -1,0 +1,14 @@
+// The api group's auth-api bucket is applied inside this wrapper rather than on a
+// mount line, which is why it is registered as an exemption. The wrapper no
+// longer applies it, so the exemption describes code that is gone and /api runs
+// the group backstop alone.
+const apiBackstopLimiter = createApiBackstopLimiter(HEALTH_PATHS);
+const apiRouteLimiters = {
+  authApi: createApiRouteLimiter("auth-api", HEALTH_PATHS),
+};
+
+const authRouteLimiter = (req, res, next) => {
+  return apiBackstopLimiter(req, res, next);
+};
+
+app.use("/api", authRouteLimiter, proxy(services.auth, makeProxyOptions("/api")));

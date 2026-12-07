@@ -9,6 +9,7 @@
 // a tree the checker must refuse, so a rule that stops firing fails here instead
 // of quietly reporting "ok" on the real tree.
 import fs from "fs";
+import { stripComments } from "../../scripts/lib/strip-comments";
 import os from "os";
 import path from "path";
 import {
@@ -20,6 +21,9 @@ import {
   entryProblems,
   carriesLimiter,
   gatewayLimiterMounts,
+  limiterBucketProblems,
+  wrapperBody,
+  LIMITER_GROUPS,
   LIMITER_BASELINE,
   ALLOWED,
   MOUNT,
@@ -718,10 +722,241 @@ describe("every state-changing route carries a limiter", () => {
   it("reads the gateway's own mounts rather than a list kept here", () => {
     const mounts = gatewayLimiterMounts();
     // /order carries the api group's per-address backstop first and its own
-    // bucket second; the scanner reports the first limiter on a mount, which is
-    // the one that runs first.
+    // bucket second. Both are reported: reporting only the first is how the
+    // mount's own limiter could be deleted with this check saying nothing.
     expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiBackstopLimiter", service: "order" });
+    expect(mounts).toContainEqual({ prefix: "/order", limiter: "apiRouteLimiters.order", service: "order" });
     expect(mounts).toContainEqual({ prefix: "/api", limiter: "authRouteLimiter", service: "auth" });
+  });
+
+  it("reports every limiter on a mount line, not the first one", () => {
+    // The case the real tree cannot carry: a mount that keeps its backstop and
+    // loses its own bucket. With only the first limiter reported, these two
+    // lines are indistinguishable, so the check built to catch a mount losing its
+    // limiter could not see it.
+    const mounts = gatewayLimiterMounts(fixture("limiter-mount-both"));
+    const on = (prefix: string) => mounts.filter((m) => m.prefix === prefix).map((m) => m.limiter);
+    expect(on("/product")).toEqual(["apiBackstopLimiter", "apiRouteLimiters.product"]);
+    expect(on("/order")).toEqual(["apiBackstopLimiter"]);
+  });
+
+  it("fails a mount that keeps the group backstop and loses its own bucket", () => {
+    // The reader seeing the bucket is not the same as the check requiring it: with
+    // only the reader, deleting the bucket takes the mount count from 24 to 23 and
+    // the run still exits 0.
+    const problems = limiterBucketProblems(fixture("limiter-mount-no-bucket"));
+    // Two rules fire, and both are true of this tree: the mount lost its bucket,
+    // and the bucket the group still defines now spends nothing.
+    expect(problems.map((problem: any) => problem.rule)).toEqual([
+      "limiter-mount-bucket",
+      "limiter-bucket-unmounted",
+    ]);
+    expect(problems[0].route.path).toBe("/order");
+  });
+
+  it("fails a wrapper exemption whose call is gone", () => {
+    // /api applies its bucket inside authRouteLimiter, so it is registered as an
+    // exemption. An exemption that is only written down is the hole again, so the
+    // text that applies the bucket is checked too.
+    const problems = limiterBucketProblems(fixture("limiter-wrapper-stale"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-exemption-stale"]);
+    expect(problems[0].message).toContain("/api");
+  });
+
+  it("fails a mount that keeps its bucket and loses the group backstop", () => {
+    // The mirror of the case above. The mount stays capped at its own ceiling, but
+    // its traffic stops counting against the group, so one address's reach across
+    // the group rises by a whole bucket.
+    const problems = limiterBucketProblems(fixture("limiter-mount-no-backstop"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-mount-backstop"]);
+    expect(problems[0].route.path).toBe("/blogs");
+  });
+
+  it("fails a bucket credited to a mount that is not its own", () => {
+    // Two mounts, each carrying the other's bucket: both look limited, and each
+    // service's budget is being spent by its neighbour.
+    const problems = limiterBucketProblems(fixture("limiter-bucket-swapped"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual([
+      "limiter-bucket-wrong-mount",
+      "limiter-bucket-wrong-mount",
+    ]);
+    expect(problems.map((problem: any) => problem.route.path).sort()).toEqual(["/blogs", "/seller"]);
+  });
+
+  it("sees a bucket written with a quoted key", () => {
+    const problems = limiterBucketProblems(fixture("limiter-bucket-quoted"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-unmounted"]);
+    expect(problems[0].message).toContain("apiRouteLimiters.orphan");
+  });
+
+  it("reads the wrapper's return, not any text that mentions the call", () => {
+    // The old call is left in a comment above a bare return. A substring test says
+    // the bucket is applied; the wrapper's return is what applies it.
+    const problems = limiterBucketProblems(fixture("limiter-wrapper-commented"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-exemption-stale"]);
+  });
+
+  it("stays silent on a healthy group whose object is annotated", () => {
+    // The object is read by matching its brace, so an edit that adds `as const`
+    // changes nothing this check reads.
+    expect(limiterBucketProblems(fixture("limiter-object-const"))).toEqual([]);
+  });
+
+  it("holds the dashboard group to the same rules as the api group", () => {
+    // The group #927 added was outside every rule here, because each one was
+    // written against apiRouteLimiters. Both of these deletions exited 0 with the
+    // whole suite green: the revenue mount losing its bucket, and the orders mount
+    // losing the group backstop. The rules read a table of groups now, so both are
+    // reported, and the second one is the shape fixed on /blogs with one address's
+    // reach rising from 1,000 to 1,500.
+    const noBucket = limiterBucketProblems(fixture("limiter-dashboard-no-bucket"));
+    expect(noBucket.map((problem: any) => problem.rule)).toEqual([
+      "limiter-mount-bucket",
+      "limiter-bucket-unmounted",
+    ]);
+    expect(noBucket[0].route.path).toBe("/admin/api/dashboard/revenue");
+
+    const noBackstop = limiterBucketProblems(fixture("limiter-dashboard-no-backstop"));
+    expect(noBackstop.map((problem: any) => problem.rule)).toEqual(["limiter-mount-backstop"]);
+    expect(noBackstop[0].route.path).toBe("/order/api/get-recent-orders");
+  });
+
+  it("does not read a quote inside a regex literal as a string that swallows the wrapper", () => {
+    // A healthy wrapper that compiles /['"]/ reported "that wrapper's return no
+    // longer calls it" about a wrapper that does. Blanking regex literals before
+    // the brace walk is what makes that edit invisible to the reader.
+    expect(limiterBucketProblems(fixture("limiter-wrapper-regex"))).toEqual([]);
+  });
+
+  it("accepts the bucket applied through a named callback, not only on the return", () => {
+    // `return apiBackstopLimiter(req, res, applyBucket)` applies the bucket just as
+    // much as an inline arrow does. Wanting the call before a semicolon on the
+    // return line reported this as a stale exemption.
+    expect(limiterBucketProblems(fixture("limiter-wrapper-callback"))).toEqual([]);
+  });
+
+  it("says it could not read the wrapper instead of saying the call is gone", () => {
+    // Two different facts, two different messages. A false message is worse than a
+    // false red: the person who hits it goes looking in the wrong place.
+    const problems = limiterBucketProblems(fixture("limiter-wrapper-unreadable"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-exemption-unreadable"]);
+    expect(problems[0].message).toContain("could not read that wrapper's body");
+  });
+
+  it("reports a group the table does not name rather than skipping it", () => {
+    // The rules are written against LIMITER_GROUPS, so a group missing from it is
+    // checked by nothing. That is how the dashboard group arrived, so the gap is
+    // reported instead of assumed away.
+    const problems = limiterBucketProblems(fixture("limiter-group-unregistered"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual([
+      "limiter-group-unregistered",
+      "limiter-mount-unaccounted",
+    ]);
+    expect(problems[0].message).toContain("webhookRouteLimiters");
+    expect(problems[1].message).toContain("webhookRouteLimiters.hook");
+  });
+
+  it("reports a mount limiter the table cannot account for, whatever it is called", () => {
+    // `webhookGuardLimiter` and `webhookLimiters`, mounted together, neither name
+    // carrying the convention. Every rule here walked past it and the guard exited 0
+    // with the suite green - the same failure #927 was, one rename away.
+    const problems = limiterBucketProblems(fixture("limiter-group-mount-unknown"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual([
+      "limiter-mount-unaccounted",
+      "limiter-mount-unaccounted",
+    ]);
+    expect(problems.map((problem: any) => problem.route.path)).toEqual(["/webhook-stripe", "/webhook-stripe"]);
+    expect(problems[0].message).toContain("webhookGuardLimiter");
+    expect(problems[1].message).toContain("webhookLimiters.hook");
+  });
+
+  it("reports a wrapper that hides a backstop and a bucket inside itself", () => {
+    // The reviewer's evasion, and the reason the accounting rule replaced the
+    // shape-by-shape one: one wrapper on the mount, so a rule that wants two
+    // limiters skips it, and no name carries the convention. What the mount runs is
+    // not accounted for, and that is the whole test.
+    const problems = limiterBucketProblems(fixture("limiter-wrapper-group-hidden"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-mount-unaccounted"]);
+    expect(problems[0].route.path).toBe("/webhook-stripe");
+    expect(problems[0].message).toContain("webhookGuard");
+  });
+
+  it("refuses the order bucket on a product-service path, which the last segment names", () => {
+    // /product/api/order-history ends in a segment that names `order`, so the
+    // last-segment test passes. The first segment is the service, and it is
+    // product: the order service's budget spent by a product route.
+    const problems = limiterBucketProblems(fixture("limiter-bucket-deep-mount"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-bucket-wrong-mount"]);
+    expect(problems[0].route.path).toBe("/product/api/order-history");
+    expect(problems[0].message).toContain("first segment");
+  });
+
+  it("fails a group whose backstop is no longer declared", () => {
+    // Every mount line still names the backstop, so the mount rules see coverage
+    // that cannot run: the constant is gone.
+    const problems = limiterBucketProblems(fixture("limiter-backstop-undeclared"));
+    expect(problems.map((problem: any) => problem.rule)).toEqual(["limiter-backstop-undeclared"]);
+    expect(problems[0].message).toContain("apiBackstopLimiter");
+  });
+
+  it("covers every group the gateway runs", () => {
+    // A group the file does not mention is skipped by the rules above, so the file
+    // it ships with is held to carrying every group in the table: a group leaving
+    // main.ts takes its rules with it, silently.
+    const source = fs.readFileSync(path.join(__dirname, "../../apps/api-gateway/src/main.ts"), "utf8");
+    for (const group of LIMITER_GROUPS as { name: string; backstop: string; buckets: string }[]) {
+      expect({ group: group.name, declared: source.includes(`const ${group.buckets} = {`) }).toEqual({
+        group: group.name,
+        declared: true,
+      });
+      expect({
+        group: group.name,
+        mounted: gatewayLimiterMounts().some((mount) => mount.limiter === group.backstop),
+      }).toEqual({ group: group.name, mounted: true });
+    }
+  });
+
+  it("runs the bucket its exemption names, not just the backstop", () => {
+    // The rules above prove a call expression sits in the wrapper's body; text
+    // cannot tell a live call from a dead one, and `if (false) return
+    // apiRouteLimiters.authApi(...)` passed every one of them. This runs the real
+    // wrapper body out of main.ts with two stubs and asserts the bucket was
+    // actually invoked. Nothing else in the suite calls the wrapper at all.
+    const source = fs.readFileSync(path.join(__dirname, "../../apps/api-gateway/src/main.ts"), "utf8");
+    // Comments first: an apostrophe in one of them opens a string the brace walk
+    // never closes, which is the trap this whole cut is about.
+    const body = wrapperBody(stripComments(source), "authRouteLimiter");
+    expect(body).not.toBeNull();
+
+    const calls: string[] = [];
+    const build = new Function(
+      "apiBackstopLimiter",
+      "apiRouteLimiters",
+      "refreshLimiter",
+      "authLimiter",
+      "strictAuthPaths",
+      "normalizeRoutePath",
+      `return function (req, res, next) ${body};`,
+    );
+    const run = build(
+      (_req: any, _res: any, next: any) => {
+        calls.push("backstop");
+        return next();
+      },
+      { authApi: () => calls.push("bucket") },
+      () => calls.push("refresh"),
+      () => calls.push("auth"),
+      new Set<string>(),
+      (p: string) => p,
+    );
+    run({ path: "/me" }, {}, () => calls.push("next"));
+    expect(calls).toEqual(["backstop", "bucket"]);
+  });
+
+  it("holds the gateway it ships with to both of those", () => {
+    // On the real tree the rule has to be silent, and every bucket the file
+    // defines has to be mounted or registered.
+    expect(limiterBucketProblems()).toEqual([]);
   });
 
   it("holds every entry in the register it ships with to the edge basis", () => {
