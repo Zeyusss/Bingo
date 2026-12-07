@@ -1,0 +1,49 @@
+name: CodeQL
+
+# Advanced setup, in place of the default setup's generated workflow.
+#
+# The triggers are the ones the default setup used on this repository, read from
+# its own run history on 2026-12-07 (1152 runs): every push to master, and every
+# pull request targeting master. The default setup ran no scheduled scans here -
+# filtering its runs by event:schedule returns 0 of 1152 - so this adds none. A
+# weekly scan would be a new run in a queue that is already the constraint, and
+# nothing in this analysis needs it: every merge to master is scanned.
+#
+# The job is named CodeQL on purpose. That was the check's name under default
+# setup, so a branch protection rule that requires "CodeQL" keeps working. The
+# analysis category is the one default setup used, so existing alerts stay
+# attached to their own history instead of closing and reopening under a new
+# configuration.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+  security-events: write
+
+jobs:
+  analyze:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    # The default setup's runs took between 1m18s and 2m41s. Twenty minutes is a
+    # ceiling a stuck run hits instead of holding a runner for an hour.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          # JavaScript and TypeScript need no build: the extractor reads the
+          # sources and the tsconfig files directly.
+          build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:javascript-typescript"
