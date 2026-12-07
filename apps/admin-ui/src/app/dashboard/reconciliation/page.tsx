@@ -110,14 +110,20 @@ const rowMoney = (row: ReconciliationQueueRow): "none" | "full" | "partial" | "o
   return "none";
 };
 
-// Why a row with a refund on record refuses a close, in the terms of the row it
-// is on. Four of the states mean a refund whose amount this screen does not know,
-// and the fix a reader infers is to record the amount. A dispute is not that: the
-// bank has the payment, and a close waits on the dispute whatever this screen
-// records, so the same sentence on a chargeback row would send the operator after
-// an amount that changes nothing.
+// Whether a dispute, not a refund, is what holds this row's close. The chargeback
+// handler writes "disputed" on the order and the bank is pulling the money back.
+const isDisputed = (row: ReconciliationQueueRow) => String(row.refundStatus ?? "") === "disputed";
+
+// What the cell says, and why a close is refused, in the terms of the row it is
+// on. Four of the states mean a refund whose amount this screen does not know, so
+// the cell can say a refund is on record and the fix a reader infers is to record
+// the amount. A dispute is neither: no refund has been recorded, so the cell says
+// "Under dispute", and the sentence names the dispute rather than sending the
+// operator after an amount that would change nothing.
+const onRecordLabel = (row: ReconciliationQueueRow) =>
+  isDisputed(row) ? "Under dispute" : "Refund on record";
 const onRecordRefusal = (row: ReconciliationQueueRow) =>
-  String(row.refundStatus ?? "") === "disputed"
+  isDisputed(row)
     ? "The buyer's bank has this payment under a dispute, so a close is refused until the dispute is settled. Recording an amount here would not change that."
     : "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
 
@@ -395,7 +401,7 @@ const ReconciliationQueuePage = () => {
                             className="whitespace-nowrap text-xs text-gray-500"
                             title={onRecordRefusal(row)}
                           >
-                            Refund on record
+                            {onRecordLabel(row)}
                           </span>
                         ) : (
                           <button

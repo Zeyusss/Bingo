@@ -63,11 +63,14 @@ afterEach(() => {
 });
 
 describe("an order the bank is taking the money back on", () => {
-  it("does not offer to complete it, and says a refund is on record instead", async () => {
+  it("does not offer to complete it, and says it is under dispute instead", async () => {
     respondWith([row({ refundStatus: "disputed", refundedMinor: 0 })]);
     render(<ReconciliationQueuePage />);
 
-    await waitFor(() => expect(screen.getByText("Refund on record")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Under dispute")).toBeTruthy());
+    // No refund has been recorded on a chargeback row, so the cell must not say
+    // one is.
+    expect(screen.queryByText("Refund on record")).toBeNull();
     // The clear route refuses a completion under a dispute, so the button that
     // offers one is a control whose only answer is a refusal.
     expect(screen.queryByText("Complete order")).toBeNull();
@@ -77,7 +80,7 @@ describe("an order the bank is taking the money back on", () => {
     respondWith([row({ refundStatus: "disputed", refundedMinor: 0 })]);
     render(<ReconciliationQueuePage />);
 
-    const label = await waitFor(() => screen.getByText("Refund on record"));
+    const label = await waitFor(() => screen.getByText("Under dispute"));
     const why = label.getAttribute("title") ?? "";
     expect(why).toMatch(/dispute/i);
     // The other four states refuse a close for want of an amount. Saying that on
