@@ -47,13 +47,15 @@ const OWED_NOTE =
 // REFUND_DECIDED_STATES is the shared answer to "a refund decision already exists
 // on this order", and it is what keeps the drain off an order whose money is
 // already going back, already gone back, in a person's hands, or under a bank
-// dispute. `pending` is the one decided state that still needs this drain: the
+// dispute. Two decided states still need this drain: `pending`, because the
 // settle job picks a pending refund up from a Cancelled order
 // (settle-pending-refund.cli.ts:30) and the drain's candidates are
 // pending_payment or abandoned, so leaving a pending order alone here is what
-// would strand it and the buyer would never be paid back. It is closed by a
-// status-only write instead, below, which makes it settle-eligible without
-// writing the owed note over a refund that is already moving.
+// would strand it and the buyer would never be paid back; and `refunded`, whose
+// money is already back but whose row is the only record of it and which nothing
+// else ever closes (row 815). Both are closed by a status-only write instead,
+// below, which makes a pending one settle-eligible without writing the owed note
+// over a refund that is already moving.
 const REFUND_ALREADY_DECIDED = REFUND_DECIDED_STATES.filter((state) => state !== "pending");
 
 // `{ notIn: [...] }` on its own is not this filter: refundStatus is optional, an
@@ -69,6 +71,30 @@ export const refundNotDecided = {
     { refundStatus: { isSet: false } },
   ],
 };
+
+// The two decided states a close may carry without queuing anything: "pending"
+// is a refund the job is retrying, "refunded" is money already back. Named once
+// because the read and the status-only write below have to agree on them.
+export const CLOSED_BY_STATUS_ONLY = ["pending", "refunded"];
+
+// Everything this drain may look at: every order with no refund decision, plus
+// the two states above. The rest - a hand payout ("manual", "manual_pending")
+// and a bank dispute ("disputed") - is decided in a person's hands or the bank's,
+// and this drain writes nothing to those rows at all.
+//
+// refundNotDecided on its own already lets "pending" through, because its first
+// arm names only the decided states that are not pending. "refunded" is the one
+// state it leaves out, and leaving it out is what kept a refunded order in
+// pending_payment for good: nothing else closes one (row 815).
+export const refundCloseable = {
+  OR: [...refundNotDecided.OR, { refundStatus: "refunded" }],
+};
+
+// The same two states as the write's own clause. The close has to name what it
+// may touch rather than what it may not: a refund that turned "manual" or
+// "disputed" between the read and the write is a decision that is not this
+// drain's to write over.
+const refundInClosedState = { refundStatus: { in: [...CLOSED_BY_STATUS_ONLY] } };
 
 // Every decided refund state, `pending` included: "a refund decision already
 // exists on this order".
@@ -163,7 +189,7 @@ export const drainRefundObligationBySession = async (
       ...(input.excludeOrderId ? { id: { not: input.excludeOrderId } } : {}),
       // In the same AND list as the case clause, so the two cannot overwrite
       // each other's key.
-      AND: [...noCaseHoldsTheMoney().AND, refundNotDecided],
+      AND: [...noCaseHoldsTheMoney().AND, refundCloseable],
     },
     select: { id: true, refundStatus: true },
   });
@@ -178,28 +204,31 @@ export const drainRefundObligationBySession = async (
     : [];
   const toClose = candidateIds.filter((id) => !everCased.includes(id));
 
-  // A pending refund needs the order cancelled and nothing else: its refund is
-  // already queued, so the status-only write leaves its refundStatus and its note
-  // exactly as they are and does not re-queue money that is already moving.
-  const pendingRefund = toClose.filter(
-    (id) => (candidates ?? []).find((row: any) => row.id === id)?.refundStatus === "pending",
-  );
-  const toQueue = toClose.filter((id) => !pendingRefund.includes(id));
-  const closeWhere = (ids: string[]) => ({
+  // A refund that is already queued or already back needs the order cancelled
+  // and nothing else: the status-only write leaves its refundStatus and its note
+  // exactly as they are, so money that is already moving is not re-queued and
+  // money that has already gone back is not paid a second time.
+  const refundStatusOf = (id: string) =>
+    (candidates ?? []).find((row: any) => row.id === id)?.refundStatus;
+  const statusOnly = toClose.filter((id) => CLOSED_BY_STATUS_ONLY.includes(refundStatusOf(id)));
+  const toQueue = toClose.filter((id) => !statusOnly.includes(id));
+  // One clause per write, because the two answer different questions. Both keep
+  // the case clause: it is the one every unattended close carries, because
+  // settle-pending-refund selects Cancelled + refundStatus "pending" with no case
+  // filter of its own.
+  const closeWhere = (ids: string[], refundClause: Record<string, any>) => ({
     id: { in: ids },
     sessionId: input.sessionId,
     status: { in: ["pending_payment", "abandoned"] },
-    // Kept on the write as well as on the read above: the clause every
-    // unattended close carries, because settle-pending-refund selects
-    // Cancelled + refundStatus "pending" with no case filter of its own. And the
-    // refund state, for the same reason it is on the read: an order whose refund
-    // started between the two must not be rewritten as owed.
-    AND: [...noCaseHoldsTheMoney().AND, refundNotDecided],
+    AND: [...noCaseHoldsTheMoney().AND, refundClause],
   });
 
   const queued = toQueue.length
     ? await db.orders.updateMany({
-        where: closeWhere(toQueue),
+        // An order whose refund started between the read and this write must not
+        // be rewritten as owed, so the queuing write asks the drain's own
+        // question: no refund decision on the row at all.
+        where: closeWhere(toQueue, refundNotDecided),
         data: {
           status: "Cancelled",
           refundStatus: "pending",
@@ -208,9 +237,11 @@ export const drainRefundObligationBySession = async (
         },
       })
     : { count: 0 };
-  const cancelledOnly = pendingRefund.length
+  const cancelledOnly = statusOnly.length
     ? await db.orders.updateMany({
-        where: closeWhere(pendingRefund),
+        // And this one names the two states it may close, so a refund that became
+        // a hand payout or a bank dispute since the read is left where it is.
+        where: closeWhere(statusOnly, refundInClosedState),
         data: { status: "Cancelled", updatedAt: now },
       })
     : { count: 0 };

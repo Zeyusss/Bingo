@@ -1026,7 +1026,23 @@ export const cleanupAbandonedOrders = async () => {
         // stamp is not read here on purpose - the pointer is the evidence that
         // the order still needs a look. Do not simplify the pointer away in
         // the sweep without giving this delete the stamp instead.
-        AND: [unset("paymentIntentId")],
+        //
+        // And no refund record either. The pointer proves no intent can still be
+        // charged; this proves no refund question is still on the row. An order
+        // nothing ever closed - still pending_payment when it was abandoned, with
+        // a refund queued, paid back, paid by hand or under a bank dispute - has
+        // that question recorded on the row and nowhere else, and this delete
+        // takes the row out of every isDeleted-filtered read, the refund and
+        // reconcile paths included. Row 815 is that: the payout was made, the
+        // order was cleaned up thirty days later, and nothing was left saying the
+        // buyer had been paid.
+        //
+        // The wider question, not the drain's: refundNotDecided lets "pending"
+        // through on purpose, because in the drain a pending refund still has a
+        // move to make. Here the row is the only record that the refund is owed.
+        // The cost, so it is not a surprise: an abandoned order that carries a
+        // refund record is never cleaned up at all, and stays in the table.
+        AND: [unset("paymentIntentId"), refundDecidedAtAll],
       },
       data: {
         isDeleted: true,

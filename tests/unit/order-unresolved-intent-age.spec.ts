@@ -17,6 +17,7 @@ jest.mock('../../apps/order-service/src/controllers/order/shared', () => ({ stri
 import prisma from '@packages/libs/prisma';
 import { cleanupAbandonedOrders, checkCardDelivery } from '../../apps/order-service/src/jobs/order-lifecycle.job';
 import { unset } from '@packages/libs/mongo/unset';
+import { refundDecidedAtAll } from '../../apps/order-service/src/utils/refund-obligations';
 
 const db = prisma as any;
 const DAY = 24 * 60 * 60 * 1000;
@@ -40,7 +41,7 @@ describe('unresolved intent age escape (row 184)', () => {
   it('surfaces a permanently unresolved intent without loosening the delete guard', async () => {
     await cleanupAbandonedOrders();
     expect(db.orders.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ status: 'abandoned', AND: [unset('paymentIntentId')] }),
+      where: expect.objectContaining({ status: 'abandoned', AND: [unset('paymentIntentId'), refundDecidedAtAll] }),
     }));
     expect(db.notifications.create).toHaveBeenCalledTimes(2);
     expect(db.notifications.create).toHaveBeenCalledWith({ data: expect.objectContaining({

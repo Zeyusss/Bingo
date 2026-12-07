@@ -6,6 +6,7 @@
 import {
   drainRefundObligation,
   drainRefundObligationBySession,
+  refundCloseable,
   refundNotDecided,
 } from "../../apps/order-service/src/utils/refund-obligations";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
@@ -49,8 +50,9 @@ describe("draining a refund obligation", () => {
     // still holds must never be closed here.
     expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
     // And on the read that decides what may be closed at all, so a held order is
-    // never even a candidate.
-    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
+    // never even a candidate. The read asks the wider question: it also takes the
+    // two states the close below carries without queuing anything on them.
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual([...noCaseHoldsTheMoney().AND, refundCloseable]);
     expect(tx.orders.updateMany.mock.calls[0][0].data).toMatchObject({
       status: "Cancelled",
       refundStatus: "pending",
@@ -165,7 +167,7 @@ describe("draining by session, where no decision names an order", () => {
     const closeWhere = tx.orders.updateMany.mock.calls[0][0].where;
     expect(closeWhere.id).toEqual({ in: ["o3"] });
     expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
-    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual([...noCaseHoldsTheMoney().AND, refundCloseable]);
     expect(tx.orders.findMany.mock.calls[0][0].where.id).toBeUndefined();
     expect(tx.refund_obligations.updateMany.mock.calls[0][0].data).not.toHaveProperty("drainedByCaseId");
   });
@@ -226,7 +228,9 @@ const matchesRefundClause = (where: any, row: any) =>
       if (v && typeof v === "object") {
         if ("isSet" in v) return v.isSet === false ? !hasRefundStatus(row) : hasRefundStatus(row);
         if (Array.isArray(v.notIn)) return hasRefundStatus(row) && !v.notIn.includes(row.refundStatus);
+        if (Array.isArray(v.in)) return hasRefundStatus(row) && v.in.includes(row.refundStatus);
       }
+      if (typeof v === "string") return hasRefundStatus(row) && row.refundStatus === v;
       return false;
     }),
   );
@@ -254,9 +258,10 @@ describe("row 727: the drain leaves an order whose refund decision is already ma
     const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
 
     expect(r.outcome).toBe("drained");
-    // o2 is refunded and o4 is under a bank dispute: neither is closed or
-    // re-queued. o3 carries an explicit null and o5 has no field at all; both are
-    // orders with no refund on them and both are closed as owed.
+    // o4 is under a bank dispute and is left alone. o3 carries an explicit null
+    // and o5 has no field at all; both are orders with no refund on them and both
+    // are closed as owed. o2 is refunded and o6 has a refund moving: neither is
+    // re-queued, and both are closed by the status-only write below (row 815).
     expect(tx.orders.updateMany.mock.calls[0][0].where.id).toEqual({ in: ["o3", "o5"] });
     expect(tx.orders.updateMany.mock.calls[0][0].data).toMatchObject({
       status: "Cancelled",
@@ -264,18 +269,20 @@ describe("row 727: the drain leaves an order whose refund decision is already ma
     });
   });
 
-  it("closes an order whose refund is already pending with a status-only write", async () => {
+  it("closes an order whose refund is already pending, or already back, with a status-only write", async () => {
     const tx = makeTx();
     candidatesFrom(tx, rows);
 
     await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
 
     // The settle job only picks up Cancelled + refundStatus "pending"
-    // (settle-pending-refund.cli.ts:30), so this order has to leave
+    // (settle-pending-refund.cli.ts:30), so a pending order has to leave
     // pending_payment; its refund state and note are left exactly as they are.
+    // A refunded order's money is already back and its row is the only record of
+    // that, so it needs the same close and nothing else (row 815).
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
     const statusOnly = tx.orders.updateMany.mock.calls[1][0];
-    expect(statusOnly.where.id).toEqual({ in: ["o6"] });
+    expect(statusOnly.where.id).toEqual({ in: ["o2", "o6"] });
     expect(statusOnly.data).toEqual({ status: "Cancelled", updatedAt: expect.any(Date) });
   });
 
@@ -308,10 +315,15 @@ describe("row 727: the drain leaves an order whose refund decision is already ma
       { refundStatus: { notIn: ["manual", "manual_pending", "refunded", "disputed"] } },
       { refundStatus: { isSet: false } },
     ]);
-    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toContainEqual(refundNotDecided);
-    for (const call of tx.orders.updateMany.mock.calls) {
-      expect(call[0].where.AND).toContainEqual(refundNotDecided);
-    }
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toContainEqual(refundCloseable);
+    // The queuing write keeps the drain's own filter, and the status-only write
+    // names the two states it may close rather than everything it may not: a
+    // refund that turned "manual" or "disputed" between the read and the write is
+    // a person's or the bank's decision and is left where it is.
+    expect(tx.orders.updateMany.mock.calls[0][0].where.AND).toContainEqual(refundNotDecided);
+    expect(tx.orders.updateMany.mock.calls[1][0].where.AND).toContainEqual({
+      refundStatus: { in: ["pending", "refunded"] },
+    });
   });
 });
 
@@ -345,6 +357,64 @@ describe("row 725: a claim that matches nothing says which nothing it was", () =
     tx.refund_obligations.findUnique
       .mockResolvedValueOnce({ id: "ob-1", status: "held" })
       .mockResolvedValueOnce({ id: "ob-1", status: "drained" });
+
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    expect(r.outcome).toBe("nothing_owed");
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// Row 815: an order whose refund is already back is decided, and every filter
+// here read that as "leave it alone". Nothing else closes it - the cleanup only
+// deletes, and since this row it does not even delete it - so the order stays in
+// pending_payment or abandoned for good, with its row the only record that the
+// buyer was paid. It needs the close and nothing else: the money is already back,
+// so nothing may be queued on it.
+describe("row 815: the drain closes an order whose refund already went back", () => {
+  const rows = [
+    { id: "o2", refundStatus: "refunded" },
+    { id: "o3", refundStatus: null },
+    { id: "o6", refundStatus: "pending" },
+  ];
+  const candidatesFrom = (tx: any, set: any[]) =>
+    tx.orders.findMany.mockImplementation(async ({ where, select }: any) => {
+      if (!(select && select.id)) return [];
+      return set
+        .filter((row) => matchesRefundClause(where, row))
+        .map((row) => ({ id: row.id, refundStatus: row.refundStatus }));
+    });
+
+  it("closes it with the status alone, and queues nothing on it", async () => {
+    const tx = makeTx();
+    candidatesFrom(tx, rows);
+
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    expect(r.outcome).toBe("drained");
+    // The read has to see it at all: the drain's own filter names every decided
+    // state, "refunded" included, so without the wider clause the close below is
+    // never reached and the row is never closed by anything.
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toContainEqual(refundCloseable);
+    const writes = tx.orders.updateMany.mock.calls.map((call: any) => call[0]);
+    // The order with no refund is queued, and only that one: the refunded order
+    // keeps its state, because a second refund is the one thing this row could
+    // cause.
+    expect(writes[0].where.id).toEqual({ in: ["o3"] });
+    const statusOnly = writes.filter((write: any) => !("refundStatus" in (write.data ?? {})));
+    expect(statusOnly).toHaveLength(1);
+    expect(statusOnly[0].where.id).toEqual({ in: ["o2", "o6"] });
+    expect(statusOnly[0].data).toEqual({ status: "Cancelled", updatedAt: expect.any(Date) });
+  });
+
+  it("leaves a hand payout and a bank dispute alone", async () => {
+    // The control for the clause above: widening it to every decided state would
+    // close a row a person is paying out by hand, and one the bank has taken.
+    const tx = makeTx();
+    candidatesFrom(tx, [
+      { id: "o4", refundStatus: "manual" },
+      { id: "o5", refundStatus: "disputed" },
+    ]);
 
     const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
 
