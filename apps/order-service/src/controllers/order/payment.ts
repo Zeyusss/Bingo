@@ -111,10 +111,19 @@ const slideCheckoutWindow = async (
         );
       }
     }
-    await prisma.orders.updateMany({
+    const moved = await prisma.orders.updateMany({
       where: { sessionId, status: "pending_payment" },
       data: { checkoutExpiresAt: new Date(Date.now() + remainingMs) },
     });
+    // The where is the session and pending_payment, so a zero is the session
+    // outliving its order: a webhook or an earlier sweep took the order out of
+    // pending_payment while Redis still holds the session. The TTL above is
+    // extended and nothing in the database says this checkout may be paid for,
+    // so the hold was not moved - and returning ok:true here is exactly the
+    // failure this function's comment forbids: a form handed out for an order
+    // the sweep will abandon while the buyer pays for it. A zero answers the
+    // session-gone refusal the caller already gives.
+    if (moved.count === 0) return { ok: false, reason: "session-gone" };
   } catch (error) {
     console.error(`Could not extend checkout session ${sessionId}:`, error);
     return { ok: false, reason: "not-held" };
