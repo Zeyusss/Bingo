@@ -77,3 +77,41 @@ describe("TopSellingProducts", () => {
     expect(text()).toContain("0 sold");
   });
 });
+
+// Row 721: the refunds the net figure took out get their own line beneath it, so
+// a seller can read the pair without adding the two numbers up themselves. When
+// nothing went back the card still says only "paid orders" (the basis
+// expression's own rule), so no zero refund is printed.
+describe("TopSellingProducts, the refunds line", () => {
+  it("names the refunds it took out on a line beneath the net figure", () => {
+    state.current = {
+      data: {
+        items: [product("a", "Alpha")],
+        totalRevenue: 42000,
+        grossRevenue: 46000,
+        refundsTotal: 4000,
+        totalSold: 90,
+        productsWithSales: 9,
+      },
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+    };
+
+    render(<TopSellingProducts />);
+
+    const body = text();
+    expect(body).toContain("42,000.00 EGP");
+    const net = body.indexOf("42,000.00 EGP");
+    const refunds = body.indexOf("Refunds allocated by line value: 4,000.00 EGP");
+    expect(refunds).toBeGreaterThan(-1);
+    // Beneath, not beside: the net figure is read first.
+    expect(refunds).toBeGreaterThan(net);
+  });
+
+  it("prints no refunds line when nothing went back", () => {
+    render(<TopSellingProducts />);
+
+    expect(text()).not.toContain("Refunds allocated by line value");
+  });
+});

@@ -19,13 +19,14 @@ import { formatEgp } from "@packages/utils/currency";
 // (packages/utils/order-status.ts), so the server subtracts what went back and
 // answers `refundsTotal` with the part it took out.
 //
-// The label names no refund amount. On this card the refund is spread across the
-// order's lines rather than measured on each of them, so a currency figure beside
-// a per-product number reads as measured when it is an allocation; the words
-// "allocated by line value" say what the number is, and a reader who wants the
-// exact refund can open the order. When nothing went back the label says only
-// "paid orders": naming a refund of zero would be its own claim about money that
-// never moved.
+// The shop's own refund figure gets a line of its own beneath the net total (row
+// 721): over the whole shop that number is measured - it is the sum of the
+// orders' refundedMinor - so printing it is not a claim about an allocation.
+// The per-product rows are the allocated ones, so no refund figure sits beside
+// them; the words "allocated by line value" say what their split is, and a reader
+// who wants the exact refund can open the order. When nothing went back the
+// label says only "paid orders": naming a refund of zero would be its own claim
+// about money that never moved.
 //
 // The basis is named at four places on the card from one expression (row 270),
 // so the header, the stat tile, the caption over the rows and the best-seller
@@ -183,6 +184,15 @@ export default function TopSellingProducts() {
               <div className="text-xl font-bold text-orange-900">
                 {formatEgp(totalRevenue)}
               </div>
+              {/* Row 721: what the net figure took out, on its own line beneath
+                  it, so the seller reads the pair instead of adding it up. Only
+                  when something went back - a zero here would be a claim about
+                  money that never moved. */}
+              {refundsTotal > 0 && (
+                <div className="mt-1 text-sm text-orange-800">
+                  Refunds allocated by line value: {formatEgp(refundsTotal)}
+                </div>
+              )}
             </div>
             <div className="bg-gradient-to-r from-green-50 to-emerald-50 p-4 rounded-lg">
               <div className="flex items-center gap-2 mb-2">

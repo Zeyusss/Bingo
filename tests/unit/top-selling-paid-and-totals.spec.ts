@@ -212,3 +212,95 @@ describe("the per-product figures are allocated, not measured", () => {
     expect(result.totalSold).toBe(2);
   });
 });
+
+// Row 721: the card names the refunds it took out beside the net figure, and a
+// line's share of its order's money is its share of what the order's lines were
+// worth. Before this, the share was taken against `orders.total`, so a coupon
+// made the line report the price it was listed at and the difference between
+// that and the net read back as a refund that never happened - and an order
+// whose total was not a positive number reported its whole line value as
+// refunded (rows 747 and 748).
+describe("row 721: a discount is not a refund", () => {
+  const line = (
+    productId: string,
+    price: number,
+    order: { id: string; total: number; refundedMinor: number | null; refundStatus: string | null },
+  ) => ({
+    productId,
+    quantity: 1,
+    price,
+    order: {
+      id: order.id,
+      total: order.total,
+      refundedMinor: order.refundedMinor,
+      refundStatus: order.refundStatus,
+      refundUnattributedAt: null,
+      isDeleted: false,
+      platformFeeMinor: 0,
+      paymentMethod: "card",
+    },
+  });
+
+  it("reports a discounted order at what the buyer paid, not at the line price", async () => {
+    // 500 of line value, a 100 coupon, nothing refunded: the buyer paid 400 and
+    // nothing went back, so the refund line must be zero.
+    db.order_items.findMany.mockResolvedValue([
+      line("a", 500, { id: "o1", total: 400, refundedMinor: null, refundStatus: null }),
+    ]);
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    expect(result.totalRevenue).toBeCloseTo(400);
+    expect(result.grossRevenue).toBeCloseTo(400);
+    expect(result.refundsTotal).toBeCloseTo(0);
+    expect(result.items[0].revenue).toBeCloseTo(400);
+  });
+
+  it("keeps gross minus refunds equal to net on a discounted, part-refunded order", async () => {
+    // Two lines worth 800, a 160 coupon, and 160 handed back: the buyer paid 640
+    // and kept 480. Both splits are by line value, so the two numbers the card
+    // shows add up to the one it shows first.
+    db.order_items.findMany.mockResolvedValue([
+      line("a", 500, { id: "o1", total: 640, refundedMinor: 16000, refundStatus: "refunded" }),
+      line("b", 300, { id: "o1", total: 640, refundedMinor: 16000, refundStatus: "refunded" }),
+    ]);
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    expect(result.totalRevenue).toBeCloseTo(480);
+    expect(result.grossRevenue).toBeCloseTo(640);
+    expect(result.refundsTotal).toBeCloseTo(160);
+    expect(result.grossRevenue - result.refundsTotal).toBeCloseTo(result.totalRevenue);
+  });
+
+  it("reports a number, not NaN, when a line on an order is worth nothing", async () => {
+    // A free line has no value to take a share of, and a share of zero would be
+    // a division by zero. NaN in a sum does not throw: it renders as a total.
+    db.order_items.findMany.mockResolvedValue([
+      line("a", 0, { id: "o1", total: 0, refundedMinor: null, refundStatus: null }),
+      line("b", 100, { id: "o2", total: 100, refundedMinor: null, refundStatus: null }),
+    ]);
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    expect(Number.isNaN(result.totalRevenue)).toBe(false);
+    expect(Number.isNaN(result.grossRevenue)).toBe(false);
+    expect(result.totalRevenue).toBeCloseTo(100);
+    expect(result.grossRevenue).toBeCloseTo(100);
+  });
+
+  it("reports nothing for a line whose order total is not a positive number", async () => {
+    // No split is possible without a positive total, so the line counts for
+    // nothing rather than counting at full value and reporting the whole of it
+    // as refunded (rows 747 and 748).
+    db.order_items.findMany.mockResolvedValue([
+      line("a", 500, { id: "o1", total: 0, refundedMinor: null, refundStatus: null }),
+    ]);
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    expect(result.totalRevenue).toBe(0);
+    expect(result.grossRevenue).toBe(0);
+    expect(result.refundsTotal).toBe(0);
+  });
+});
