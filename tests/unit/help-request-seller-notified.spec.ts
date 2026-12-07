@@ -40,6 +40,24 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
   settleManualRefund: jest.fn(),
   setFundsFrozen: jest.fn(async () => {}),
 }));
+// No Redis in this spec: the answer announces itself through the unseen counter
+// and the live bus, and the real client dials 127.0.0.1:6379. With nothing
+// listening, every call waits out the client's 5000 ms command timeout, which is
+// also jest's per-test timeout, so the spec passes only on a machine that happens
+// to run a Redis. The client is replaced here so it never runs one.
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn(async () => null),
+    set: jest.fn(async () => "OK"),
+    del: jest.fn(async () => 1),
+    sadd: jest.fn(async () => 1),
+    srem: jest.fn(async () => 1),
+    scard: jest.fn(async () => 0),
+    expire: jest.fn(async () => 1),
+    publish: jest.fn(async () => 1),
+  },
+}));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({
     info: jest.fn(),
