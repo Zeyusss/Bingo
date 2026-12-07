@@ -458,7 +458,21 @@ export const getSellerDetails = async (
     if (seller.shop && seller.shop.products) {
       for (const prod of seller.shop.products) {
         if (!prod.isDeleted) {
-          totalProductValue += prod.sale_price || 0;
+          // Row 423: the sale price when there is one, the regular price
+          // otherwise - sale_price is optional, so `|| 0` read 0 for every shop
+          // not running a discount. A sale price is capped at the regular price,
+          // the rule the cart and the charge use.
+          const regular = Number(prod.regular_price);
+          const sale = prod.sale_price;
+          const hasRegular = Number.isFinite(regular);
+          totalProductValue +=
+            sale != null
+              ? hasRegular
+                ? Math.min(sale, regular)
+                : sale
+              : hasRegular
+                ? regular
+                : 0;
         }
       }
     }
