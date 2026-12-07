@@ -55,6 +55,9 @@ export const paidSessionHeldChecks = async ({ check, expect, stripeStub, run }) 
     expect(r.status === "pending_payment", `status is ${r.status}; nothing is closed while a case holds the money`);
     expect(r.refundStatus === null, `refundStatus is ${r.refundStatus}; none is written on this path`);
     expect(r.notificationsAdded === (r.adminExists ? 1 : 0), `${r.notificationsAdded} notifications with adminExists=${r.adminExists}`);
+    expect(r.obligation?.status === "held", `obligation is ${JSON.stringify(r.obligation)}; this record is what outlives Stripe's retries`);
+    expect(r.obligation?.amountMinor === 12000, `obligation amountMinor is ${r.obligation?.amountMinor}, expected 12000`);
+    expect(r.obligation?.orders === 1, `obligation carries ${r.obligation?.orders} order(s), expected 1`);
   });
 
   await check("an unheld session still refunds, closes, and reports itself handled", async () => {
@@ -67,6 +70,7 @@ export const paidSessionHeldChecks = async ({ check, expect, stripeStub, run }) 
     expect(creates.length === 1, `${creates.length} refund creates, expected exactly one`);
     expect(r.status === "Cancelled", `status is ${r.status}; the session closes`);
     expect(r.refundStatus === "refunded", `refundStatus is ${r.refundStatus}; the refund is recorded`);
+    expect(r.obligation === null, `an unheld session left an obligation: ${JSON.stringify(r.obligation)}`);
   });
 
   // The provider cannot be read: nothing is sent on a guess, nothing is queued,

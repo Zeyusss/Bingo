@@ -30,6 +30,7 @@ import {
   recordRefundedMinor,
   refundedMinorRefusal,
 } from "./order-refund-record";
+import { drainRefundObligation } from "./refund-obligations";
 
 const logger = createLogger("order-service");
 
@@ -872,6 +873,24 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 : {}),
             },
           });
+          // The obligation this session may have left behind when completion was
+          // refused while this case held the money. Drained in the same
+          // transaction that clears the mark, so a decided case never leaves a
+          // session waiting on it. Only when this decision cleared its own mark:
+          // an order that moved to another case is that case's to release, and
+          // draining it here would return money another case is holding.
+          if (released?.count === 1) {
+            const drained = await drainRefundObligation(tx, {
+              orderId: existing.orderId,
+              caseId: input.caseId,
+              now,
+            });
+            if (drained.outcome === "drained") {
+              logger.info(
+                `Case ${input.caseId} drained the refund obligation on session ${drained.sessionId}: its remaining orders are cancelled with their refund queued.`,
+              );
+            }
+          }
           if (released?.count !== 1) {
             // The order moved on under this decision: its mark belongs to another
             // case now, so this decision leaves it alone. The case row it wrote is

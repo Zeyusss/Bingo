@@ -41,9 +41,14 @@ const hex = () => randomBytes(12).toString('hex');
   });
   const after = order ? await prisma.orders.findUnique({ where: { id: order.id } }) : null;
   const added = (await prisma.notifications.count({ where: { title: 'A coupon refund is held by a case' } })) - before;
+  // The record that outlives Stripe's retries, keyed by the session.
+  const obligation = await prisma.refund_obligations.findUnique({ where: { sessionId } });
   console.log(JSON.stringify({
     outcome, status: after?.status ?? null, refundStatus: after?.refundStatus ?? null,
     refundedMinor: after?.refundedMinor ?? null, adminExists, notificationsAdded: added,
+    obligation: obligation
+      ? { status: obligation.status, amountMinor: obligation.amountMinor, refundKey: obligation.refundKey, orders: obligation.orderIds.length }
+      : null,
   }));
   await prisma.$disconnect();
   process.exit(0);

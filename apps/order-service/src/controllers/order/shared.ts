@@ -146,6 +146,26 @@ export const handlePaidOrderCannotComplete = async (details: {
   const held = cancelled.filter((order) => caseHoldsTheMoney(order));
   if (held.length > 0) {
     const heldIds = held.map((order) => order.id);
+    // The record that outlives Stripe's retries. A case can stay open longer
+    // than the provider will redeliver, so the obligation is written here and
+    // drained by the case's own decision, which is already the only place
+    // allowed to spend this money. Upsert on sessionId: a redelivery writes the
+    // same row instead of a second one. Nothing else in this branch writes, so
+    // there is no second party for a transaction to be atomic with; what holds
+    // instead is that the caller answers non-200 only after this returns, and a
+    // throw here becomes a redelivery rather than a lost record.
+    await prisma.refund_obligations.upsert({
+      where: { sessionId: details.sessionId },
+      create: {
+        sessionId: details.sessionId,
+        orderIds: heldIds,
+        paymentReference: details.paymentReference,
+        refundKey,
+        amountMinor: Math.round(amount * 100),
+        reason: refundKey,
+      },
+      update: {},
+    });
     logger.error(
       `Payment captured but the order cannot complete (${refundKey}), and a case holds the money: ${what}, session ${details.sessionId}, order(s) ${heldIds.join(", ")}. Nothing was refunded or cancelled; the case decision owns the refund.`,
     );
@@ -159,6 +179,38 @@ export const handlePaidOrderCannotComplete = async (details: {
     // The caller needs to know, or it marks the Stripe event processed and the
     // redelivery that would have revisited this session never comes.
     return "held";
+  }
+
+  // A refund obligation owns this session's money. The drain closed the session's
+  // orders into refundStatus "pending", which the settle job pays one by one, and
+  // a redelivery that ran the session-wide refund now would pay the whole intent
+  // on top of those per-order refunds - and the intent refund carries
+  // metadata.orderId "out-of-stock-<session>", which matches no order, so the
+  // settle job would answer unattributable and put an order in front of a person
+  // to pay a second time. So a row in any status is the answer here: ack, and
+  // refund nothing. One rule, read before anything else touches the provider.
+  let ownsTheMoney: { id: string; status: string } | null = null;
+  try {
+    ownsTheMoney = await prisma.refund_obligations.findUnique({
+      where: { sessionId: details.sessionId },
+      select: { id: true, status: true },
+    });
+  } catch (readError: any) {
+    // The same choice this function already makes further down: a refund is not
+    // sent on a guess about money that may already be back. A read that failed
+    // cannot tell a row from no row, and "no row" is the answer that refunds the
+    // whole intent - so it fails closed. "unread" means the caller answers 500
+    // and Stripe redelivers, which is free; a second refund is not.
+    logger.error(
+      `Could not read the refund obligation for session ${details.sessionId}: ${readError?.message}. Nothing was refunded; the event is left for redelivery.`,
+    );
+    return "unread";
+  }
+  if (ownsTheMoney) {
+    logger.info(
+      `Payment captured but the order cannot complete (${refundKey}), and a refund obligation owns this session's money: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id} is ${ownsTheMoney.status}. Nothing was refunded again; the obligation and the settle job own this money.`,
+    );
+    return "refunded";
   }
 
   // The order already records that its money went back: refundRecord writes
