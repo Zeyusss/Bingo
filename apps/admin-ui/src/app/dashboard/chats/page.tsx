@@ -117,7 +117,7 @@ const ChatsPage = () => {
                     <div className="text-xs text-gray-500">{chat.customer?.email}</div>
                   </TableCell>
                   <TableCell className="text-sm text-gray-900">{chat.seller?.shopName ?? chat.seller?.name ?? "Unknown shop"}</TableCell>
-                  <TableCell className="text-sm text-gray-700 max-w-xs truncate">
+                  <TableCell className={`text-sm max-w-xs truncate ${chat.lastMessage && !chat.lastMessage.deleted && previewLine(chat.lastMessage.content) === UNSHOWABLE ? "italic text-gray-500" : "text-gray-700"}`}>
                     {chat.lastMessage ? (chat.lastMessage.deleted ? "(message taken back)" : previewLine(chat.lastMessage.content)) : "No messages"}
                   </TableCell>
                   <TableCell className="text-center">{chat.messageCount}</TableCell>
@@ -164,7 +164,13 @@ const ChatsPage = () => {
                         {typeof m.content === "string" && m.content ? `: ${m.content}` : ""}
                       </span>
                     ) : (
-                      <span>{messageBody(m.content)}</span>
+                      // A body that is null or not text is a message that exists
+                      // and cannot be read. An empty bubble would say the buyer
+                      // sent nothing, which is a claim about the message the
+                      // admin cannot verify from this screen.
+                      <span className={messageBody(m.content) === UNSHOWABLE ? "italic text-gray-500" : ""}>
+                        {messageBody(m.content)}
+                      </span>
                     )}
                     {m.attachments?.length > 0 && <div className="text-xs text-gray-500 mt-1">{m.attachments.length} attachment(s)</div>}
                   </div>
