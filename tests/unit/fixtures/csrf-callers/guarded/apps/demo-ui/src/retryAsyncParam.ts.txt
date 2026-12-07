@@ -1,0 +1,19 @@
+import axios from "axios";
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
+
+// An `async` callback. The parameter is still the header object the wrapper
+// builds and the call still forwards it, so this is correct code. A parameter
+// pattern that only knows a bare `(headers)` reports it, which is a false
+// violation on a caller that does send the token.
+export const twistLater = async (url: string) => {
+  const result = await withCsrfRetry(
+    async (headers) => {
+      const response = await axios.post(`/product/api/widgets/${url}/twist`, {}, { headers });
+      return response;
+    },
+    "user",
+  );
+  return result;
+};
+
+export default twistLater;

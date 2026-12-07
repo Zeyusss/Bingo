@@ -300,6 +300,16 @@ const pathSegments = (literal) => {
 // axios.post(url, body, { headers }))` is correct, and reading only the argument
 // text called three correct callers broken. Walk back to the enclosing unclosed
 // "(" and read the callee in front of it.
+// The value of the `headers` property in a call's options object, or null when
+// the call sets no headers at all. `{ headers }` is shorthand for `headers:
+// headers`, so it reads as the name itself.
+const headersValue = (args) => {
+  const explicit = args.match(/["']?headers["']?\s*:\s*([^,}]+)/);
+  if (explicit) return explicit[1];
+  if (/(^|[{,\s])headers\s*(,|})/.test(args)) return "headers";
+  return null;
+};
+
 const enclosingTokenSource = (text, callIndex, args = "") => {
   let depth = 0;
   for (let i = callIndex - 1; i >= 0; i -= 1) {
@@ -317,10 +327,27 @@ const enclosingTokenSource = (text, callIndex, args = "") => {
         // A block body is not, on its own: the call's result may go anywhere. It
         // does carry the token when the call forwards the callback's parameter -
         // the parameter is the header object the wrapper builds - so the decision
-        // is whether the call's own arguments mention it.
-        const parameter = body.match(/^\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/);
+        // is whether the call passes it as the headers value. Three spellings of
+        // the same parameter have to be read, because all three appear in this
+        // repo: a bare `headers`, an `async` callback, and a typed parameter.
+        const parameter = body.match(
+          /^\s*(?:async\s+)?(?:\(\s*([A-Za-z_$][\w$]*)\s*(?::[^)]*)?\)|([A-Za-z_$][\w$]*))\s*=>/,
+        );
         if (!parameter) return false;
-        return new RegExp(`\\b${parameter[1]}\\b`).test(args);
+        const name = parameter[1] || parameter[2];
+        // Appearing in the arguments is not enough: `body: JSON.stringify({ note: h })`
+        // mentions the parameter and sends no header. Only the headers value carries
+        // the token, so that is the property this reads.
+        const value = headersValue(args);
+        if (!value) return false;
+        const forwarded = value
+          .trim()
+          .replace(/^\{/, "")
+          .replace(/\}$/, "")
+          .trim()
+          .replace(/^\.\.\./, "")
+          .trim();
+        return forwarded === name;
       }
       depth -= 1;
     } else if (ch === ";" && depth === 0) {
@@ -417,7 +444,7 @@ const scanCsrfCallers = (root) => {
       if (hit) {
         violations.push(`${where} writes to a guarded path (${hit.where}) with no CSRF token`);
       } else if (!isLiteral || (routeHit && callerMethod === null)) {
-        undecided.push({ where, file: path.relative(root, file), text: args });
+        undecided.push({ where, file: path.relative(root, file), line: lineNo, text: args });
       }
     }
   }
@@ -447,17 +474,42 @@ const splitAllowlisted = (root, undecided) => {
   const entries = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
   const allowed = [];
   const open = [];
+  const matches = entries.map(() => 0);
   for (const call of undecided) {
-    const entry = entries.find(
-      (candidate) =>
-        candidate.file === call.file &&
-        typeof candidate.call === "string" &&
-        normalise(candidate.call) === normalise(call.text),
-    );
-    if (entry) allowed.push(`${call.where} ${normalise(call.text).slice(0, 80)} - ${entry.reason}`);
-    else open.push(`${call.where} ${call.text.split("\n")[0].trim().slice(0, 100)}`);
+    const hit = entries
+      .map((candidate, position) => ({ candidate, position }))
+      .filter(
+        ({ candidate }) =>
+          candidate.file === call.file &&
+          typeof candidate.call === "string" &&
+          normalise(candidate.call) === normalise(call.text) &&
+          // A file can hold two identically worded calls; the line is what tells
+          // them apart, and an entry that names one does not clear the other.
+          (candidate.line === undefined || candidate.line === call.line),
+      );
+    if (hit.length === 1) {
+      matches[hit[0].position] += 1;
+      allowed.push(`${call.where} ${normalise(call.text).slice(0, 80)} - ${hit[0].candidate.reason}`);
+    } else if (hit.length > 1) {
+      // Two entries claiming one call means neither of them is a review of it.
+      open.push(`${call.where} is claimed by ${hit.length} allowlist entries`);
+    } else {
+      open.push(`${call.where} ${call.text.split("\n")[0].trim().slice(0, 100)}`);
+    }
   }
-  return { undecided: open, allowedUndecided: allowed, undecidedRaw: undecided };
+  // An entry that matches nothing is not a review either: it waits for a future
+  // call with the same text and clears it without anyone reading it. check-route-
+  // guards.js already fails on an entry that matches no route; the same rule here.
+  const unused = entries
+    .map((entry, position) => ({ entry, position }))
+    .filter(({ position }) => matches[position] === 0)
+    .map(({ entry }) => `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" matches no call`);
+  return {
+    undecided: open,
+    allowedUndecided: allowed,
+    unusedAllowlist: unused,
+    undecidedRaw: undecided,
+  };
 };
 
 // The exit code, so the spec can assert that an undecided call fails the run
@@ -481,7 +533,11 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${result.violations.length} caller(s) of a guarded write send no token:`);
     for (const violation of result.violations) err(`  ${violation}`);
   }
-  if (result.violations.length || result.undecided.length) return 1;
+  if (result.unusedAllowlist.length) {
+    err(`${result.unusedAllowlist.length} allowlist entr(ies) match no call, so they clear nothing and are not a review:`);
+    for (const entry of result.unusedAllowlist) err(`  ! ${entry}`);
+  }
+  if (result.violations.length || result.undecided.length || result.unusedAllowlist.length) return 1;
   out("every caller of a guarded write sends a token");
   return 0;
 };
@@ -489,6 +545,7 @@ const report = (root, out = console.log, err = console.error) => {
 module.exports = {
   scanCsrfCallers,
   argAt,
+  headersValue,
   report,
   pathSegments,
   matchesRoute,

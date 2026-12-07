@@ -1,0 +1,21 @@
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
+
+// The callback's parameter IS used in the call, but not as the headers value: it
+// goes into the request body. The route refuses the request because the header
+// the guard reads is missing, so counting "the parameter appears somewhere in the
+// arguments" as carrying the token suppresses a real violation.
+export const twistLater = async (url: string) => {
+  const result = await withCsrfRetry(
+    (h) => {
+      const response = fetch(`/product/api/widgets/${url}/twist`, {
+        method: "POST",
+        body: JSON.stringify({ note: h }),
+      });
+      return response;
+    },
+    "user",
+  );
+  return result;
+};
+
+export default twistLater;
