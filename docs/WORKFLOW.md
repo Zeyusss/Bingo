@@ -42,6 +42,36 @@ A second opinion from an outside review service is welcome and is never a gate: 
   (audit row 474). `npx nx affected -t lint test build` is not a test gate until real targets exist.
 - Do not report a PR as tested because an empty suite passed.
 
+### A green jest run is not a compile
+
+The unit transform is ts-jest with `diagnostics: false` and `isolatedModules: true`, so it
+transpiles each spec without parsing it. A spec with a syntax error still runs green: on
+2026-12-07 a spec ended with two closing braces in the wrong order, jest reported 3 of 3 passing,
+and `tsc` reported "Declaration or statement expected" twice at line 90. A suite result and a
+compiling file are two different claims, so compile the spec before pushing it.
+
+The whole tree:
+
+    node --max-old-space-size=2048 scripts/typecheck-specs.js
+
+Exit 0 means no error outside the recorded baseline and no baseline entry that has stopped
+happening. The heap flag is not optional - the script's header records that a default heap aborts
+with exit 134 and prints no error at all, which reads exactly like a clean run. The script takes no
+path argument, so it cannot check one file.
+
+One spec:
+
+    printf '{"extends":"./tsconfig.specs.json","include":[],"files":["unit/<name>.spec.ts"]}\n' > tests/tsconfig.specs.one.json
+    npx tsc -p tests/tsconfig.specs.one.json --noEmit
+    rm tests/tsconfig.specs.one.json
+
+The temp config is written inside `tests/` because its `extends` path resolves relative to that
+directory; it is listed in `.gitignore` so a forgotten one cannot be committed. Any output at all
+is a finding about that file.
+
+Fix what is real, account for what is not ours, and re-record the baseline last and only for the
+remainder - and report the line before it is added, never to turn the gate green.
+
 ## Never
 
 - Never push to `master` directly. Never force-push.
