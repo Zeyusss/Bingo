@@ -1,0 +1,10 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+export const fineJob = scheduleJob("demo-fine", "0 3 * * *", async () => {
+  return undefined;
+}, { timezone: "UTC" });
+
+// Minute-level work does not care about the clock.
+export const minutesJob = scheduleJob("demo-minutes", "*/15 * * * *", async () => {
+  return undefined;
+});

@@ -1,0 +1,6 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// The word timezone: appears here in a comment, and that is not a clock.
+export const commentedJob = scheduleJob("demo-commented", "0 6 * * *", async () => {
+  return undefined;
+});

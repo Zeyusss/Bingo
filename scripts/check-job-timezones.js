@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+// A job scheduled at a fixed hour names the clock it means.
+//
+// node-cron reads an expression in the process timezone. Nothing in this repo
+// pins the container's, so "3am" is whatever the base image happens to be set to,
+// and a base-image or host change moves every fixed-hour job without anything
+// saying so. The rule the cart jobs established, by passing `{ timezone: "UTC" }`,
+// is the one this enforces: a fixed-hour job names its clock. Minute-level jobs
+// (`*/15 * * * *`, `17 * * * *`) do not care and are not asked to.
+//
+// What counts as a fixed hour, because a matcher that only knows `3` is the
+// reason this check needed widening:
+//   "3"          one hour
+//   "3,15"       a list of hours - and the comma is inside a quoted string, so
+//                the argument splitter must not cut it in half
+//   "9-17"       a range
+//   "*/3", "*/6" a step over the hour field: specific hours, not every hour
+// Anything else in the hour field (`*`) is not a fixed hour.
+const fs = require("fs");
+const path = require("path");
+
+const walk = (dir, out = []) => {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      walk(full, out);
+    } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".spec.ts")) {
+      out.push(full);
+    }
+  }
+  return out;
+};
+
+// Every job file under an app's src/jobs, at any depth: a job moved into a
+// subdirectory is still a job, and a one-level read would stop seeing it.
+const jobFiles = (root) => {
+  const files = [];
+  for (const app of fs.readdirSync(path.join(root, "apps"))) {
+    walk(path.join(root, "apps", app, "src", "jobs"), files);
+  }
+  return files;
+};
+
+// The arguments of the call whose "(" is at openIndex. Commas inside quotes are
+// not separators, which is what makes a multi-hour expression one argument.
+const splitArgs = (text, openIndex) => {
+  const args = [];
+  let depth = 0;
+  let current = "";
+  let quote = null;
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    const escaped = text[i - 1] === "\\";
+    if (quote) {
+      current += ch;
+      if (ch === quote && !escaped) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    // Comments are not code, and an apostrophe inside one ("don't") would open a
+    // quote and swallow the rest of the call if it were read as code.
+    if (ch === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      i = end === -1 ? text.length : end;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end === -1 ? text.length : end + 1;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth === 1) continue;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        args.push(current);
+        return args;
+      }
+    } else if (ch === "," && depth === 1) {
+      args.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  return args;
+};
+
+// Comments out, string literals out: what is left is code, so a `timezone:` in a
+// comment or in a message string cannot satisfy the rule.
+const codeOnly = (text) =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/`(?:\\.|[^`\\])*`/g, '""')
+    .replace(/'(?:\\.|[^'\\])*'/g, '""')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+
+const namesAClock = (call) => /timezone\s*:/.test(codeOnly(call.args[3] ?? ""));
+
+const fixedHour = (cron) => {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length < 5) return false;
+  const hour = fields[1];
+  return /^\d+$/.test(hour) || /^\d+(,\d+)+$/.test(hour) || /^\d+-\d+$/.test(hour) || /^\*\/\d+$/.test(hour);
+};
+
+const expression = (call) => {
+  const raw = (call.args[1] ?? "").trim();
+  const quoted = raw.match(/^['"](.+?)['"]$/);
+  return quoted ? quoted[1].trim() : null;
+};
+
+const scanJobTimezones = (root) => {
+  const files = jobFiles(root);
+  const calls = [];
+  for (const file of files) {
+    const text = fs.readFileSync(file, "utf8");
+    const re = /scheduleJob\s*\(/g;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      calls.push({
+        file: path.relative(root, file),
+        line: text.slice(0, match.index).split("\n").length,
+        args: splitArgs(text, text.indexOf("(", match.index)),
+      });
+    }
+  }
+  const offenders = calls
+    .filter((call) => {
+      const cron = expression(call);
+      return cron !== null && fixedHour(cron) && !namesAClock(call);
+    })
+    .map((call) => `${call.file}:${call.line} ${expression(call)}`);
+  return { files: files.map((f) => path.relative(root, f)), calls, offenders };
+};
+
+module.exports = { scanJobTimezones, splitArgs, fixedHour, namesAClock, expression, codeOnly };
+
+if (require.main === module) {
+  const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
+  const { files, calls, offenders } = scanJobTimezones(root);
+  console.log(`job timezones: ${files.length} job files, ${calls.length} scheduled calls`);
+  if (offenders.length) {
+    console.error(`${offenders.length} fixed-hour job(s) name no clock:`);
+    for (const o of offenders) console.error(`  ${o}`);
+    process.exit(1);
+  }
+  console.log("every fixed-hour job names its clock");
+}

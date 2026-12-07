@@ -1,111 +1,132 @@
 // Row 403: the one daily job with a wall-clock hour had no timezone. node-cron
 // reads the expression in the process timezone, which is the container's, which
-// nothing in this repo pins - so "3am" was whatever the base image happened to
-// be set to, and a base-image change would move the abandoned-order cleanup and
-// the digest it triggers without anything saying so.
+// nothing in this repo pins - so "3am" was whatever the base image happened to be
+// set to, and a base-image change would move the abandoned-order cleanup and the
+// digest it triggers without anything saying so.
 //
-// The cart jobs pass `{ timezone: "UTC" }` explicitly. The rule this enforces is
-// the one those four establish: a job scheduled at a fixed hour names its clock.
-// Minute-level jobs (`*/15`, `17 * * * *`) do not care and are not asked to.
+// The rule the cart jobs establish by passing `{ timezone: "UTC" }` is the one
+// this enforces: a fixed-hour job names its clock. Minute-level jobs do not care
+// and are not asked to.
+//
+// The rules live in scripts/check-job-timezones.js, which runs from the CLI too.
+// The fixture trees are the proof that each shape bites: a matcher that only
+// recognises `3` in the hour field, or that cuts "0 3,15 * * *" in half at the
+// comma, passes the real tree by luck and fails here.
 import fs from "fs";
+import os from "os";
 import path from "path";
+import {
+  scanJobTimezones,
+  fixedHour,
+  namesAClock,
+  expression,
+  splitArgs,
+} from "../../scripts/check-job-timezones";
 
 const ROOT = path.join(__dirname, "../..");
-const APPS = path.join(ROOT, "apps");
+const FIXTURES = path.join(__dirname, "fixtures/job-timezones");
 
-const jobFiles = (): string[] => {
-  const files: string[] = [];
-  for (const app of fs.readdirSync(APPS)) {
-    const dir = path.join(APPS, app, "src", "jobs");
-    if (!fs.existsSync(dir)) continue;
-    for (const name of fs.readdirSync(dir)) {
-      if (name.endsWith(".ts")) files.push(path.join(dir, name));
-    }
-  }
-  return files;
-};
-
-// The arguments of the call whose "(" is at openIndex, split at the top level so
-// a handler such as trackedRun('id', fn) stays one argument.
-const splitArgs = (text: string, openIndex: number): string[] => {
-  const args: string[] = [];
-  let depth = 0;
-  let current = "";
-  for (let i = openIndex; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === "(" || ch === "[" || ch === "{") {
-      depth += 1;
-      if (depth === 1) continue;
-    } else if (ch === ")" || ch === "]" || ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        args.push(current);
-        return args;
+// The fixtures carry a .txt suffix so no other scanner reads them: they are
+// deliberately wrong, and a finding inside one would be the rule working. The
+// copy is what puts the extensions back.
+const materialise = (name: string): string => {
+  const to = fs.mkdtempSync(path.join(os.tmpdir(), `job-timezones-${name}-`));
+  const copy = (from: string, into: string) => {
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      const source = path.join(from, entry.name);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(path.join(into, entry.name), { recursive: true });
+        copy(source, path.join(into, entry.name));
+      } else {
+        fs.copyFileSync(source, path.join(into, entry.name.replace(/\.txt$/, "")));
       }
-    } else if (ch === "," && depth === 1) {
-      args.push(current);
-      current = "";
-      continue;
     }
-    current += ch;
-  }
-  return args;
+  };
+  copy(path.join(FIXTURES, name), to);
+  return to;
 };
 
-type Call = { file: string; line: number; args: string[] };
-
-const calls = (): Call[] => {
-  const found: Call[] = [];
-  for (const file of jobFiles()) {
-    const text = fs.readFileSync(file, "utf8");
-    const re = /scheduleJob\s*\(/g;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(text)) !== null) {
-      found.push({
-        file: path.relative(ROOT, file),
-        line: text.slice(0, match.index).split("\n").length,
-        args: splitArgs(text, text.indexOf("(", match.index)),
-      });
-    }
-  }
-  return found;
-};
-
-const expression = (call: Call): string | null => {
-  const raw = (call.args[1] ?? "").trim();
-  const quoted = raw.match(/^['"](.+?)['"]$/);
-  return quoted ? quoted[1].trim() : null;
-};
-
-const namesAClock = (call: Call): boolean =>
-  (call.args[3] ?? "").match(/timezone\s*:/) !== null;
-
-const fixedHour = (cron: string): boolean => {
-  const fields = cron.split(/\s+/);
-  if (fields.length < 5) return false;
-  const hour = fields[1];
-  return /^\d+(\/\d+)?$/.test(hour) || /^\d+-\d+/.test(hour);
-};
-
-it("reads the job files, so a rename cannot silently empty this check", () => {
-  const found = calls();
-  expect(found.length).toBeGreaterThan(10);
+let offending: string;
+let clean: string;
+beforeAll(() => {
+  offending = materialise("offending");
+  clean = materialise("clean");
+});
+afterAll(() => {
+  fs.rmSync(offending, { recursive: true, force: true });
+  fs.rmSync(clean, { recursive: true, force: true });
 });
 
-it("every job scheduled at a fixed hour names its clock", () => {
-  const offenders = calls()
-    .filter((call) => {
-      const cron = expression(call);
-      return cron !== null && fixedHour(cron) && !namesAClock(call);
-    })
-    .map((call) => `${call.file}:${call.line} ${expression(call)}`);
+const call = (args: string[]) => ({ file: "x", line: 1, args });
 
-  expect(offenders).toEqual([]);
+describe("the shapes the matcher has to recognise", () => {
+  it.each([
+    ["3", true],
+    ["3,15", true],
+    ["9-17", true],
+    ["*/3", true],
+    ["*/6", true],
+    ["*", false],
+  ])("treats hour field %s as fixed: %s", (hour, expected) => {
+    expect(fixedHour(`0 ${hour} * * *`)).toBe(expected);
+  });
+
+  it("keeps a multi-hour expression in one argument", () => {
+    const args = splitArgs("scheduleJob('id', '0 3,15 * * *', handler, { timezone: 'UTC' })", 11);
+
+    expect(expression(call(args))).toBe("0 3,15 * * *");
+  });
+
+  it("does not accept the word timezone in a comment as a clock", () => {
+    expect(namesAClock(call(["'id'", "'0 6 * * *'", "handler", "/* timezone: UTC */ {}"]))).toBe(false);
+  });
+
+  it("does not accept the word timezone inside a string as a clock", () => {
+    expect(namesAClock(call(["'id'", "'0 6 * * *'", "handler", "label('timezone: UTC')"]))).toBe(false);
+  });
+
+  it("accepts a real timezone option", () => {
+    expect(namesAClock(call(["'id'", "'0 6 * * *'", "handler", "{ timezone: 'UTC' }"]))).toBe(true);
+  });
 });
 
-it("the abandoned-order cleanup runs on UTC, not on the container's clock", () => {
-  const call = calls().find((c) => (c.args[0] ?? "").includes("order-cleanup-abandoned"));
-  expect(call).toBeDefined();
-  expect(expression(call as Call)).toBe("0 3 * * *");
-  expect((call as Call).args[3]).toContain('timezone: "UTC"'.replace(/"/g, "'"));
+describe("the fixture trees", () => {
+  it("reports every fixed-hour job that names no clock, at any depth", () => {
+    const { offenders } = scanJobTimezones(offending);
+
+    expect(offenders.map((entry) => entry.split(" ")[0]).sort()).toEqual([
+      "apps/demo-service/src/jobs/commented.job.ts:4",
+      "apps/demo-service/src/jobs/deep/nested.job.ts:4",
+      "apps/demo-service/src/jobs/multihour.job.ts:3",
+      "apps/demo-service/src/jobs/step.job.ts:3",
+    ]);
+  });
+
+  it("reports nothing where the fixed-hour job names its clock", () => {
+    expect(scanJobTimezones(clean).offenders).toEqual([]);
+  });
+});
+
+describe("this repository", () => {
+  it("reads every app's job directory", () => {
+    const { files } = scanJobTimezones(ROOT);
+
+    expect(files.some((f) => f.startsWith("apps/order-service/src/jobs/"))).toBe(true);
+    expect(files.some((f) => f.startsWith("apps/product-service/src/jobs/"))).toBe(true);
+    expect(files.length).toBeGreaterThanOrEqual(10);
+  });
+
+  it("every job scheduled at a fixed hour names its clock", () => {
+    expect(scanJobTimezones(ROOT).offenders).toEqual([]);
+  });
+
+  it("the abandoned-order cleanup runs on UTC, not on the container's clock", () => {
+    const { calls } = scanJobTimezones(ROOT);
+    const found = calls.find((c) => (c.args[0] ?? "").includes("order-cleanup-abandoned"));
+
+    expect(found).toBeDefined();
+    expect(expression(found!)).toBe("0 3 * * *");
+    expect(namesAClock(found!)).toBe(true);
+    expect(found!.args[3]).toContain("UTC");
+  });
 });
