@@ -13,6 +13,17 @@ const tx = {
   products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   coupon_redemptions: {
     findMany: jest.fn(),
+    // Answers from the same rows the rest of this fake reads and writes, so the
+    // undo's "is the row already there?" question is answered by the store
+    // rather than by a stub agreeing with the code.
+    findFirst: jest.fn(async (args: any) =>
+      rows.find(
+        (row) =>
+          row.couponId === args.where.couponId &&
+          row.userId === args.where.userId &&
+          row.orderId === args.where.orderId,
+      ) ?? null,
+    ),
     deleteMany: jest.fn(),
     create: jest.fn(async (args: any) => {
       rows.push({ ...args.data });

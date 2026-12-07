@@ -291,7 +291,7 @@ describe("cancelOrder", () => {
     expect(res.status).toHaveBeenCalledWith(502);
     // the cancel gave the use back
     expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
-      where: { discountCode: "SAVE10", usedCount: { gt: 0 } },
+      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
       data: { usedCount: { decrement: 1 } },
     });
     // and the undo takes it up again, on the code it came from
@@ -689,6 +689,41 @@ describe("cancelOrder", () => {
     });
     expect(res.json.mock.calls[0][0].message).toBe(
       `Order ${oid} was cancelled. The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
+    );
+  });
+
+  it("floors the counter at zero instead of skipping when the order holds more rows than it counted", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    tx.coupon_redemptions.findMany.mockResolvedValue([
+      { couponId: "code-1", createdAt: new Date("2026-01-01") },
+      { couponId: "code-1", createdAt: new Date("2026-01-01") },
+    ]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 2 });
+    tx.discount_codes.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    const giveBack = tx.discount_codes.updateMany.mock.calls[0][0];
+    expect(giveBack.where).toEqual({ discountCode: "SAVE10", usedCount: { gte: 2 } });
+    const floor = tx.discount_codes.updateMany.mock.calls[1][0];
+    expect(floor.where).toEqual({ discountCode: "SAVE10", usedCount: { lt: 2 } });
+    expect(floor.data).toEqual({ usedCount: 0 });
+    expect(tx.coupon_redemptions.deleteMany).toHaveBeenCalled();
+    expect(tx.coupon_user_usage.updateMany).toHaveBeenCalled();
+  });
+
+  it("says so when the floor itself matches nothing", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    tx.discount_codes.updateMany.mockResolvedValue({ count: 0 });
+
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringMatching(/matched nothing to floor/),
     );
   });
 });
