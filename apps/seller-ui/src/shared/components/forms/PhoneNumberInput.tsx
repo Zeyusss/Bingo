@@ -265,7 +265,7 @@ const PhoneNumberInput: React.FC<PhoneNumberInputProps> = ({
 
   const getInputPlaceholder = () => {
     if (inputMode === 'direct') {
-      return "e.g., +201068914750";
+      return "e.g., +201000000000";
     }
     return selectedCountry?.format.replace(/X/g, '0') || placeholder;
   };
@@ -366,7 +366,7 @@ const PhoneNumberInput: React.FC<PhoneNumberInputProps> = ({
 
       <div className="text-xs text-gray-500">
         {inputMode === 'direct' ? (
-          "Enter complete number with country code (e.g., +201068914750)"
+          "Enter complete number with country code (e.g., +201000000000)"
         ) : (
           `Selected: ${selectedCountry?.name} (${selectedCountry?.dialCode}). You can enter with or without leading zero.`
         )}

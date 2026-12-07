@@ -138,8 +138,10 @@ const Footer = () => {
           <div>
             <h4 className="text-lg font-semibold mb-4 text-orange-400">Contact Info</h4>
             <div className="space-y-2 text-sm text-gray-300">
-              <p>📧 support@bingo-awaken.com</p>
-              <p>📞 +20 123 456 7890</p>
+              {/* No email and no phone: the address that was printed here
+                  received no mail and the number was a placeholder, and a
+                  shorter footer is better than one that sends people to a
+                  mailbox nobody reads. The contact form is the channel. */}
               <p>📍 Cairo, Egypt</p>
             </div>
           </div>

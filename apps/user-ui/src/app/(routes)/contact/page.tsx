@@ -2,10 +2,7 @@
 import React, { useState } from 'react';
 import { toast } from 'react-hot-toast';
 import { 
-  Phone, 
-  Mail, 
   MapPin, 
-  Clock, 
   Send, 
   MessageCircle, 
   Users, 
@@ -68,7 +65,7 @@ const ContactPage: React.FC = () => {
       setIsSubmitted(true);
       
       // Show success toast
-      toast.success('Message sent successfully! We\'ll get back to you within 24 hours.');
+      toast.success('Message sent. It reached our inbox.');
       
       // Reset form after 5 seconds
       setTimeout(() => {
@@ -96,34 +93,21 @@ const ContactPage: React.FC = () => {
     }
   };
 
+  // What is left of the contact details is the one thing that is true: the shop
+  // is in Cairo. The four cards that used to sit here were placeholders - a
+  // support line with a US area code and a second, different number in the
+  // footer, "9AM-6PM EST" for a shop in Egypt, a street address with a
+  // placeholder postcode, and a support address that receives no mail (the
+  // form's inbox is the only one wired to anything). Nothing replaces them
+  // until there is something real to print; the contact form below is the
+  // channel that works.
   const contactInfo = [
     {
-      icon: <Phone className="w-6 h-6" />,
-      title: "Phone Support",
-      details: "(686) 492-1044",
-      subtext: "Mon-Fri 9AM-6PM EST",
-      color: "bg-blue-50 text-blue-600"
-    },
-    {
-      icon: <Mail className="w-6 h-6" />,
-      title: "Email Support",
-      details: "support@bingo-awaken.com",
-      subtext: "We reply within 24 hours",
-      color: "bg-green-50 text-green-600"
-    },
-    {
       icon: <MapPin className="w-6 h-6" />,
-      title: "Office Location",
-      details: "123 Handmade Street",
-      subtext: "Cairo, Egypt 12345",
+      title: "Where we are",
+      details: "Cairo, Egypt",
+      subtext: "",
       color: "bg-orange-50 text-orange-600"
-    },
-    {
-      icon: <Clock className="w-6 h-6" />,
-      title: "Business Hours",
-      details: "Mon-Fri: 9AM-6PM",
-      subtext: "Sat-Sun: 10AM-4PM",
-      color: "bg-purple-50 text-purple-600"
     }
   ];
 
@@ -180,15 +164,19 @@ const ContactPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-16">
+        {/* One card now, so the row is centred instead of leaving three empty
+            columns to its right; it still lays out evenly if more cards come back. */}
+        <div className="flex flex-wrap justify-center gap-6 mb-16">
           {contactInfo.map((info, index) => (
-            <div key={index} className="bg-white rounded-lg shadow-md p-6 text-center hover:shadow-lg transition-shadow">
+            <div key={index} className="w-full max-w-xs bg-white rounded-lg shadow-md p-6 text-center hover:shadow-lg transition-shadow">
               <div className={`w-16 h-16 ${info.color} rounded-full flex items-center justify-center mx-auto mb-4`}>
                 {info.icon}
               </div>
               <h3 className="text-lg font-semibold text-gray-900 mb-2">{info.title}</h3>
               <p className="text-gray-700 font-medium mb-1">{info.details}</p>
-              <p className="text-gray-500 text-sm">{info.subtext}</p>
+              {info.subtext ? (
+                <p className="text-gray-500 text-sm">{info.subtext}</p>
+              ) : null}
             </div>
           ))}
         </div>
@@ -233,7 +221,7 @@ const ContactPage: React.FC = () => {
               <div className="text-center py-8">
                 <CheckCircle className="w-16 h-16 text-green-500 mx-auto mb-4" />
                 <h4 className="text-xl font-semibold text-gray-900 mb-2">Message Sent Successfully!</h4>
-                <p className="text-gray-600">Thank you for contacting us. We'll get back to you within 24 hours.</p>
+                <p className="text-gray-600">Thank you for contacting us. Your message reached our inbox, and we will reply to the address you gave us.</p>
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-6">
@@ -342,26 +330,21 @@ const ContactPage: React.FC = () => {
 
           {/* Map & Additional Info */}
           <div className="space-y-8">
-            {/* Map Placeholder */}
-            <div className="bg-gray-200 rounded-lg h-64 flex items-center justify-center">
-              <div className="text-center">
-                <MapPin className="w-12 h-12 text-gray-400 mx-auto mb-2" />
-                <p className="text-gray-600">Interactive Map</p>
-                <p className="text-sm text-gray-500">123 Handmade Street, Cairo, Egypt</p>
-              </div>
-            </div>
-
+            {/* No map and no address: the box that stood here said "Interactive
+                Map" over a grey rectangle and printed a placeholder street.
+                Neither is true, so the box is gone until there is a real
+                location to show. */}
             {/* FAQ Section */}
             <div className="bg-white rounded-lg shadow-lg p-6">
               <h4 className="text-xl font-semibold text-gray-900 mb-4">Frequently Asked Questions</h4>
               <div className="space-y-4">
                 <div>
-                  <h5 className="font-medium text-gray-900 mb-1">How quickly do you respond to inquiries?</h5>
-                  <p className="text-gray-600 text-sm">We typically respond within 24 hours during business days.</p>
+                  <h5 className="font-medium text-gray-900 mb-1">How do I reach you?</h5>
+                  <p className="text-gray-600 text-sm">Send us a message with the form on this page. It goes to our inbox, and we reply to the address you give us.</p>
                 </div>
                 <div>
                   <h5 className="font-medium text-gray-900 mb-1">Can I speak with a product expert?</h5>
-                  <p className="text-gray-600 text-sm">Yes! Our experts are available for consultations during business hours.</p>
+                  <p className="text-gray-600 text-sm">Tell us what you are looking for in the form and it reaches the same inbox, so we can help you from there.</p>
                 </div>
                 <div>
                   <h5 className="font-medium text-gray-900 mb-1">Do you offer seller onboarding support?</h5>
