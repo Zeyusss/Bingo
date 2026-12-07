@@ -201,14 +201,12 @@ router.get(
     store: new RedisRateLimitStore("order-seller-payments"),
     standardHeaders: true,
     legacyHeaders: false,
-    // The seller is the account here, and a seller's token lands on req.seller -
-    // isAuthenticated puts it there and never on req.user (packages/middleware/
-    // isAuthenticated.ts). Keyed on req.user this fell through to the client
-    // address for every seller: one bucket for every seller behind the same
-    // office or carrier NAT, and a fresh allowance for any seller who changed
-    // network. The address is the fallback that keeps the key from throwing on a
-    // request the guards let through without a seller, which is what it was meant
-    // to be.
+    // The seller is the account here. A seller token lands on req.seller, and
+    // isAuthenticated never puts it on req.user: keyed on req.user this fell
+    // through to the client address for every seller, giving one bucket to
+    // every seller behind the same office or carrier NAT and a fresh allowance
+    // to any seller who changed network. The address stays only as the fallback
+    // for a request the guards let through with no seller on it.
     keyGenerator: (req: any) =>
       req.seller?.id
         ? `seller-${req.seller.id}`
