@@ -150,7 +150,7 @@ beforeEach(() => {
   db.abandoned_carts.upsert.mockResolvedValue({});
   db.abandoned_carts.findUnique.mockResolvedValue(null);
   mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
-  mockRefundAlreadyIssued.mockResolvedValue(false);
+  mockRefundAlreadyIssued.mockResolvedValue("not-issued");
   mockRefundState.mockResolvedValue("none");
 });
 
@@ -177,7 +177,7 @@ const settleDeps = (overrides: any = {}) => ({
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   },
-  refundAlreadyIssued: jest.fn().mockResolvedValue(false),
+  refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
   refundStateAtProvider: jest.fn().mockResolvedValue("none"),
   processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "issued" }),
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
