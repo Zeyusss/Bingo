@@ -438,14 +438,27 @@ export const applyProductUpdate = async (
       if (returnWindowDays === null || returnWindowDays === "") {
         return next(
           new ValidationError(
-            "A return window cannot be cleared. Send a whole number of days between 1 and 365, or leave the field out to keep the current one.",
+            "A return window cannot be cleared. Send a whole number of days between 1 and 30, or leave the field out to keep the current one.",
           ),
         );
       }
       const parsedWindow = returnWindowDaysField.safeParse(returnWindowDays);
       if (!parsedWindow.success) {
         return next(
-          new ValidationError("returnWindowDays must be a whole number of days between 1 and 365"),
+          new ValidationError("returnWindowDays must be a whole number of days between 1 and 30"),
+        );
+      }
+      // The field's own preprocess trims a string and maps "" to undefined, so a
+      // whitespace-only value arrives here defined and parses to undefined, which
+      // z.number().optional() accepts. Left alone, the update is issued with the key
+      // present and undefined, Prisma drops it, and the seller is answered 200 while
+      // the window does not move - the silent no-op the empty string above is
+      // refused for, one space away from it.
+      if (parsedWindow.data === undefined) {
+        return next(
+          new ValidationError(
+            "A return window cannot be cleared. Send a whole number of days between 1 and 30, or leave the field out to keep the current one.",
+          ),
         );
       }
       updateData.returnWindowDays = parsedWindow.data;

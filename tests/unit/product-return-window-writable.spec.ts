@@ -82,8 +82,8 @@ it("leaves the column alone when the seller chose nothing", async () => {
   expect(create.mock.calls[0][0].data).not.toHaveProperty("returnWindowDays");
 });
 
-it("refuses a window that is not a whole day between 1 and 365", async () => {
-  for (const bad of [0, -3, 400, 7.5, "seven"]) {
+it("refuses a window that is not a whole day between 1 and 30", async () => {
+  for (const bad of [0, -3, 31, 400, 7.5, "seven"]) {
     const next = jest.fn();
     const res = okRes();
     await createProduct(sellerReq({ returnWindowDays: bad }), res, next);
@@ -204,6 +204,34 @@ describe("the return window refuses what it cannot honour", () => {
     await applyProductUpdate("p1", body({ returnWindowDays: "" }), existing, okRes(), next);
     expect(next.mock.calls[0][0].message).toMatch(/cannot be cleared/);
     expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses a whitespace-only edit, which the field's preprocess turns into nothing", async () => {
+    // The empty string above is refused, and this is the same intent from the same
+    // form field one space away: the preprocess trims, maps "" to undefined, and
+    // z.number().optional() accepts undefined. Without the check, the update is
+    // written with the key present and undefined, Prisma drops it, and the seller
+    // is answered 200 while the window does not move.
+    const next = jest.fn();
+    const existing = { regular_price: 100, sale_price: 80, returnWindowDays: 14 };
+    await applyProductUpdate("p1", body({ returnWindowDays: "   " }), existing, okRes(), next);
+    expect(next.mock.calls[0][0].message).toMatch(/cannot be cleared/);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses 31 days and accepts 30, the gate's own ceiling", async () => {
+    // A window above the gate's 30 days is a promise the case rules refuse: the
+    // buyer would be shown a window the gate closes first.
+    const existing = { regular_price: 100, sale_price: 80, returnWindowDays: 14 };
+    const refused = jest.fn();
+    await applyProductUpdate("p1", body({ returnWindowDays: 31 }), existing, okRes(), refused);
+    expect(refused).toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+
+    const accepted = jest.fn();
+    await applyProductUpdate("p1", body({ returnWindowDays: 30 }), existing, okRes(), accepted);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(updateMany.mock.calls[0][0].data.returnWindowDays).toBe(30);
   });
 
   it("still accepts a numeric string, which is what a form sends", async () => {
