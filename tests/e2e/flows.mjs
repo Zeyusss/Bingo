@@ -958,8 +958,12 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
 // answered "already sent" to exactly the orders it exists for. A stubbed prisma
 // returns what the test tells it regardless of the filter, so this seeds the
 // give-up state in Mongo and waits for the sweep's mail.
-const seedConfirmationOrder = async (suffix, over = {}) =>
-  prisma.orders.create({
+// A function declaration, not a const arrow: the COD-cancel checks above use it
+// before this line, and a const is in its temporal dead zone until the module
+// reaches it - the run died with "Cannot access 'seedConfirmationOrder' before
+// initialization" rather than testing anything.
+async function seedConfirmationOrder(suffix, over = {}) {
+  return prisma.orders.create({
     data: {
       shopId: state.shopId,
       userId: state.userId,
@@ -1004,7 +1008,8 @@ await check("the webhook path is rate limited, and a 429 carries the contract", 
     statuses.slice(0, -1).every((status) => status === 400),
     `statuses before the 429: ${statuses.join(",")}`,
   );
-});
+  });
+}
 
 await check("an admin resend sends the confirmation of a given-up order", async () => {
   const givenUpAt = new Date(Date.now() - 60_000);
