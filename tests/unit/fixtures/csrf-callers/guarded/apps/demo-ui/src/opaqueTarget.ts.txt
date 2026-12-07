@@ -1,0 +1,3 @@
+// A URL handed in from outside: nothing at this call site names a path, so the
+// scan cannot decide whether it is guarded and has to say so.
+export const post = (url: string) => fetch(url, { method: "POST", credentials: "include" });

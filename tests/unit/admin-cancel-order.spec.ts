@@ -88,15 +88,18 @@ jest.mock("@packages/middleware/authorizeRoles", () => ({
 }));
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import prisma from "@packages/libs/prisma";
 import router from "../../apps/order-service/src/routes/order.routes";
+import { sessionFor } from "../helpers/csrf-session";
 
 const db = prisma as any;
 const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 const app = express();
 app.use(express.json());
+app.use(cookieParser());
 app.use("/order", router);
 
 let server: any;
@@ -127,7 +130,7 @@ const paidOrder = (extra: Record<string, any> = {}) => ({
 const cancel = (body: any = { reason: "buyer asked on WhatsApp" }, headers: Record<string, string> = {}) =>
   fetch(`${base}/order/admin-cancel-order/${oid}`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", ...sessionFor("admin").headers, ...headers },
     body: JSON.stringify(body),
   });
 

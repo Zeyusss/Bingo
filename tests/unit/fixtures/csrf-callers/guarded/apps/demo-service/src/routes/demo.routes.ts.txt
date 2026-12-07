@@ -1,0 +1,11 @@
+import { Router } from "express";
+import { requireCsrf } from "../../../../packages/middleware/csrf";
+import { twistWidget, readWidget } from "../controllers/widget";
+
+const router = Router();
+const userCsrf = requireCsrf(["user"]);
+
+router.get("/widgets/:id", readWidget);
+router.post("/widgets/:id/twist", userCsrf, twistWidget);
+
+export default router;

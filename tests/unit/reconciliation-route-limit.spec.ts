@@ -45,15 +45,18 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 });
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import redis from "@packages/libs/redis";
 import { ADMIN_CASE_LIMIT } from "../../apps/order-service/src/middleware/rateLimiter";
 import router from "../../apps/order-service/src/routes/order.routes";
+import { sessionFor } from "../helpers/csrf-session";
 
 const r = redis as any;
 
 const app = express();
 app.use(express.json());
+app.use(cookieParser());
 app.use("/order", router);
 
 let server: any;
@@ -77,7 +80,7 @@ beforeEach(() => {
 });
 
 const clear = () =>
-  fetch(`${base}/order/admin-clear-reconciliation/507f1f77bcf86cd799439011`, { method: "POST" });
+  fetch(`${base}/order/admin-clear-reconciliation/507f1f77bcf86cd799439011`, { method: "POST", headers: sessionFor("admin").headers });
 
 it("counts the clear on its own bucket, keyed by the admin", async () => {
   const res = await clear();

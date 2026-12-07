@@ -45,15 +45,18 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 });
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import redis from "@packages/libs/redis";
 import { ADMIN_CASE_LIMIT } from "../../apps/order-service/src/middleware/rateLimiter";
 import router from "../../apps/order-service/src/routes/order.routes";
+import { sessionFor } from "../helpers/csrf-session";
 
 const r = redis as any;
 
 const app = express();
 app.use(express.json());
+app.use(cookieParser());
 app.use("/order", router);
 
 let server: any;
@@ -76,7 +79,11 @@ beforeEach(() => {
   r.pttl.mockResolvedValue(60_000);
 });
 
-const resend = () => fetch(`${base}/order/admin-resend-confirmation/order-1`, { method: "POST" });
+const resend = () =>
+  fetch(`${base}/order/admin-resend-confirmation/order-1`, {
+    method: "POST",
+    headers: sessionFor("admin").headers,
+  });
 
 it("counts the resend control on its own bucket, keyed by the admin", async () => {
   const res = await resend();

@@ -1,3 +1,4 @@
+import { requireCsrf } from "@packages/middleware/csrf";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { allowClosedAccountOrderReads } from "@packages/middleware/closed-account-order-reads";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
@@ -129,44 +130,53 @@ export const paymentRoutesRateLimiter = rateLimit({
 
 const router: Router = express.Router();
 
+// Row 485: the repo's double-submit check, scoped to the role each route
+// already guards (packages/middleware/csrf.ts, the same wrappers admin-service,
+// blog-service and seller-service build). The names are the ones
+// scripts/check-route-guards.js reads, so a write added without one fails there
+// instead of shipping the gap.
+const userCsrf = requireCsrf(["user"]);
+const sellerCsrf = requireCsrf(["seller"]);
+const adminCsrf = requireCsrf(["admin"]);
+
 // Help requests and cases. A buyer asks, waits out the seller's window, then
 // opens a case; only an admin decides one.
 // The limiter sits after isAuthenticated because it keys on the account, not the
 // address: two buyers behind one carrier NAT must not share a bucket, and a
 // signed-in account must not get a fresh one by changing network.
-router.post("/help-request", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, createHelpRequest);
+router.post("/help-request", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, userCsrf, createHelpRequest);
 router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, getHelpRequest);
-router.post("/cases", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, openCase);
+router.post("/cases", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, userCsrf, openCase);
 router.get("/cases/:orderId", isAuthenticated, caseBuyerRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
 
 // The seller's side of a help request (row 484): the open ones addressed to their
 // shop, and the answer that lands in the buyer's chat.
 router.get("/seller/help-requests", isAuthenticated, isSeller, caseSellerRateLimiter, listSellerHelpRequests);
-router.post("/seller/help-requests/:id/answer", isAuthenticatedFresh, isSeller, caseSellerRateLimiter, answerHelpRequest);
+router.post("/seller/help-requests/:id/answer", isAuthenticatedFresh, isSeller, caseSellerRateLimiter, sellerCsrf, answerHelpRequest);
 // Every case action is an admin write, and an admin write takes a fresh session:
 // a token issued before a password change must not keep deciding cases or
 // settling payouts. These carried isAuthenticated alone.
-router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, requestSellerAnswer);
+router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, requestSellerAnswer);
 // A decision and a settlement both reach a payment provider, so they carry the
 // strictest bucket of the set.
-router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, decide);
-router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, reopenCase);
+router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, decide);
+router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, reopenCase);
 // A cash payout is confirmed by a person, and that is what writes its ledger row.
-router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, settleRefund);
+router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, settleRefund);
 // An unattributed refund blocks every case on the payment until a person says
 // where the money went, so the action that unblocks them is the admin's too.
-router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, clearUnattributedRefund);
+router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, caseAdminRateLimiter, adminCsrf, clearUnattributedRefund);
 
-router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentIntent);
-router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, createPaymentSession);
+router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, createPaymentIntent);
+router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, createPaymentSession);
 // A POST because it writes: the handler slides the checkout window and deletes
 // the session when the window is over. As a GET it was outside the gateway's
 // origin backstop, which passes every GET whatever the Origin; as a POST it is
 // behind it like every other write. The checkout page sends the same request with
 // the verb changed.
-router.post("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, verifyingPaymentSession);
-router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, confirmCashOnDelivery);
+router.post("/verify-payment-session", isAuthenticated, hasUserAccount, paymentRoutesRateLimiter, userCsrf, verifyingPaymentSession);
+router.post("/confirm-cod-order", isAuthenticatedFresh, hasUserAccount, paymentRoutesRateLimiter, userCsrf, confirmCashOnDelivery);
 
 router.get("/get-seller-orders", isAuthenticated, isSeller, getSellerOrders);
 // The payments page's own read: the same rows as the list above, with the totals
@@ -245,22 +255,20 @@ router.get("/whatsapp-link/:orderId", isAuthenticated, getOrderWhatsAppLink);
 router.put(
   "/update-status/:orderId",
   isAuthenticated,
-  isSeller,
-  updateDeliveryStatus
+  isSeller, sellerCsrf, updateDeliveryStatus
 );
 // Admins move any shop's order. The seller route above refuses them ("You are
 // not a seller"), which left the admin order screen with no working control.
 router.put(
   "/admin-update-status/:orderId",
   isAuthenticatedFresh,
-  isAdmin,
-  updateDeliveryStatus
+  isAdmin, adminCsrf, updateDeliveryStatus
 );
-router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, couponRateLimiter, verifyCouponCode);
-router.put("/cancel-order/:orderId", isAuthenticatedFresh, hasUserAccount, cancelOrder);
-router.post("/confirm-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, confirmDeliveryReceived);
-router.post("/dispute-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, disputeDelivery);
-router.post("/resolve-delivery-dispute/:orderId", isAuthenticatedFresh, isAdmin, resolveDeliveryDispute);
+router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, couponRateLimiter, userCsrf, verifyCouponCode);
+router.put("/cancel-order/:orderId", isAuthenticatedFresh, hasUserAccount, userCsrf, cancelOrder);
+router.post("/confirm-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, userCsrf, confirmDeliveryReceived);
+router.post("/dispute-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, userCsrf, disputeDelivery);
+router.post("/resolve-delivery-dispute/:orderId", isAuthenticatedFresh, isAdmin, adminCsrf, resolveDeliveryDispute);
 // The control the give-up notification tells an admin to use. It sends mail, so
 // it carries a limiter of its own: an authenticated loop on this route is a
 // mailbox full of confirmations, and it had none at all.
@@ -287,8 +295,7 @@ router.post(
       message: "Too many resend requests. Please wait a minute before trying again.",
       retryAfter: 60,
     },
-  }),
-  resendOrderConfirmation
+  }), adminCsrf, resendOrderConfirmation
 );
 // The operator's cancellation: the buyer's own route, run for an admin, so the
 // claim, the restock, the coupon release and the refund are one path and cannot
@@ -311,8 +318,7 @@ router.post(
       message: "Too many cancellation requests. Please wait a minute before trying again.",
       retryAfter: 60,
     },
-  }),
-  adminCancelOrder
+  }), adminCsrf, adminCancelOrder
 );
 // A closed buyer still reaches the orders they paid for, and only those: the
 // marker below is what lets a soft-deleted row be an identity, and it is mounted
@@ -386,8 +392,7 @@ router.post(
   "/admin-settle-refund/:orderId",
   isAuthenticatedFresh,
   isAdmin,
-  refundQueueAdminRateLimiter,
-  settleManualOrderRefund
+  refundQueueAdminRateLimiter, adminCsrf, settleManualOrderRefund
 );
 // The one action that clears a reconciliation stamp (row 206/215). It re-checks
 // the units at the moment of clearing, because clearing puts the order back in
@@ -414,8 +419,7 @@ router.post(
   "/admin-clear-reconciliation/:orderId",
   isAuthenticatedFresh,
   isAdmin,
-  reconciliationAdminRateLimiter,
-  clearReconciliation
+  reconciliationAdminRateLimiter, adminCsrf, clearReconciliation
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);

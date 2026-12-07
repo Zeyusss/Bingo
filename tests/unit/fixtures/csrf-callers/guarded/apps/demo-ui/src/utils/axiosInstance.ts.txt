@@ -1,0 +1,12 @@
+import axios from "axios";
+import { CSRF_HEADER, csrfHeadersFor } from "../../../../../packages/libs/auth/csrf-client";
+
+const instance = axios.create({ withCredentials: true });
+
+instance.interceptors.request.use((config: any) => {
+  const csrf = csrfHeadersFor("user", config.method);
+  if (csrf[CSRF_HEADER]) config.headers = { ...(config.headers || {}), ...csrf };
+  return config;
+});
+
+export default instance;

@@ -1,0 +1,13 @@
+import axios from "axios";
+
+// The target is built once and posted later, so the call site names no path. A
+// scan that only reads a literal right after the parenthesis sees nothing here.
+const twistUrl = `/product/api/widgets/${1}/twist`;
+
+const options = { method: "POST", withCredentials: true };
+
+const headers = { "content-type": "application/json" };
+
+const request = () => fetch(twistUrl, { ...options, headers });
+
+export default request;

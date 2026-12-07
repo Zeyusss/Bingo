@@ -48,9 +48,11 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 });
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import redis from "@packages/libs/redis";
 import router, { PAYMENT_ROUTES_LIMIT_MAX } from "../../apps/order-service/src/routes/order.routes";
+import { sessionFor } from "../helpers/csrf-session";
 
 const r = redis as any;
 
@@ -61,6 +63,7 @@ const ALLOWANCE = PAYMENT_ROUTES_LIMIT_MAX;
 
 const app = express();
 app.use(express.json());
+app.use(cookieParser());
 app.use("/order", router);
 
 let server: any;
@@ -89,7 +92,7 @@ const routes: Array<[string, () => Promise<Response>]> = [
     () =>
       fetch(`${base}/order/create-payment-intent`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...sessionFor("user").headers },
         body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011" }),
       }),
   ],
@@ -98,21 +101,21 @@ const routes: Array<[string, () => Promise<Response>]> = [
     () =>
       fetch(`${base}/order/create-payment-session`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...sessionFor("user").headers },
         body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011" }),
       }),
   ],
   [
     "verify-payment-session",
     () =>
-      fetch(`${base}/order/verify-payment-session?session_id=cs_test_1`, { method: "POST" }),
+      fetch(`${base}/order/verify-payment-session?session_id=cs_test_1`, { method: "POST", headers: sessionFor("user").headers }),
   ],
   [
     "confirm-cod-order",
     () =>
       fetch(`${base}/order/confirm-cod-order`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...sessionFor("user").headers },
         body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011" }),
       }),
   ],
@@ -174,7 +177,7 @@ it("lets exactly twenty through on one bucket and refuses the twenty-first", asy
   const pay = () =>
     fetch(`${base}/order/create-payment-session`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...sessionFor("user").headers },
       body: JSON.stringify({ orderId: "507f1f77bcf86cd799439011" }),
     });
 

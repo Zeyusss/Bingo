@@ -1,0 +1,8 @@
+import axios from "axios";
+import { withCsrfRetry } from "../../../../../packages/libs/auth/csrf-client";
+
+export const twist = (id: string) =>
+  withCsrfRetry(
+    (headers) => axios.post(`/product/api/widgets/${id}/twist`, {}, { withCredentials: true, headers }),
+    "user",
+  );

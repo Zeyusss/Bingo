@@ -47,11 +47,14 @@ jest.mock("../../apps/order-service/src/controllers/order", () => {
 });
 
 import express from "express";
+import cookieParser from "cookie-parser";
 import { once } from "events";
 import router from "../../apps/order-service/src/routes/order.routes";
+import { sessionFor } from "../helpers/csrf-session";
 
 const app = express();
 app.use(express.json());
+app.use(cookieParser());
 app.use("/order", router);
 
 let server: any;
@@ -79,7 +82,7 @@ const moneyRoutes: [string, string][] = [
 ];
 
 const call = (method: string, path: string, headers: Record<string, string> = {}) =>
-  fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: method === "GET" ? undefined : "{}" });
+  fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", ...sessionFor("admin").headers, ...headers }, body: method === "GET" ? undefined : "{}" });
 
 describe.each(moneyRoutes)("%s %s", (method, path) => {
   it("refuses a session older than the last password change", async () => {

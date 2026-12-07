@@ -1,0 +1,3 @@
+import http from "./utils/axiosInstance";
+
+export const twist = (id: string) => http.post(`/product/api/widgets/${id}/twist`, {});

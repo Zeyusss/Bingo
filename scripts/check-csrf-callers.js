@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// Every caller of a guarded write sends the token the guard requires.
+//
+// The server-side guard is only half the check. A route can be perfectly guarded
+// and every caller still fail, which is how two callers broke in one night: an
+// admin button sending a bare fetch, and an analytics event sending the axios
+// package itself. Both were refused, one visibly and one silently.
+//
+// So the guarded paths are not listed here. They are read from the services' own
+// route registrations, and the callers are found by scanning every UI source file
+// rather than a list someone remembered to add.
+//
+// What it decides, and what it will not:
+//
+//   - It resolves the binding a call goes through, not the name. `axios` imported
+//     from the shared instance and `axios` imported from the package look
+//     identical at a call site and mean different things; an instance imported
+//     under another alias, or a method destructured off it, still sends the token.
+//   - It matches a route segment by segment, with a :param as any single value
+//     and the route compared against the tail of the caller's path (the route's
+//     own segments sit under a mount prefix). A route whose segments are all
+//     params has nothing literal to match on, so it is listed as unreadable
+//     rather than dropped.
+//   - It judges an absolute URL by its path.
+//   - A target it cannot read - a variable, a runtime-built string, a template
+//     with an interpolation - is listed as undecided, and an undecided call fails
+//     the run. A tool that says it does not know and exits 0 is the shape this
+//     whole check exists to remove.
+//
+// What it cannot see, stated rather than hidden: a destructured axios method, a
+// call through an unknown binding whose target is a variable, a computed member
+// like api["post"](url), and XMLHttpRequest or sendBeacon are not followed. Those
+// are real gaps, none of them live today, and each is its own row rather than a
+// fourth special case here. A token attached somewhere the call's own arguments
+// do not show (a wrapper defined in another file) is treated as missing, so a
+// false report there is one line to read, not a silent pass.
+//
+// Run it directly (`node scripts/check-csrf-callers.js [root]`) or through
+// tests/unit/csrf-callers.spec.ts, which is what makes CI enforce it.
+const fs = require("fs");
+const path = require("path");
+
+const CSRF_MIDDLEWARE = /(userCsrf|sellerCsrf|adminCsrf|anyCsrf|requireCsrf\s*\()/;
+const TOKEN_SOURCE = /(csrfHeadersFor\s*\(|csrfFetch\s*\(|withCsrfRetry\s*\()/;
+const INTERCEPTOR = /interceptors\.request\.use/;
+const TOKEN_HINT = /(csrfHeadersFor|CSRF_HEADER|csrfFetch|withCsrfRetry|x-csrf-token)/i;
+const MEMBER_CALL = /(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|request)\s*\(/;
+// A plain call counts whether or not its URL is a literal: a target held in a
+// variable is a call this scan cannot judge, and it has to say so rather than walk
+// past it.
+const PLAIN_CALL = /(?:\bwindow\s*\.\s*)?\b(fetch|csrfFetch|axios)\s*\(/;
+
+const walk = (dir, out = []) => {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      walk(full, out);
+    } else if (/\.(ts|tsx|js|mjs)$/.test(entry.name) && !/\.(spec|test)\./.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+};
+
+const isParam = (segment) => segment.startsWith(":") || segment.startsWith("$") || segment.includes("${");
+
+// A route matches a caller when the caller's path ends with the route's own
+// segments: literals compared literally, a :param standing for any single value.
+// Keying on the leading literal run instead dropped every param-first route
+// (`/:blogId/comments`) and every param-in-the-middle one (`/cases/:id/decision`),
+// and a caller to those produced no line at all.
+const matchesRoute = (caller, route) => {
+  if (!route.length || route.length > caller.length) return false;
+  const tail = caller.slice(caller.length - route.length);
+  return route.every((segment, index) => (isParam(segment) ? true : tail[index] === segment));
+};
+
+const guardedPaths = (root) => {
+  const shapes = [];
+  const unverifiable = [];
+  for (const file of walk(path.join(root, "apps"))) {
+    // Any file under an app's src: a router registered in src/router/ or beside
+    // its handlers is still a router, and the check should not depend on where
+    // someone put it.
+    if (!/\/src\//.test(file)) continue;
+    const source = fs.readFileSync(file, "utf8");
+    const skipWhenNoSession = new Set();
+    for (const decl of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*requireCsrf\s*\(([^;]*?)\)\s*;/g)) {
+      if (/skipWhenNoSession/.test(decl[2])) skipWhenNoSession.add(decl[1]);
+    }
+    const parts = source.split(/(?=\b(?:router|app)\.(?:get|post|put|patch|delete)\s*\()/);
+    for (const part of parts) {
+      const head = part.match(/^\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*["'`]([^"'`]+)["'`]/);
+      if (!head) continue;
+      const end = part.indexOf(");");
+      const registration = end === -1 ? part : part.slice(0, end + 1);
+      if (!CSRF_MIDDLEWARE.test(registration)) continue;
+      // A middleware built with skipWhenNoSession passes a request that has no
+      // session through, and such a request cannot carry a token by definition.
+      const middlewareNames = [...registration.matchAll(/\b([A-Za-z_$][\w$]*)\s*(?=,|\s*\()/g)].map((m) => m[1]);
+      const guardedByReal = middlewareNames.some((name) => {
+        if (name === "requireCsrf") return !/skipWhenNoSession/.test(registration);
+        if (skipWhenNoSession.has(name)) return false;
+        return /csrf/i.test(name);
+      });
+      if (!guardedByReal) continue;
+      const method = head[1].toUpperCase();
+      const segments = head[2].split("/").filter(Boolean);
+      const where = `${path.relative(root, file)} ${head[2]}`;
+      if (!segments.some((segment) => !isParam(segment))) unverifiable.push(where);
+      else shapes.push({ segments, where, method });
+    }
+  }
+  return { shapes, unverifiable };
+};
+
+const tokenModules = (root) => {
+  const out = new Set();
+  for (const file of walk(path.join(root, "apps"))) {
+    if (!/-ui\/src\//.test(file)) continue;
+    const source = fs.readFileSync(file, "utf8");
+    if (TOKEN_SOURCE.test(source) && INTERCEPTOR.test(source)) out.add(file);
+  }
+  return out;
+};
+
+const fileIndex = (root) => {
+  const bySuffix = new Map();
+  for (const file of walk(path.join(root, "apps"))) {
+    const withoutExt = file.replace(/\.(ts|tsx|js|mjs)$/, "");
+    bySuffix.set(path.relative(root, withoutExt).split(path.sep).join("/"), file);
+  }
+  return bySuffix;
+};
+
+const resolveImport = (fromFile, spec, index) => {
+  if (spec.startsWith(".")) {
+    const base = path.resolve(path.dirname(fromFile), spec);
+    const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, path.join(base, "index.ts"), path.join(base, "index.tsx")];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    }
+    return null;
+  }
+  const cleaned = spec.replace(/^@\//, "").replace(/\.(ts|tsx|js|mjs)$/, "");
+  for (const [rel, file] of index) {
+    if (rel === cleaned || rel.endsWith(`/${cleaned}`)) return file;
+  }
+  return null;
+};
+
+const bindings = (file, source, tokenMods, index) => {
+  const names = new Map();
+  const imports = /import\s+(?:([A-Za-z_$][\w$]*)\s*,?\s*)?(?:\{([^}]*)\})?\s*from\s*["']([^"']+)["']/g;
+  let m;
+  while ((m = imports.exec(source))) {
+    const [, defaultName, named, spec] = m;
+    const resolved = resolveImport(file, spec, index);
+    if (!resolved) continue;
+    const token = tokenMods.has(resolved);
+    if (defaultName) names.set(defaultName, token);
+    if (named) {
+      for (const piece of named.split(",")) {
+        const local = piece.trim().split(/\s+as\s+/).pop().trim();
+        if (local) names.set(local, token);
+      }
+    }
+  }
+  // A method destructured off a token-carrying client still carries the token.
+  const destructures = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([A-Za-z_$][\w$]*)\s*;?/g;
+  while ((m = destructures.exec(source))) {
+    if (names.get(m[2]) !== true) continue;
+    for (const piece of m[1].split(",")) {
+      const local = piece.trim().split(/\s*:\s*/).pop().trim();
+      if (local) names.set(local, true);
+    }
+  }
+  return names;
+};
+
+// The text of a call from its "(" to the matching ")", so a token mention can be
+// judged by whether it is part of this call rather than by how close it sits.
+const callText = (text, openIndex) => {
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let current = "";
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      if (depth === 1) continue;
+    } else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return current;
+    }
+    current += ch;
+  }
+  return current;
+};
+
+const firstArg = (text, openIndex) => {
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let current = "";
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth === 1) continue;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth === 0) return current;
+    } else if (ch === "," && depth === 1) {
+      return current;
+    }
+    current += ch;
+  }
+  return current;
+};
+
+// A caller URL as segments: an absolute URL is judged by its path, and a template
+// interpolation is a value, not a literal.
+const pathSegments = (literal) => {
+  let value = literal;
+  const host = value.match(/^[a-z]+:\/\/[^/]+(\/.*)$/i);
+  if (host) value = host[1];
+  value = value.split("?")[0].split("#")[0];
+  return value.split("/").filter(Boolean);
+};
+
+// A call wrapped in a token source carries the token even though the wrapper's
+// name is outside the call's own arguments: `withCsrfRetry((headers) =>
+// axios.post(url, body, { headers }))` is correct, and reading only the argument
+// text called three correct callers broken. Walk back to the enclosing unclosed
+// "(" and read the callee in front of it.
+const enclosingTokenSource = (text, callIndex) => {
+  let depth = 0;
+  for (let i = callIndex - 1; i >= 0; i -= 1) {
+    const ch = text[i];
+    if (ch === ")") depth += 1;
+    else if (ch === "(") {
+      if (depth === 0) {
+        const before = text.slice(Math.max(0, i - 40), i);
+        return /(withCsrfRetry|csrfFetch|csrfHeadersFor)\s*$/.test(before);
+      }
+      depth -= 1;
+    } else if (ch === ";" && depth === 0) {
+      return false;
+    }
+  }
+  return false;
+};
+
+const scanCsrfCallers = (root) => {
+  const { shapes, unverifiable } = guardedPaths(root);
+  const tokenMods = tokenModules(root);
+  const index = fileIndex(root);
+  const violations = [];
+  const undecided = [];
+  // One pass over the whole file, not line by line: a call's URL is often on the
+  // next line, and a line-local reader calls every one of those undecided.
+  const CALL = /(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|request)\s*\(|(?:\bwindow\s*\.\s*)?\b(fetch|csrfFetch|axios)\s*\(/g;
+
+  for (const file of walk(path.join(root, "apps"))) {
+    if (!/-ui\/src\//.test(file)) continue;
+    const source = fs.readFileSync(file, "utf8");
+    const names = bindings(file, source, tokenMods, index);
+    let match;
+    CALL.lastIndex = 0;
+    while ((match = CALL.exec(source)) !== null) {
+      const member = match[2] ? { receiver: match[1], method: match[2] } : null;
+      const plain = match[3] ? { callee: match[3] } : null;
+      const open = match.index + match[0].length - 1;
+      const lineNo = source.slice(0, match.index).split("\n").length;
+      const where = `${path.relative(root, file)}:${lineNo}`;
+      const args = callText(source, open);
+      const target = firstArg(source, open).trim();
+      const isLiteral = /^[`"']/.test(target);
+      const targetSegments = isLiteral ? pathSegments(target.slice(1, -1)) : [];
+
+      // What the call goes through, decided by its binding: the axios package and
+      // an axios instance look identical at a call site. `.delete` on a Set is
+      // judged by its receiver, so a method name alone never makes it a write.
+      let isHttp = false;
+      let carriesToken = false;
+      if (member) {
+        const receiver = member.receiver;
+        const method = member.method;
+        if (receiver === "window") isHttp = method !== "get";
+        else if (names.has(receiver)) {
+          isHttp = method !== "get";
+          carriesToken = names.get(receiver) === true;
+        } else if (receiver === "axios") {
+          isHttp = method !== "get";
+        } else if (["post", "put", "patch", "delete"].includes(method)) {
+          // An unresolved receiver on a writing method counts only when the call
+          // names a guarded path: `map.delete(key)` and `params.delete("page")`
+          // are not HTTP, and judging them by the method name alone was six false
+          // positives. A call through an unknown binding whose target is a
+          // variable is a row of its own, not a fourth special case here.
+          isHttp = isLiteral && shapes.some((shape) => matchesRoute(targetSegments, shape.segments));
+        }
+      } else {
+        isHttp = true;
+        if (plain.callee === "csrfFetch") carriesToken = true;
+        else if (plain.callee === "axios") carriesToken = names.get("axios") === true;
+        // No method gate here: the route match decides a literal target, and a
+        // target held in a variable is undecided whatever the method is - the
+        // method is often in that same variable.
+      }
+      // What method the call sends. A plain fetch whose second argument is an
+      // identifier hides its method in that object, and reading it as a GET made
+      // the one fixture written to catch a variable target disappear.
+      let callerMethod = null;
+      if (member) callerMethod = member.method.toUpperCase();
+      else {
+        const stated = args.match(/method\s*:\s*["'`]([A-Za-z]+)["'`]/);
+        if (stated) callerMethod = stated[1].toUpperCase();
+        else if (!args.trim().includes(",")) callerMethod = "GET";
+      }
+      if (!isHttp || carriesToken) continue;
+      // Only the call's own arguments can carry the token, or a wrapper around
+      // the whole call: a mention eight lines away belongs to some other call.
+      if (TOKEN_HINT.test(args)) continue;
+      if (enclosingTokenSource(source, match.index)) continue;
+
+      const routeHit = isLiteral ? shapes.find((shape) => matchesRoute(targetSegments, shape.segments)) : undefined;
+      // The method decides a route that ends in a param: a GET to
+      // /admin/api/sliders/active is not a write to /sliders/:sliderId, and
+      // matching on the path alone called it one.
+      const hit = routeHit && (callerMethod === null || routeHit.method === callerMethod) ? routeHit : undefined;
+      if (hit) {
+        violations.push(`${where} writes to a guarded path (${hit.where}) with no CSRF token`);
+      } else if (!isLiteral || (routeHit && (callerMethod === null || target.includes("${")))) {
+        undecided.push({ where, file: path.relative(root, file), text: args });
+      }
+    }
+  }
+  return {
+    guardedPaths: shapes.map((shape) => shape.where),
+    unverifiableRoutes: unverifiable,
+    tokenModules: [...tokenMods],
+    violations,
+    ...splitAllowlisted(root, undecided),
+  };
+};
+
+// Undecided calls are reviewed once, in a file, rather than triaged into silence
+// every time the scan runs. An entry names the file, the route the call reaches
+// and why it is safe; anything not on the list still fails the run, so the check
+// keeps working for the next caller.
+const normalise = (text) => text.replace(/\s+/g, " ").trim();
+
+// An entry names the call it clears, not a word that happens to appear in it. A
+// substring match on "url" cleared a POST appended to the same file, with the
+// read fetcher's reason attached - a blanket wearing a review's clothes. The key
+// is the file plus the call's whole argument text, so a different call in the
+// same file does not match, and a call that changes stops matching and goes back
+// to failing the run. The line is carried for a reader, not for the match.
+const splitAllowlisted = (root, undecided) => {
+  const file = path.join(root, "scripts/csrf-callers-allowlist.json");
+  const entries = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  const allowed = [];
+  const open = [];
+  for (const call of undecided) {
+    const entry = entries.find(
+      (candidate) =>
+        candidate.file === call.file &&
+        typeof candidate.call === "string" &&
+        normalise(candidate.call) === normalise(call.text),
+    );
+    if (entry) allowed.push(`${call.where} ${normalise(call.text).slice(0, 80)} - ${entry.reason}`);
+    else open.push(`${call.where} ${call.text.split("\n")[0].trim().slice(0, 100)}`);
+  }
+  return { undecided: open, allowedUndecided: allowed, undecidedRaw: undecided };
+};
+
+// The exit code, so the spec can assert that an undecided call fails the run
+// rather than printing a line nobody gates on.
+const report = (root, out = console.log, err = console.error) => {
+  const result = scanCsrfCallers(root);
+  out(`csrf callers: ${result.guardedPaths.length} guarded paths, ${result.tokenModules.length} token-carrying clients`);
+  if (result.unverifiableRoutes.length) {
+    out(`${result.unverifiableRoutes.length} guarded route(s) with no literal segment to match on:`);
+    for (const route of result.unverifiableRoutes) out(`  ? ${route}`);
+  }
+  if (result.allowedUndecided.length) {
+    out(`${result.allowedUndecided.length} call(s) reviewed as safe in scripts/csrf-callers-allowlist.json:`);
+    for (const call of result.allowedUndecided) out(`  + ${call}`);
+  }
+  if (result.undecided.length) {
+    err(`${result.undecided.length} call(s) this scan could not decide, so the check cannot pass:`);
+    for (const call of result.undecided) err(`  ? ${call}`);
+  }
+  if (result.violations.length) {
+    err(`${result.violations.length} caller(s) of a guarded write send no token:`);
+    for (const violation of result.violations) err(`  ${violation}`);
+  }
+  if (result.violations.length || result.undecided.length) return 1;
+  out("every caller of a guarded write sends a token");
+  return 0;
+};
+
+module.exports = {
+  scanCsrfCallers,
+  report,
+  pathSegments,
+  matchesRoute,
+  isParam,
+  callText,
+  firstArg,
+  enclosingTokenSource,
+  guardedPaths,
+  tokenModules,
+};
+
+if (require.main === module) {
+  const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
+  process.exit(report(root));
+}
