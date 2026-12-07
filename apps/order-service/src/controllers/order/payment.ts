@@ -9,6 +9,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
+import { sumLineAmounts, toPiastres } from "../../utils/money";
 import {
   CLAIM_GRACE_MS,
   claimCouponForCheckout,
@@ -19,13 +20,11 @@ import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldR
 import { AuthenticatedRequest, logger, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
 
-// Money, not arithmetic. A line is quantity x sale_price and most prices are not
-// representable in binary floating point (9.95 x 3 is 29.849999999999998), so a
-// total summed that way and written to an order is a number nobody can pay and
-// no receipt can print. Every amount written to an order is rounded to piasters
+// Money, not arithmetic. Every amount written to an order is rounded to piasters
 // where it is computed, and the coupon is allocated in piasters so the shops'
-// discounts add up to exactly what the session total subtracted (row 500).
-const toPiastres = (value: number): number => Math.round(value * 100) / 100;
+// discounts add up to exactly what the session total subtracted (row 500). The
+// line arithmetic and the rounding itself live in utils/money, so this file and
+// the session total cannot round the same sums two different ways.
 import { platformFeeMinorUnits } from "@packages/utils/platform-fee";
 
 import Stripe from "stripe";
@@ -1239,9 +1238,7 @@ export const createPaymentSession = async (
           for (const shopId of Object.keys(cartByShop).sort()) {
             const shopItems = cartByShop[shopId];
 
-            const orderTotalBeforeDiscount = toPiastres(
-              shopItems.reduce((sum, p) => sum + p.quantity * p.sale_price, 0),
-            );
+            const orderTotalBeforeDiscount = toPiastres(sumLineAmounts(shopItems));
             // A coupon is stamped only on the order it actually discounted.
             // Copied onto every shop's order, the confirmation email added the
             // discount up once per shop and printed a subtotal higher than the
@@ -1251,9 +1248,7 @@ export const createPaymentSession = async (
               validatedCoupon?.discountedProductIds ?? [],
             );
             const discountedTotalHere = toPiastres(
-              shopItems
-                .filter((item) => discountedIds.has(item.id))
-                .reduce((sum, item) => sum + item.quantity * item.sale_price, 0),
+              sumLineAmounts(shopItems.filter((item) => discountedIds.has(item.id))),
             );
             const shopDiscount =
               discountedTotalHere > 0
