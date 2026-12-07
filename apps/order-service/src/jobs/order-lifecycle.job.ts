@@ -1314,12 +1314,24 @@ export const settlePendingRefund = async (
     deps.logger.error(`[order-lifecycle] Retry of the refund for order ${order.id} failed: ${error}`);
     // The provider's answer is kept on the order, not only in the log: if this
     // order ends up with a person, the queue has to say what the provider said.
-    await db.orders
-      .updateMany({
+    // The note is a nicety and the retry already counted, so neither outcome below
+    // changes what this returns. Both are said, because a note that was not written
+    // is what a person finds missing when they open the queue row.
+    try {
+      const noted = await db.orders.updateMany({
         where: { id: order.id, refundStatus: 'pending' },
         data: { refundNote: `The last refund attempt failed: ${String((error as any)?.message ?? error)}` },
-      })
-      .catch(() => { /* the note is a nicety; the retry already counted */ });
+      });
+      if (noted.count !== 1) {
+        deps.logger.warning?.(
+          `[order-lifecycle] Order ${order.id}: the failed-refund note was not written because the order is no longer refundStatus "pending"; another writer moved it first.`,
+        );
+      }
+    } catch (noteError) {
+      deps.logger.error(
+        `[order-lifecycle] Order ${order.id}: the failed-refund note could not be written (${noteError}); the retry is still counted and the order stays pending.`,
+      );
+    }
     if (attempts === 0) {
       await notifyBuyer('pending');
     }

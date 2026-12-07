@@ -410,15 +410,6 @@ const ALLOW = [
   },
   {
     rule: "A",
-    file: "apps/order-service/src/jobs/order-lifecycle.job.ts",
-    fn: "settlePendingRefund",
-    stmt:
-      "db.orders .updateMany({ where: { id: order.id, refundStatus: 'pending' }, data: { refundNote: `The last refund attempt failed: ${String((error as any)?.message ?? error)}` }, })",
-    reason:
-      "Records the provider's answer on the order after a failed refund attempt. A miss means another writer moved the order off pending; the attempt was already counted and the note is a convenience for whoever reads the order next.",
-  },
-  {
-    rule: "A",
     file: "apps/product-service/src/controllers/product/images.ts",
     fn: "deleteProductImage",
     stmt:
