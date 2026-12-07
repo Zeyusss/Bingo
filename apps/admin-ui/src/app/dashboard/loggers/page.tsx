@@ -268,6 +268,10 @@ const LogViewer = () => {
 
     connectWebSocket();
 
+    // Two guards on purpose: the flag and the cleared timer each stop a reconnect
+    // after unmount on their own, and the spec fails only when both are gone. Do
+    // not delete either one as dead code - the other then becomes load-bearing
+    // without anyone knowing it.
     return () => {
       closed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
