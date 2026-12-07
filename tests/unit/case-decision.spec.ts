@@ -885,16 +885,32 @@ describe("the freeze has one writer", () => {
     });
   });
 
-  it("clears both when the freeze is released", async () => {
-    await setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: false });
-    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
-      where: { id: "case-1" },
+  it("clears both when the freeze is released, each write guarded on what it clears", async () => {
+    // The release is pinned on the case being past its open life and on the order's
+    // mark still being this case's. The unguarded pair this replaces cleared an
+    // order's mark after a reopen had landed (row A, found reviewing 573).
+    prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: false })).resolves.toBe(true);
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "case-1",
+        OR: [{ status: { notIn: ["open", "awaiting_seller"] } }, { decidedAt: { not: null } }],
+      },
       data: { fundsReleasedAt: expect.any(Date) },
     });
-    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: orderMarkClearWhere("order-1", "case-1"),
       data: { fundsFrozenAt: null, openCaseId: null },
     });
+  });
+
+  it("leaves the order's mark alone when the case is open again", async () => {
+    prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+    await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: false })).resolves.toBe(false);
+    // The order is untouched, not merely untouched by the clearing write.
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.update).not.toHaveBeenCalled();
   });
 });
 

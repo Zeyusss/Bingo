@@ -1,0 +1,168 @@
+// Row A (found reviewing 573). The sweep's release read the marked-order list, read
+// the case in a second query, and then released the mark with no guard. A reopen
+// that commits between that case read and the release leaves an open case; the
+// release then clears the order's mark anyway, and since a released case keeps its
+// own fundsFrozenAt, the missing-freeze query never selects it again. This runs the
+// real sweep and the real setFundsFrozen against a store with a reopen landing in
+// exactly that window, and asserts the store never holds an open case whose order
+// has no mark. The matcher below understands only the filter shapes the code uses;
+// it is a model of the database's matching, not the database.
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn() })) },
+}));
+jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn(async () => false) }));
+jest.mock("@packages/libs/job-runs", () => ({ recordJobRun: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }),
+}));
+
+type Store = { case: any; order: any };
+
+const match = (doc: any, where: any): boolean =>
+  Object.entries(where).every(([key, cond]: [string, any]) => {
+    if (key === "OR") return cond.some((w: any) => match(doc, w));
+    if (key === "AND") return cond.every((w: any) => match(doc, w));
+    const value = doc[key];
+    if (cond && typeof cond === "object" && !(cond instanceof Date)) {
+      if ("notIn" in cond) return !cond.notIn.includes(value);
+      if ("in" in cond) return cond.in.includes(value);
+      if ("not" in cond) return cond.not === null ? value != null : value !== cond.not;
+      if ("isSet" in cond) return cond.isSet ? value !== undefined : value === undefined;
+    }
+    return cond === null ? value == null : value === cond;
+  });
+
+jest.mock("@packages/libs/prisma", () => {
+  const g: any = global;
+  const build = (state: () => Store) => ({
+    order_cases: {
+      update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        if (!g.__match(state().case, where)) return { count: 0 };
+        Object.assign(state().case, data);
+        return { count: 1 };
+      }),
+    },
+    orders: {
+      update: jest.fn(async ({ data }: any) => Object.assign(state().order, data)),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        if (!g.__match(state().order, where)) return { count: 0 };
+        Object.assign(state().order, data);
+        return { count: 1 };
+      }),
+    },
+  });
+  const prisma: any = {
+    $transaction: jest.fn(async (fn: any) => {
+      const staged = { case: { ...g.__store.case }, order: { ...g.__store.order } };
+      const out = await fn(build(() => staged));
+      g.__store = staged;
+      return out;
+    }),
+  };
+  return { __esModule: true, default: prisma };
+});
+
+const { runCaseSweep } = require("../../apps/order-service/src/jobs/case-sweep.job");
+
+const g: any = global;
+const T0 = new Date("2026-03-01T00:00:00Z");
+
+beforeEach(() => {
+  g.__match = match;
+  // A decided case: its funds were released at decision, so the order is still
+  // marked (the stale mark the sweep exists to clear) and the case keeps the
+  // fundsFrozenAt it was opened with.
+  g.__store = {
+    case: { id: "case-1", orderId: "order-1", status: "decided", decidedAt: T0, fundsFrozenAt: T0, fundsReleasedAt: null },
+    order: { id: "order-1", fundsFrozenAt: T0, openCaseId: "case-1" },
+  } as Store;
+});
+
+// The sweep's own reads, with the reopen committing right after its case read.
+const sweepDb = (reopenLandsAfterCaseRead: boolean) => ({
+  order_cases: {
+    findMany: jest.fn(async () => []),
+    findUnique: jest.fn(async () => {
+      const read = { ...g.__store.case };
+      if (reopenLandsAfterCaseRead) {
+        // The reopen commits: open again, decidedAt cleared, order marked.
+        Object.assign(g.__store.case, { status: "open", decidedAt: null });
+        Object.assign(g.__store.order, { fundsFrozenAt: new Date(), openCaseId: "case-1" });
+      }
+      return read;
+    }),
+  },
+  orders: {
+    findMany: jest.fn(async (arg: any) => (arg?.where?.openCaseId ? [{ ...g.__store.order }] : [])),
+    findUnique: jest.fn(),
+  },
+});
+
+describe("the sweep's release against a reopen that lands in its window", () => {
+  it("never leaves an open case whose order has no mark", async () => {
+    const result = await runCaseSweep({ prisma: sweepDb(true), now: new Date() });
+    const { case: c, order } = g.__store as Store;
+
+    expect(c.status === "open" && !order.fundsFrozenAt).toBe(false);
+    expect(order.openCaseId).toBe("case-1");
+    expect(result.released).toEqual([]);
+  });
+
+  it("still releases the mark of a case that stayed decided", async () => {
+    const result = await runCaseSweep({ prisma: sweepDb(false), now: new Date() });
+    const { case: c, order } = g.__store as Store;
+
+    expect(result.released).toEqual(["order-1"]);
+    expect(order.fundsFrozenAt).toBeNull();
+    expect(order.openCaseId).toBeNull();
+    expect(c.fundsReleasedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe("the sweep's freeze against a decision that lands in its window", () => {
+  // The case is open and unmarked when the sweep reads it; a decision then commits
+  // (status decided, decidedAt set, fundsReleasedAt stamped) before the freeze.
+  const freezeDb = (decisionLandsAfterOrderRead: boolean) => ({
+    order_cases: {
+      findMany: jest.fn(async (arg: any) => (arg?.where?.status?.in ? [{ ...g.__store.case }] : [])),
+      findUnique: jest.fn(),
+    },
+    orders: {
+      findMany: jest.fn(async () => []),
+      findUnique: jest.fn(async () => {
+        const read = { ...g.__store.order };
+        if (decisionLandsAfterOrderRead) {
+          Object.assign(g.__store.case, { status: "decided", decidedAt: new Date(), fundsReleasedAt: T0 });
+        }
+        return read;
+      }),
+    },
+  });
+
+  beforeEach(() => {
+    g.__store = {
+      case: { id: "case-1", orderId: "order-1", status: "open", decidedAt: null, fundsFrozenAt: undefined, fundsReleasedAt: undefined },
+      order: { id: "order-1", fundsFrozenAt: null, openCaseId: null },
+    } as Store;
+  });
+
+  it("does not erase the record that the case was released", async () => {
+    const result = await runCaseSweep({ prisma: freezeDb(true), now: new Date() });
+    const { case: c, order } = g.__store as Store;
+
+    expect(c.fundsReleasedAt).toEqual(T0);
+    expect(order.fundsFrozenAt).toBeNull();
+    expect(result.frozen).toEqual([]);
+  });
+
+  it("still freezes a case that stayed open", async () => {
+    const result = await runCaseSweep({ prisma: freezeDb(false), now: new Date() });
+    const { case: c, order } = g.__store as Store;
+
+    expect(result.frozen).toEqual(["case-1"]);
+    expect(c.fundsFrozenAt).toBeInstanceOf(Date);
+    expect(order.openCaseId).toBe("case-1");
+  });
+});
