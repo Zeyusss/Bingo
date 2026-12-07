@@ -28,18 +28,27 @@ interface BlogComment {
   blogId: string;
 }
 
+// What the two public reads actually return for an author, and nothing more:
+// `id`, `name`, `isBlocked` and `shop` (apps/blog-service/src/controllers/blog.ts,
+// the select in getAllPublishedBlogs and blogDetailInclude). `email` used to be
+// declared here and no public read ever returned one - the only author-side
+// email in the blog service is in getCommentReports, which is admin-only and
+// reads comment users, reporters and reviewers, not the blog author (row 368).
+//
+// `shop` is always in the payload but can be null: the select asks for it
+// unconditionally, `sellers.shop` is optional in the schema, and a shop's
+// `avatar` is optional too.
 interface BlogAuthor {
   id: string;
   name: string;
-  email: string;
   // Set when the seller has been blocked. The public reads select it so the
   // page can state that the seller is no longer active (row 354).
   isBlocked?: boolean;
-  shop?: {
-    avatar?: {
+  shop: {
+    avatar: {
       url: string;
-    };
-  };
+    } | null;
+  } | null;
 }
 
 export interface Blog {
