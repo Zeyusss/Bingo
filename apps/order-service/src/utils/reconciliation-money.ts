@@ -48,7 +48,7 @@ export type RefundOutcome =
     }
   | {
       kind: "refused";
-      reason: "partial" | "in_flight" | "unknown_amount";
+      reason: "partial" | "in_flight" | "refunded_without_amount" | "unknown_amount";
       completionRefusal: string;
     };
 
@@ -128,10 +128,22 @@ export const refundOutcome = (
     };
   }
 
+  if (status === "refunded") {
+    // The status says the money went back and the order does not say how much, so
+    // a close would be a guess about the buyer's money - that part is right. What
+    // was wrong is the sentence: "in the refund path" told an admin money was
+    // still moving when nothing was, and named no step, so the row sat in the
+    // queue behind a refusal that could never change. The amount is the missing
+    // fact, and it is what the sentence now says.
+    return {
+      kind: "refused",
+      reason: "refunded_without_amount",
+      completionRefusal:
+        "This order is marked refunded, but no amount is recorded on it, so the clear cannot tell whether the whole order came back. Nothing is still moving: no refunded amount is recorded on this order, and this screen cannot record it.",
+    };
+  }
+
   if (status && REFUND_STATES.includes(status)) {
-    // "refunded" with no amount recorded lands here too: the status says the
-    // money went back, the order does not say how much, and a close would be a
-    // guess about the buyer's money.
     return {
       kind: "refused",
       reason: "in_flight",
