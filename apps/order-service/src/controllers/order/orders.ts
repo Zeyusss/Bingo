@@ -1197,11 +1197,15 @@ export const createOrder = async (
               // waiting to be refunded ("pending", or "manual" for the ones a
               // person settles) that turns disputed would lose the refund, and a
               // won dispute clears the flag, so the buyer is never paid back.
+              // "manual_pending" is a case lane's own decision, and the case's
+              // settle route writes where the state is still "manual_pending":
+              // stamping it disputed here would leave that route recording
+              // nothing.
               // The clause accepts null and absent too: Prisma on Mongo does not
               // match `not` against an absent refundStatus.
               AND: [{
                 OR: [
-                  { refundStatus: { notIn: ["refunded", "pending", "manual"] } },
+                  { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending"] } },
                   { refundStatus: { isSet: false } },
                 ],
               }],
@@ -1211,7 +1215,7 @@ export const createOrder = async (
 
       // Only the orders this actually blocked: a refunded order, and one whose
       // refund is still owed, are skipped above.
-      const settledOrOwed = new Set(["refunded", "pending", "manual"]);
+      const settledOrOwed = new Set(["refunded", "pending", "manual", "manual_pending"]);
       const total = disputedOrders
         .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);

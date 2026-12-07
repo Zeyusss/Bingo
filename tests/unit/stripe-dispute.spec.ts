@@ -74,12 +74,14 @@ beforeEach(() => {
 });
 
 // An order already refunded on this payment keeps that state, and so does one
-// whose refund is still owed: a dispute must not overwrite a refund that has not
-// happened yet, or the buyer never gets paid back. Null and absent are accepted
-// too: Prisma on Mongo does not match `not`/`notIn` against an absent field.
+// whose refund is still owed, or one a case lane has decided ("manual_pending",
+// which its settle route needs to still find): a dispute must not overwrite a
+// refund that has not happened yet, or the buyer never gets paid back. Null and
+// absent are accepted too: Prisma on Mongo does not match `not`/`notIn` against
+// an absent field.
 const NOT_REFUNDED_OR_OWED = {
   OR: [
-    { refundStatus: { notIn: ["refunded", "pending", "manual"] } },
+    { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending"] } },
     { refundStatus: { isSet: false } },
   ],
 };
@@ -110,7 +112,7 @@ describe("charge.dispute.created", () => {
     });
 
     const where = db.orders.updateMany.mock.calls[0][0].where;
-    expect(JSON.stringify(where)).toContain('"refundStatus":{"notIn":["refunded","pending","manual"]}');
+    expect(JSON.stringify(where)).toContain('"refundStatus":{"notIn":["refunded","pending","manual","manual_pending"]}');
     expect(JSON.stringify(where)).toContain('"refundStatus":{"isSet":false}');
   });
 
@@ -164,6 +166,51 @@ describe("charge.dispute.created", () => {
     const message = db.notifications.create.mock.calls[0][0].data.message as string;
     expect(message).toContain("1 order(s) worth 250.00 EGP");
     expect(message).not.toContain("worth 350.00");
+  });
+
+  it("does not overwrite the state a case lane decided", async () => {
+    // A case decided "manual_pending" holds the order until a person settles it,
+    // and the case's settle route writes where refundStatus is still
+    // "manual_pending". A dispute that stamped the order "disputed" would make
+    // that settle write match nothing, so the case could record nothing.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", status: "decided", refundStatus: "manual_pending" },
+    ]);
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await run("charge.dispute.created", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      reason: "fraudulent",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    const where = db.orders.updateMany.mock.calls[0][0].where;
+    expect(JSON.stringify(where)).toContain(
+      '"notIn":["refunded","pending","manual","manual_pending"]',
+    );
+  });
+
+  it("the opened notice does not count an order a case lane holds", async () => {
+    // The order is skipped by the stamp above, so it is not blocked by this
+    // event and its total does not belong in the notice.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 250, refundStatus: null },
+      { ...order, id: "o2", total: 100, status: "decided", refundStatus: "manual_pending" },
+    ]);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    await run("charge.dispute.created", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      reason: "fraudulent",
+      amount: 35000,
+      currency: "egp",
+    });
+
+    const message = db.notifications.create.mock.calls[0][0].data.message as string;
+    expect(message).toContain("1 order(s) worth 250.00 EGP");
   });
 
   it("flags a dispute that matches no order for reconciliation", async () => {
