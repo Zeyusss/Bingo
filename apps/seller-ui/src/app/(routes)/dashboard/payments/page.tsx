@@ -166,7 +166,7 @@ const SellerPayments = () => {
 
   return (
     <div className="min-h-screen bg-[#F4F2EF] bg-[url('/wood-texture.jpg')] bg-cover bg-center bg-fixed p-6 space-y-6">
-      <div className="flex justify-between items-center mb-8">
+      <div className="mb-8">
         <div>
           <h1 className="text-3xl font-bold text-gray-900 font-[Poppins]">Payments Management</h1>
           <p className="text-lg text-gray-600 mt-2 font-[Work Sans]">Track your earnings and payment history</p>
@@ -182,7 +182,12 @@ const SellerPayments = () => {
             Card payments appear when they succeed. Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-6">
+      </div>
+      {/* The strip is its own full-width row rather than a column beside the
+          heading. Beside it, five pills got 583px of a 1,506px strip and stacked
+          into four ragged rows next to the title; on their own row at 959px they
+          take two, which is what a dashboard header is meant to look like. */}
+      <div className="flex flex-wrap items-center gap-6 mb-8">
           <div className="bg-white px-4 py-2 rounded-full shrink-0 whitespace-nowrap border border-gray-200 shadow-sm">
             <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} payments</span>
           </div>
@@ -227,7 +232,6 @@ const SellerPayments = () => {
               </span>
             </div>
           )}
-        </div>
       </div>
 
       <FilterControls
