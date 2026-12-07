@@ -1,4 +1,5 @@
 import {
+  REFUND_STATES,
   orderAfterCancel,
   refundLabel,
   refundLine,
@@ -37,7 +38,11 @@ describe("refundStatusOf", () => {
 
   it("says nothing when the row carries no state it understands", () => {
     expect(refundStatusOf({ ...card, refundStatus: null })).toBe(null);
-    expect(refundStatusOf({ ...card, refundStatus: "disputed" })).toBe(null);
+    // Row 538: "disputed" used to be in this list, which is how a chargeback in
+    // flight stayed silent to the buyer. A state the server writes is not an
+    // unknown state; an unknown state still says nothing.
+    expect(refundStatusOf({ ...card, refundStatus: "disputed" })).toBe("disputed");
+    expect(refundStatusOf({ ...card, refundStatus: "chargeback" })).toBe(null);
   });
 });
 
@@ -97,6 +102,19 @@ describe("the buyer-facing words", () => {
     expect(line).not.toContain("right now");
   });
 
+  it("tells a disputed buyer the bank is handling it, not that our team was told", () => {
+    const line = refundLine("disputed") ?? "";
+    expect(line).toMatch(/dispute/i);
+    expect(line).not.toMatch(/team has been told/i);
+  });
+
+  it("does not tell a hand-pending buyer the automatic refund failed", () => {
+    const line = refundLine("manual_pending") ?? "";
+    expect(line).not.toMatch(/could not be refunded automatically/i);
+    expect(line).toMatch(/waiting for our team to send it/i);
+    expect(line).not.toMatch(/is being sent/i);
+  });
+
   it("gives each state a distinct label for the list", () => {
     const labels = ["refunded", "pending", "manual"].map((s) => refundLabel(s as any));
     expect(new Set(labels).size).toBe(3);
@@ -108,6 +126,15 @@ describe("the buyer-facing words", () => {
       const line = refundLine(s);
       expect(/^[A-Z]/.test(line)).toBe(true);
       expect(line.endsWith(".")).toBe(true);
+    }
+  });
+});
+
+describe("the states this module accepts", () => {
+  it("gives every accepted state a line and a label", () => {
+    for (const state of REFUND_STATES) {
+      expect(refundLine(state)).toMatch(/^[A-Z].*\.$/);
+      expect(refundLabel(state).length).toBeGreaterThan(0);
     }
   });
 });
