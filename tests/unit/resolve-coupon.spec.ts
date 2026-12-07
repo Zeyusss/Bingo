@@ -3,13 +3,17 @@ const findUnique = jest.fn();
 const findMany = jest.fn();
 const countRedemptions = jest.fn();
 const countClaims = jest.fn();
+const findClaims = jest.fn();
+const deleteClaims = jest.fn();
+const updateUsage = jest.fn();
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     discount_codes: { findUnique },
     shops: { findMany },
     coupon_redemptions: { count: countRedemptions },
-    coupon_claims: { count: countClaims },
+    coupon_claims: { count: countClaims, findMany: findClaims, deleteMany: deleteClaims },
+    coupon_user_usage: { updateMany: updateUsage },
   },
 }));
 
@@ -32,6 +36,47 @@ beforeEach(() => {
   // No redemptions by default: a code the buyer has never used.
   countRedemptions.mockReset().mockResolvedValue(0);
   countClaims.mockReset().mockResolvedValue(0);
+  // Nothing expired to hand back unless a case puts a row there.
+  findClaims.mockReset().mockResolvedValue([]);
+  deleteClaims.mockReset().mockResolvedValue({ count: 0 });
+  updateUsage.mockReset().mockResolvedValue({ count: 1 });
+});
+
+// A claim row the way the collection holds it: the count sees every row, and the
+// sweep sees only the ones whose expiry has passed and deletes them by session.
+type ClaimRow = { couponId?: string; userId?: string; sessionId?: string; expiresAt?: Date };
+
+const claimRows = (rows: ClaimRow[]) => {
+  let store = [...rows];
+  const matches = (row: any, where: any) => {
+    if (where.couponId && row.couponId !== where.couponId) return false;
+    if (where.userId && row.userId !== where.userId) return false;
+    const notOwn = where.NOT?.sessionId?.in;
+    if (notOwn && notOwn.includes(row.sessionId)) return false;
+    return true;
+  };
+  countClaims.mockImplementation(async ({ where }: any) => store.filter((row) => matches(row, where)).length);
+  findClaims.mockImplementation(async ({ where }: any) =>
+    store.filter(
+      (row) => matches(row, where) && (!where.expiresAt?.lte || (row.expiresAt instanceof Date && row.expiresAt <= where.expiresAt.lte)),
+    ),
+  );
+  deleteClaims.mockImplementation(async ({ where }: any) => {
+    const before = store.length;
+    store = store.filter((row) => row.sessionId !== where.sessionId);
+    return { count: before - store.length };
+  });
+  return () => store;
+};
+
+const expired = () => new Date(Date.now() - 60_000);
+const live = () => new Date(Date.now() + 60_000);
+const claim = (over: Partial<ClaimRow> = {}): ClaimRow => ({
+  couponId: "d1",
+  userId: "user-1",
+  sessionId: "s-old",
+  expiresAt: expired(),
+  ...over,
 });
 
 it("refuses a code whose expiry date has passed", async () => {
@@ -199,4 +244,69 @@ it("refuses a code at its cap once the uses in flight fill it", async () => {
   await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
     "This coupon has been fully used.",
   );
+});
+
+it("does not refuse a buyer whose only holding is an expired claim", async () => {
+  // The cart refuses before the claim path is reached, and it counts the same
+  // rows: an expired claim the sweep has not reached read as a checkout in
+  // flight, so the buyer was told their own expired checkout was still going -
+  // while the order they placed next would have succeeded, because the claim path
+  // hands that row back before it counts. The refusal has to move with it.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  const rows = claimRows([claim()]);
+
+  expect((await resolveCouponFromDb("SAVE10", [line()], "user-1")).discountAmount).toBe(10);
+  expect(rows()).toHaveLength(0);
+  expect(deleteClaims).toHaveBeenCalledWith({ where: { sessionId: "s-old" } });
+});
+
+it("takes the swept use off the buyer's counter, not only the row away", async () => {
+  // The cart approves on the rows and the claim path's takeUserUse reads the
+  // counter. Delete the row and leave the counter holding the use, and the buyer
+  // is approved here and refused at payment - the drift this case exists to
+  // catch, because every other case in this file would still pass with the
+  // give-back gone.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  const rows = claimRows([claim()]);
+
+  await resolveCouponFromDb("SAVE10", [line()], "user-1");
+
+  expect(rows()).toHaveLength(0);
+  expect(updateUsage).toHaveBeenCalledWith({
+    where: { couponId: "d1", userId: "user-1", count: { gt: 0 } },
+    data: { count: { decrement: 1 } },
+  });
+});
+
+it("still refuses a buyer whose claim is live", async () => {
+  // The sweep hands back only what has expired. A claim a checkout still holds is
+  // the use being asked about, and it must keep refusing.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  const rows = claimRows([claim({ sessionId: "s-live", expiresAt: live() })]);
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "A checkout with this coupon is still in progress.",
+  );
+  expect(rows()).toHaveLength(1);
+  expect(deleteClaims).not.toHaveBeenCalled();
+});
+
+it("does not call a code fully used because of another buyer's expired claim", async () => {
+  // The cap counts every buyer's rows, so another buyer's expired claim held a
+  // slot until the cron ran and the code read finished for everyone.
+  findUnique.mockResolvedValue(code({ maxUses: 1, usedCount: 0 }));
+  const rows = claimRows([claim({ userId: "user-2", sessionId: "s-other" })]);
+
+  expect((await resolveCouponFromDb("SAVE10", [line()], "user-1")).discountAmount).toBe(10);
+  expect(rows()).toHaveLength(0);
+});
+
+it("still calls a code fully used when the claims filling it are live", async () => {
+  findUnique.mockResolvedValue(code({ maxUses: 1, usedCount: 0 }));
+  const rows = claimRows([claim({ userId: "user-2", sessionId: "s-other", expiresAt: live() })]);
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "This coupon has been fully used.",
+  );
+  expect(rows()).toHaveLength(1);
 });

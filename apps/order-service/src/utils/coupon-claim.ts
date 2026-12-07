@@ -383,6 +383,38 @@ const releaseExpiredClaims = async ({
 };
 
 /**
+ * The same sweep, narrowed to one code, for the cart step.
+ *
+ * resolveCouponFromDb refuses a buyer before the claim path is ever reached, and
+ * it refuses on the same rows: the buyer's held uses for the per-user limit, and
+ * every buyer's rows for the code's cap. An expired row is a use nobody holds,
+ * but it stays counted until something deletes it, and the only production
+ * caller of the sweep is a cron job - so a stalled job refused the buyer at the
+ * cart, with the "still in progress" sentence or with the code called fully
+ * used, on a checkout that would have gone through. Sweeping the code here is
+ * what keeps the two steps telling the buyer the same story.
+ *
+ * Called only when a refusal is about to be given, so the happy path stays one
+ * count and the sweep costs a read plus the deletes it actually needs.
+ */
+export const sweepExpiredCouponClaimsForCoupon = async ({
+  prisma,
+  couponId,
+  now = Date.now(),
+}: {
+  prisma: any;
+  couponId: string;
+  now?: number;
+}): Promise<number> => {
+  const expired = await prisma.coupon_claims.findMany({
+    where: { couponId, expiresAt: { lte: new Date(now) } },
+    select: { sessionId: true, couponId: true, userId: true },
+  });
+  if (expired.length === 0) return 0;
+  return releaseExpiredClaims({ prisma, expired });
+};
+
+/**
  * The sweep, narrowed to one buyer's claims for one code, for the claim path.
  *
  * The number that refuses a buyer is the stored count (takeUserUse), and it
