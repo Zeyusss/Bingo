@@ -10,6 +10,7 @@ import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
 import { businessDayWhere } from "@packages/utils/day-window";
+import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -165,9 +166,15 @@ async function checkKafka(): Promise<{ health: string; lag: number }> {
 }
 
 export async function fetchSystemStats() {
-  const [totalUsers, activeSellers, ordersToday, dbLatency] = await Promise.all([
+  const [totalUsers, activeShopIds, ordersToday, dbLatency] = await Promise.all([
     prisma.users.count(),
-    prisma.sellers.count(),
+    // Row 411: "Active Sellers" counts the sellers a buyer can reach - verified,
+    // not blocked, not deleted, shop not deleted - by asking the function the
+    // storefront asks, so the card and the catalogue cannot disagree about who
+    // is active. It used to be sellers.count() with no predicate: every seller
+    // row that ever existed. A seller has at most one shop, so the number of
+    // visible shops is the number of visible sellers.
+    visibleShopIds(),
     prisma.orders.count({
       where: {
         // Cairo midnight to Cairo midnight (row 418). It used to be the server's
@@ -185,7 +192,7 @@ export async function fetchSystemStats() {
   // not answer, so a failure is not reported as a fast 0ms.
   return {
     totalUsers,
-    activeSellers,
+    activeSellers: activeShopIds.length,
     ordersToday,
     databaseReachable: dbLatency !== null,
     databaseLatencyMs: dbLatency,

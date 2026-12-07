@@ -19,7 +19,8 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     users: { count: jest.fn(async () => 3) },
-    sellers: { count: jest.fn(async () => 2) },
+    sellers: { findMany: jest.fn(async () => [{ id: "a" }, { id: "b" }]) },
+    shops: { findMany: jest.fn(async () => [{ id: "x" }, { id: "y" }]) },
     orders: { count: jest.fn(async () => 1) },
     $runCommandRaw: (...args: unknown[]) => ping(...args),
   },
