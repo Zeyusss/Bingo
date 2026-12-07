@@ -17,6 +17,9 @@ jest.mock("@packages/libs/prisma", () => {
     notifications: { create: jest.fn() },
     // The seller's copy of the decision is resolved through their shop.
     shops: { findUnique: jest.fn() },
+    // Row 729: a decision that keeps the money completes the order, and
+    // completion needs the buyer.
+    users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
@@ -33,9 +36,18 @@ jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
   resolveProvider: jest.fn(),
 }));
 
+// The completion a keep-the-money decision re-runs (row 729). Mocked because
+// what it does is proved in its own specs; what is asserted here is that the
+// decision asks for it, with the claim that makes the sale stand.
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  __esModule: true,
+  completeOrders: jest.fn(),
+}));
+
 const prisma = require("@packages/libs/prisma").default;
 const redis = require("@packages/libs/redis").default;
 const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
+const { completeOrders } = require("../../apps/order-service/src/controllers/order/shared");
 const {
   decideCase,
   setFundsFrozen,
@@ -1275,5 +1287,104 @@ describe("a case whose refund the provider paid first", () => {
 
     expect(prisma.__tx.order_cases.update).toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
+  });
+});
+
+describe("row 729: a case decided with the money kept completes the order it leaves standing", () => {
+  const buyer = { id: "buyer-1", name: "Buyer", email: "buyer@example.com" };
+  const freshOrder = (over: Record<string, any> = {}) => ({
+    ...order,
+    status: "pending_payment",
+    userId: "buyer-1",
+    items: [{ productId: "p1", quantity: 1 }],
+    ...over,
+  });
+  // Two reads of the order: the one the decision makes, and the one completion
+  // works from. Told apart by the include, so a test cannot pass by handing the
+  // same row to both.
+  const orderReads = (fresh: any) => {
+    prisma.orders.findUnique.mockReset();
+    prisma.orders.findUnique.mockImplementation(async (args: any) =>
+      args?.include?.items ? fresh : { ...order },
+    );
+  };
+
+  it("completes it, so the sale stands and the seller is paid", async () => {
+    orderReads(freshOrder());
+    prisma.users.findUnique.mockResolvedValue(buyer);
+    completeOrders.mockResolvedValue([{ id: "order-1" }]);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: true, alreadyDecided: false });
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+    const [orders, user, update] = completeOrders.mock.calls[0];
+    expect(orders.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(user).toEqual(buyer);
+    // Completion's own claim: it takes the stock, increments totalSales and
+    // writes Paid. A bare status write from the decision would mark a sale whose
+    // stock never left.
+    expect(update).toMatchObject({ status: "Paid", paymentMethod: "Cash on Delivery" });
+    expect(prisma.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("does not complete an order the decision refunds", async () => {
+    orderReads(freshOrder());
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "full_refund",
+      reasonCode: "not_received",
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("leaves a replacement alone: a replacement is owed, so neither terminal state says what happened", async () => {
+    orderReads(freshOrder());
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "replacement" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("records why completion refused, and leaves the order where it is", async () => {
+    orderReads(freshOrder());
+    prisma.users.findUnique.mockResolvedValue(buyer);
+    completeOrders.mockRejectedValue(new Error("product p1 no longer has 1 unit in stock to take"));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    // The decision stands. What failed is the completion, and the case says so.
+    expect(result).toMatchObject({ ok: true });
+    expect(prisma.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        caseId: "case-1",
+        actorType: "system",
+        kind: "completion_refused",
+        note: expect.stringContaining("no longer has 1 unit in stock"),
+      }),
+    });
+    // And it is not flattened into a cancellation, which would say no sale
+    // happened while the money stayed.
+    const cancelled = prisma.__tx.orders.updateMany.mock.calls.some(
+      ([args]: any[]) => args?.data?.status === "Cancelled",
+    );
+    expect(cancelled).toBe(false);
+  });
+
+  it("records an order that is not waiting for payment instead of forcing it", async () => {
+    orderReads(freshOrder({ status: "Cancelled" }));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(prisma.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ kind: "completion_refused", note: expect.stringContaining("Cancelled") }),
+    });
   });
 });

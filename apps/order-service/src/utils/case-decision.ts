@@ -473,6 +473,110 @@ export const settleManualRefund = async (input: {
   return { ok: true };
 };
 
+/**
+ * Completes the order a keep-the-money decision leaves standing (row 729).
+ *
+ * The decision's own write clears the order's mark and nothing else, so an order
+ * whose completion was refused while the case held the money stays in
+ * pending_payment with no case, no sweep and no queue holding it: the buyer's
+ * order never resolves and the seller is never paid, and nothing reports it
+ * because every part believes another one owns it. A claim that failed means the
+ * sale stands, so the order completes.
+ *
+ * It runs after the decision's own transaction, because completeOrders takes its
+ * own: the claim it writes is what stops a second completion, and a transaction
+ * nested inside this one could not see it. Every way it can refuse leaves the
+ * order exactly where it was and is recorded on the case, because an order with
+ * the money kept and nothing fulfilled is a state a person has to be able to
+ * find. It is never flattened into a cancellation, which would say no sale
+ * happened while the money stayed.
+ */
+const completeTheOrderTheCaseKept = async (input: {
+  orderId: string;
+  caseId: string;
+  now: Date;
+}): Promise<void> => {
+  const record = async (why: string) => {
+    logger.error(
+      `Case ${input.caseId} kept the money on order ${input.orderId}, but the order did not complete: ${why}. It is left as it was, so a person can complete or cancel it deliberately.`,
+    );
+    try {
+      await prisma.case_events.create({
+        data: {
+          caseId: input.caseId,
+          at: input.now,
+          actorType: "system",
+          actorId: null,
+          kind: "completion_refused",
+          note: `The decision kept the money, so the sale stands and this order should have completed. It did not: ${why}. The order is left as it was.`,
+        },
+      });
+    } catch (error) {
+      // The decision is already committed. A note that cannot be written must not
+      // turn a recorded decision into an error someone would retry.
+      logger.error(
+        `Case ${input.caseId}: could not record why order ${input.orderId} did not complete: ${error}`,
+      );
+    }
+  };
+
+  try {
+    // Read fresh, with the lines completion works from: the order was read at the
+    // top of this decision, before the money moved, and its lines are what the
+    // claim takes stock against.
+    const fresh = await prisma.orders.findUnique({
+      where: { id: input.orderId },
+      include: { items: true },
+    });
+    if (!fresh) return record("the order no longer exists");
+    // Another path completed it. That is the outcome this wanted.
+    if (fresh.status === "Paid") return;
+    if (fresh.status !== "pending_payment") {
+      return record(`the order is ${fresh.status}, so it is not waiting for a completion`);
+    }
+    if (!fresh.userId) {
+      return record("the order has no buyer recorded, so completion has nothing to file the cart and the coupon against");
+    }
+    const buyer = await prisma.users.findUnique({
+      where: { id: fresh.userId },
+      select: { id: true, name: true, email: true },
+    });
+    if (!buyer) return record("the buyer's account is gone");
+    // Loaded here rather than at the top of the file, because shared.ts builds a
+    // Stripe client as it loads and the case sweep imports this module with no
+    // provider key. reconciliation-queue.ts requires it lazily for the same
+    // reason.
+    const { completeOrders } = require("../controllers/order/shared");
+    const completed = await completeOrders(
+      [fresh],
+      buyer,
+      {
+        status: "Paid",
+        ...(fresh.paymentIntentId ? { paymentIntentId: fresh.paymentIntentId } : {}),
+        paymentMethod: fresh.paymentMethod ?? "Credit Card",
+      },
+      fresh.paymentMethod ?? "Credit Card",
+    );
+    if (completed.length === 1) return;
+    // The claim matched nothing, so the order moved between the read above and
+    // the claim. A Paid order is the outcome this wanted; anything else, including
+    // the reconciliation stamp that only an admin may clear, is a refusal to
+    // record.
+    const after = await prisma.orders.findUnique({
+      where: { id: input.orderId },
+      select: { status: true, needsReconciliationAt: true },
+    });
+    if (after?.status === "Paid") return;
+    return record(
+      after?.needsReconciliationAt
+        ? "the order is stamped for reconciliation, and only an admin clearing that stamp may complete it"
+        : `the order is ${after?.status ?? "gone"}, so the completion claimed nothing`,
+    );
+  } catch (error: any) {
+    return record(`completion refused: ${String(error?.message ?? error)}`);
+  }
+};
+
 export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   const now = input.now ?? new Date();
   const actorType = input.actorType ?? "admin";
@@ -1002,6 +1106,15 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           ? `The decision could not be recorded: ${detail}. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
           : `The refund was issued, but the decision could not be recorded: ${detail}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
     };
+  }
+
+  // A case decided with the money kept is a sale that stands: the buyer's claim
+  // failed, so the order completes and the seller is paid. Without this the order
+  // sits in pending_payment with nothing holding it (row 729). A replacement is
+  // not this: a replacement is owed, so neither terminal state says what happened
+  // to the order, and it is left exactly as it is.
+  if (!check.refunds && input.outcome === "no_refund") {
+    await completeTheOrderTheCaseKept({ orderId: existing.orderId, caseId: input.caseId, now });
   }
 
   await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
