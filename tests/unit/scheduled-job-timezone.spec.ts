@@ -17,6 +17,7 @@ import os from "os";
 import path from "path";
 import {
   scanJobTimezones,
+  report,
   fixedHour,
   namesAClock,
   expression,
@@ -117,6 +118,21 @@ describe("the fixture trees", () => {
 
   it("reports nothing where the fixed-hour job names its clock", () => {
     expect(scanJobTimezones(clean).offenders).toEqual([]);
+  });
+
+  // The whole point of the check: an answer the tool does not have must not look
+  // like an answer of "nothing found". An unreadable cron fails the run.
+  it("fails the run when a cron cannot be read, instead of passing on silence", () => {
+    const lines: string[] = [];
+    const collect = (line: string) => lines.push(line);
+    const code = report(offending, collect, collect);
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("could not decide");
+  });
+
+  it("passes the run where every fixed-hour job names its clock", () => {
+    expect(report(clean, () => undefined, () => undefined)).toBe(0);
   });
 
   it("keeps an options object whose string ends in a backslash", () => {

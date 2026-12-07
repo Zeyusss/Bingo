@@ -16,6 +16,13 @@
 //   "9-17"       a range
 //   "*/3", "*/6" a step over the hour field: specific hours, not every hour
 // Anything else in the hour field (`*`) is not a fixed hour.
+//
+// A cron this scan cannot read is a failure, not a note. It used to print the
+// call and exit 0, which made "the tool does not know" look exactly like "the
+// tool found nothing" - the shape this whole check exists to remove. There is no
+// interpolated cron in the tree today, so this costs nothing until someone
+// writes one, and then they have to make it readable rather than quietly lose
+// the check.
 const fs = require("fs");
 const path = require("path");
 
@@ -162,20 +169,27 @@ const scanJobTimezones = (root) => {
   return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved };
 };
 
-module.exports = { scanJobTimezones, splitArgs, fixedHour, namesAClock, expression, codeOnly, UNRESOLVED };
+// The exit code, so the spec can assert that an unreadable cron fails the run
+// rather than printing a line nobody gates on.
+const report = (root, out = console.log, err = console.error) => {
+  const { files, calls, offenders, unresolved } = scanJobTimezones(root);
+  out(`job timezones: ${files.length} job files, ${calls.length} scheduled calls`);
+  if (offenders.length) {
+    err(`${offenders.length} fixed-hour job(s) name no clock:`);
+    for (const o of offenders) err(`  ${o}`);
+  }
+  if (unresolved.length) {
+    err(`${unresolved.length} call(s) this scan could not decide, so the check cannot pass:`);
+    for (const u of unresolved) err(`  ? ${u}`);
+  }
+  if (offenders.length || unresolved.length) return 1;
+  out("every fixed-hour job names its clock");
+  return 0;
+};
+
+module.exports = { scanJobTimezones, report, splitArgs, fixedHour, namesAClock, expression, codeOnly, UNRESOLVED };
 
 if (require.main === module) {
   const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
-  const { files, calls, offenders, unresolved } = scanJobTimezones(root);
-  console.log(`job timezones: ${files.length} job files, ${calls.length} scheduled calls`);
-  if (unresolved.length) {
-    console.log(`${unresolved.length} call(s) this scan could not decide:`);
-    for (const u of unresolved) console.log(`  ? ${u}`);
-  }
-  if (offenders.length) {
-    console.error(`${offenders.length} fixed-hour job(s) name no clock:`);
-    for (const o of offenders) console.error(`  ${o}`);
-    process.exit(1);
-  }
-  console.log("every fixed-hour job names its clock");
+  process.exit(report(root));
 }
