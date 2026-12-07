@@ -44,11 +44,11 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 }));
 
 import prismaMock from "@packages/libs/prisma";
+import { runCouponUsageReconcile } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import {
   COUPON_RECONCILE_ALERT_TITLE,
   alertCouponReconcileStopped,
-  runCouponUsageReconcile,
-} from "../../apps/order-service/src/jobs/order-lifecycle.job";
+} from "../../apps/order-service/src/jobs/lifecycle-alerts";
 
 const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
 const cleanResult = { checked: 5, differing: 0, fixed: 0, wouldFix: 0, unwritable: 0, danglingRows: 0 };
@@ -107,7 +107,7 @@ describe("alertCouponReconcileStopped", () => {
     (prismaMock as any).notifications.findFirst.mockResolvedValue(null);
     (prismaMock as any).notifications.create.mockResolvedValue({ id: "note-1" });
 
-    await alertCouponReconcileStopped("the run stopped");
+    await alertCouponReconcileStopped(prismaMock as any, logger, "the run stopped");
 
     expect((prismaMock as any).notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -122,7 +122,7 @@ describe("alertCouponReconcileStopped", () => {
     (prismaMock as any).users.findFirst.mockResolvedValue({ id: "admin-1" });
     (prismaMock as any).notifications.findFirst.mockResolvedValue({ id: "note-0" });
 
-    await alertCouponReconcileStopped("the run stopped again");
+    await alertCouponReconcileStopped(prismaMock as any, logger, "the run stopped again");
 
     expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
   });
@@ -130,7 +130,7 @@ describe("alertCouponReconcileStopped", () => {
   it("stays quiet when there is no admin to tell", async () => {
     (prismaMock as any).users.findFirst.mockResolvedValue(null);
 
-    await alertCouponReconcileStopped("the run stopped");
+    await alertCouponReconcileStopped(prismaMock as any, logger, "the run stopped");
 
     expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
   });
@@ -144,10 +144,12 @@ describe("alertCouponReconcileStopped with no admin account", () => {
   it("logs the alert it could not write, and writes nothing", async () => {
     (prismaMock as any).users.findFirst.mockResolvedValue(null);
 
-    await expect(alertCouponReconcileStopped("the run stopped")).resolves.toBeUndefined();
+    await expect(alertCouponReconcileStopped(prismaMock as any, logger, "the run stopped")).resolves.toBeUndefined();
 
     expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
-    expect(mockJobLogger.warning).toHaveBeenCalledWith(
+    // The alert logs through the logger it is given, not the module's: that is
+    // what lets the e2e flow pass its own recorder and read the line back.
+    expect(logger.warning).toHaveBeenCalledWith(
       expect.stringContaining(`${COUPON_RECONCILE_ALERT_TITLE} was not written`),
     );
   });

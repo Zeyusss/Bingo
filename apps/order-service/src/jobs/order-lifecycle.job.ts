@@ -1,4 +1,4 @@
-import { reportUnresolvedIntents, reportUndeliveredCardOrders } from './lifecycle-alerts';
+import { reportUnresolvedIntents, reportUndeliveredCardOrders, alertCouponReconcileStopped, alertStockReconcileStopped } from './lifecycle-alerts';
 import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
@@ -1162,44 +1162,6 @@ export const refreshStaleRatingsJob = scheduleJob('order-refresh-ratings', '*/15
 //     --external:@prisma/client \
 //     --outfile=node_modules/.cache/coupon-usage-reconcile.cjs
 //   DATABASE_URL='mongodb://...' node node_modules/.cache/coupon-usage-reconcile.cjs
-export const COUPON_RECONCILE_ALERT_TITLE = 'Coupon usage reconcile stopped without writing';
-
-// A run that stops on the ceiling records success with nothing written, every
-// hour, in a log nobody reads. Since this job is the only thing that heals the
-// counter drift, a silent stop is the failure that matters: the admin is told
-// once an hour while it keeps stopping.
-export const alertCouponReconcileStopped = async (message: string) => {
-  try {
-    const adminUser = await adminRecipient(logger);
-    if (!adminUser) {
-      logger.warning(
-        `[order-lifecycle] ${COUPON_RECONCILE_ALERT_TITLE} was not written: no admin account exists to receive it.`,
-      );
-      return;
-    }
-    const alreadyTold = await prisma.notifications.findFirst({
-      where: {
-        receiverId: adminUser.id,
-        title: COUPON_RECONCILE_ALERT_TITLE,
-        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
-      },
-      select: { id: true },
-    });
-    if (alreadyTold) return;
-    await prisma.notifications.create({
-      data: {
-        title: COUPON_RECONCILE_ALERT_TITLE,
-        message,
-        creatorId: adminUser.id,
-        receiverId: adminUser.id,
-        redirect_link: `/dashboard/cron-jobs`,
-      },
-    });
-    logger.info(`[order-lifecycle] Told admin ${adminUser.id}: ${COUPON_RECONCILE_ALERT_TITLE}.`);
-  } catch (notifyError) {
-    logger.error(`[order-lifecycle] Could not alert the admin about the coupon usage reconcile: ${notifyError}`);
-  }
-};
 
 // The job body, with the pieces it depends on injectable so the stop path can
 // be tested without a database.
@@ -1207,13 +1169,14 @@ export const runCouponUsageReconcile = async ({
   prisma: client,
   logger: log,
   reconcile = reconcileCouponUsage,
-  alert = alertCouponReconcileStopped,
+  alert,
 }: {
   prisma: any;
   logger: any;
   reconcile?: typeof reconcileCouponUsage;
   alert?: (message: string) => Promise<void>;
 }) => {
+  const notify = alert ?? ((message: string) => alertCouponReconcileStopped(client, log, message));
   const result = await reconcile({ prisma: client, logger: log, apply: true });
   if (result.stopped) {
     if (result.fixed > 0) {
@@ -1229,7 +1192,7 @@ export const runCouponUsageReconcile = async ({
         `[order-lifecycle] Coupon usage reconcile fixed ${result.fixed} of the ${result.differing} coupons that differ; the rest wait for the next run (${result.stopped}).`,
       );
     } else {
-      await alert(
+      await notify(
         `The coupon usage reconcile stopped without writing: ${result.stopped}. Coupon counters stay out of step until a run completes, so the drift keeps growing: look at why so many coupons differ, then clear the backlog with the CLI (--apply --max-fixes N).`,
       );
     }
@@ -1258,54 +1221,19 @@ export const reconcileCouponUsageJob = scheduleJob('order-reconcile-coupon-usage
 //     --external:@prisma/client \
 //     --outfile=node_modules/.cache/stock-reconcile.cjs
 //   DATABASE_URL='mongodb://...' node node_modules/.cache/stock-reconcile.cjs
-export const STOCK_RECONCILE_ALERT_TITLE = 'Reserved stock reconcile stopped without writing';
-
-// The coupon side alerts on a stop and the stock side only logged. That was
-// defensible while a stop meant "the ceiling was hit and the backlog is being
-// worked off"; now one group key the job cannot read stops every product's
-// counter repair, and the only trace was a log line nobody reads. Same shape as
-// the coupon alert, once an hour while it keeps stopping.
-export const alertStockReconcileStopped = async (message: string) => {
-  try {
-    const adminUser = await prisma.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
-    const alreadyTold = await prisma.notifications.findFirst({
-      where: {
-        receiverId: adminUser.id,
-        title: STOCK_RECONCILE_ALERT_TITLE,
-        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
-      },
-      select: { id: true },
-    });
-    if (alreadyTold) return;
-    await prisma.notifications.create({
-      data: {
-        title: STOCK_RECONCILE_ALERT_TITLE,
-        message,
-        creatorId: adminUser.id,
-        receiverId: adminUser.id,
-        redirect_link: `/dashboard/cron-jobs`,
-      },
-    });
-  } catch (notifyError) {
-    logger.error(`[order-lifecycle] Could not alert the admin about the reserved stock reconcile: ${notifyError}`);
-  }
-};
 
 export const runReservedStockReconcile = async ({
   prisma: client,
   logger: log,
   reconcile = reconcileReservedStock,
-  alert = alertStockReconcileStopped,
+  alert,
 }: {
   prisma: any;
   logger: any;
   reconcile?: typeof reconcileReservedStock;
   alert?: (message: string) => Promise<void>;
 }) => {
+  const notify = alert ?? ((message: string) => alertStockReconcileStopped(client, log, message));
   const result = await reconcile({ prisma: client, logger: log, apply: true });
   if (result.stopped) {
     if (result.fixed > 0) {
@@ -1329,7 +1257,7 @@ export const runReservedStockReconcile = async ({
         `or the counters changing under the run. ` +
         `Their counters stay short of their held rows until a run completes.`;
       log.error(message);
-      await alert(message);
+      await notify(message);
     }
   }
   return result;
