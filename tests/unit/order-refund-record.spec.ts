@@ -43,15 +43,12 @@ describe("refundRecord", () => {
     // A pending row is still in the refund queue, where refundOwedMinor is the
     // amount a person pays and refundNote is why the row is there. Clearing them on
     // this arm would change what a settle click pays out.
+    //
+    // The amount is committed either way: the reconciliation job will finish it, and
+    // a case must not decide it again on top.
     expect(refundRecord(false, 120)).toEqual({ refundStatus: "pending", refundedMinor: 120_00 });
     expect(refundRecord(false, 120)).not.toHaveProperty("refundOwedMinor");
     expect(refundRecord(false, 120)).not.toHaveProperty("refundNote");
-  });
-
-  it("records a refund the provider accepted but has not settled as pending, with its amount", () => {
-    // The amount is committed either way: the reconciliation job will finish it,
-    // and a case must not decide it again on top.
-    expect(refundRecord(false, 120)).toEqual({ refundStatus: "pending", refundedMinor: 120_00 });
   });
 });
 
