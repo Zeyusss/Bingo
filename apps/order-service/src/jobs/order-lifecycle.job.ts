@@ -9,6 +9,15 @@ import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
+import {
+  RATINGS_MAX_PAGES,
+  RATINGS_PAGE_SIZE,
+  nextWatermark,
+  ratingsSince,
+  ratingsWhere,
+  readRatingsWatermark,
+  writeRatingsWatermark,
+} from '../utils/ratings-window';
 import { unset } from "@packages/libs/mongo/unset";
 import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
 import { reconcileReservedStock } from '../utils/stock-reconcile';
@@ -1327,57 +1336,91 @@ const cleanupAbandonedOrdersJob = scheduleJob('order-cleanup-abandoned', '0 3 * 
 // state in several places (webhooks, seller and buyer cancels, disputes, the
 // refund reconciliation job), so this picks up whatever they wrote instead of
 // every path having to remember to.
-const RATING_REFRESH_WINDOW_MS = 60 * 60 * 1000;
+//
+// The window it reads is one hour, but it no longer relies on its own cadence to
+// cover the changes: it remembers where its last complete pass ended and reads
+// from there when that is older than the window (utils/ratings-window.ts). An
+// hour in which the job did not run used to be an hour of orders that never got
+// their reviews taken back.
+export interface RatingsRefreshDeps {
+  prisma?: any;
+  refresh?: (orderId: string) => Promise<void>;
+  now?: () => Date;
+  // The paging bounds, overridable so a test can reach the cap without 5000 rows.
+  pageSize?: number;
+  maxPages?: number;
+}
+
+export const refreshStaleRatings = async (deps: RatingsRefreshDeps = {}) => {
+  const db = deps.prisma ?? prisma;
+  const refresh = deps.refresh ?? ((orderId: string) => refreshRatingsForOrder(db, orderId));
+  const runStartedAt = (deps.now ?? (() => new Date()))();
+  const pageSize = deps.pageSize ?? RATINGS_PAGE_SIZE;
+  const maxPages = deps.maxPages ?? RATINGS_MAX_PAGES;
+
+  const previous = await readRatingsWatermark(db);
+  const since = ratingsSince(runStartedAt, previous);
+  const where = ratingsWhere(since);
+
+  // Page through the whole window, oldest first. A single take:100 left
+  // everything past the first hundred orders unvisited; ordering by updatedAt
+  // also means a pass that runs out of pages can record exactly how far it got.
+  let cursor: string | undefined;
+  let refreshed = 0;
+  let covered = since;
+  let hitCap = false;
+
+  for (let page = 0; page < maxPages; page++) {
+    const batch = await db.orders.findMany({
+      where,
+      select: { id: true, updatedAt: true },
+      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+      take: pageSize,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+
+    if (batch.length === 0) break;
+
+    for (const order of batch) {
+      try {
+        await refresh(order.id);
+        refreshed++;
+      } catch (orderError) {
+        logger.error(`[order-lifecycle] Could not refresh ratings for order ${order.id}: ${orderError}`);
+      }
+    }
+
+    const last = batch[batch.length - 1];
+    if (last.updatedAt) covered = last.updatedAt;
+    cursor = last.id;
+
+    if (batch.length < pageSize) break;
+    if (page === maxPages - 1) hitCap = true;
+  }
+
+  const watermark = nextWatermark({ runStartedAt, covered, hitCap, previous });
+  await writeRatingsWatermark(db, watermark);
+
+  return { refreshed, since, watermark, hitCap };
+};
 
 export const refreshStaleRatingsJob = scheduleJob('order-refresh-ratings', '*/15 * * * *', trackedRun('order_refresh_ratings', async () => {
   try {
     if (!(await acquireCronLock('order-refresh-ratings', 10 * 60 * 1000))) return { skipped: true as const };
 
-    const since = new Date(Date.now() - RATING_REFRESH_WINDOW_MS);
-    const where = {
-      updatedAt: { gte: since },
-      OR: [
-        { status: { not: 'Paid' } },
-        { refundStatus: { in: ['refunded', 'disputed', 'pending'] } },
-        { deliveryDisputedAt: { not: null } },
-      ],
-    };
+    const result = await refreshStaleRatings();
 
-    // Page through the whole window. A single take:100 left everything past the
-    // first hundred orders unvisited, and their updatedAt had already moved out
-    // of the window by the next run, so a refunded buyer's review could stay
-    // counted for good.
-    let cursor: string | undefined;
-    let refreshed = 0;
-    for (let page = 0; page < 50; page++) {
-      const batch = await prisma.orders.findMany({
-        where,
-        select: { id: true },
-        orderBy: { id: 'asc' },
-        take: 100,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
-
-      if (batch.length === 0) break;
-
-      for (const order of batch) {
-        try {
-          await refreshRatingsForOrder(prisma, order.id);
-          refreshed++;
-        } catch (orderError) {
-          logger.error(`[order-lifecycle] Could not refresh ratings for order ${order.id}: ${orderError}`);
-        }
-      }
-
-      cursor = batch[batch.length - 1].id;
-      if (batch.length < 100) break;
+    if (result.refreshed > 0) {
+      logger.info(`[order-lifecycle] Refreshed ratings for ${result.refreshed} changed order(s)`);
+    }
+    if (result.hitCap) {
+      // The backlog is larger than one pass. The watermark stopped at the last
+      // order this pass read, so the next pass continues from there rather than
+      // skipping the rest.
+      logger.warning(`[order-lifecycle] Ratings refresh hit its page cap reading from ${result.since.toISOString()}; continuing from ${result.watermark.toISOString()}`);
     }
 
-    if (refreshed > 0) {
-      logger.info(`[order-lifecycle] Refreshed ratings for ${refreshed} changed order(s)`);
-    }
-
-    return { details: { refreshed } };
+    return { details: { refreshed: result.refreshed, since: result.since.toISOString(), hitCap: result.hitCap } };
   } catch (error) {
     logger.error(`[order-lifecycle] refreshStaleRatingsJob failed: ${error}`);
     throw error;
