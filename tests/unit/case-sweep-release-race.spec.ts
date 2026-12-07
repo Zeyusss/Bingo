@@ -166,3 +166,47 @@ describe("the sweep's freeze against a decision that lands in its window", () =>
     expect(order.openCaseId).toBe("case-1");
   });
 });
+
+describe("the sweep's freeze against an order another case claims in its window", () => {
+  // The case is open and unmarked and the order carries no mark when the sweep
+  // reads them; a newer case B then claims the order's mark before the freeze
+  // writes. setFundsFrozen writes A's case row first, then claims the order and
+  // misses, and the claim throws CASE_ORDER_HELD so the caller's transaction rolls
+  // A's case write back. Nothing has driven that throw through the real sweep.
+  const claimedElsewhereDb = () => ({
+    order_cases: {
+      findMany: jest.fn(async (arg: any) => (arg?.where?.status?.in ? [{ ...g.__store.case }] : [])),
+      findUnique: jest.fn(),
+    },
+    orders: {
+      findMany: jest.fn(async () => []),
+      findUnique: jest.fn(async () => {
+        const read = { ...g.__store.order };
+        // Case B takes the mark between the sweep's read and its write.
+        Object.assign(g.__store.order, { fundsFrozenAt: T0, openCaseId: "case-B" });
+        return read;
+      }),
+    },
+  });
+
+  beforeEach(() => {
+    g.__store = {
+      case: { id: "case-A", orderId: "order-1", status: "open", decidedAt: null, fundsFrozenAt: undefined, fundsReleasedAt: undefined },
+      order: { id: "order-1", fundsFrozenAt: null, openCaseId: null },
+    } as Store;
+  });
+
+  it("reports the freeze as failed and leaves the other case's mark alone", async () => {
+    const result = await runCaseSweep({ prisma: claimedElsewhereDb(), now: new Date() });
+    const { case: c, order } = g.__store as Store;
+
+    expect(result.failed).toEqual([
+      expect.objectContaining({ id: "case-A", step: "freeze" }),
+    ]);
+    expect(result.frozen).toEqual([]);
+    // The case write inside the transaction was rolled back by the throw.
+    expect(c.fundsFrozenAt).toBeUndefined();
+    // And the mark still belongs to the case that took it.
+    expect(order.openCaseId).toBe("case-B");
+  });
+});
