@@ -259,7 +259,7 @@ async function main() {
   const ap = await desktop.newPage();
   await step(browser, "admin login", { ctx: desktop, page: ap }, async (p) => {
     await go(`${ADMIN_UI}/`)(p);
-    await p.getByPlaceholder("Support@bingo.com").fill(adminEmail);
+    await p.locator('input[name="email"]').fill(adminEmail);
     await p.getByPlaceholder("***********").fill(PASSWORD);
     await p.locator('button[type="submit"]').first().click();
     await p.waitForURL(/dashboard/, { timeout: 30000 });

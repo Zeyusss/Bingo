@@ -93,7 +93,7 @@ const login = async (p, url, emailPh, passPh, email, password) => {
 const loginAdmin = async (p) => {
   for (let attempt = 1; attempt <= 2; attempt++) {
     await open(p, `${ADMIN_UI}/`);
-    await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
+    await p.locator('input[name="email"]').fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
     await p.locator('button[type="submit"]').first().click();
     // The admin form is served at "/", so leaving /login proves nothing. Only a
@@ -432,7 +432,7 @@ async function main() {
 
   await flow("admin: login opens the dashboard", browser, async (p) => {
     await open(p, `${ADMIN_UI}/`);
-    await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
+    await p.locator('input[name="email"]').fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
     await p.locator('button[type="submit"]').first().click();
     // First hit compiles the admin dashboard on demand; under CI load that
@@ -568,7 +568,7 @@ async function main() {
 
   await flow("admin: a failing session check shows a retry, a failing chat list shows an error", browser, async (p) => {
     await open(p, `${ADMIN_UI}/`);
-    await p.getByPlaceholder("Support@bingo.com").fill(data.admin.email);
+    await p.locator('input[name="email"]').fill(data.admin.email);
     await p.getByPlaceholder("***********").fill(data.admin.password);
     await p.locator('button[type="submit"]').first().click();
     await p.waitForURL(/dashboard/, { timeout: 90000 });

@@ -48,7 +48,7 @@ it("clears both logout latches when a login succeeds", async () => {
     </QueryClientProvider>,
   );
 
-  fireEvent.change(screen.getByPlaceholderText("Support@bingo.com"), {
+  fireEvent.change(screen.getByRole("textbox"), {
     target: { value: "admin@bingo.test" },
   });
   fireEvent.change(screen.getByPlaceholderText("***********"), {

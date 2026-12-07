@@ -89,7 +89,7 @@ const SidebarWrapper = () => {
               {admin?.name || 'Admin'}
             </h3>
             <p className="text-sm text-gray-500 font-Roboto truncate">
-              {admin?.email || 'admin@bingo.com'}
+              {admin?.email || ''}
             </p>
           </div>
         </Link>
