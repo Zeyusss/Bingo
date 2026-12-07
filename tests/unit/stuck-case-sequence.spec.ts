@@ -79,6 +79,10 @@ jest.mock("@packages/libs/prisma", () => {
     }
   };
 
+  // Only a key whose value is `true` is honoured, so a nested select -
+  // `select: { shop: { select: { sellerId: true } } }` - comes back undefined and
+  // a path reading `order.shop.sellerId` would take another branch silently.
+  // Nothing here hits it because the seed embeds shop on the order.
   const pick = (row: Row | undefined, select?: Row) => {
     if (!row) return null;
     if (!select) return { ...row };
