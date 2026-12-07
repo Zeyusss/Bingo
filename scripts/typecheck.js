@@ -3,8 +3,16 @@
 // answers the question a dev is actually asking ("would CI pass?") instead of a
 // different one. Run it with: npm run typecheck
 //
-// It covers both CI type-check steps: every backend service from its own
-// tsconfig.app.json, and the two browser packages no service project compiles.
+// It covers all three of CI's type-check steps, as scripts/typecheck-lib.js plans
+// them: every backend service from its own tsconfig.app.json, every *-ui app from
+// its own tsconfig.json (the project `next build` uses), and the two browser
+// packages no service project compiles, packages/ui and packages/utils. That is
+// sixteen steps today - eleven services, three UI apps, two browser packages - and
+// the run prints how many it checked, so compare that number against planFor in
+// typecheck-lib.js rather than against this sentence. This paragraph said "both
+// CI type-check steps" for months after the UI apps became a third one, and a
+// comment that undercounts its own gate is how a green run gets read as covering
+// less than it does.
 const { execFileSync } = require("node:child_process");
 const { readFileSync, readdirSync, existsSync } = require("node:fs");
 const { join, dirname } = require("node:path");
