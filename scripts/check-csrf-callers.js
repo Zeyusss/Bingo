@@ -252,6 +252,29 @@ const pathSegments = (literal) => {
   return value.split("/").filter(Boolean);
 };
 
+// A call wrapped in a token source carries the token even though the wrapper's
+// name is outside the call's own arguments: `withCsrfRetry((headers) =>
+// axios.post(url, body, { headers }))` is correct, and reading only the argument
+// text called three correct callers broken. Walk back to the enclosing unclosed
+// "(" and read the callee in front of it.
+const enclosingTokenSource = (text, callIndex) => {
+  let depth = 0;
+  for (let i = callIndex - 1; i >= 0; i -= 1) {
+    const ch = text[i];
+    if (ch === ")") depth += 1;
+    else if (ch === "(") {
+      if (depth === 0) {
+        const before = text.slice(Math.max(0, i - 40), i);
+        return /(withCsrfRetry|csrfFetch|csrfHeadersFor)\s*$/.test(before);
+      }
+      depth -= 1;
+    } else if (ch === ";" && depth === 0) {
+      return false;
+    }
+  }
+  return false;
+};
+
 const scanCsrfCallers = (root) => {
   const { shapes, unverifiable } = guardedPaths(root);
   const tokenMods = tokenModules(root);
@@ -294,27 +317,32 @@ const scanCsrfCallers = (root) => {
         } else if (receiver === "axios") {
           isHttp = method !== "get";
         } else if (["post", "put", "patch", "delete"].includes(method)) {
-          // An unresolved receiver on a writing method is a candidate only when
-          // the call names a guarded path.
+          // An unresolved receiver on a writing method counts only when the call
+          // names a guarded path: `map.delete(key)` and `params.delete("page")`
+          // are not HTTP, and judging them by the method name alone was six false
+          // positives. A call through an unknown binding whose target is a
+          // variable is a row of its own, not a fourth special case here.
           isHttp = isLiteral && shapes.some((shape) => matchesRoute(targetSegments, shape.segments));
         }
       } else {
         isHttp = true;
         if (plain.callee === "csrfFetch") carriesToken = true;
         else if (plain.callee === "axios") carriesToken = names.get("axios") === true;
-        if (!carriesToken && !/method\s*:\s*["'`](POST|PUT|PATCH|DELETE)["'`]/i.test(args)) continue;
+        // No method gate here: the route match decides a literal target, and a
+        // target held in a variable is undecided whatever the method is - the
+        // method is often in that same variable.
       }
       if (!isHttp || carriesToken) continue;
-      // Only the call's own arguments can carry the token: a mention eight lines
-      // away belongs to some other call.
+      // Only the call's own arguments can carry the token, or a wrapper around
+      // the whole call: a mention eight lines away belongs to some other call.
       if (TOKEN_HINT.test(args)) continue;
+      if (enclosingTokenSource(source, match.index)) continue;
 
       const hit = isLiteral ? shapes.find((shape) => matchesRoute(targetSegments, shape.segments)) : undefined;
-      const snippet = source.slice(match.index, match.index + 110).split("\n")[0].trim();
       if (hit) {
         violations.push(`${where} writes to a guarded path (${hit.where}) with no CSRF token`);
       } else if (!isLiteral || target.includes("${")) {
-        undecided.push(`${where} ${snippet}`);
+        undecided.push({ where, file: path.relative(root, file), text: args });
       }
     }
   }
@@ -323,8 +351,27 @@ const scanCsrfCallers = (root) => {
     unverifiableRoutes: unverifiable,
     tokenModules: [...tokenMods],
     violations,
-    undecided,
+    ...splitAllowlisted(root, undecided),
   };
+};
+
+// Undecided calls are reviewed once, in a file, rather than triaged into silence
+// every time the scan runs. An entry names the file, the route the call reaches
+// and why it is safe; anything not on the list still fails the run, so the check
+// keeps working for the next caller.
+const splitAllowlisted = (root, undecided) => {
+  const file = path.join(root, "scripts/csrf-callers-allowlist.json");
+  const entries = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  const allowed = [];
+  const open = [];
+  for (const call of undecided) {
+    const entry = entries.find(
+      (candidate) => candidate.file === call.file && candidate.route && call.text.includes(candidate.route),
+    );
+    if (entry) allowed.push(`${call.where} ${entry.route} - ${entry.reason}`);
+    else open.push(`${call.where} ${call.text.split("\n")[0].trim().slice(0, 100)}`);
+  }
+  return { undecided: open, allowedUndecided: allowed };
 };
 
 // The exit code, so the spec can assert that an undecided call fails the run
@@ -335,6 +382,10 @@ const report = (root, out = console.log, err = console.error) => {
   if (result.unverifiableRoutes.length) {
     out(`${result.unverifiableRoutes.length} guarded route(s) with no literal segment to match on:`);
     for (const route of result.unverifiableRoutes) out(`  ? ${route}`);
+  }
+  if (result.allowedUndecided.length) {
+    out(`${result.allowedUndecided.length} call(s) reviewed as safe in scripts/csrf-callers-allowlist.json:`);
+    for (const call of result.allowedUndecided) out(`  + ${call}`);
   }
   if (result.undecided.length) {
     err(`${result.undecided.length} call(s) this scan could not decide, so the check cannot pass:`);
@@ -357,6 +408,7 @@ module.exports = {
   isParam,
   callText,
   firstArg,
+  enclosingTokenSource,
   guardedPaths,
   tokenModules,
 };
