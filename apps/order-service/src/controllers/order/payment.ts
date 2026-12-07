@@ -1407,10 +1407,16 @@ export const createPaymentSession = async (
       // on that reachability: the one path where it would bite is a person
       // clearing a stamp back to null later.
       //
+      // The count is read and a zero is recorded, not repaired. Nothing below
+      // answers differently when it fires - the buyer is told 500 either way -
+      // so this is the record of an assumption that did not hold, and what it
+      // buys is the session id: the recovery job cannot tell an unstored
+      // session from an abandoned one, and a person reading this line can.
+      //
       // The status stays pending_payment on purpose: the cron only looks at
       // pending_payment, so closing the order here would strand its units.
       try {
-        await prisma.orders.updateMany({
+        const stamped = await prisma.orders.updateMany({
           where: {
             sessionId,
             status: "pending_payment",
@@ -1418,6 +1424,11 @@ export const createPaymentSession = async (
           },
           data: { recoveryEmailSentAt: new Date(), updatedAt: new Date() },
         });
+        if (stamped.count === 0) {
+          console.error(
+            `No order of unstored session ${sessionId} took the recovery-email stamp; the recovery job may mail this buyer about a checkout that cannot be resumed`,
+          );
+        }
       } catch (claimError) {
         console.error(
           `Could not suppress the recovery email of unstored session ${sessionId}:`,

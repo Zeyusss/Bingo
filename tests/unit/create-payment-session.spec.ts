@@ -576,6 +576,48 @@ describe("createPaymentSession", () => {
       },
     });
   });
+  it("records a zero when no order takes the recovery-email stamp", async () => {
+    // The stamp is an assumption about a write nobody reads back, and a zero is
+    // unreachable today, so this record changes nothing the buyer is told. What
+    // it buys is the session id: the recovery job cannot tell an unstored
+    // session from an abandoned one, and this line ties a missing stamp to the
+    // cart it could still mail about.
+    mockedRedis.setex.mockRejectedValue(new Error("redis down"));
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-a", productId: "product-a", quantity: 2 },
+    ]);
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    const logged = jest.spyOn(console, "error").mockImplementation(jest.fn());
+
+    const { res } = await call();
+
+    const write = db.orders.updateMany.mock.calls
+      .map((args: any[]) => args[0])
+      .find((args: any) => args?.data?.recoveryEmailSentAt);
+    const said = logged.mock.calls.map((entry) => entry.join(" ")).join("\n");
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(said).toContain(write.where.sessionId);
+    expect(said).toContain("took the recovery-email stamp");
+    logged.mockRestore();
+  });
+
+  it("records nothing when the stamp lands", async () => {
+    mockedRedis.setex.mockRejectedValue(new Error("redis down"));
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-a", productId: "product-a", quantity: 2 },
+    ]);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    const logged = jest.spyOn(console, "error").mockImplementation(jest.fn());
+
+    await call();
+
+    const said = logged.mock.calls.map((entry) => entry.join(" ")).join("\n");
+    expect(said).not.toContain("took the recovery-email stamp");
+    logged.mockRestore();
+  });
+
   // The stamp means the sweep already handed this order to a person, and its
   // recovery email is that person's to send. This write must not suppress it.
   // The fake decides the way the database would - it evaluates the compiled
