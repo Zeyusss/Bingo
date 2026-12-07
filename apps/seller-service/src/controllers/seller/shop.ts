@@ -9,6 +9,9 @@ import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { verifiedSellerWhere } from "../../utils/shop-filters";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { pathParam } from "@packages/middleware/params";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
+const logger = createLogger("seller-service");
 
 // An order the shop still has to deliver: paid, or cash on delivery that is still
 // pending, and not yet delivered or cancelled. Unpaid checkout sessions do not count.
@@ -144,7 +147,7 @@ export const restoreShop = async (
       );
     }
 
-    await prisma.$transaction([
+    const [, , restoredProducts, stillHidden] = await prisma.$transaction([
       prisma.sellers.update({
         where: { id: sellerId },
         data: {
@@ -175,9 +178,27 @@ export const restoreShop = async (
         // anything still carrying a past date, restored or not.
         data: { isDeleted: false, deletedAt: null },
       }),
+      // Counted inside the transaction, after the restore: what is still hidden
+      // is the difference between a shop that had nothing to bring back and a
+      // restore that matched nothing it should have. This handler reported
+      // success for both.
+      prisma.products.count({ where: { shopId: seller.shop.id, isDeleted: true } }),
     ]);
+    const broughtBack = Number(restoredProducts?.count ?? 0);
+    const hidden = Number(stillHidden ?? 0);
+    if (broughtBack === 0 && hidden > 0) {
+      logger.error(
+        `Restore of shop ${seller.shop.id} matched no products while ${hidden} are still hidden`,
+      );
+      return res.status(200).json({
+        message: `Shop and seller restored, but no products matched the restore and ${hidden} are still hidden.`,
+      });
+    }
     return res.status(200).json({
-      message: "Shop and seller have been successfully restored.",
+      message:
+        broughtBack === 0
+          ? "Shop and seller restored; no products were hidden."
+          : `Shop and seller restored, and ${broughtBack} product${broughtBack === 1 ? "" : "s"} brought back.`,
     });
   } catch (error) {
     return next(error);

@@ -13,6 +13,9 @@ import {
   userView,
 } from "@packages/libs/user-view";
 import { countsAsSale, netRevenueOf } from "@packages/utils/order-status";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
+const logger = createLogger("admin-service");
 
 // get all sellers
 export const getAllSellers = async (
@@ -362,6 +365,12 @@ export const restoreSeller = async (
       }
       throw error;
     }
+    // What the restore brought back, and what it left behind. The two zeros are
+    // different facts: a shop with nothing hidden needs no restore, and a shop
+    // whose rows are still hidden is a restore that missed. This handler used to
+    // report "Seller, shop, and products restored" for both.
+    let broughtBack = 0;
+    let stillHidden = 0;
     if (seller.shop) {
       // The moment the shop was retired, captured before it is cleared: the
       // products hidden by that retirement carry the same deletedAt.
@@ -383,7 +392,7 @@ export const restoreSeller = async (
         { deletedAt: { isSet: false } },
         ...(retiredAt ? [{ deletedAt: retiredAt }] : []),
       ];
-      await prisma.products.updateMany({
+      const restoredProducts = await prisma.products.updateMany({
         where: {
           shopId: seller.shop.id,
           isDeleted: true,
@@ -391,6 +400,12 @@ export const restoreSeller = async (
         },
         data: { isDeleted: false, deletedAt: null },
       });
+      broughtBack = Number(restoredProducts?.count ?? 0);
+      stillHidden = Number(
+        await prisma.products.count({
+          where: { shopId: seller.shop.id, isDeleted: true },
+        }),
+      );
     }
     await auditAdminAction(req, "seller.restore", {
       type: "seller",
@@ -398,9 +413,23 @@ export const restoreSeller = async (
       label: seller.email,
     });
 
+    let message = "Seller restored";
+    if (seller.shop) {
+      if (broughtBack === 0 && stillHidden > 0) {
+        logger.error(
+          `Restore of seller ${sellerId} matched no products while ${stillHidden} are still hidden in shop ${seller.shop.id}`,
+        );
+        message = `Seller and shop restored, but no products matched the restore and ${stillHidden} are still hidden`;
+      } else if (broughtBack === 0) {
+        message = "Seller and shop restored; no products were hidden";
+      } else {
+        message = `Seller, shop and ${broughtBack} product${broughtBack === 1 ? "" : "s"} restored`;
+      }
+    }
+
     res.status(200).json({
       success: true,
-      message: "Seller, shop, and products restored",
+      message,
       seller: pickFields(seller, sellerView("adminMutation")),
     });
   } catch (error) {
