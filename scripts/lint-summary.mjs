@@ -12,9 +12,17 @@ try {
   process.exit(1);
 }
 
-// A report this small means the ignores swallowed the source tree (or ESLint
-// found nothing to lint); the repository has about 630 linted files, so ignoring a whole app trips this.
-const MIN_FILES = 560;
+// A report this small means the ignores swallowed the source tree, or ESLint
+// found nothing to lint. The floor sits just under the real count on purpose: it
+// has to fail when files disappear by accident, not only when an ignore swallows
+// half the tree. At 560 it would have passed a config that dropped 600 files and
+// still called the run clean - which is the shape of failure this whole file
+// exists to catch, one level down.
+//
+// As of 5e889d96 the tree lints 1174 files. Lower this only when the tree has
+// genuinely shrunk, and say why in the same commit; never lower it to turn a red
+// run green, because that is exactly the case it is here to make loud.
+const MIN_FILES = 1160;
 if (report.length < MIN_FILES) {
   console.error(`lint: only ${report.length} files were linted (expected at least ${MIN_FILES}); check the ignores in eslint.config.mjs`);
   process.exit(1);

@@ -1,0 +1,742 @@
+{
+  "config": "tests/tsconfig.specs.json",
+  "recordedOn": "8ae83373",
+  "note": "A record of the errors the pinned config reports under tests/unit on 8ae83373, the head of #945, so the five TS1117 duplicate-key errors are not among them. Nothing writes this file except a person: scripts/typecheck-specs.js only reads it, and it fails when an entry here stops happening, so the count can only come down in a commit that says so.",
+  "errors": [
+    {
+      "file": "tests/unit/abandonment-card-empty-copy.spec.tsx",
+      "line": 16,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/account-attempt-limiter.spec.ts",
+      "line": 103,
+      "code": "TS2769",
+      "message": "No overload matches this call.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/admin-abandonment-funnel-empty-body.spec.tsx",
+      "line": 10,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/admin-login-clears-latch.spec.tsx",
+      "line": 10,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/admin-product-missing-images.spec.tsx",
+      "line": 1,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/admin-reconciliation-queue-render.spec.tsx",
+      "line": 11,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/admin-user-seller-row.spec.tsx",
+      "line": 138,
+      "code": "TS2493",
+      "message": "Tuple type '[]' of length '0' has no element at index '0'.",
+      "count": 5
+    },
+    {
+      "file": "tests/unit/auth-write-limits.spec.ts",
+      "line": 74,
+      "code": "TS2339",
+      "message": "Property 'port' does not exist on type 'string | AddressInfo'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/auth-write-limits.spec.ts",
+      "line": 74,
+      "code": "TS2531",
+      "message": "Object is possibly 'null'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/cart-one-price.spec.ts",
+      "line": 22,
+      "code": "TS6133",
+      "message": "'couponUncheckedMessage' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/case-clear-unattributed.spec.ts",
+      "line": 38,
+      "code": "TS2554",
+      "message": "Expected 2 arguments, but got 3.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/case-escalation-rounds.spec.ts",
+      "line": 347,
+      "code": "TS2345",
+      "message": "Argument of type '(arg: any) => Promise<{ id: string; }>' is not assignable to parameter of type '() => Promise<{ id: string; }>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/case-escalation-rounds.spec.ts",
+      "line": 350,
+      "code": "TS2554",
+      "message": "Expected 0 arguments, but got 1.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/case-owner.spec.ts",
+      "line": 269,
+      "code": "TS2353",
+      "message": "Object literal may only specify known properties, and 'isBlocked' does not exist in type '{ id: string; }'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/case-owner.spec.ts",
+      "line": 255,
+      "code": "TS2353",
+      "message": "Object literal may only specify known properties, and 'isDeleted' does not exist in type '{ id: string; }'.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/checkout-card-error-message.spec.tsx",
+      "line": 8,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/checkout-failure-states.spec.tsx",
+      "line": 8,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/create-payment-session.spec.ts",
+      "line": 335,
+      "code": "TS2769",
+      "message": "No overload matches this call.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/cron-jobs-record-failures-render.spec.tsx",
+      "line": 12,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/cron-jobs-record-failures.spec.ts",
+      "line": 48,
+      "code": "TS2554",
+      "message": "Expected 2 arguments, but got 3.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/csrf-callers.spec.ts",
+      "line": 203,
+      "code": "TS7006",
+      "message": "Parameter 'entry' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/csrf-callers.spec.ts",
+      "line": 16,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/check-csrf-callers'. 'scripts/check-csrf-callers.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/csrf-double-submit.spec.ts",
+      "line": 45,
+      "code": "TS2769",
+      "message": "No overload matches this call.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/error-envelope.spec.ts",
+      "line": 24,
+      "code": "TS7006",
+      "message": "Parameter 'r' implicitly has an 'any' type.",
+      "count": 6
+    },
+    {
+      "file": "tests/unit/error-envelope.spec.ts",
+      "line": 37,
+      "code": "TS7006",
+      "message": "Parameter 'res' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/error-envelope.spec.ts",
+      "line": 3,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/error-census'. 'scripts/error-census.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/help-request-answer-ui.spec.tsx",
+      "line": 6,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/help-request-answer.spec.ts",
+      "line": 425,
+      "code": "TS6133",
+      "message": "'result' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/help-request-answer.spec.ts",
+      "line": 485,
+      "code": "TS7006",
+      "message": "Parameter 'body' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/help-request-answer.spec.ts",
+      "line": 484,
+      "code": "TS7006",
+      "message": "Parameter 'call' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/inbox-parity.spec.tsx",
+      "line": 1399,
+      "code": "TS2322",
+      "message": "Type '{ a: number; }' is not assignable to type 'string'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/inbox-parity.spec.tsx",
+      "line": 113,
+      "code": "TS2339",
+      "message": "Property 'messages' does not exist on type '{ messages: any[]; hasMore: boolean; nextCursor: string | null; } | { conversations: { unreadCount: number; conversationId: string; lastMessage: string; seller: { id: string; name: string; isOnline: boolean; lastSeenAt: null; }; user: { ...; }; }[]; }'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/inbox-send-state.spec.tsx",
+      "line": 2,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/job-run-record-health.spec.ts",
+      "line": 56,
+      "code": "TS6133",
+      "message": "'makeRes' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/kafka-analytics-drift.spec.ts",
+      "line": 219,
+      "code": "TS2345",
+      "message": "Argument of type '(event: any) => Promise<never>' is not assignable to parameter of type '() => Promise<void>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/kafka-analytics-drift.spec.ts",
+      "line": 180,
+      "code": "TS2345",
+      "message": "Argument of type '(event: any) => Promise<void>' is not assignable to parameter of type '() => Promise<void>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/kafka-analytics-drift.spec.ts",
+      "line": 127,
+      "code": "TS2493",
+      "message": "Tuple type '[]' of length '0' has no element at index '0'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/kafka-dropped-offset-log.spec.ts",
+      "line": 156,
+      "code": "TS2345",
+      "message": "Argument of type '() => Promise<void>' is not assignable to parameter of type '() => Promise<never>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/kafka-dropped-offset-log.spec.ts",
+      "line": 187,
+      "code": "TS2345",
+      "message": "Argument of type '(event: any) => Promise<void>' is not assignable to parameter of type '() => Promise<never>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/kafka-dropped-offset-log.spec.ts",
+      "line": 65,
+      "code": "TS2556",
+      "message": "A spread argument must either have a tuple type or be passed to a rest parameter.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/limiter-group-ceilings.spec.ts",
+      "line": 135,
+      "code": "TS7006",
+      "message": "Parameter 'm' implicitly has an 'any' type.",
+      "count": 3
+    },
+    {
+      "file": "tests/unit/limiter-group-ceilings.spec.ts",
+      "line": 59,
+      "code": "TS7006",
+      "message": "Parameter 'mount' implicitly has an 'any' type.",
+      "count": 7
+    },
+    {
+      "file": "tests/unit/limiter-group-ceilings.spec.ts",
+      "line": 23,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/check-route-guards'. 'scripts/check-route-guards.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/limiter-group-ceilings.spec.ts",
+      "line": 21,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/lib/strip-comments'. 'scripts/lib/strip-comments.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/listing-filters.spec.ts",
+      "line": 44,
+      "code": "TS2532",
+      "message": "Object is possibly 'undefined'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/log-viewer-socket-lifecycle.spec.tsx",
+      "line": 17,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/login-cart-load.spec.ts",
+      "line": 212,
+      "code": "TS2554",
+      "message": "Expected 4 arguments, but got 2.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/login-cart-load.spec.ts",
+      "line": 114,
+      "code": "TS2739",
+      "message": "Type '{ id: string; variantKey: string; quantity: number; title: string; }' is missing the following properties from type 'Product': price, image, shopId",
+      "count": 7
+    },
+    {
+      "file": "tests/unit/login-cart-load.spec.ts",
+      "line": 134,
+      "code": "TS2739",
+      "message": "Type '{ quantity: number; id: string; variantKey: string; title: string; }' is missing the following properties from type 'Product': price, image, shopId",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/login-rate-limiter.spec.ts",
+      "line": 23,
+      "code": "TS2769",
+      "message": "No overload matches this call.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/order-page-confirm-refusal.spec.tsx",
+      "line": 10,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/order-page-discount-line.spec.tsx",
+      "line": 10,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/order-page-dispute-refusal.spec.tsx",
+      "line": 11,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/order-page-payment-decline-render.spec.tsx",
+      "line": 10,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/order-status-words.spec.tsx",
+      "line": 16,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/order-total-label-internal-pages.spec.tsx",
+      "line": 13,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/password-revoke-before-write.spec.ts",
+      "line": 209,
+      "code": "TS2322",
+      "message": "Type '[]' is not assignable to type 'string'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/payment-success-copy-render.spec.tsx",
+      "line": 4,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/payment-success-page.spec.tsx",
+      "line": 56,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/product-cleanup-window.spec.ts",
+      "line": 80,
+      "code": "TS6133",
+      "message": "'db' is declared but its value is never read.",
+      "count": 7
+    },
+    {
+      "file": "tests/unit/public-shop-preview.spec.ts",
+      "line": 59,
+      "code": "TS2345",
+      "message": "Argument of type '{ params: { slug: string; }; }' is not assignable to parameter of type 'Request<ParamsDictionary, any, any, ParsedQs, Record<string, any>>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/ratings-window-watermark.spec.ts",
+      "line": 81,
+      "code": "TS2493",
+      "message": "Tuple type '[]' of length '0' has no element at index '0'.",
+      "count": 4
+    },
+    {
+      "file": "tests/unit/ratings-window-watermark.spec.ts",
+      "line": 81,
+      "code": "TS2532",
+      "message": "Object is possibly 'undefined'.",
+      "count": 4
+    },
+    {
+      "file": "tests/unit/read-route-limits.spec.ts",
+      "line": 62,
+      "code": "TS2339",
+      "message": "Property 'port' does not exist on type 'string | AddressInfo'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/read-route-limits.spec.ts",
+      "line": 62,
+      "code": "TS2531",
+      "message": "Object is possibly 'null'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/receipt-reminder-retry.spec.ts",
+      "line": 91,
+      "code": "TS2349",
+      "message": "This expression is not callable.",
+      "count": 4
+    },
+    {
+      "file": "tests/unit/recommended-products-see-more.spec.tsx",
+      "line": 15,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/reconciliation-stamp-lock.spec.ts",
+      "line": 229,
+      "code": "TS2339",
+      "message": "Property 'needsReconciliationAt' does not exist on type '{ id: string; status: string; paymentIntentId: string; sessionId: string; checkoutExpiresAt: Date; items: never[]; paidIntentSeenAt: Date; }'.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/reconciliation-stamp-lock.spec.ts",
+      "line": 239,
+      "code": "TS2339",
+      "message": "Property 'refundNote' does not exist on type '{ id: string; status: string; paymentIntentId: string; sessionId: string; checkoutExpiresAt: Date; items: never[]; paidIntentSeenAt: Date; }'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/reconciliation-stamp-lock.spec.ts",
+      "line": 238,
+      "code": "TS2339",
+      "message": "Property 'refundStatus' does not exist on type '{ id: string; status: string; paymentIntentId: string; sessionId: string; checkoutExpiresAt: Date; items: never[]; paidIntentSeenAt: Date; }'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/refresh-refusal-cookies.spec.ts",
+      "line": 60,
+      "code": "TS6133",
+      "message": "'jwt' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/refund-obligation-two-cases.spec.ts",
+      "line": 90,
+      "code": "TS2353",
+      "message": "Object literal may only specify known properties, and 'outcome' does not exist in type '{ orderId: string; caseId: string; now?: Date | undefined; }'.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/refund-queue-limiter.spec.ts",
+      "line": 81,
+      "code": "TS2345",
+      "message": "Argument of type '{ set: jest.Mock<any, any, any>; status: jest.Mock<any, any, any>; json: jest.Mock<any, any, any>; }' is not assignable to parameter of type 'Response<any, Record<string, any>, number>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/resolve-cart-pricing.spec.ts",
+      "line": 225,
+      "code": "TS2322",
+      "message": "Type 'string' is not assignable to type 'Record<string, unknown>'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/review-summary-copy.spec.tsx",
+      "line": 14,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/route-guards.spec.ts",
+      "line": 391,
+      "code": "TS7006",
+      "message": "Parameter 'e' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/route-guards.spec.ts",
+      "line": 738,
+      "code": "TS7006",
+      "message": "Parameter 'm' implicitly has an 'any' type.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/route-guards.spec.ts",
+      "line": 914,
+      "code": "TS7006",
+      "message": "Parameter 'mount' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/route-guards.spec.ts",
+      "line": 292,
+      "code": "TS7006",
+      "message": "Parameter 'r' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/route-guards.spec.ts",
+      "line": 76,
+      "code": "TS7006",
+      "message": "Parameter 'v' implicitly has an 'any' type.",
+      "count": 12
+    },
+    {
+      "file": "tests/unit/route-guards.spec.ts",
+      "line": 30,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/check-route-guards'. 'scripts/check-route-guards.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/route-guards.spec.ts",
+      "line": 12,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/lib/strip-comments'. 'scripts/lib/strip-comments.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/route-reader-tsx.spec.ts",
+      "line": 16,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/check-route-guards'. 'scripts/check-route-guards.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/row342-role-label.spec.tsx",
+      "line": 13,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/schedule-job-timezone-throw.spec.ts",
+      "line": 13,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/check-job-timezones'. 'scripts/check-job-timezones.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/scheduled-job-timezone.spec.ts",
+      "line": 140,
+      "code": "TS7006",
+      "message": "Parameter 'c' implicitly has an 'any' type.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/scheduled-job-timezone.spec.ts",
+      "line": 98,
+      "code": "TS7006",
+      "message": "Parameter 'entry' implicitly has an 'any' type.",
+      "count": 3
+    },
+    {
+      "file": "tests/unit/scheduled-job-timezone.spec.ts",
+      "line": 152,
+      "code": "TS7006",
+      "message": "Parameter 'f' implicitly has an 'any' type.",
+      "count": 2
+    },
+    {
+      "file": "tests/unit/scheduled-job-timezone.spec.ts",
+      "line": 25,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../scripts/check-job-timezones'. 'scripts/check-job-timezones.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/seller-not-deleted-absent.spec.ts",
+      "line": 55,
+      "code": "TS2339",
+      "message": "Property 'id' does not exist on type '{ AND: any[]; }'.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/seller-orders-status-column.spec.tsx",
+      "line": 15,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/seller-ui-provider-probe.spec.tsx",
+      "line": 41,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/session-recovery-notice.spec.tsx",
+      "line": 12,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/socket-refresh-role.spec.tsx",
+      "line": 45,
+      "code": "TS2769",
+      "message": "No overload matches this call.",
+      "count": 4
+    },
+    {
+      "file": "tests/unit/socket-retry-providers.spec.tsx",
+      "line": 63,
+      "code": "TS2769",
+      "message": "No overload matches this call.",
+      "count": 5
+    },
+    {
+      "file": "tests/unit/stripe-webhook-lost-claim.spec.ts",
+      "line": 101,
+      "code": "TS6133",
+      "message": "'claimValue' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/top-selling-basis-reconciliation.spec.tsx",
+      "line": 13,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/top-selling-card-refunds-label.spec.tsx",
+      "line": 31,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/top-selling-card-totals.spec.tsx",
+      "line": 14,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/top-selling-revenue-basis.spec.tsx",
+      "line": 20,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/top-selling-rows-basis.spec.tsx",
+      "line": 17,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/topbar-currency-render.spec.tsx",
+      "line": 13,
+      "code": "TS6133",
+      "message": "'React' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/ui-noise-masks.spec.ts",
+      "line": 13,
+      "code": "TS6133",
+      "message": "'NOISE' is declared but its value is never read.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/ui-noise-masks.spec.ts",
+      "line": 13,
+      "code": "TS7016",
+      "message": "Could not find a declaration file for module '../../tests/ui/noise'. 'tests/ui/noise.js' implicitly has an 'any' type.",
+      "count": 1
+    },
+    {
+      "file": "tests/unit/world-activity-totals.spec.ts",
+      "line": 61,
+      "code": "TS18048",
+      "message": "'atlantis' is possibly 'undefined'.",
+      "count": 3
+    }
+  ]
+}

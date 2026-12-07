@@ -1,0 +1,196 @@
+// The gate is a comparison, not a compile, so the comparison is what these tests
+// drive directly. Shelling out to tsc from a unit test would cost half a minute and
+// still would not answer the two questions that matter: does an error the baseline
+// has never seen fail the step, and does a recorded entry that stopped happening
+// fail it too. Both directions are what keep the number honest, and the second is
+// the one a plain "run tsc and check it passed" gate cannot express.
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { audit, compare, normalise, parseErrors, report } = require("../../scripts/typecheck-specs.js");
+
+const ROOT = path.join(__dirname, "../..");
+const BASELINE = path.join(ROOT, "tests/typecheck/spec-errors.baseline.json");
+
+type Entry = { file: string; code: string; message: string; count: number };
+
+const baseline: { errors: Entry[] } = JSON.parse(fs.readFileSync(BASELINE, "utf8"));
+
+const entry = (over: Partial<Entry> = {}): Entry => ({
+  file: "tests/unit/a.spec.ts",
+  code: "TS2322",
+  message: "Type 'string' is not assignable to type 'number'.",
+  count: 1,
+  ...over,
+});
+
+// The baseline as tsc would print it: one line per recorded occurrence. Feeding this
+// back through audit is the strongest statement the spec can make without a compile -
+// the file and the parser agree on every entry.
+function asTscOutput(entries: Entry[]): string {
+  const lines: string[] = [];
+  for (const item of entries) {
+    for (let i = 0; i < item.count; i++) lines.push(`${item.file}(${10 + i},3): error ${item.code}: ${item.message}`);
+  }
+  return lines.join("\n");
+}
+
+const kinds = (findings: { kind: string }[]): string[] => findings.map((finding) => finding.kind);
+
+describe("parseErrors", () => {
+  it("reads the file, the code and the whole message", () => {
+    const [error] = parseErrors("tests/unit/a.spec.ts(4,7): error TS7006: Parameter 'x' implicitly has an 'any' type.");
+    expect(error).toEqual({
+      file: "tests/unit/a.spec.ts",
+      line: 4,
+      code: "TS7006",
+      message: "Parameter 'x' implicitly has an 'any' type.",
+    });
+  });
+
+  // A message containing the separator a naive implementation would join on used to
+  // turn one entry into two and a passing run into a red one. This is that shape.
+  it("keeps a message that contains a pipe whole", () => {
+    const [error] = parseErrors(
+      "tests/unit/a.spec.ts(4,7): error TS2339: Property 'port' does not exist on type 'string | AddressInfo'.",
+    );
+    expect(error.message).toBe("Property 'port' does not exist on type 'string | AddressInfo'.");
+  });
+
+  // The first cut of this gate recorded one worktree's absolute path inside ten
+  // TS7016 messages and then failed on a second checkout of the same commit. A
+  // baseline keyed on where the tree happens to live is not a record of the code.
+  it("normalises the checkout path out of a message", () => {
+    expect(normalise("'/build/Bingo/scripts/x.js' implicitly has an 'any' type.", "/build/Bingo")).toBe(
+      "'scripts/x.js' implicitly has an 'any' type.",
+    );
+  });
+
+  it("ignores prose the compiler prints around the errors", () => {
+    expect(parseErrors("Found 2 errors in 2 files.\n\nErrors  Files\n")).toEqual([]);
+  });
+});
+
+describe("compare", () => {
+  it("reports an error the baseline has never seen", () => {
+    const { added, fixed } = compare([entry()], { errors: [] });
+    expect(added).toHaveLength(1);
+    expect(fixed).toEqual([]);
+  });
+
+  it("counts occurrences, not just distinct entries", () => {
+    const { added } = compare([entry(), entry()], { errors: [entry({ count: 1 })] });
+    expect(added).toHaveLength(1);
+  });
+
+  it("reports a recorded entry that no longer happens", () => {
+    const { added, fixed } = compare([], { errors: [entry({ count: 2 })] });
+    expect(added).toEqual([]);
+    expect(fixed).toEqual([{ file: entry().file, code: entry().code, message: entry().message, recorded: 2, now: 0 }]);
+  });
+
+  it("says nothing when the tree matches the record", () => {
+    const { added, fixed } = compare([entry(), entry()], { errors: [entry({ count: 2 })] });
+    expect(added).toEqual([]);
+    expect(fixed).toEqual([]);
+  });
+});
+
+describe("audit", () => {
+  it("passes when the compiler reports exactly what the baseline records", () => {
+    const result = audit({ rootDir: ROOT, output: asTscOutput(baseline.errors), status: 2 });
+    expect(result.findings).toEqual([]);
+    expect(result.total).toBe(baseline.errors.reduce((sum, item) => sum + item.count, 0));
+  });
+
+  it("fails on one error that is not in the baseline", () => {
+    const output = `${asTscOutput(baseline.errors)}\ntests/unit/b.spec.ts(1,1): error TS2322: Type 'string' is not assignable to type 'number'.`;
+    const result = audit({ rootDir: ROOT, output, status: 2 });
+    expect(kinds(result.findings)).toEqual(["NEW_ERROR"]);
+    expect(result.findings[0].file).toBe("tests/unit/b.spec.ts");
+  });
+
+  it("fails when a recorded entry stops happening, so the number can only come down deliberately", () => {
+    const first = baseline.errors[0];
+    const output = asTscOutput([{ ...first, count: first.count - 1 }, ...baseline.errors.slice(1)]);
+    const result = audit({ rootDir: ROOT, output, status: 2 });
+    expect(kinds(result.findings)).toEqual(["STALE_BASELINE"]);
+    expect(result.findings[0].file).toBe(first.file);
+  });
+
+  // The abort prints no error, so "nothing parsed" must never be read as "nothing
+  // wrong". Without this the gate's worst failure mode is its quietest.
+  it("fails when the compiler did not finish, even with no errors to compare", () => {
+    const result = audit({ rootDir: ROOT, output: "", status: 134 });
+    expect(kinds(result.findings)).toContain("COMPILER_DID_NOT_FINISH");
+    expect(kinds(result.findings)).toContain("STALE_BASELINE");
+  });
+
+  it("does not write the baseline", () => {
+    const before = fs.readFileSync(BASELINE, "utf8");
+    audit({ rootDir: ROOT, output: `${asTscOutput(baseline.errors)}\ntests/unit/b.spec.ts(1,1): error TS2322: x`, status: 2 });
+    expect(fs.readFileSync(BASELINE, "utf8")).toBe(before);
+  });
+
+  it("counts errors outside tests/unit without putting them in the comparison", () => {
+    const output = `${asTscOutput(baseline.errors)}\napps/api/src/x.ts(1,1): error TS2322: Type 'string' is not assignable to type 'number'.`;
+    const result = audit({ rootDir: ROOT, output, status: 2 });
+    expect(result.findings).toEqual([]);
+    expect(result.outside).toBe(1);
+  });
+});
+
+describe("report", () => {
+  const withOneOutside = () =>
+    audit({
+      rootDir: ROOT,
+      output: `${asTscOutput(baseline.errors)}\napps/api/src/x.ts(1,1): error TS2322: Type 'string' is not assignable to type 'number'.`,
+      status: 2,
+    });
+
+  const capture = (run: () => void): string[] => {
+    const lines: string[] = [];
+    const spy = jest.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    try {
+      run();
+    } finally {
+      spy.mockRestore();
+    }
+    return lines;
+  };
+
+  // 279 lines of context in every run is how a team learns to scroll past the part
+  // of the log that matters, so the default output is a number and a pointer.
+  it("prints the outside count and names the flag, without the list", () => {
+    const lines = capture(() => report(withOneOutside()));
+    expect(lines.join("\n")).toContain("--list-outside");
+    expect(lines.filter((line) => line.startsWith("  outside"))).toEqual([]);
+  });
+
+  it("prints the list when the flag is passed", () => {
+    const lines = capture(() => report(withOneOutside(), { listOutside: true }));
+    expect(lines.filter((line) => line.startsWith("  outside"))).toHaveLength(1);
+    expect(lines.join("\n")).toContain("apps/api/src/x.ts");
+  });
+
+  it("says ok and returns 0 when nothing is outside and nothing is new", () => {
+    const result = audit({ rootDir: ROOT, output: asTscOutput(baseline.errors), status: 2 });
+    const lines = capture(() => {
+      expect(report(result)).toBe(0);
+    });
+    expect(lines.join("\n")).toContain("ok");
+  });
+
+  it("returns 1 when there is a finding", () => {
+    const result = audit({
+      rootDir: ROOT,
+      output: `${asTscOutput(baseline.errors)}\ntests/unit/b.spec.ts(1,1): error TS2322: Type 'string' is not assignable to type 'number'.`,
+      status: 2,
+    });
+    capture(() => {
+      expect(report(result)).toBe(1);
+    });
+  });
+});

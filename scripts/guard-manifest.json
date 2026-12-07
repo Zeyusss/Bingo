@@ -1,0 +1,153 @@
+{
+  "$comment": "The register of scripts in scripts/: every one is either wired into a ci.yml step or declared with the reason it is not. scripts/check-guard-manifest.js enforces it and fails closed - a script with no entry is a finding, not a pass. Every guard also states what it covers and what it does not, because a gate's presence is not coverage: the unit suite is the clearest case, since ts-jest runs with diagnostics off and isolatedModules on and only the spec type-check step compiles tests/unit, so a green unit suite is not by itself evidence that the code under it compiles. tests/unit/guard-manifest.spec.ts proves the checker catches each way an entry can be wrong.",
+  "scripts": {
+    "count-guard-check.js": {
+      "kind": "guard",
+      "step": "Guarded writes read their count",
+      "covers": "Every .ts file under apps/*/src and packages: a plural write under a guard or one that records state, and a singular write under a guard inside a catch that does not rethrow, whose result count or row is never read.",
+      "doesNotCover": "Raw commands ($queryRaw, $runCommandRaw), which this reader does not follow, and writes that neither sit under a guard nor record state. Both are out of scope in the script's own header."
+    },
+    "env-required-check.js": {
+      "kind": "guard",
+      "step": "Required env vars are documented",
+      "covers": "process.env reads with no fallback that the code refuses a request or the boot over, checked against .env.example and DEPLOY.md entries.",
+      "doesNotCover": "A variable with a fallback, which is optional by definition, and a mention inside a sentence rather than an entry."
+    },
+    "lint-summary.mjs": {
+      "kind": "guard",
+      "step": "Lint",
+      "covers": "ESLint errors in the report, and a report smaller than 1160 files - it counts every file parsed, not every file with a problem, so the floor is a count of the tree. The jest transform transpiles with diagnostics off and parses no spec file, so this report is where a spec file is read at all: the 469 suites jest collects on 5e889d96 are all in it, and that count is historical, measured on 5e889d96, not today's.",
+      "doesNotCover": "Warnings, which print and never fail, and types. Since the spec type-check step landed this is no longer the only thing in CI that reads a spec file, but a spec that parses is still all this step guarantees, not that it is well typed."
+    },
+    "check-route-guards.js": {
+      "kind": "guard",
+      "step": "Every route carries its guard",
+      "covers": "Every route registered under apps/*/src/routes: the identity guard, CSRF on cookie-authenticated writes, a rate limiter, an allow-list entry, and the not-found contract.",
+      "doesNotCover": "What a middleware does once it runs, and any route registered outside a file under src/routes."
+    },
+    "check-csrf-callers.js": {
+      "kind": "guard",
+      "step": "Every caller of a guarded write sends the token",
+      "covers": "Every UI source file that calls a path the services guard with requireCsrf, matched segment by segment against the route's tail.",
+      "doesNotCover": "A caller outside the scanned UI sources, and a route whose segments are all params - that one is reported as unreadable rather than passed."
+    },
+    "check-job-timezones.js": {
+      "kind": "guard",
+      "step": "Every fixed-hour job names its clock",
+      "covers": "scheduleJob and cron.schedule calls whose expression is a literal in the source and whose hour field names specific hours.",
+      "doesNotCover": "A cron passed as a constant or built at runtime; the throw inside scheduleJob is what catches that one."
+    },
+    "check-deploy-env.js": {
+      "kind": "guard",
+      "step": "The deploy cookie settings hold",
+      "covers": "COOKIE_SAME_SITE spelling and value, Secure when none is asked for, and CORS_ORIGINS when none is set.",
+      "doesNotCover": "Whether the deployed environment actually holds those values. The boot guard asserts the same predicate at startup, and that is the copy which cannot be skipped."
+    },
+    "check-node-version.js": {
+      "kind": "guard",
+      "step": "The unit suite runs on the pinned Node",
+      "covers": "The Node the unit suite runs on, as the prefix of npm run test:unit.",
+      "doesNotCover": "npx jest, which walks past the prefix, and CI's own runs, which take the version from .nvmrc."
+    },
+    "typecheck-specs.js": {
+      "kind": "guard",
+      "step": "The specs type-check against a recorded baseline",
+      "covers": "Every .ts and .tsx file under tests/unit, compiled with the pinned tests/tsconfig.specs.json against tests/typecheck/spec-errors.baseline.json: an error the baseline does not record fails the step, and so does a recorded entry that no longer happens.",
+      "doesNotCover": "Types under apps/*/src and packages, which this config reads without each app's own tsconfig - those errors are counted and printed as a number, with the list behind --list-outside, and the type-check job is what compares them. It also does not cover whether a spec asserts the right thing, and the baseline records today's errors without calling them acceptable."
+    },
+    "check-guard-manifest.js": {
+      "kind": "guard",
+      "step": "Every check script is wired or declared",
+      "covers": "Every script in scripts/ against ci.yml: wired to a step, declared manual with its document, a tool, or a library.",
+      "doesNotCover": "Whether a wired guard's own logic is right. That is what its spec and its planted violations are for."
+    },
+    "typecheck.js": {
+      "kind": "guard",
+      "job": "typecheck",
+      "step": "Type-check the services",
+      "covers": "The 14 projects the type-check job compiles: every backend service from its tsconfig.app.json and the two browser packages, each with the assertions that tsc saw the service's own source and a client generated from this schema.",
+      "doesNotCover": "tests/unit. No tsconfig covers that tree, so the 14 tsc runs do not type-check the specs, and jest.unit.config.js runs ts-jest with diagnostics off and isolatedModules on - a green unit suite is not evidence that the code under it compiles."
+    },
+    "check-open-cases-per-order.mjs": {
+      "kind": "manual",
+      "documented": "DEPLOY.md",
+      "why": "A pre-deploy gate, not a build check: it asks the database whether any order holds more than one open case, and the open-case index refuses to build until it passes. It needs a live database, so it cannot run in CI."
+    },
+    "typecheck-lib.js": {
+      "kind": "library",
+      "why": "The checks the type-check gate makes, shared by scripts/typecheck.js and tests/unit/typecheck-gate.spec.ts so the local gate and ci.yml cannot drift. Not runnable on its own."
+    },
+    "postinstall.js": {
+      "kind": "tool",
+      "why": "Runs from package.json's postinstall and exits 0 on every path by design: a failing postinstall fails npm ci, which would stop every Docker image build."
+    },
+    "create-open-case-index.mjs": {
+      "kind": "tool",
+      "why": "Creates the open-case index after check-open-cases-per-order.mjs passes. A migration step, not a check."
+    },
+    "create-message-content-validator.mjs": {
+      "kind": "tool",
+      "why": "Generates the message-content validator used by the backfill and the read path. A code generator, run when the schema changes."
+    },
+    "error-census.js": {
+      "kind": "tool",
+      "why": "Counts how each service answers errors, for docs/api-errors.md. A measurement, not a gate."
+    },
+    "measure-public-verification-files.mjs": {
+      "kind": "tool",
+      "why": "Measures how many public verification files exist, for the purge work. A measurement, not a gate."
+    },
+    "attribute-legacy-product-images.mjs": {
+      "kind": "tool",
+      "why": "A one-off backfill of image ownership on legacy products. Nothing to enforce on every build."
+    },
+    "backfill-cart-variant-key.mjs": {
+      "kind": "tool",
+      "why": "A one-off backfill of the cart variant key. Nothing to enforce on every build."
+    },
+    "backfill-image-positions.mjs": {
+      "kind": "tool",
+      "why": "A one-off backfill of image ordering. Nothing to enforce on every build."
+    },
+    "backfill-legacy-defaults.mjs": {
+      "kind": "tool",
+      "why": "A one-off backfill of legacy field defaults. Nothing to enforce on every build."
+    },
+    "backfill-message-client-ids.mjs": {
+      "kind": "tool",
+      "why": "A one-off backfill of message client ids. Nothing to enforce on every build."
+    },
+    "backfill-message-content.mjs": {
+      "kind": "tool",
+      "why": "A one-off backfill that validates and rewrites stored message content. Nothing to enforce on every build."
+    },
+    "backfill-product-counters.mjs": {
+      "kind": "tool",
+      "why": "A one-off backfill of product counters. Nothing to enforce on every build."
+    },
+    "backfill-refund-owed.js": {
+      "kind": "tool",
+      "why": "A one-off backfill of refund amounts owed on closed cases. Nothing to enforce on every build."
+    },
+    "backfill-sale-price.js": {
+      "kind": "tool",
+      "why": "A one-off backfill of sale prices, run from npm run backfill:sale-price. Nothing to enforce on every build."
+    },
+    "dedupe-image-file-ids.mjs": {
+      "kind": "tool",
+      "why": "A one-off cleanup of duplicated image file ids. Nothing to enforce on every build."
+    },
+    "purge-public-verification-files.mjs": {
+      "kind": "tool",
+      "why": "A one-off purge of verification files that were served publicly. Nothing to enforce on every build."
+    },
+    "purge-unreferenced-blog-images.mjs": {
+      "kind": "tool",
+      "why": "A one-off purge of blog images nothing references. Nothing to enforce on every build."
+    },
+    "stamp-legacy-product-deleted-at.mjs": {
+      "kind": "tool",
+      "why": "A one-off stamp of deletedAt on legacy products. Nothing to enforce on every build."
+    }
+  }
+}
