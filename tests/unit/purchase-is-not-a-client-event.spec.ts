@@ -14,7 +14,9 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     productAnalytics: { upsert: jest.fn(), updateMany: jest.fn() },
-    userAnalytics: { findUnique: jest.fn(), upsert: jest.fn(), update: jest.fn(), create: jest.fn() },
+    // The write is a compare-and-swap: read the row, then updateMany filtered on
+    // what was read. The mock mirrors the calls the service actually makes.
+    userAnalytics: { findUnique: jest.fn(), updateMany: jest.fn(), create: jest.fn() },
   },
 }));
 
@@ -43,7 +45,8 @@ const makeRes = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  db.userAnalytics.findUnique.mockResolvedValue({ actions: [] });
+  db.userAnalytics.findUnique.mockResolvedValue({ actions: [], updatedAt: new Date(0) });
+  db.userAnalytics.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("the storefront beacon", () => {
@@ -87,14 +90,14 @@ describe("the analytics consumer", () => {
   it("does not append a purchase to a buyer's action history", async () => {
     await updateUserAnalytics({ action: "purchase", userId: "buyer-1", productId: "p1" });
 
-    expect(db.userAnalytics.upsert).toHaveBeenCalledTimes(1);
-    expect(db.userAnalytics.upsert.mock.calls[0][0].update.actions).toEqual([]);
+    expect(db.userAnalytics.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.userAnalytics.updateMany.mock.calls[0][0].data.actions).toEqual([]);
   });
 
   it("still appends the actions the beacon does send", async () => {
     await updateUserAnalytics({ action: "add_to_cart", userId: "buyer-1", productId: "p1" });
 
-    const actions = db.userAnalytics.upsert.mock.calls[0][0].update.actions;
+    const actions = db.userAnalytics.updateMany.mock.calls[0][0].data.actions;
     expect(actions.map((a: any) => a.action)).toEqual(["add_to_cart"]);
   });
 });
