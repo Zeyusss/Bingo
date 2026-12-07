@@ -3,7 +3,10 @@
 // outcome or on the clause the close carries, because the defects these rows keep
 // finding are a drain that did nothing and reported success, and a close that
 // hands another case's order to the refund queue.
-import { drainRefundObligation } from "../../apps/order-service/src/utils/refund-obligations";
+import {
+  drainRefundObligation,
+  drainRefundObligationBySession,
+} from "../../apps/order-service/src/utils/refund-obligations";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
 
 type State = { candidates?: Array<{ id: string }>; left?: any[]; cased?: string[] };
@@ -146,5 +149,48 @@ describe("draining a refund obligation", () => {
     expect(r.outcome).toBe("nothing_owed");
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
     expect(tx.orders.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("draining by session, where no decision names an order", () => {
+  // The webhook's redelivery path knows only the session: a held row can be
+  // written after the decision that would have drained it has committed, and this
+  // is the only thing left that will look at the session.
+  it("closes the session's orders without excluding any of them", async () => {
+    const tx = makeTx();
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1" });
+
+    expect(r.outcome).toBe("drained");
+    const closeWhere = tx.orders.updateMany.mock.calls[0][0].where;
+    expect(closeWhere.id).toEqual({ in: ["o3"] });
+    expect(closeWhere.AND).toEqual(noCaseHoldsTheMoney().AND);
+    expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual(noCaseHoldsTheMoney().AND);
+    expect(tx.orders.findMany.mock.calls[0][0].where.id).toBeUndefined();
+    expect(tx.refund_obligations.updateMany.mock.calls[0][0].data).not.toHaveProperty("drainedByCaseId");
+  });
+
+  it("keeps the row held while another case still holds one of its orders", async () => {
+    const tx = makeTx({ left: [{ openCaseId: "c9", fundsFrozenAt: new Date() }] });
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1" });
+
+    expect(r.outcome).toBe("held");
+    expect(tx.refund_obligations.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "held", drainedAt: null, drainedByCaseId: null }),
+      }),
+    );
+  });
+
+  it("settles the row drained when nothing is left to close and nothing is held", async () => {
+    const tx = makeTx({ candidates: [], left: [] });
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1" });
+
+    expect(r.outcome).toBe("nothing_owed");
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(tx.refund_obligations.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "drained", drainOutcome: "nothing_owed" }),
+      }),
+    );
   });
 });

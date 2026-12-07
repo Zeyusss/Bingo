@@ -11,6 +11,7 @@ import { commitReservation, releaseReservation } from "../../utils/stock-reserva
 import { couponUsedCountIsAbsent, takeFirstCouponUse } from "../../utils/coupon-data";
 import { releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
+import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { refundRecord } from "../../utils/order-refund-record";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
@@ -207,8 +208,36 @@ export const handlePaidOrderCannotComplete = async (details: {
     return "unread";
   }
   if (ownsTheMoney) {
+    if (ownsTheMoney.status === "drained") {
+      logger.info(
+        `Payment captured but the order cannot complete (${refundKey}), and a drained refund obligation owns this session's money: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id}. Nothing was refunded again; the obligation and the settle job own this money.`,
+      );
+      return "refunded";
+    }
+    // The row is still held. That is only right while an order of the session is
+    // still held too: a held row with no held order has lost its drain. The case
+    // committed and cleared its mark before this delivery wrote the row, and no
+    // decision is left to drain it - retries are finite and this path is the last
+    // thing that will ever look at the session. So it is drained here, by the same
+    // function the decision calls, in this request's own path.
+    //
+    // The answer decides the ack: a drain that ends drained or nothing_owed has
+    // left nothing to close and nothing held, so the row is drained and the event
+    // is acked - a 500 there would only burn retries on a session with no work in
+    // it. Only a drain that answers held means another case still holds an order,
+    // and its decision is the drain that will come, so that one is not acked.
+    const drainedNow = await drainRefundObligationBySession(prisma, {
+      sessionId: details.sessionId,
+      now: new Date(),
+    });
+    if (drainedNow.outcome === "held") {
+      logger.info(
+        `Payment captured but the order cannot complete (${refundKey}), and a refund obligation is still held for another case: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id}. Nothing was refunded again; that case's decision will drain it.`,
+      );
+      return "held";
+    }
     logger.info(
-      `Payment captured but the order cannot complete (${refundKey}), and a refund obligation owns this session's money: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id} is ${ownsTheMoney.status}. Nothing was refunded again; the obligation and the settle job own this money.`,
+      `Payment captured but the order cannot complete (${refundKey}), and the held refund obligation had no held order left: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id} is now ${drainedNow.outcome}. Its remaining orders are closed with their refund queued.`,
     );
     return "refunded";
   }

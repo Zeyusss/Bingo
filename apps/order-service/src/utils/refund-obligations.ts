@@ -17,6 +17,14 @@
 //   other side: the second case's decision reads a settled row, answers
 //   nothing_owed, and its order is never closed or refunded at all.
 //
+// A drain runs in two places, and both go through drainRefundObligationBySession:
+// the case's decision, which knows the order it decided, and the webhook's
+// redelivery path, which knows only the session. The second exists because a held
+// row can be written after its only drain has already run - the decision commits
+// and clears the mark, then the delivery that was in flight writes the obligation
+// - and nothing else would ever drain it. Stripe stops redelivering once the row
+// is acked, so the row has to be settled where it is found.
+//
 // The drain's answer is a named state, never a boolean. Only "drained" means it
 // closed the session's orders and queued their refund. "nothing_owed" is a
 // decision with nothing to drain, and "held" is money that stays where it is
@@ -33,22 +41,23 @@ export interface DrainResult {
 const OWED_NOTE =
   "Payment captured but the order could not complete while a case held the money; the case decided, so the refund is queued.";
 
-export const drainRefundObligation = async (
-  tx: any,
+export const drainRefundObligationBySession = async (
+  db: any,
   input: {
-    orderId: string;
-    caseId: string;
+    sessionId: string;
     now?: Date;
+    /** The case whose decision is draining, when a decision is doing it. */
+    caseId?: string;
+    /**
+     * The order the decision resolved. It is excluded from the close and from the
+     * still-held read because the decision already dealt with it; the redelivery
+     * path has no such order and passes nothing.
+     */
+    excludeOrderId?: string;
   },
 ): Promise<DrainResult> => {
-  const order = await tx.orders.findUnique({
-    where: { id: input.orderId },
-    select: { sessionId: true },
-  });
-  if (!order?.sessionId) return { outcome: "nothing_owed" };
-
-  const obligation = await tx.refund_obligations.findUnique({
-    where: { sessionId: order.sessionId },
+  const obligation = await db.refund_obligations.findUnique({
+    where: { sessionId: input.sessionId },
   });
   if (!obligation || obligation.status !== "held") return { outcome: "nothing_owed" };
 
@@ -64,9 +73,13 @@ export const drainRefundObligation = async (
   // The claim is taken before any order is touched, so a claim lost to another
   // decision on this session means this one writes nothing at all, rather than
   // closing orders and then failing to record that it did.
-  const claimed = await tx.refund_obligations.updateMany({
+  const claimed = await db.refund_obligations.updateMany({
     where: { id: obligation.id, status: "held" },
-    data: { status: "drained", drainedAt: now, drainedByCaseId: input.caseId },
+    data: {
+      status: "drained",
+      drainedAt: now,
+      ...(input.caseId ? { drainedByCaseId: input.caseId } : {}),
+    },
   });
   if (claimed?.count !== 1) return { outcome: "nothing_owed" };
 
@@ -74,11 +87,11 @@ export const drainRefundObligation = async (
   // this decision decided, minus any order a case has ever been opened on. A
   // decided case's order is that decision's to settle - a no_refund there keeps
   // its money - and closing it here would return money a person kept.
-  const candidates = await tx.orders.findMany({
+  const candidates = await db.orders.findMany({
     where: {
-      sessionId: order.sessionId,
+      sessionId: input.sessionId,
       status: { in: ["pending_payment", "abandoned"] },
-      id: { not: input.orderId },
+      ...(input.excludeOrderId ? { id: { not: input.excludeOrderId } } : {}),
       ...noCaseHoldsTheMoney(),
     },
     select: { id: true },
@@ -86,7 +99,7 @@ export const drainRefundObligation = async (
   const candidateIds: string[] = (candidates ?? []).map((row: any) => row.id);
   const everCased: string[] = candidateIds.length
     ? (
-        await tx.order_cases.findMany({
+        await db.order_cases.findMany({
           where: { orderId: { in: candidateIds } },
           select: { orderId: true },
         })
@@ -95,10 +108,10 @@ export const drainRefundObligation = async (
   const toClose = candidateIds.filter((id) => !everCased.includes(id));
 
   const closed = toClose.length
-    ? await tx.orders.updateMany({
+    ? await db.orders.updateMany({
         where: {
           id: { in: toClose },
-          sessionId: order.sessionId,
+          sessionId: input.sessionId,
           status: { in: ["pending_payment", "abandoned"] },
           // Kept on the write as well as on the read above: the clause every
           // unattended close carries, because settle-pending-refund selects
@@ -116,11 +129,11 @@ export const drainRefundObligation = async (
 
   // What is left in the session that a case still holds. Anything left means the
   // obligation is not finished and stays held for that case's decision.
-  const left = await tx.orders.findMany({
+  const left = await db.orders.findMany({
     where: {
-      sessionId: order.sessionId,
+      sessionId: input.sessionId,
       status: { in: ["pending_payment", "abandoned"] },
-      id: { not: input.orderId },
+      ...(input.excludeOrderId ? { id: { not: input.excludeOrderId } } : {}),
     },
     select: { openCaseId: true, fundsFrozenAt: true },
   });
@@ -131,7 +144,7 @@ export const drainRefundObligation = async (
     : closed?.count > 0
       ? "drained"
       : "nothing_owed";
-  const stamped = await tx.refund_obligations.updateMany({
+  const stamped = await db.refund_obligations.updateMany({
     where: { id: obligation.id },
     // A row that is waiting again must not read as though it was drained by
     // someone: the stamps come off with the status.
@@ -139,18 +152,35 @@ export const drainRefundObligation = async (
       ? { status: "held", drainOutcome: outcome, drainedAt: null, drainedByCaseId: null }
       : { status: "drained", drainOutcome: outcome },
   });
-  // The claim's count is read above and so is this one. The row was read and
-  // claimed inside this transaction, and nothing in this file or in its one
-  // caller deletes a refund_obligations row, so a stamp that matches nothing
-  // means the row went between the claim and here. Unread, that closed the
-  // session's orders and left the outcome unrecorded: a drain that reported
-  // success over a row that no longer existed. Throwing rolls the transaction
-  // back, so the caller retries or fails with the reason rather than recording a
-  // drain that never landed.
+  // This row was claimed by this run a few statements above, so it cannot have
+  // gone: a zero here means the obligation vanished under a claim this run holds,
+  // and returning quietly would leave its status unwritten. Throwing inside the
+  // caller's transaction aborts it, which is the safe direction.
   if (stamped?.count !== 1) {
     throw new Error(
-      `The refund obligation for session ${order.sessionId} was claimed and then could not be stamped: the row is gone. The drain wrote nothing.`,
+      `The refund obligation for session ${input.sessionId} was claimed and then could not be stamped: the row is gone. The drain wrote nothing.`,
     );
   }
-  return { outcome, sessionId: order.sessionId };
+  return { outcome, sessionId: input.sessionId };
+};
+
+export const drainRefundObligation = async (
+  tx: any,
+  input: {
+    orderId: string;
+    caseId: string;
+    now?: Date;
+  },
+): Promise<DrainResult> => {
+  const order = await tx.orders.findUnique({
+    where: { id: input.orderId },
+    select: { sessionId: true },
+  });
+  if (!order?.sessionId) return { outcome: "nothing_owed" };
+  return drainRefundObligationBySession(tx, {
+    sessionId: order.sessionId,
+    now: input.now,
+    caseId: input.caseId,
+    excludeOrderId: input.orderId,
+  });
 };
