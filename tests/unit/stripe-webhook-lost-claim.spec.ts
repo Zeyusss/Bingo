@@ -69,7 +69,6 @@ jest.mock("../../apps/order-service/src/utils/reconciliation-queue", () => ({
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({
     info: jest.fn(),
-    warn: jest.fn(),
     warning: jest.fn(),
     error: jest.fn(),
     debug: jest.fn(),

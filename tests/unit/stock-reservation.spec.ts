@@ -20,7 +20,6 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
   // it at load time.
   const logger = {
     info: jest.fn(),
-    warn: jest.fn(),
     warning: jest.fn(),
     error: jest.fn(),
     debug: jest.fn(),

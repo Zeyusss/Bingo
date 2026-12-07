@@ -5,7 +5,7 @@ jest.mock("@packages/libs/redis", () => ({
   default: { incr: jest.fn(), pexpire: jest.fn(), pttl: jest.fn() },
 }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
 import redis from "@packages/libs/redis";
