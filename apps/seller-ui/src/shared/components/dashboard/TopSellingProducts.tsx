@@ -14,6 +14,15 @@ import { useTopSellingProducts } from "../../../hooks/useDashboardData";
 import { Button } from "./ui/Button";
 import { formatEgp } from "@packages/utils/currency";
 
+// Every figure on this card is money over paid orders, and a refunded order
+// stays Paid (`saleOrderWhere`, packages/utils/order-status.ts), so refunds are
+// inside all of them. The recorded decision (row 270) is that the figure is
+// right and the label was wrong, so nothing here sums differently - but the
+// basis is named at four places on the card, and four hand-typed copies drift.
+// One constant, so the header, the stat tile, the caption over the rows and the
+// best-seller figure cannot end up describing the same number two ways.
+const REVENUE_BASIS = "paid orders, before refunds";
+
 interface TopProduct {
   id: string;
   name: string;
@@ -116,8 +125,8 @@ export default function TopSellingProducts() {
               Top Selling Products
             </CardTitle>
             <p className="text-sm text-gray-600">
-              Best performing products • Total revenue (paid orders, before
-              refunds): {formatEgp(totalRevenue)}
+              Best performing products • Total revenue ({REVENUE_BASIS}):{" "}
+              {formatEgp(totalRevenue)}
             </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-orange-600">
@@ -135,7 +144,7 @@ export default function TopSellingProducts() {
               <div className="flex items-center gap-2 mb-2">
                 <DollarSign className="h-4 w-4 text-orange-600" />
                 <span className="text-sm font-medium text-orange-900">
-                  Total revenue (paid orders, before refunds)
+                  Total revenue ({REVENUE_BASIS})
                 </span>
               </div>
               <div className="text-xl font-bold text-orange-900">
@@ -162,7 +171,7 @@ export default function TopSellingProducts() {
                 the totals' words on purpose: one card, one phrase for one basis
                 (row 293). */}
             <p className="text-sm text-gray-500">
-              Revenue per product: paid orders, before refunds.
+              Revenue per product: {REVENUE_BASIS}.
             </p>
             {items.map((product: TopProduct, index: number) => (
               <motion.div
@@ -256,7 +265,7 @@ export default function TopSellingProducts() {
                     {formatEgp(items[0].revenue)}
                   </div>
                   <div className="text-sm text-blue-600">
-                    Best seller revenue (before refunds)
+                    Best seller revenue ({REVENUE_BASIS})
                   </div>
                 </div>
               </div>
