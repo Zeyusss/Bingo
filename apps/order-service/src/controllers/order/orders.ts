@@ -138,11 +138,6 @@ const readChargeRefundList = async (charge: Stripe.Charge): Promise<any[] | null
   }
 };
 
-const readRefundList = async (charge: Stripe.Charge): Promise<AllocatableRefund[] | null> => {
-  const collected = await readChargeRefundList(charge);
-  return collected === null ? null : keepRefunds(collected);
-};
-
 // create order
 // The one admin notice for a paid order a person has to decide about.
 //
@@ -1507,7 +1502,20 @@ export const createOrder = async (
         // one attempt and a timeout: a slow provider must not hold the webhook open.
         // No list means no attribution, and the payment is marked for a person
         // rather than guessed at.
-        const refundsForPlan = await readRefundList(charge);
+        // The raw list is kept, not only the allocatable one: whether the money has
+        // actually moved is a question about the same refund objects the plan was
+        // built from (readChargeRefundList says so), and a second read could see a
+        // different list. keepRefunds narrows the same objects for the plan.
+        const rawRefundsForPlan = await readChargeRefundList(charge);
+        const refundsForPlan = rawRefundsForPlan === null ? null : keepRefunds(rawRefundsForPlan);
+        // A refund whose status is neither succeeded, failed nor canceled has not
+        // settled: Stripe counts it in amount_refunded as soon as it is created, so a
+        // figure it contributed is money on its way, not money back.
+        const settledRefundIds = new Set(
+          (rawRefundsForPlan ?? [])
+            .filter((refund: any) => !refundIsUnsettled(refund))
+            .map((refund: any) => String(refund?.id ?? ""))
+        );
         const asPlanInput = (orders: typeof refundedOrders) =>
           orders.map((order) => ({
             id: order.id,
@@ -1515,6 +1523,16 @@ export const createOrder = async (
             refundedMinor: Math.round(Number(order.refundedMinor ?? 0)),
             createdAt: (order as any).createdAt ?? new Date(0),
           }));
+        // Each order's own total, for deciding when a partial-refund event has in
+        // fact refunded one order of the payment in full.
+        const totalById = new Map<string, number>(
+          asPlanInput(refundedOrders).map((order) => [order.id, order.totalMinor])
+        );
+        // The same totals in the units the order row carries them in: refundRecord is
+        // the one writer of a refund's fields and it takes the order's own total.
+        const totalMajorById = new Map<string, number>(
+          refundedOrders.map((order: any) => [order.id, Number(order.total ?? 0)])
+        );
         let plan = refundsForPlan ? planRefundAllocation(asPlanInput(refundedOrders), refundsForPlan) : null;
 
         // The plan is built from the values read above, and the refund list is a
@@ -1557,6 +1575,52 @@ export const createOrder = async (
               conflicted = true;
               break;
             }
+            // Row 1001's blocker. A settled refund can refund one order of the payment
+            // in full while the charge itself is not refunded in full, which lands in
+            // this branch - and then the order carries its total with a status that
+            // says nothing. netRevenueOf reads exactly that pair as the reservation
+            // this writer leaves behind and returns the full total, so the order keeps
+            // counting as revenue that came back, and the cancel guard, which refuses
+            // when refundStatus is set, stays open on it. The status is written here,
+            // under the figure the write above just set, so it can never lower one.
+            //
+            // The status guard leaves a row a case or a dispute owns alone: their own
+            // routes settle it, and the figure above is this writer's existing
+            // behaviour for those rows.
+            const totalMinor = totalById.get(allocation.orderId) ?? 0;
+            const refundedInFull =
+              totalMinor > 0 &&
+              allocation.targetMinor >= totalMinor &&
+              allocation.refundIds.length > 0 &&
+              allocation.refundIds.every((id) => settledRefundIds.has(id));
+            if (refundedInFull) {
+              // refundRecord is the one writer of a refund's fields, so the status
+              // write carries the same shape every other settle path writes.
+              const promotion = {
+                ...refundRecord(true, totalMajorById.get(allocation.orderId) ?? 0),
+                updatedAt: new Date(),
+              };
+              const promoted = await prisma.orders.updateMany({
+                where: {
+                  id: allocation.orderId,
+                  refundedMinor: allocation.targetMinor,
+                  OR: [
+                    { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+                    { refundStatus: { isSet: false } },
+                  ],
+                },
+                data: promotion,
+              });
+              // A miss here is the guard working, not a fault: the row's status is
+              // owned by a case decision ("manual_pending") or a dispute, and their own
+              // route is what settles it. Said at debug, because a case-owned row is
+              // not a warning on every provider refund that lands on it.
+              if ((promoted?.count ?? 0) === 0) {
+                logger.debug(
+                  `[stripe] charge.refunded ${charge.id}: order ${allocation.orderId} was refunded in full by this event, and its status was left to the case or dispute that owns it.`
+                );
+              }
+            }
             unrecordedMinor -= allocation.addedMinor;
           }
           writeConflict = conflicted;
@@ -1582,6 +1646,12 @@ export const createOrder = async (
           });
           if (!refundsForPlan || freshOrders.length !== refundedOrders.length) break;
           plan = planRefundAllocation(asPlanInput(freshOrders), refundsForPlan);
+          for (const [id, totalMinor] of asPlanInput(freshOrders).map((order) => [order.id, order.totalMinor] as const)) {
+            totalById.set(id, totalMinor);
+          }
+          for (const order of freshOrders as any[]) {
+            totalMajorById.set(order.id, Number(order.total ?? 0));
+          }
         }
 
         unplacedMinor = plan ? plan.unallocatedMinor : refundedMinor;
