@@ -16,7 +16,7 @@
  * Needs a replica set, because transactions do:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 
 // Deliberately not falling back to DATABASE_URL: these tests empty the two
 // collections they use, and a fallback would point them at whatever database the
@@ -46,7 +46,9 @@ const OLD = "2020-01-01T00:00:00Z";
 
 const insertProduct = async (stock: number, reserved?: number | null) => {
   const _id = hexId();
-  const document: Record<string, unknown> = {
+  // The same shape as the coupon insert: raw EJSON, typed as JSON. The optional
+  // counter is spread in because InputJsonObject's index signature is readonly.
+  const document: Prisma.InputJsonObject = {
     _id: { $oid: _id },
     title: "test product",
     stock,
@@ -54,8 +56,8 @@ const insertProduct = async (stock: number, reserved?: number | null) => {
     // and a document written without it is not what the app stores.
     totalSales: 0,
     updatedAt: { $date: OLD },
+    ...(reserved !== undefined ? { reservedStock: reserved } : {}),
   };
-  if (reserved !== undefined) document.reservedStock = reserved;
   const res: any = await prisma.$runCommandRaw({ insert: "products", documents: [document] });
   if (res.n !== 1) throw new Error(`insert failed: ${JSON.stringify(res)}`);
   return _id;

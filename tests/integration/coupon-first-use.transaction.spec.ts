@@ -19,7 +19,7 @@
  * Needs a replica set, because transactions do:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 
 // Deliberately not falling back to DATABASE_URL: this test empties the collection
 // it uses, and a fallback would point it at whatever database the service is
@@ -39,7 +39,12 @@ const OLD = "2020-01-01T00:00:00Z";
 // an explicit null, which Mongo matches the same way.
 const insertCoupon = async (usedCount?: number | null) => {
   const _id = hexId();
-  const document: Record<string, unknown> = {
+  // Typed as the JSON it is, not as a bag of unknowns: the raw insert takes
+  // EJSON, and `Record<string, unknown>` says nothing about that - which is how
+  // this file stopped compiling the day it was read by a compiler at all. The
+  // optional counter is spread in because InputJsonObject's index signature is
+  // readonly.
+  const document: Prisma.InputJsonObject = {
     _id: { $oid: _id },
     public_name: "Legacy 10",
     discountType: "percentage",
@@ -49,8 +54,8 @@ const insertCoupon = async (usedCount?: number | null) => {
     maxUses: 5,
     createdAt: { $date: OLD },
     updatedAt: { $date: OLD },
+    ...(usedCount !== undefined ? { usedCount } : {}),
   };
-  if (usedCount !== undefined) document.usedCount = usedCount;
   const res: any = await prisma.$runCommandRaw({ insert: "discount_codes", documents: [document] });
   if (res.n !== 1) throw new Error(`insert failed: ${JSON.stringify(res)}`);
   return _id;
