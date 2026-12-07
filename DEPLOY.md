@@ -255,7 +255,36 @@ unless `--apply` is passed:
 This is for looking, and for a deliberate repair after an incident. Do not edit
 `usedCount` by hand: the next run puts it back to the counted rows anyway.
 
-## 2e. The first admin on an empty database
+## 2e. Message bodies that are not text (row 119)
+
+`message.content` is `String?` in the schema and MongoDB enforces nothing, so a
+raw write can store an object or a number there. Prisma cannot read such a row
+back - it throws P2023 while deserializing the page - and one of them used to
+take a buyer's or a seller's whole inbox down with it. The read no longer asks
+Prisma for that field, so the inbox works with such a row in place; these two
+steps clean it up and stop new ones.
+
+Run the repair first, read what it prints, then apply:
+
+    node scripts/backfill-message-content.mjs            # dry run, lists the rows it found
+    node scripts/backfill-message-content.mjs --apply    # moves the body to contentNonText, sets content null
+
+It does not delete the body: the stored value is kept, unchanged, in
+`contentNonText`, and the row keeps its id, sender, time and place in the
+thread. The inbox shows it as "This message can't be shown". Running it twice is
+safe, and it must report zero rows before the next step.
+
+Then install the validator, which is what refuses a non-string `content` from
+any writer, raw ones included:
+
+    node scripts/create-message-content-validator.mjs
+
+Prisma does not manage validators: `npx prisma db push` neither creates this one
+nor removes it. The script refuses to install it over rows the repair has not
+cleaned, refuses to overwrite a different validator already on the collection,
+and proves the rule is enforced with one probe write it then removes.
+
+## 2f. The first admin on an empty database
 
 Nothing seeds a staff account. The one thing that writes on boot is the
 gateway's `initializeSiteConfig`, which creates the `site_config` singleton and
