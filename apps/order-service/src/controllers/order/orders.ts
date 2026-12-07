@@ -1716,6 +1716,39 @@ export const createOrder = async (
       const unplacedSentence = recordAhead
         ? ` The orders on this payment record more refunded than Stripe says moved, so the ${(unplacedMinor / 100).toFixed(2)} was not added and someone needs to check the difference in Stripe.`
         : "";
+      // A refund that lands on an order a case decided does not finish that case:
+      // it stays "manual_pending" until a person settles it through the case route,
+      // which is the only route that can. A notice that says only "marked refunded
+      // and blocked from shipping" reads as finished, and the person who reads it
+      // has no reason to go looking for the case still open behind it.
+      let casesStillOpen = 0;
+      if (settledInFull) {
+        try {
+          const waiting = await prisma.order_cases.findMany({
+            where: {
+              orderId: { in: refundedOrders.map((order: any) => String(order.id)) },
+              refundStatus: "manual_pending",
+              status: "decided",
+            },
+            select: { orderId: true },
+          });
+          casesStillOpen = new Set(waiting.map((row: any) => String(row.orderId))).size;
+        } catch (readError: any) {
+          // The refund record is worth more than the sentence describing it: a read
+          // that fails here must not stop the orders being marked.
+          logger.warning(
+            `[stripe] could not read the cases waiting on a settle for payment ${intentId}: ${readError?.message}`
+          );
+        }
+      }
+
+      // Admin only: a seller cannot settle a case, so telling them one is open
+      // hands them a task they cannot do. A seller still gets the refund record
+      // itself, because a refund on their order is theirs to know about.
+      const caseSentence = casesStillOpen
+        ? ` ${casesStillOpen} case(s) on these orders are still open: a hand refund was decided and the provider paid it first, so a person has to open the case and settle it to close it.`
+        : "";
+
       const detail = settledInFull
         ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
         : fullyRefunded
@@ -1749,7 +1782,11 @@ export const createOrder = async (
           await prisma.notifications.create({
             data: {
               title: headline,
-              message: detail,
+              // The open-case sentence is for the admin: a seller cannot settle a
+              // case, and handing them a task they cannot do is the same defect as
+              // a notice that reads as finished. The seller still gets the refund
+              // record itself, because a refund on their order is theirs to know.
+              message: receiverId === adminUser?.id ? `${detail}${caseSentence}` : detail,
               creatorId: adminUser?.id ?? receiverId,
               receiverId,
               redirect_link: `/dashboard/orders`,
@@ -3546,6 +3583,22 @@ export const getRefundsNeedingAttention = async (
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
     const skip = (page - 1) * limit;
 
+    // A case decision is a refund someone has to finish, and the case route is the
+    // only thing that can finish it. The order row cannot be asked on its own:
+    // charge.refunded marks an order "refunded" on purpose when the provider pays
+    // the refund itself, which takes it out of REFUND_QUEUE_STATUSES, while the
+    // case it was decided for still sits decided + manual_pending waiting for a
+    // person. Nothing else lists that case - the default case list is status in
+    // (open, awaiting_seller) - so without this arm the case is unreachable from
+    // every screen from the moment the event lands until somebody opens the order.
+    const casesAwaitingASettle = await prisma.order_cases.findMany({
+      where: { refundStatus: "manual_pending", status: "decided" },
+      select: { orderId: true },
+    });
+    const caseOrderIds = [
+      ...new Set(casesAwaitingASettle.map((row: any) => row.orderId).filter(Boolean)),
+    ];
+
     const where = {
       // A plain false. Prisma cannot express "no value there" for this field: it
       // is required in the schema, so `isSet: false` is refused at runtime, and
@@ -3559,6 +3612,9 @@ export const getRefundsNeedingAttention = async (
           refundStatus: "pending",
           refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
         },
+        // The order a case decided and nobody has settled yet, whatever the
+        // provider's own event wrote on the row afterwards.
+        ...(caseOrderIds.length ? [{ id: { in: caseOrderIds } }] : []),
       ],
     };
 
@@ -3606,6 +3662,11 @@ export const getRefundsNeedingAttention = async (
           order.refundStatus === "manual" ||
           (order.refundStatus === "pending" &&
             Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS),
+        // True when the row is here because a case owns the refund rather than
+        // because of what the order says. A row that reads "refunded" and is
+        // still owed money is exactly that case: the provider paid, the case was
+        // decided by hand, and only the case route can close it.
+        settleThroughCase: caseOrderIds.includes(order.id),
       })),
       currentPage: page,
       totalPages: Math.ceil(total / limit),

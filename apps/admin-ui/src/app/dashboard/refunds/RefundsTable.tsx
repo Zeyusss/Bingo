@@ -76,7 +76,9 @@ const RefundsTable = ({
               {/* Three states, not two: an amount to send, nothing left, and no
                   amount recorded - which is a queued row nobody can price, not a
                   row that is finished. */}
-              {owed === null ? (
+              {row.settleThroughCase ? (
+                <div className="text-gray-600 whitespace-nowrap">Paid by the provider</div>
+              ) : owed === null ? (
                 <div className="text-gray-600 whitespace-nowrap">No amount recorded</div>
               ) : owed > 0 ? (
                 <>
@@ -114,7 +116,18 @@ const RefundsTable = ({
                   "manual_pending" refund is a case decision's own state, and
                   settling it here would leave the case waiting with no ledger
                   row. */}
-              {row.canSettle ? (
+              {row.settleThroughCase ? (
+                // The same weight as the settle button beside it: this row needs
+                // more of a person's attention than the ones they can settle here,
+                // and plain text next to a bordered button reads as less of an
+                // action rather than more.
+                <Link
+                  href={`/order/${row.id}`}
+                  className="inline-flex items-center rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                >
+                  Open the case
+                </Link>
+              ) : row.canSettle ? (
                 onSettle && (
                   <button
                     onClick={() => onSettle(row.id, row.refundStatus)}
