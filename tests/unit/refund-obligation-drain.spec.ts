@@ -58,6 +58,20 @@ describe("draining a refund obligation", () => {
     );
   });
 
+  it("refuses to report a drain whose outcome it could not write down", async () => {
+    // The claim's count is read and so is this stamp's: the row is claimed inside
+    // this transaction, so a stamp that matches nothing means it went between the
+    // two, and nothing in this file or its one caller deletes a refund_obligations
+    // row. Left silent, the session's orders are closed and the outcome is never
+    // recorded - a drain that reports success over a row that no longer exists.
+    const tx = makeTx();
+    tx.refund_obligations.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await expect(drainRefundObligation(tx, { ...base })).rejects.toThrow(/could not be stamped/i);
+  });
+
   it("leaves an order another case holds closed and queued for nobody, and keeps the row held", async () => {
     // The session has a second order another open case owns. Closing it here would
     // put it in the refund queue while that case is still deciding, and settling
