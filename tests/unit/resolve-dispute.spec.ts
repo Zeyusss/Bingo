@@ -41,6 +41,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { resolveDeliveryDispute } from "../../apps/order-service/src/controllers/order/orders";
+import { REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
 
 const db = prisma as any;
 
@@ -395,5 +396,34 @@ describe("a cash order written in another form", () => {
     expect(db.orders.update).not.toHaveBeenCalled();
     const message = db.notifications.create.mock.calls[0][0].data.message as string;
     expect(message).toContain("cash refund is settled by hand");
+  });
+});
+
+// Row 668. buyer-refund-copy.ts says its waiting time is in every refund message,
+// so a buyer is never left with "the payment was refunded" and no idea when it
+// shows up. The dispute decision composed its own refund sentence outside that
+// module, and the sentence it composed names no waiting time in any card state.
+// Same order, same refund, three outcomes: each one has to carry the module's
+// waiting time, the way the cancellation's notice for that outcome does.
+describe("row 668: the dispute's refund sentence agrees with the copy module", () => {
+  const card = { ...disputed, paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 250 };
+  const noticeFor = (receiver: string) =>
+    db.notifications.create.mock.calls.map((c: any[]) => c[0].data).find((d: any) => d.receiverId === receiver)
+      .message as string;
+
+  it.each([
+    ["refunded", () => mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" })],
+    [
+      "accepted and settling",
+      () => mockProcessRefund.mockResolvedValue({ refunded: false, pending: true, message: "pending" }),
+    ],
+    ["not refunded, owed", () => mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" })],
+  ])("tells the buyer how long it takes when the card refund is %s", async (_name, arrange) => {
+    arrange();
+    await run("cancel-refund", card);
+
+    expect(noticeFor("buyer-1")).toContain(REFUND_WAITING_TIME);
+    // The seller reads the same sentence, so the same time is on theirs.
+    expect(noticeFor("seller-1")).toContain(REFUND_WAITING_TIME);
   });
 });

@@ -186,3 +186,41 @@ export const buyerRefundCopy: Record<
     message: `${openingClause(options)}. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
   }),
 };
+
+/**
+ * What a decision that cancels an order and tells BOTH sides about it says about
+ * the money. The dispute decision is the one such path: its notice is read by the
+ * buyer and the seller, so the clause is in the third person and never promises
+ * the buyer anything the seller should not read ("you will still be refunded").
+ * It is a clause, not a sentence: it is spliced after "The order is cancelled",
+ * so it starts with a lower-case "and" and carries no full stop.
+ *
+ * The state is named by the caller, not decided here, because only the caller
+ * knows what its refund call answered. Typed as a total map: a new state fails
+ * the build rather than reaching a buyer with no words.
+ *
+ * - "cash": a cash order is handed back by a person, nothing to wait for.
+ * - "unrecorded": the write that records the refund failed. Neither "refunded"
+ *   nor "nothing was paid" is true of the record, and a re-read would return the
+ *   OLD status while the money may well have moved. "A person has to record this"
+ *   is the one sentence true both ways.
+ * - "refunded": the provider has paid it out.
+ * - "accepted": the provider took the refund and has not settled it. Not a
+ *   failure: telling the seller it failed invites them to pay the buyer again.
+ * - "owed": the automatic refund did not go through and a person settles it.
+ *
+ * Every card clause carries the same waiting time as the buyer's own refund
+ * messages above, so one order does not give two timelines.
+ */
+export type DisputeRefundState = "cash" | "unrecorded" | "refunded" | "accepted" | "owed";
+
+const APPEARS_ON_STATEMENT = `can take ${REFUND_WAITING_TIME} to appear on the buyer's statement, depending on their bank`;
+
+export const disputeRefundClause: Record<DisputeRefundState, string> = {
+  cash: " and the cash refund is settled by hand",
+  unrecorded:
+    " and the refund has not been recorded on the order yet, so a person has to check it and record it",
+  refunded: ` and the payment was refunded; it ${APPEARS_ON_STATEMENT}`,
+  accepted: ` and the refund was accepted and is still settling with the payment provider, so it has not appeared yet; once settled it ${APPEARS_ON_STATEMENT}`,
+  owed: ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}; once it is sent, it ${APPEARS_ON_STATEMENT}`,
+};

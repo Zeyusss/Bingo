@@ -40,7 +40,8 @@ import {
   buyerRefundCopy,
   type BuyerRefundState,
   MANUAL_REFUND_PROMISE_SELLER,
-  MANUAL_REFUND_PROMISE_SELLER_CLAUSE,
+  disputeRefundClause,
+  type DisputeRefundState,
   REFUND_WAITING_TIME,
   refundMethodFor,
 } from "../../utils/buyer-refund-copy";
@@ -3180,22 +3181,20 @@ export const resolveDeliveryDispute = async (
     // A refund the provider accepted is on its way, not one that failed: saying
     // it "did not go through" to the buyer and the seller describes a different
     // problem and invites a second refund.
-    const refundSentence =
-      isCashOnDeliveryOrder(order.paymentMethod)
-        ? " and the cash refund is settled by hand"
-        : // The write that records the refund failed, so the order says nothing
-          // about it. Neither "the payment was refunded" nor "nothing was paid" is
-          // true of the record: a re-read would return the OLD status, and the
-          // money may well have moved. "A person has to record this" is the only
-          // sentence true in both directions, which is what the admin alert above
-          // already says.
-          !refundRecorded
-          ? " and the refund has not been recorded on the order yet, so a person has to check it and record it"
-          : refundOutcome === "refunded"
-          ? " and the payment was refunded"
+    // The words live in buyer-refund-copy, which owns the vocabulary of every
+    // refund message. This site only says which state the money is in. A refund
+    // whose record could not be written is its own state: nothing about it is
+    // known to be true, so it must not read as refunded or as owed.
+    const refundState: DisputeRefundState = isCashOnDeliveryOrder(order.paymentMethod)
+      ? "cash"
+      : !refundRecorded
+        ? "unrecorded"
+        : refundOutcome === "refunded"
+          ? "refunded"
           : refundOutcome === "pending" && refundAccepted
-            ? " and the refund was accepted and is still settling with the payment provider, so it has not appeared yet"
-            : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}`;
+            ? "accepted"
+            : "owed";
+    const refundSentence = disputeRefundClause[refundState];
     const buyerMessage =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
