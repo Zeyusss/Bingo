@@ -23,6 +23,10 @@ jest.mock("@packages/libs/prisma", () => {
   };
 });
 
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
 import { createDiscountCodes } from "../../apps/product-service/src/controllers/product/discounts";
 
 const db = jest.requireMock("@packages/libs/prisma") as any;
@@ -149,6 +153,20 @@ describe("two creates for one shop that overlap", () => {
     expect(String(next.mock.calls[0][0]?.message)).toMatch(/up to 8 discount codes/i);
     // The claim still comes back, or the seller waits for it to go stale.
     expect(claims.deleteMany).toHaveBeenCalled();
+  });
+
+  it("reports the created code even when releasing the claim throws", async () => {
+    // The release runs in a finally before the 201 is sent. A release that throws
+    // must not turn a code that is written into a failure: the retry would then be
+    // told the code already exists, which is the most confusing answer possible.
+    claims.deleteMany.mockRejectedValueOnce(new Error("mongo is down"));
+
+    const { req, res, next } = call("SPRING7");
+    await createDiscountCodes(req, res, next);
+
+    expect(res.statusCode).toBe(201);
+    expect(res.body?.discount_code).toMatchObject({ id: "code-SPRING7" });
+    expect(next).not.toHaveBeenCalled();
   });
 
   it("keeps the code when the count after the create is exactly at the cap", async () => {

@@ -1,5 +1,6 @@
 import { ForbiddenError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Response } from "express";
 import { createDiscountCodesSchema } from "../../schemas/product.schemas";
@@ -13,6 +14,8 @@ import {
   canCreateDiscountCode,
   summarizeDiscountCodes,
 } from "@packages/utils/discount-code";
+
+const logger = createLogger("product-service");
 
 // create discount code
 export const createDiscountCodes = async (
@@ -160,7 +163,19 @@ export const createDiscountCodes = async (
     } finally {
       // Released whichever way the create went, so a refused or failed create
       // does not leave the seller locked out until the claim goes stale.
-      await releaseDiscountCodeClaim(req.seller.id, claim);
+      //
+      // A release that throws must not reach the seller as a failed create: this
+      // runs before the 201 is sent, so an error here would report a code that is
+      // written as a failure, and the retry would then be told the code already
+      // exists. The claim goes stale on its own, so a logged failure costs the
+      // seller one lease at worst - which is the same path a crash leaves.
+      try {
+        await releaseDiscountCodeClaim(req.seller.id, claim);
+      } catch (error: any) {
+        logger.error(
+          `Could not release the discount code claim of seller ${req.seller.id}: ${error?.message || error}`,
+        );
+      }
     }
 
     res.status(201).json({
