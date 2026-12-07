@@ -281,6 +281,10 @@ describe("the guarded-write check", () => {
     expect(findings).toHaveLength(1);
     expect(findings[0].rule).toBe("A");
     expect(findings[0].fn).toBe("stampAndLabel");
+    // The line as well as the function: a case that pins length, rule and fn but
+    // not where the finding sits would still pass if the reader started reporting
+    // a different write in the same function.
+    expect(findings[0].line).toBe(5);
   });
 
   it("does not turn a call written in template prose into a finding", () => {
