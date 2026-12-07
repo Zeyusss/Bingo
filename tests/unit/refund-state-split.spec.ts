@@ -225,7 +225,11 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     ]);
     expect(titles(deps)).toEqual([
       "Cancelled order refund needs manual settling",
-      "We could not refund this order automatically",
+      // The buyer's notice used to read "We could not refund this order
+      // automatically", which describes the failure rather than what is still
+      // owed. The bell also clipped the body to two lines, so the reassurance at
+      // the end of the sentence was never shown.
+      "We still owe you this refund",
     ]);
   });
 
