@@ -41,7 +41,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { resolveDeliveryDispute } from "../../apps/order-service/src/controllers/order/orders";
-import { REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
+import { MANUAL_REFUND_PROMISE_BUYER, REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
 
 const db = prisma as any;
 
@@ -425,5 +425,43 @@ describe("row 668: the dispute's refund sentence agrees with the copy module", (
     expect(noticeFor("buyer-1")).toContain(REFUND_WAITING_TIME);
     // The seller reads the same sentence, so the same time is on theirs.
     expect(noticeFor("seller-1")).toContain(REFUND_WAITING_TIME);
+  });
+
+  // The notice goes to both parties, so one state needs two voices: the buyer
+  // reads about their own money, the seller about the buyer's. The module already
+  // keeps a buyer and a seller variant of the manual-refund promise for exactly
+  // this reason.
+  it("writes the buyer's notice to the buyer, and the seller's about the buyer", async () => {
+    mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
+    await run("cancel-refund", card);
+
+    const buyer = noticeFor("buyer-1");
+    const seller = noticeFor("seller-1");
+    expect(buyer).toContain("to appear on your statement");
+    expect(buyer).not.toContain("the buyer's statement");
+    expect(seller).toContain("to appear on the buyer's statement");
+    expect(seller).not.toContain("your statement");
+  });
+
+  // One order, one clock. The module's issued message counts the waiting time
+  // from now, so the accepted sentence must not count it from settlement.
+  it("states the accepted refund's waiting time from now, not from settlement", async () => {
+    mockProcessRefund.mockResolvedValue({ refunded: false, pending: true, message: "pending" });
+    await run("cancel-refund", card);
+
+    const buyer = noticeFor("buyer-1");
+    expect(buyer).toContain("still settling");
+    expect(buyer).toContain(`can take ${REFUND_WAITING_TIME} to appear on your statement`);
+    expect(buyer).not.toContain("once settled");
+  });
+
+  it("uses the buyer's manual-refund promise in the buyer's notice", async () => {
+    mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
+    await run("cancel-refund", card);
+
+    // A sentence of its own, not spliced after a "so": it starts with a capital.
+    expect(noticeFor("buyer-1")).toContain(`did not go through. ${MANUAL_REFUND_PROMISE_BUYER}`);
+    expect(noticeFor("buyer-1")).not.toContain("its refund is still owed");
+    expect(noticeFor("seller-1")).toContain("its refund is still owed");
   });
 });
