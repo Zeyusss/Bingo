@@ -52,7 +52,12 @@ const audit = async (
     // row that exists, and hides the one thing that is actually missing. So it
     // names the copy, the audit record it belongs to, and the request that ties
     // the two together.
+    // The values are arguments rather than part of the format string: `action`
+    // comes from the route, so a % in it would otherwise be read as a format
+    // directive and the sentence a reader sees would be built from the request
+    // rather than from the code.
     console.error(
+      "%s",
       `Could not copy admin product ${action} (product ${productId}) to the log stream; the audit row product.${action} was written. requestId ${req.requestId ?? "none"}:`,
       err,
     ),
