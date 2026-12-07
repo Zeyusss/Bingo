@@ -17,6 +17,12 @@ jest.mock("@packages/libs/prisma", () => ({
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    // The held branch records what it owes so the record outlives Stripe's
+    // retries; a run that refunds never reaches it.
+    refund_obligations: {
+      upsert: jest.fn().mockResolvedValue({ id: "ob1" }),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     notifications: { create: jest.fn() },
   },
 }));
@@ -46,6 +52,9 @@ beforeEach(() => {
   db.products.findUnique.mockResolvedValue({ title: "Blue kettle" });
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
+  // No obligation unless a test writes one: an obligation is what makes a
+  // redelivery ack instead of refunding.
+  db.refund_obligations.findUnique.mockResolvedValue(null);
   processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
 });
 
@@ -117,6 +126,20 @@ describe("handlePaidOrderCannotComplete", () => {
 
     expect(processRefund).not.toHaveBeenCalled();
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // The obligation is the only thing this branch writes, keyed on the session
+    // so a redelivery rewrites the same row instead of a second one.
+    expect(db.refund_obligations.upsert).toHaveBeenCalledWith({
+      where: { sessionId: "session-1" },
+      create: {
+        sessionId: "session-1",
+        orderIds: ["o1"],
+        paymentReference: "pi_1",
+        refundKey: expect.any(String),
+        amountMinor: 12_000,
+        reason: expect.any(String),
+      },
+      update: {},
+    });
     expect(db.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         title: "An out-of-stock refund is held by a case",
@@ -127,6 +150,44 @@ describe("handlePaidOrderCannotComplete", () => {
     // The buyer is told nothing here: no refund happened, and a "refunded" notice
     // would be a lie the case's decision has not made true yet.
     expect(mail).not.toHaveBeenCalled();
+  });
+
+  it("acks a redelivery and refunds nothing whatever status the obligation is in", async () => {
+    // The drain closed this session's orders into refundStatus "pending" and the
+    // settle job pays them one by one. The redelivery finds nothing open to close
+    // and would refund the whole intent on top, under a key that matches no order.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "Cancelled", refundStatus: "pending" },
+      { id: "o3", total: 80, status: "Cancelled", refundStatus: "refunded" },
+    ]);
+    // Both statuses, because "drained" is the normal post-drain state and a guard
+    // narrowed to "held" would pass a single held fixture while refunding every
+    // session that had actually been drained.
+    for (const status of ["held", "drained"]) {
+      jest.clearAllMocks();
+      db.refund_obligations.findUnique.mockResolvedValue({ id: "ob1", status });
+
+      const result = await handlePaidOrderCannotComplete(details);
+
+      expect(result).toBe("refunded");
+      expect(processRefund).not.toHaveBeenCalled();
+    }
+  });
+
+  it("fails closed when the obligation cannot be read", async () => {
+    // A read that failed cannot tell a row from no row, and "no row" is the answer
+    // that refunds the whole intent. So it answers "unread", which is not the value
+    // the caller acks: the event is left for Stripe to redeliver.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "Cancelled", refundStatus: "pending" },
+    ]);
+    db.refund_obligations.findUnique.mockRejectedValue(new Error("mongo down"));
+
+    const result = await handlePaidOrderCannotComplete(details);
+
+    expect(result).toBe("unread");
+    expect(result).not.toBe("refunded");
+    expect(processRefund).not.toHaveBeenCalled();
   });
 
   it("refunds normally when the freeze was released", async () => {

@@ -17,6 +17,12 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     orders: { findMany: jest.fn(), updateMany: jest.fn() },
     notifications: { create: jest.fn() },
+    // The redelivery path reads this before it touches the provider: a row here
+    // owns the session's money.
+    refund_obligations: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "ob1" }),
+    },
     stock_reservations: { count: jest.fn().mockResolvedValue(0) },
   },
 }));

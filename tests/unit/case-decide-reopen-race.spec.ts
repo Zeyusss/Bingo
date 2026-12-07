@@ -11,9 +11,17 @@
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn() },
-    orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    orders: {
+      update: jest.fn(),
+      findUnique: jest.fn(),
+      updateMany: jest.fn(),
+      // The drain's candidate read, then its "what is still held" read.
+      findMany: jest.fn(async ({ select }: any) => (select && select.id ? [{ id: "o9" }] : [])),
+    },
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn() },
+    refund_obligations: { findUnique: jest.fn(), updateMany: jest.fn() },
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn(async () => []) },
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
@@ -214,4 +222,62 @@ it("still reopens a cash case, whose amount is a reservation and not money that 
     prisma.__tx.order_cases.updateMany.mock.calls.length +
     prisma.__tx.order_cases.update.mock.calls.length;
   expect(writes).toBeGreaterThan(0);
+});
+
+// The obligation a refused completion leaves behind is drained by the decision
+// that clears the order's mark - and only by that one. An order that moved to
+// another case is that case's to release: draining it here would return money a
+// different case is holding, which is the harm the held branch exists to avoid.
+it("a decision that clears its own mark drains the session's obligation", async () => {
+  prisma.__tx.orders.findUnique.mockResolvedValue({
+    refundedMinor: 0,
+    refundStatus: null,
+    sessionId: "session-1",
+  });
+  prisma.__tx.refund_obligations.findUnique.mockResolvedValue({ id: "ob1", status: "held" });
+  prisma.__tx.refund_obligations.updateMany.mockResolvedValue({ count: 1 });
+  prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+
+  await decideCase({
+    caseId: "case-1",
+    actorId: "admin-1",
+    outcome: "no_refund",
+    reasonCode: "out_of_stock",
+  });
+
+  // The session's remaining orders close with their refund queued, which is the
+  // record the refund reconcile selects.
+  const closeCall = prisma.__tx.orders.updateMany.mock.calls.find(
+    (call: any) => call[0]?.where?.sessionId === "session-1",
+  );
+  expect(closeCall).toBeDefined();
+  expect(closeCall[0].data).toMatchObject({ status: "Cancelled", refundStatus: "pending" });
+  // And the obligation is claimed on the status it was read with, so a second
+  // decision on the same session cannot drain it again.
+  expect(prisma.__tx.refund_obligations.updateMany).toHaveBeenCalledWith({
+    where: { id: "ob1", status: "held" },
+    data: expect.objectContaining({ status: "drained", drainedByCaseId: "case-1" }),
+  });
+});
+
+it("a decision whose order moved to another case leaves the obligation alone", async () => {
+  prisma.__tx.orders.findUnique.mockResolvedValue({
+    refundedMinor: 0,
+    refundStatus: null,
+    sessionId: "session-1",
+  });
+  prisma.__tx.refund_obligations.findUnique.mockResolvedValue({ id: "ob1", status: "held" });
+  prisma.__tx.refund_obligations.updateMany.mockResolvedValue({ count: 1 });
+  // The mark clear matches nothing: another case took the order first.
+  prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+
+  await decideCase({
+    caseId: "case-1",
+    actorId: "admin-1",
+    outcome: "no_refund",
+    reasonCode: "out_of_stock",
+  });
+
+  expect(prisma.__tx.refund_obligations.findUnique).not.toHaveBeenCalled();
+  expect(prisma.__tx.refund_obligations.updateMany).not.toHaveBeenCalled();
 });

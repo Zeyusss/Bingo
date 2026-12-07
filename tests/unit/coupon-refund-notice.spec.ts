@@ -19,6 +19,12 @@ jest.mock("@packages/libs/prisma", () => ({
     },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
+    // The redelivery path reads this before it touches the provider: a row here
+    // owns the session's money.
+    refund_obligations: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "ob1" }),
+    },
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
