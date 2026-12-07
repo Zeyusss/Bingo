@@ -1,0 +1,7 @@
+// The data side is held in a variable. It records no state, and the where is the
+// id alone, so the write is out of scope - but only if the reader follows the
+// variable. Unread, the data counts as state and the write is reported.
+export const annotate = async (prisma: any, orderId: string) => {
+  const patch = { note: "looked at" };
+  await prisma.orders.updateMany({ where: { id: orderId }, data: patch });
+};

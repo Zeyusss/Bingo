@@ -593,6 +593,230 @@ function objectEntries(masked, code, open) {
   return entries;
 }
 
+// ---------------------------------------------------------------------------
+// Shapes the reader follows
+//
+// A where or a data side is not always an object literal at the call. Three
+// other shapes say the same thing, and leaving them unread is what put "cannot
+// read" on three real findings - the line that gets allow-listed as a lie,
+// because the entry then records a decision nobody made about code nobody saw.
+//
+//   - a variable holding the object, declared above the write;
+//   - a helper call that returns the object, which is how this repo shares a
+//     filter so two sites cannot drift (withProductNotDeleted,
+//     orderMarkClearWhere);
+//   - a ternary of two of the above, which is how a write picks between two
+//     sets of fields.
+//
+// Anything else stays unreadable, and an unreadable write is still a finding:
+// the reader fails closed. A helper that cannot be resolved is unreadable even
+// when its argument is a literal, because a helper may add a guard the argument
+// does not show - assuming otherwise would turn "cannot read" into "not
+// guarded", which is a silent drop.
+//
+// A helper is read from its returned object literal, found anywhere in the
+// scanned tree by name. Two definitions of one name are ambiguous and resolve to
+// nothing. A spread inside the returned literal is not followed: the guard is
+// only as specific as the keys the helper itself writes, which is enough to say
+// whether a state condition is there and not enough to say what it compares.
+
+function unreadableShape(kind) {
+  return kind === "where" ? { readable: false, guarded: true } : { readable: false, state: true };
+}
+
+// The end of the value expression at `at`: the first comma or closing brace that
+// belongs to the enclosing object rather than to the value.
+function valueEnd(masked, at) {
+  let depth = 0;
+  for (let i = at; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (c === "}") {
+      if (depth === 0) return i;
+      depth--;
+    } else if (c === "," && depth === 0) return i;
+  }
+  return masked.length;
+}
+
+// The `?` of a ternary at the top level of `view`, or -1.
+function ternaryQuestion(view) {
+  let depth = 0;
+  for (let i = 0; i < view.length; i++) {
+    const c = view[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (depth === 0 && c === "?") return i;
+  }
+  return -1;
+}
+
+// The `:` that belongs to the `?` at `q`, skipping nested ternaries.
+function ternaryColon(view, q) {
+  let depth = 0;
+  let nested = 0;
+  for (let i = q + 1; i < view.length; i++) {
+    const c = view[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (depth === 0 && c === "?") nested++;
+    else if (depth === 0 && c === ":") {
+      if (nested === 0) return i;
+      nested--;
+    }
+  }
+  return -1;
+}
+
+// The open brace of `const NAME = {` above `before`, or -1.
+function declarationBefore(masked, before, name) {
+  const pattern = new RegExp("(?:^|[^\\w$.])(?:const|let|var)\\s+" + name + "\\s*=\\s*\\{", "g");
+  const text = masked.slice(0, before);
+  let found = -1;
+  let m;
+  while ((m = pattern.exec(text))) found = m.index + m[0].length - 1;
+  return found;
+}
+
+// The object literal a helper returns, or null when it cannot be resolved.
+function returnLiteral(masked, code, bodyOpen) {
+  const close = matching(masked, bodyOpen, "{", "}");
+  if (close < 0) return null;
+  const body = masked.slice(bodyOpen, close);
+  const m = body.match(/\breturn\s*\{/);
+  if (!m) return null;
+  const open = bodyOpen + m.index + m[0].length - 1;
+  const end = matching(masked, open, "{", "}");
+  if (end < 0) return null;
+  return code.slice(open, end + 1);
+}
+
+// Every name in the tree that holds or returns an object literal, plus the
+// aliases (`export const withProductNotDeleted = withNotDeleted;`).
+function collectHelpers(sources) {
+  const defs = new Map();
+  const touch = (name) => {
+    if (!defs.has(name)) defs.set(name, { literals: new Set(), aliases: new Set() });
+    return defs.get(name);
+  };
+  const addLiteral = (name, literal) => {
+    if (literal) touch(name).literals.add(literal);
+  };
+
+  for (const { source } of sources) {
+    const code = stripComments(source);
+    const masked = blankStrings(code);
+
+    // const NAME = { ... }
+    for (const m of masked.matchAll(/(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = matching(masked, open, "{", "}");
+      if (close > open) addLiteral(m[1], code.slice(open, close + 1));
+    }
+
+    // const NAME = (...) => { ... } or => ({ ... })
+    for (const m of masked.matchAll(
+      /(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>/g
+    )) {
+      let i = m.index + m[0].length;
+      while (i < masked.length && /\s/.test(masked[i])) i++;
+      if (masked[i] === "(") {
+        i++;
+        while (i < masked.length && /\s/.test(masked[i])) i++;
+        if (masked[i] === "{") {
+          const close = matching(masked, i, "{", "}");
+          if (close > i) addLiteral(m[1], code.slice(i, close + 1));
+        }
+        continue;
+      }
+      if (masked[i] === "{") addLiteral(m[1], returnLiteral(masked, code, i));
+    }
+
+    // function NAME(...) { ... return { ... } ... }
+    for (const m of masked.matchAll(/(?:export\s+)?(?:async\s+)?function\s+([\w$]+)\s*\([^()]*\)[^{]*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      addLiteral(m[1], returnLiteral(masked, code, open));
+    }
+
+    // const NAME = OTHER;
+    for (const m of masked.matchAll(/(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*;?\s*$/gm)) {
+      if (m[1] !== m[2]) touch(m[1]).aliases.add(m[2]);
+    }
+  }
+
+  return defs;
+}
+
+function helperLiteral(name, helpers, seen = new Set()) {
+  const def = helpers.get(name);
+  if (!def || seen.has(name)) return null;
+  if (def.literals.size === 1) return [...def.literals][0];
+  if (def.literals.size > 1) return null;
+  seen.add(name);
+  for (const alias of def.aliases) {
+    const literal = helperLiteral(alias, helpers, seen);
+    if (literal) return literal;
+  }
+  return null;
+}
+
+// What a where or a data side says, following the three shapes above.
+function readShape(masked, code, at, kind, helpers, depth = 0) {
+  while (at >= 0 && at < masked.length && /\s/.test(masked[at])) at++;
+  if (at < 0 || at >= masked.length) return unreadableShape(kind);
+  if (masked[at] === "{") {
+    return kind === "where" ? readWhere(masked, code, at) : readData(masked, code, at);
+  }
+  if (depth > 4) return unreadableShape(kind);
+  const view = masked.slice(at, valueEnd(masked, at));
+
+  const question = ternaryQuestion(view);
+  if (question >= 0) {
+    const colon = ternaryColon(view, question);
+    if (colon < 0) return unreadableShape(kind);
+    const left = readShape(masked, code, at + question + 1, kind, helpers, depth + 1);
+    const right = readShape(masked, code, at + colon + 1, kind, helpers, depth + 1);
+    return kind === "where"
+      ? { readable: left.readable && right.readable, guarded: left.guarded || right.guarded }
+      : { readable: left.readable && right.readable, state: left.state || right.state };
+  }
+
+  const identifier = view.match(/^\s*([\w$]+)\s*$/);
+  if (identifier) {
+    const open = declarationBefore(masked, at, identifier[1]);
+    if (open >= 0) {
+      return kind === "where" ? readWhere(masked, code, open) : readData(masked, code, open);
+    }
+    return unreadableShape(kind);
+  }
+
+  const call = view.match(/^\s*([\w$.]+)\s*\(/);
+  if (call) {
+    const literal = helperLiteral(call[1].split(".").pop(), helpers);
+    if (!literal) return unreadableShape(kind);
+    const literalMasked = blankStrings(literal);
+    const fromHelper =
+      kind === "where"
+        ? readWhere(literalMasked, literal, 0, { loose: true })
+        : readData(literalMasked, literal, 0, { loose: true });
+    let first = at + view.indexOf("(") + 1;
+    while (first < masked.length && /\s/.test(masked[first])) first++;
+    const fromArgument =
+      masked[first] === "{"
+        ? kind === "where"
+          ? readWhere(masked, code, first)
+          : readData(masked, code, first)
+        : null;
+    const readable = fromHelper.readable && (!fromArgument || fromArgument.readable);
+    return kind === "where"
+      ? { readable, guarded: fromHelper.guarded || Boolean(fromArgument && fromArgument.guarded) }
+      : { readable, state: fromHelper.state || Boolean(fromArgument && fromArgument.state) };
+  }
+
+  return unreadableShape(kind);
+}
+
 function normalise(text) {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -603,11 +827,16 @@ function normalise(text) {
 
 // A where that is only selectors cannot be in the wrong state; anything else
 // can. readable is false when the where is not an object literal.
-function readWhere(masked, code, open) {
+function readWhere(masked, code, open, { loose = false } = {}) {
   const entries = objectEntries(masked, code, open);
   if (entries.length === 0) return { readable: true, guarded: false, unconditional: true };
   for (const entry of entries) {
-    if (entry.key === null) return { readable: false, guarded: true };
+    // A spread in a helper's own returned literal is the caller's where coming
+    // back in; its keys are read at the call site.
+    if (entry.key === null) {
+      if (loose) continue;
+      return { readable: false, guarded: true };
+    }
     if (/^(AND|OR|NOT)$/.test(entry.key)) return { readable: true, guarded: true };
     // A selector says which rows, whatever it is compared with: id: { in: ids }
     // and productId: { in: purged } are still only a list of rows.
@@ -617,11 +846,14 @@ function readWhere(masked, code, open) {
   return { readable: true, guarded: false };
 }
 
-function readData(masked, code, open) {
+function readData(masked, code, open, { loose = false } = {}) {
   const entries = objectEntries(masked, code, open);
   if (entries.length === 0) return { readable: true, state: false };
   for (const entry of entries) {
-    if (entry.key === null) return { readable: false, state: true };
+    if (entry.key === null) {
+      if (loose) continue;
+      return { readable: false, state: true };
+    }
     if (STATE_NAME.test(entry.key)) return { readable: true, state: true };
     if (/^\{\s*(?:increment|decrement|multiply|divide)\b/.test(entry.value)) {
       return { readable: true, state: true };
@@ -869,7 +1101,7 @@ function callSites(masked, code, aliases) {
   return sites.sort((a, b) => a.index - b.index);
 }
 
-function scanFile(relative, source, findings) {
+function scanFile(relative, source, findings, helpers = new Map()) {
   const code = stripComments(source);
   const masked = blankStrings(code);
   const lines = masked.split("\n");
@@ -911,15 +1143,11 @@ function scanFile(relative, source, findings) {
 
     const where = !whereEntry
       ? { readable: true, guarded: false, unconditional: true }
-      : whereEntry.valueAt >= 0 && masked[whereEntry.valueAt] === "{"
-        ? readWhere(masked, code, whereEntry.valueAt)
-        : { readable: false, guarded: true };
+      : readShape(masked, code, whereEntry.valueAt, "where", helpers);
 
     const data = !dataEntry
       ? { readable: true, state: false }
-      : dataEntry.valueAt >= 0 && masked[dataEntry.valueAt] === "{"
-        ? readData(masked, code, dataEntry.valueAt)
-        : { readable: false, state: true };
+      : readShape(masked, code, dataEntry.valueAt, "data", helpers);
 
     // Rule A is in scope when the write sits under a guard in `where` or records
     // state; rule B only when the guard is in `where`. See the header.
@@ -942,8 +1170,8 @@ function scanFile(relative, source, findings) {
     const assigned = declared && !gap.includes(";") && !gap.includes("=>") ? [null, declared[1]] : null;
     const destructured = /(?:const|let|var)\s*\{[^}]*\bcount\b[^}]*\}\s*=\s*(?:await\s+)?$/.test(before);
     const unreadable =
-      (where.readable ? "" : "the where clause is not an object literal") ||
-      (data.readable ? "" : "the data is not an object literal") ||
+      (where.readable ? "" : "the where clause is not an object literal, a variable, or a helper this reader can follow") ||
+      (data.readable ? "" : "the data is not an object literal, a variable, a helper call, or a ternary of those") ||
       null;
 
     if (PLURAL.has(method)) {
@@ -1001,10 +1229,14 @@ function collect(rootDir, roots) {
 
 function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW } = {}) {
   const findings = [];
-  for (const file of collect(rootDir, roots)) {
-    const relative = path.relative(rootDir, file).split(path.sep).join("/");
-    scanFile(relative, fs.readFileSync(file, "utf8"), findings);
-  }
+  const sources = collect(rootDir, roots).map((file) => ({
+    relative: path.relative(rootDir, file).split(path.sep).join("/"),
+    source: fs.readFileSync(file, "utf8"),
+  }));
+  // One pass over the tree first: a where or a data side can be a helper call,
+  // and the helper is usually defined in another file.
+  const helpers = collectHelpers(sources);
+  for (const { relative, source } of sources) scanFile(relative, source, findings, helpers);
 
   const problems = [];
   const used = new Map();
@@ -1127,4 +1359,7 @@ module.exports = {
   swallowingCatch,
   blankStrings,
   normalise,
+  collectHelpers,
+  helperLiteral,
+  readShape,
 };

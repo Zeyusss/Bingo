@@ -1,0 +1,8 @@
+// One branch of the ternary records state. Reading both branches is what makes
+// this a finding rather than an "unreadable" shrug.
+export const settle = async (prisma: any, orderId: string, failed: boolean) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId },
+    data: failed ? { status: "failed", note: "the provider said no" } : { note: "looked at" },
+  });
+};

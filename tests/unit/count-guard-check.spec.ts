@@ -113,6 +113,24 @@ describe("the guarded-write check", () => {
     expect(run("out-of-scope-selector-only").findings).toHaveLength(0);
   });
 
+  it("reads a variable that holds the data side", () => {
+    expect(run("data-from-variable").findings).toHaveLength(0);
+  });
+
+  it("reads a ternary data side, and still finds state in either branch", () => {
+    expect(run("data-from-ternary").findings).toHaveLength(0);
+    const { findings } = run("caught-ternary-state");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].unreadable).toBeNull();
+  });
+
+  it("keeps a helper-guarded write with an unread count as a finding, and says what guards it", () => {
+    const { findings } = run("caught-helper-guard-unread");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("A");
+    expect(findings[0].unreadable).toBeNull();
+  });
+
   it("leaves a write whose count is read and acted on out of scope", () => {
     expect(run("out-of-scope-count-read").findings).toHaveLength(0);
   });

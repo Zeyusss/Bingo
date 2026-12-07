@@ -1,0 +1,11 @@
+// The same helper where, and the count is not read. Reading the shape must not
+// turn the finding off: it turns "cannot read" into a finding that says what
+// guards the write.
+import { onlyPending } from "./filters";
+
+export const settle = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: onlyPending({ id: orderId }),
+    data: { status: "paid" },
+  });
+};
