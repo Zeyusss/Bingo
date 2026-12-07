@@ -13,6 +13,7 @@ import { sumLineAmounts, toPiastres } from "../../utils/money";
 import {
   CLAIM_GRACE_MS,
   claimCouponForCheckout,
+  perUserCouponRefusal,
   ensureCouponUsageDocument,
   releaseCouponClaim,
 } from "../../utils/coupon-claim";
@@ -1212,13 +1213,21 @@ export const createPaymentSession = async (
                 expiresAt: new Date(Date.now() + MAX_CHECKOUT_MS + CLAIM_GRACE_MS),
               });
             if (!claim.ok) {
-              throw new ValidationError(
+              // The claim knows the buyer is out of allowance, not why. The
+              // sentence is a question about their redemption rows, so it is
+              // asked here rather than guessed from the reason code.
+              const refusal =
                 claim.reason === "no-user"
                   ? "Sign in to use this coupon."
                   : claim.reason === "per-user"
-                    ? "You have already used this coupon."
-                    : "This coupon has been fully used.",
-              );
+                    ? await perUserCouponRefusal({
+                        prisma: tx,
+                        couponId: couponForCheckout.id,
+                        userId,
+                        perUserLimit: couponForCheckout.perUserLimit,
+                      })
+                    : "This coupon has been fully used.";
+              throw new ValidationError(refusal);
             }
           }
 

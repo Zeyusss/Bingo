@@ -2,7 +2,7 @@ import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import type { ResolvedCartLine } from "./resolve-cart-pricing";
 import { sumLineAmounts, toPiastres } from "./money";
-import { countHeldCouponClaims, countHeldCouponUses } from "./coupon-claim";
+import { countHeldCouponClaims, countHeldCouponUses, perUserCouponRefusal } from "./coupon-claim";
 
 export interface ValidatedCoupon {
   code: string;
@@ -87,7 +87,16 @@ export async function resolveCouponFromDb(
       ownSessions: options?.ownSessions,
     });
     if (mine >= discount.perUserLimit) {
-      throw new ValidationError("You have already used this coupon.");
+      // Which sentence the buyer earns is a question about their redemption
+      // rows alone: a claim is a checkout in flight, not a use.
+      throw new ValidationError(
+        await perUserCouponRefusal({
+          prisma,
+          couponId: discount.id,
+          userId,
+          perUserLimit: discount.perUserLimit,
+        }),
+      );
     }
   }
 

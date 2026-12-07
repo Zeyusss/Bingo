@@ -143,7 +143,7 @@ it("refuses a per-user code the buyer holds through a claim the money has not re
   countClaims.mockResolvedValue(1);
 
   await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
-    "You have already used this coupon.",
+    "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.",
   );
 });
 
@@ -169,7 +169,7 @@ it("counts the buyer's other checkouts but not the one in front of them", async 
 
   await expect(
     resolveCouponFromDb("SAVE10", [line()], "user-1", { ownSessions: ["s9"] }),
-  ).rejects.toThrow("You have already used this coupon.");
+  ).rejects.toThrow("A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.");
 });
 
 it("refuses a code at its cap once the uses in flight fill it", async () => {
