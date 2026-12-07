@@ -13,6 +13,7 @@ import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import { createRateLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
+import { SITE_CONFIG_TIMEOUT_LINE, SITE_CONFIG_WAIT_MS, waitForConfig } from "./libs/site-config-wait";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { v4 as uuidv4 } from 'uuid';
 
@@ -390,15 +391,43 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
 });
 
 const port = process.env.PORT || 8080;
-initializeConfig()
-  .then(() => {
-    const server = app.listen(port, () => {
-      console.log(`api-gateway running on port ${port}`);
-    });
-    server.on("error", console.error);
-    installGracefulShutdown({ service: "api-gateway", server });
-  })
-  .catch((err) => {
-    console.error('Failed to initialize config:', err);
-    process.exit(1);
+
+// The listener used to be gated on the site-config read. A database that cannot
+// answer takes the driver's whole server-selection timeout to say so - 30.4s
+// measured against an unreachable host, P2010 - so a deploy with a bad
+// DATABASE_URL opened no port for half a minute: long enough for a platform
+// health check to kill the container, and long enough for a person to restart it
+// into the same hole.
+//
+// So the read gets a deadline and the gateway listens either way. On a healthy
+// database nothing changes: the read answers in milliseconds and the categories
+// exist before the first request. When it does not answer in time the gateway
+// starts anyway and says so in one line; the read keeps running in the
+// background, and the categories appear when it lands.
+//
+// What this does not improve: a read that fails. initializeConfig catches its own
+// errors, logs "Error initializing site config:" and returns normally, so the old
+// `.catch` that exited never ran, and the one below is unreachable for the same
+// reason - it is kept only so a future change that lets initializeConfig throw
+// does not become an unhandled rejection. A failed read counts as settled, so it
+// prints no timeout line and the gateway listens with the config missing, exactly
+// as it does today. The improvement here is the hang path, not the failure path.
+const configReady = initializeConfig()
+  .then(() => true)
+  .catch((error) => {
+    console.error("[api-gateway] site config was not initialised:", (error as Error)?.message ?? error);
+    return false;
   });
+
+const boot = async () => {
+  const settled = await waitForConfig(configReady, SITE_CONFIG_WAIT_MS);
+  if (!settled) console.error(SITE_CONFIG_TIMEOUT_LINE);
+
+  const server = app.listen(port, () => {
+    console.log(`api-gateway running on port ${port}`);
+  });
+  server.on("error", console.error);
+  installGracefulShutdown({ service: "api-gateway", server });
+};
+
+void boot();
