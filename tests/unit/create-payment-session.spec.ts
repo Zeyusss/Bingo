@@ -175,6 +175,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
@@ -232,6 +233,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-2", perUserLimit: null, maxUses: null, usedCount: 0 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
@@ -299,6 +301,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-3", perUserLimit: null, maxUses: null, usedCount: 0 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({ id: "claim-3" }),
@@ -374,7 +377,7 @@ describe("createPaymentSession", () => {
     (db as any).discount_codes = {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
     };
-    (db as any).coupon_claims = { count: jest.fn(), upsert: jest.fn() };
+    (db as any).coupon_claims = { findMany: jest.fn().mockResolvedValue([]), count: jest.fn(), upsert: jest.fn() };
     (db as any).coupon_redemptions = { count: jest.fn() };
 
     const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
@@ -404,6 +407,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn(),
@@ -438,6 +442,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(1),
       upsert: jest.fn(),
     };
@@ -483,6 +488,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       upsert: jest.fn(),
     };
@@ -875,6 +881,7 @@ describe("createPaymentSession", () => {
       return [];
     });
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue({ couponId: "code-old", userId: "user-1" }),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     };
@@ -1797,6 +1804,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: null, maxUses: 10, usedCount: 3 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
@@ -1851,6 +1859,7 @@ describe("createPaymentSession", () => {
       findUnique: jest.fn().mockResolvedValue({ id: "code-5", perUserLimit: null, maxUses: null, usedCount: 0 }),
     };
     (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),

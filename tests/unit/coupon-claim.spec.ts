@@ -185,29 +185,64 @@ describe("claimCouponForCheckout", () => {
     expect(other.ok).toBe(true);
   });
 
-  it("holds the last use for an expired claim until the sweep gives it back", async () => {
-    // An expired claim nobody has swept yet still holds its use in the stored
-    // count, the way a live one does: the seed counts every claim row because
-    // the give-back counts every row it deletes, and the give-back cannot know
-    // which rows the seed saw. This test used to assert the opposite - that the
-    // seed ignored expired claims - which is the mismatch that left the count
-    // one low for every row the sweep handed back and let the per-user limit
-    // fail open.
+  it("hands an expired claim's use back on the next claim, not on the sweep", async () => {
+    // The count is every claim row plus redemptions, so an expired row holds its
+    // use until something deletes the row - and the only production caller of
+    // the sweep is a cron job. A stalled job therefore refused a buyer who held
+    // nothing, which is row 749. The claim path hands back the buyer's own
+    // expired rows before it counts. This test used to assert the refusal: it
+    // pinned waiting for the cron as the rule, which is the defect.
     const stale = new Date(Date.now() - CLAIM_TTL_MS - 1000);
     const { prisma, store } = makePrisma({
       claims: [{ id: "claim-old", couponId: "c1", userId: "u1", sessionId: "s0", expiresAt: stale }],
     });
 
-    const refused = await claimWith({ ...base, prisma, perUserLimit: 1 });
-    expect(refused).toEqual({ ok: false, reason: "per-user" });
+    const claimed = await claimWith({ ...base, prisma, perUserLimit: 1 });
+
+    expect(claimed.ok).toBe(true);
+    // The expired row is gone, its use went back, and this checkout holds the
+    // one use the limit allows.
+    expect(store.claims.map((row) => row.sessionId)).toEqual(["s1"]);
     expect(store.usages[0].count).toBe(1);
 
-    // The sweep is what gives it back, and then the use is free again.
-    await sweepExpiredCouponClaims({ prisma });
-    expect(store.usages[0].count).toBe(0);
+    // The cron sweep that runs afterwards finds nothing to hand back twice.
+    expect(await sweepExpiredCouponClaims({ prisma })).toBe(0);
+    expect(store.usages[0].count).toBe(1);
+  });
 
-    const afterSweep = await claimWith({ ...base, prisma, perUserLimit: 1 });
-    expect(afterSweep.ok).toBe(true);
+  it("leaves a live claim alone when it hands back the buyer's expired ones", async () => {
+    // Only rows whose expiry has passed go back. A live claim is a use the buyer
+    // holds right now, and handing it back would let the same code be spent on
+    // two checkouts at once.
+    const stale = new Date(Date.now() - CLAIM_TTL_MS - 1000);
+    const live = new Date(Date.now() + CLAIM_TTL_MS);
+    const { prisma, store } = makePrisma({
+      claims: [
+        { id: "claim-old", couponId: "c1", userId: "u1", sessionId: "s0", expiresAt: stale },
+        { id: "claim-live", couponId: "c1", userId: "u1", sessionId: "s-live", expiresAt: live },
+      ],
+    });
+
+    const claimed = await claimWith({ ...base, prisma, perUserLimit: 3 });
+
+    expect(claimed.ok).toBe(true);
+    expect(store.claims.map((row) => row.sessionId).sort()).toEqual(["s-live", "s1"]);
+    // Two held uses: the live claim and this one.
+    expect(store.usages[0].count).toBe(2);
+  });
+
+  it("does not hand back another buyer's expired claim", async () => {
+    // The sweep here is narrowed to one buyer. Without that filter it would
+    // delete other buyers' rows for the code and move their allowances.
+    const stale = new Date(Date.now() - CLAIM_TTL_MS - 1000);
+    const { prisma, store } = makePrisma({
+      claims: [{ id: "claim-u2", couponId: "c1", userId: "u2", sessionId: "s-other", expiresAt: stale }],
+    });
+
+    const claimed = await claimWith({ ...base, prisma, perUserLimit: 1 });
+
+    expect(claimed.ok).toBe(true);
+    expect(store.claims.some((row) => row.sessionId === "s-other")).toBe(true);
   });
 
   it("does not count the replaced checkout against the buyer who is replacing it", async () => {
@@ -255,10 +290,11 @@ describe("claimCouponForCheckout", () => {
     // the buyer and the next conditional update was the only thing that refused.
     // Both read countHeldCouponUses now, so the answer no longer depends on which
     // of the two the checkout reaches.
-    const stale = new Date(Date.now() - CLAIM_TTL_MS - 1000);
-    const { prisma, store } = makePrisma({
-      claims: [{ id: "claim-old", couponId: "c1", userId: "u1", sessionId: "s0", expiresAt: stale }],
-    });
+    //
+    // The holding here is a redemption, not an expired claim: the claim path now
+    // hands the buyer's expired rows back before either reader runs, so an
+    // expired row no longer reaches this decision at all.
+    const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
     store.usages.push({ couponId: "c1", userId: "u1", count: 0 });
 
     const result = await claimWith({ ...base, prisma, perUserLimit: 1 });
