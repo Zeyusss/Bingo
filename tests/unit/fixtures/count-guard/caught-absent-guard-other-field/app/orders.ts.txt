@@ -1,0 +1,12 @@
+// The where requires refundOwedMinor to be absent, but the write sets the
+// status. A miss leaves the status transition unrecorded, which is exactly what
+// rule A exists to catch: the guard has to name the field the write changes.
+export const settle = async (tx: any, orderId: string) => {
+  await tx.orders.updateMany({
+    where: {
+      id: orderId,
+      OR: [{ refundOwedMinor: null }, { refundOwedMinor: { isSet: false } }],
+    },
+    data: { refundStatus: "refunded" },
+  });
+};

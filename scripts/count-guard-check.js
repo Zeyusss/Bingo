@@ -756,6 +756,50 @@ function readWhere(masked, code, open) {
   return { readable: true, guarded: false };
 }
 
+// `F: { isSet: false }` or `F: { notIn: [...] }`: the write is saying the field
+// was never set, or is not in a set it is moving the field out of. Both are
+// first-writer-wins conditions on a fact.
+//
+// A bare `F: null` is not one of them, and the difference is not pedantry.
+// Prisma's `isSet: false` means the field was never written; `null` means it
+// holds null, which something may have put there deliberately. A lock is the
+// case that shows why: a lease is released by setting its field to null, so
+// `where: { lockedAt: null }, data: { lockedAt: now }` is a claim, and a miss
+// means somebody else holds it. The code that ignores that count carries on
+// without the lock, which is the loss rule A exists to catch.
+function isAbsenceCondition(value) {
+  const text = normalise(value);
+  if (/^\{\s*isSet\s*:\s*false\s*\}$/.test(text)) return true;
+  if (/^\{\s*notIn\s*:/.test(text)) return true;
+  return false;
+}
+
+// The fields a where requires to be absent or outside a set, at any depth under
+// AND, OR or NOT. These are the fields a write may compare-and-set on: a zero
+// match says the field already holds the value the write would have put there.
+function absentGuards(masked, code, open, into = []) {
+  for (const entry of objectEntries(masked, code, open)) {
+    if (entry.key === null) continue;
+    if (/^(AND|OR|NOT)$/.test(entry.key)) {
+      const at = entry.valueAt;
+      if (at < 0) continue;
+      if (masked[at] === "[") {
+        for (const [start] of topLevelSpans(masked, at)) {
+          let inner = start;
+          while (inner < masked.length && /\s/.test(masked[inner])) inner++;
+          if (masked[inner] === "{") absentGuards(masked, code, inner, into);
+        }
+      } else if (masked[at] === "{") {
+        absentGuards(masked, code, at, into);
+      }
+      continue;
+    }
+    if (SELECTOR_KEY.test(entry.key)) continue;
+    if (isAbsenceCondition(entry.value)) into.push(entry.key);
+  }
+  return into;
+}
+
 function readData(masked, code, open) {
   const entries = objectEntries(masked, code, open);
   if (entries.length === 0) return { readable: true, state: false };
@@ -1218,6 +1262,32 @@ function scanFile(relative, source, findings, state = []) {
 
     if (PLURAL.has(method)) {
       if (readsCount(code, close + 1, scope.end, assigned ? assigned[1] : null, destructured)) continue;
+      // A write that requires the field it sets to be absent, or to be outside
+      // a set it is moving the field out of, is a compare-and-set: a zero match
+      // means the field already holds the value this write would have put
+      // there. The transition is done, not lost, and there is no count to read.
+      // The guard has to name the field the data sets; a guard on some other
+      // field leaves the write this one makes unrecorded, and stays a finding.
+      const absent =
+        whereEntry && whereEntry.valueAt >= 0 && masked[whereEntry.valueAt] === "{"
+          ? absentGuards(masked, code, whereEntry.valueAt)
+          : [];
+      // Only a field the write puts a value into counts. Clearing a field
+      // (`deletedAt: null`) is not the transition this write makes, and a write
+      // that clears the very field its where requires to be absent says nothing
+      // about whether its own change landed.
+      const setFields =
+        dataEntry && dataEntry.valueAt >= 0 && masked[dataEntry.valueAt] === "{"
+          ? objectEntries(masked, code, dataEntry.valueAt)
+              .filter(
+                (entry) =>
+                  entry.key !== null &&
+                  !isAbsenceCondition(entry.value) &&
+                  normalise(entry.value) !== "null"
+              )
+              .map((entry) => entry.key)
+          : [];
+      if (absent.some((field) => setFields.includes(field))) continue;
       findings.push({
         rule: "A",
         file: relative,

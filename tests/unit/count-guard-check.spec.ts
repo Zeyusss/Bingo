@@ -52,6 +52,29 @@ describe("the guarded-write check", () => {
     expect(findings[0].line).toBe(4);
   });
 
+  it("accepts a conditional write filtered on the field it sets being absent", () => {
+    const { findings } = run("out-of-scope-absent-guard");
+    expect(findings).toHaveLength(0);
+  });
+
+  it("still reports an absent-field guard that does not name the field being written", () => {
+    const { findings } = run("caught-absent-guard-other-field");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("A");
+  });
+
+  it("still reports a guard that lists the states the field may be in", () => {
+    const { findings } = run("caught-state-guard-in-list");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("A");
+  });
+
+  it("still reports a write that only clears the field its guard requires to be absent", () => {
+    const { findings } = run("caught-absent-guard-clears-field");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("A");
+  });
+
   it("does not let a log line stand in for reading the count", () => {
     const { findings } = run("caught-count-in-log");
     expect(findings).toHaveLength(1);

@@ -1,0 +1,9 @@
+// The guard names the field it sets, but as a list of states it may currently
+// be in. A miss means the row was in some other state, not that the transition
+// this write makes had already happened.
+export const settle = async (tx: any, orderId: string) => {
+  await tx.orders.updateMany({
+    where: { id: orderId, refundStatus: { in: ["manual"] } },
+    data: { refundStatus: "refunded" },
+  });
+};

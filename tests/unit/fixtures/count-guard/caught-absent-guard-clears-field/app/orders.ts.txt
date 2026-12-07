@@ -1,0 +1,13 @@
+// The where requires deletedAt to be absent and the write only clears it. That
+// is not a compare-and-set on the transition this write makes - isDeleted is
+// the field being changed - so a miss is still a silently lost un-hide.
+export const restore = async (prisma: any, shopId: string) => {
+  await prisma.products.updateMany({
+    where: {
+      shopId,
+      isDeleted: true,
+      OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+    },
+    data: { isDeleted: false, deletedAt: null },
+  });
+};

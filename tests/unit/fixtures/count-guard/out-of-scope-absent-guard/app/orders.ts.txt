@@ -1,0 +1,32 @@
+// Rule A, the two shapes #820 introduced, both correctly guarded.
+//
+// The first is a conditional write filtered on the field being absent: a zero
+// match means another path already recorded the amount, which is the outcome
+// this write wants. The second ANDs a guard onto its where and writes the very
+// field that guard constrains, so a zero match means the row is already in the
+// state being written. Neither has a count to read, and neither is a lost
+// transition.
+export const settle = async (tx: any, orderId: string, owedMinor: number) => {
+  await tx.orders.updateMany({
+    where: {
+      id: orderId,
+      OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
+    },
+    data: { refundedMinor: owedMinor },
+  });
+
+  return tx.orders.updateMany({
+    where: {
+      id: orderId,
+      AND: [
+        {
+          OR: [
+            { refundStatus: { notIn: ["refunded", "disputed"] } },
+            { refundStatus: { isSet: false } },
+          ],
+        },
+      ],
+    },
+    data: { refundStatus: "refunded", refundNote: null },
+  });
+};
