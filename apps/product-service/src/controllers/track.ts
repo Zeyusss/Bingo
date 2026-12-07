@@ -120,26 +120,28 @@ export const trackEvent = async (req: any, res: Response) => {
   // recommendation service would learn from it (row 528: the same class as 138,
   // a subject a client can claim instead of an action).
   if (event.productId) {
-    let shopId: string | null = null;
+    let product: { shopId: string | null } | null | undefined;
     try {
-      const product = await prisma.products.findUnique({
+      product = await prisma.products.findUnique({
         where: { id: event.productId },
         select: { shopId: true },
       });
-      shopId = product?.shopId ?? null;
     } catch {
-      // A malformed id is the same answer as a missing product, and neither is
-      // worth a 500 to a fire-and-forget beacon.
-      shopId = null;
+      // The read itself failed - a malformed id, or the store being unreachable.
+      // That is not evidence the product does not exist, and a beacon is
+      // fire-and-forget: the event is still recorded, just with no shop.
+      product = undefined;
     }
-    if (!shopId) {
+    if (product === null) {
       return res.status(400).json({
         status: "error",
         message: "That product does not exist, so the event was not recorded.",
         code: "unknown_product",
       });
     }
-    event.shopId = shopId;
+    // undefined means "could not tell", null means "no such product".
+    const shopId = product?.shopId ?? null;
+    if (shopId) event.shopId = shopId;
   } else if (body.action === "shop_visit") {
     // A shop_visit names a shop and carries no product, so there is nothing here
     // to check the name against; the field is still accepted and still validated.
