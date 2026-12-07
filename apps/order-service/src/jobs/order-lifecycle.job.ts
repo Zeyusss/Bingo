@@ -1140,10 +1140,16 @@ export const settlePendingRefund = async (
       where: { id: order.id, refundStatus: 'pending' },
       data: { refundStatus: 'refunded', refundedMinor: orderTotalMinor(order.total) },
     });
-    deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
+      //
+      // The log belongs inside this block for the same reason: it is the only
+      // record that a refund settled at the provider was reconciled here, and a
+      // miss means this run reconciled nothing - another writer moved the order
+      // off "pending" between the read and this write. A wrong log leaves no
+      // trace of being wrong, so it follows the count like the notice does.
+      deps.logger.info(`[order-lifecycle] Reconciled refund for order ${order.id}: refunded at the provider.`);
       await notifyBuyer('refunded');
     }
     return { state: 'refunded' };

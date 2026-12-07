@@ -177,7 +177,10 @@ const settleDeps = (overrides: any = {}) => ({
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   },
-  refundAlreadyIssued: jest.fn().mockResolvedValue(false),
+  // The answer the provider gives, not a boolean: settlePendingRefund switches on
+  // all six values, and a double that resolves false never reaches the branch
+  // where the provider already paid the refund out.
+  refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
   refundStateAtProvider: jest.fn().mockResolvedValue("none"),
   processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "issued" }),
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
@@ -211,6 +214,44 @@ describe("row 596: settlePendingRefund reads the count of the write that records
     expect(result.state).toBe("refunded");
     expect(deps.prisma.notifications.create).toHaveBeenCalledTimes(1);
     expect(deps.prisma.notifications.create.mock.calls[0][0].data.title).toBe("Your refund was issued");
+  });
+});
+
+describe("row 596, second half: the reconciled-refund log follows the same count", () => {
+  // The branch where the provider already paid the refund out and only the status
+  // write was lost. Its log is the only record that a provider-side refund was
+  // reconciled, so it sits inside the count like the buyer's notice does.
+  const reconciledDeps = () =>
+    settleDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue("succeeded"),
+    });
+
+  it("does not log a reconciliation this run did not write", async () => {
+    // The assertion that carries the behaviour: no "Reconciled refund" line, and
+    // no buyer notice either - the row belongs to whoever moved it.
+    const deps = reconciledDeps();
+    deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await settlePendingRefund(refundOrder(), deps);
+
+    expect(result.state).toBe("refunded");
+    expect(deps.logger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining("Reconciled refund"),
+    );
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("logs it when the write landed", async () => {
+    const deps = reconciledDeps();
+    deps.prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    await settlePendingRefund(refundOrder(), deps);
+
+    expect(deps.logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("Reconciled refund for order order-1"),
+    );
+    expect(deps.prisma.notifications.create).toHaveBeenCalledTimes(1);
   });
 });
 
