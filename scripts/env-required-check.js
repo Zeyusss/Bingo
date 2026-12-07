@@ -188,7 +188,7 @@ function isRealDestination(literal) {
   const text = String(literal).trim();
   if (/^[^\s@"']+@[^\s@"']+\.[A-Za-z]{2,}$/.test(text)) return true;
   if (/^https?:\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(text)) return true;
-  if (/^[A-Za-z0-9_\-+.\/=]{20,}$/.test(text) && /\d/.test(text) && /[A-Za-z]/.test(text)) return true;
+  if (/^[A-Za-z0-9_\-+./=]{20,}$/.test(text) && /\d/.test(text) && /[A-Za-z]/.test(text)) return true;
   return false;
 }
 
