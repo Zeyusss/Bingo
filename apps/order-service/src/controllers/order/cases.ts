@@ -903,8 +903,16 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           note: req.body?.note ? String(req.body.note).slice(0, 1000) : null,
         },
       });
+      // The mark goes in with the reopen, the way the open path takes it. A reopen
+      // that committed and then failed to freeze left an open case whose order had
+      // no mark, so the refund and cancel paths could pay out a case an admin had
+      // just reopened. Nothing repaired it: the sweep's missing-freeze query reads
+      // the case's own fundsFrozenAt, a released case keeps that stamp, and so the
+      // sweep never selects a reopened case. The state lasted until a person
+      // noticed. If the freeze throws now, the reopen rolls back with it and the
+      // case stays the decided case the admin read.
+      await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now, tx });
     });
-    await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now });
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
     if (error?.code === "CASE_MONEY_OUT") {
