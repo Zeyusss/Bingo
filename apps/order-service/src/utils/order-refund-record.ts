@@ -28,6 +28,16 @@ export const orderTotalMinor = (total?: number | null): number =>
 export const refundRecord = (refunded: boolean, total?: number | null) => ({
   refundStatus: refunded ? "refunded" : "pending",
   refundedMinor: orderTotalMinor(total),
+  // A settled refund ends the reservation and the story around it: the committed
+  // amount a case or the queue held (refundOwedMinor) and the note explaining why
+  // the refund was waiting are both about a refund that is no longer waiting, and
+  // the note is operator copy that can name a provider error. Left on the row they
+  // outlive the refund and read as current on every surface that shows them.
+  //
+  // Only the settled write clears them. A "pending" row is still in the queue,
+  // where refundOwedMinor is the amount a person pays and refundNote is why it is
+  // there, so clearing on that arm would change what a settle click pays out.
+  ...(refunded ? { refundOwedMinor: null, refundNote: null } : {}),
 });
 
 /**
