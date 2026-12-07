@@ -13,12 +13,30 @@ name: Master flows alert
 # conclusion on master other than success. It opens one issue per run and
 # comments on that issue if the same run is reported twice.
 #
+# `workflow_dispatch` exists so the issue-opening path can be proven without
+# waiting for a real failure and without breaking master to manufacture one. It
+# takes a run id and the conclusion the caller believes that run had, reads the
+# run's real conclusion from the API, and refuses unless they agree and the real
+# conclusion is not `success` - so the test entry point cannot invent an alert
+# for a run that passed. The issue it opens says it came from a manual dispatch,
+# so a test alert stays distinguishable from a real one in the tracker.
+#
 # No secret: it uses the workflow's own token with `issues: write`.
 
 on:
   workflow_run:
     workflows: ["E2E flows"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID of an E2E flows run on master whose conclusion is not success"
+        required: true
+        type: string
+      conclusion:
+        description: "The conclusion you believe that run had (cancelled, failure, timed_out, ...)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -27,18 +45,55 @@ permissions:
 jobs:
   alert:
     if: >-
-      github.event.workflow_run.head_branch == 'master' &&
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.head_branch == 'master' &&
       github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.conclusion != 'success'
+      github.event.workflow_run.conclusion != 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@v7
         with:
           script: |
-            const run = context.payload.workflow_run;
+            const manual = context.eventName === 'workflow_dispatch';
+            let run;
+            if (manual) {
+              const input = context.payload.inputs || {};
+              const runId = Number(input.run_id);
+              if (!Number.isInteger(runId) || runId <= 0) {
+                core.setFailed(`run_id "${input.run_id}" is not a run id`);
+                return;
+              }
+              const response = await github.rest.actions.getWorkflowRun({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: runId,
+              });
+              run = response.data;
+              // The dispatch must not be able to invent an alert for a run that
+              // passed, or for a run whose real outcome is not what was passed:
+              // the run's own conclusion is the only one that is reported.
+              if (run.conclusion === 'success' || run.status !== 'completed') {
+                core.setFailed(`run ${runId} finished ${run.status}/${run.conclusion}; this alert is only for a completed run that is not a success`);
+                return;
+              }
+              if (String(run.conclusion) !== String(input.conclusion)) {
+                core.setFailed(`run ${runId} concluded "${run.conclusion}", not "${input.conclusion}"`);
+                return;
+              }
+              if (run.name !== 'E2E flows' || run.head_branch !== 'master') {
+                core.setFailed(`run ${runId} is "${run.name}" on "${run.head_branch}", not E2E flows on master`);
+                return;
+              }
+            } else {
+              run = context.payload.workflow_run;
+            }
+
             const short = run.head_sha.slice(0, 8);
             const title = `master E2E flows ${run.conclusion} on ${short}`;
             const body = [
+              manual
+                ? `**This issue came from a manual dispatch of this workflow, not from a run finishing.** It was fired to prove the alert path can write an issue; the run below really did finish \`${run.conclusion}\`.`
+                : null,
               `The \`E2E flows\` run on master for \`${run.head_sha}\` finished **${run.conclusion}**, so this commit has no passing smoke run: the paid order, its cancellation and the refund were not confirmed.`,
               ``,
               `- run: ${run.html_url}`,
@@ -46,7 +101,7 @@ jobs:
               `- commit: ${run.head_sha}`,
               ``,
               `A cancelled run is not a failure and not a pass: it usually means a newer push to master superseded this one in the \`E2E flows\` concurrency group. Re-run it from the run page, or push a follow-up commit, so this sha gets a finished run.`,
-            ].join('\n');
+            ].filter((line) => line !== null).join('\n');
             const issues = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
