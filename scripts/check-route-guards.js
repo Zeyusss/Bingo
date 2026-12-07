@@ -1192,6 +1192,25 @@ function checkRouteGuards(
     }
   });
 
+  // A route whose only guard is the internal token is public in practice. The
+  // gateway stamps x-internal-service-token on every request it proxies
+  // (apps/api-gateway/src/main.ts:174 and :286), so anyone who can reach the
+  // gateway arrives at such a route already holding a valid token, and the token
+  // says where the request came from, never who sent it. The app-wide
+  // `app.use(checkInternalToken)` in each service is the edge gate and is exactly
+  // right - this rule reads per-route middleware only, so it cannot fire on that.
+  for (const route of routes) {
+    if (route.base) continue;
+    const middleware = route.middleware ?? [];
+    if (!middleware.includes("checkInternalToken")) continue;
+    if (route.guards.length > 0) continue;
+    violations.push({
+      rule: "internal-token-only",
+      route,
+      message: `${route.method} ${route.path} is guarded by checkInternalToken alone, which every request through the gateway already satisfies; put a session guard in front of the handler - isAuthenticated, isAdmin, isSeller, isUser or hasUserAccount - because the internal token says where the request came from, not who sent it`,
+    });
+  }
+
   // A GET that writes. `originBackstop` passes GET whatever the Origin
   // (STATE_CHANGING_METHODS excludes it by design), so a read that changes state
   // has to answer for itself: it carries `requireBrowserOrigin`, or it sits in the

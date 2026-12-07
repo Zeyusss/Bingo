@@ -101,6 +101,29 @@ describe("the services row 484 brought under the CSRF rule", () => {
   });
 });
 
+// Row 522: a route mounted with checkInternalToken alone is reachable by anyone
+// who can reach the gateway, because the gateway stamps the token on every
+// proxied request - so the token says the request came through us, never who
+// sent it. No route has this shape today, which is why the row stays open: the
+// rule makes the first one that appears fail here instead of passing silently.
+describe("a route whose only guard is the internal token", () => {
+  it("fails, and names the rule", () => {
+    expect(fixtureRules("internal-token-only")).toContain("internal-token-only");
+  });
+
+  it("passes once a session guard is in front of it", () => {
+    expect(fixtureRules("internal-token-with-session")).not.toContain("internal-token-only");
+  });
+
+  it("does not fire on the services' app-wide edge gate", () => {
+    // app.use(checkInternalToken) in each service's main.ts is the edge gate and
+    // is correct there; only a per-route mount with nothing else in front of it
+    // is the defect, so the real tree must produce none of these.
+    const { violations } = checkRouteGuards();
+    expect(violations.filter((v) => v.rule === "internal-token-only")).toEqual([]);
+  });
+});
+
 describe("route guards", () => {
   it("gives every handler the guard its path and method imply", () => {
     const { routes, violations } = checkRouteGuards();
