@@ -1155,9 +1155,6 @@ export const createPaymentSession = async (
         couponId: couponForCheckout.id,
         userId,
         perUserLimit: couponForCheckout.perUserLimit,
-        ownSessions: [sessionId, existingSessionId].filter(
-          (id): id is string => Boolean(id),
-        ),
       });
     }
 

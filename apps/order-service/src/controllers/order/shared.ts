@@ -9,7 +9,7 @@ import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent, takeFirstCouponUse } from "../../utils/coupon-data";
-import { releaseCouponClaim } from "../../utils/coupon-claim";
+import { releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { refundRecord } from "../../utils/order-refund-record";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
@@ -725,12 +725,24 @@ export const completeOrders = async (
             // The checkout held a use for this session; the money arrived, so
             // the claim becomes the redemption. Same transaction, so there is no
             // moment when both exist and the buyer is never counted twice.
-            if (order.sessionId) {
-              await tx.coupon_claims.deleteMany({ where: { sessionId: order.sessionId } });
-            }
+            const removedClaim = order.sessionId
+              ? await tx.coupon_claims.deleteMany({ where: { sessionId: order.sessionId } })
+              : null;
             await tx.coupon_redemptions.create({
               data: { couponId, userId, orderId: order.id },
             });
+            if (removedClaim && Number(removedClaim.count ?? 0) === 0) {
+              // The claim was already gone. Its session expired, the sweep
+              // removed the row and handed its use back, and the money landed
+              // after that - so the delete above removed nothing and the
+              // redemption below is a use the ledger never counted. The buyer
+              // did receive the discount, so take the use again: every
+              // redemption consumed exactly one use whether its claim was live
+              // or already returned. Without this the count stays low for good,
+              // because the seed only runs when the document does not exist and
+              // this buyer's does.
+              await retakeCouponUse({ prisma: tx, couponId, userId });
+            }
           } else if (!couponDataError) {
             // Not a data error and not counted: the compare-and-set lost, which
             // means another writer moved this code's count in the same instant.

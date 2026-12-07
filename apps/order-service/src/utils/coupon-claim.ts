@@ -77,25 +77,36 @@ const takeUserUse = async ({
  * rather than an aborted transaction: the loser of a race finds the winner's
  * document and its next conditional update decides. In here it is idempotent.
  *
- * The seed is what the buyer already holds - their redemption rows plus the
- * claims still live, minus this checkout's own sessions - so a buyer with
- * history is not handed a fresh allowance the first time they claim after this
- * ships.
+ * The seed is what the buyer already holds - their redemption rows plus every
+ * claim row, live or expired - so a buyer with history is not handed a fresh
+ * allowance the first time they claim after this ships.
+ *
+ * Every claim counts, not only the live ones, because the give-back counts every
+ * row it deletes. A claim that expired before this seed never counted as live,
+ * and the sweep still hands a use back when it removes that row; the give-back
+ * holds a claim row and no record of what the seed decided, so the seed is the
+ * side that has to agree with it. Counting live claims only here and giving back
+ * every row there leaves the stored count one low per expired row, and the
+ * per-user limit then fails open.
+ *
+ * All claims cannot count a use twice: the completion path deletes the claim and
+ * writes the redemption in one transaction (completeOrders in shared.ts), so no
+ * claim row survives alongside its redemption row.
+ *
+ * This checkout's own sessions are not subtracted either: a claim this checkout
+ * holds is a row the give-back would count if the checkout ended, so taking it
+ * off here would put the seed and the give-back back out of step.
  */
 export const ensureCouponUsageDocument = async ({
   prisma,
   couponId,
   userId,
   perUserLimit,
-  ownSessions = [],
-  now = Date.now(),
 }: {
   prisma: any;
   couponId: string;
   userId: string;
   perUserLimit?: number | null;
-  ownSessions?: string[];
-  now?: number;
 }): Promise<void> => {
   if (perUserLimit == null || !userId) return;
   const existing = await prisma.coupon_user_usage.findUnique({
@@ -106,14 +117,7 @@ export const ensureCouponUsageDocument = async ({
 
   const [redeemed, held] = await Promise.all([
     prisma.coupon_redemptions.count({ where: { couponId, userId } }),
-    prisma.coupon_claims.count({
-      where: {
-        couponId,
-        userId,
-        ...liveBefore(now),
-        ...(ownSessions.length ? { NOT: { sessionId: { in: ownSessions } } } : {}),
-      },
-    }),
+    prisma.coupon_claims.count({ where: { couponId, userId } }),
   ]);
   try {
     await prisma.coupon_user_usage.create({
@@ -152,9 +156,11 @@ export const giveBackCouponUse = async ({
 };
 
 /**
- * Takes a use back without a claim, for the one path that puts a redemption row
- * back: undoing a cancellation. The restored row is a use the buyer holds, so
- * the allowance has to show it or the same code can be spent on that very order.
+ * Takes a use back without a claim, for the two paths that write a redemption
+ * row with no claim in hand: undoing a cancellation, and a payment that lands
+ * after the sweep has already returned the claim's use. Either way the row is a
+ * use the buyer holds, so the allowance has to show it or the same code can be
+ * spent on that very order.
  *
  * Unconditional and no insert: an absent document is seeded from the rows the
  * next time the buyer claims, and the row this call follows is already one of
@@ -314,20 +320,6 @@ export const releaseCouponClaim = async ({
   if (Number(removed?.count ?? 0) > 0 && claim) {
     await giveBackCouponUse({ prisma, couponId: claim.couponId, userId: claim.userId });
   }
-  return Number(removed?.count ?? 0);
-};
-
-// The money arrived: the claim becomes the redemption the caller writes in the
-// same transaction, so there is no moment when both exist. The use is spent,
-// not given back, so the allowance is left where it is.
-export const convertCouponClaim = async ({
-  prisma,
-  sessionId,
-}: {
-  prisma: any;
-  sessionId: string;
-}): Promise<number> => {
-  const removed = await prisma.coupon_claims.deleteMany({ where: { sessionId } });
   return Number(removed?.count ?? 0);
 };
 

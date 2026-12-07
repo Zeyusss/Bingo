@@ -25,6 +25,7 @@ jest.mock("@packages/libs/prisma", () => ({
     discount_codes: { findUnique: jest.fn(), updateMany: jest.fn() },
     coupon_redemptions: { count: jest.fn(), create: jest.fn() },
     coupon_claims: { deleteMany: jest.fn() },
+    coupon_user_usage: { updateMany: jest.fn() },
     productAnalytics: { upsert: jest.fn().mockResolvedValue({}) },
     userAnalytics: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(), update: jest.fn() },
     shops: { findMany: jest.fn().mockResolvedValue([]) },
@@ -82,6 +83,7 @@ beforeEach(() => {
   db.coupon_redemptions.count.mockResolvedValue(0);
   db.coupon_redemptions.create.mockResolvedValue({});
   db.coupon_claims.deleteMany.mockResolvedValue({ count: 1 });
+  db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
   db.shops.findMany.mockResolvedValue([{ id: "shop-1", sellerId: "seller-1" }]);
 });
 
@@ -204,5 +206,54 @@ describe("a coupon row written before usedCount existed", () => {
     expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
       expect.stringContaining("run scripts/backfill-legacy-defaults.mjs"),
     );
+  });
+});
+
+describe("a claim the sweep returned before the money arrived", () => {
+  it("takes the use again, so the count carries the redemption it writes", async () => {
+    const state = { usedCount: 0, maxUses: null, perUserLimit: 1 };
+    couponRow(state);
+    // The claim expired, the sweep removed the row and handed its use back, and
+    // the payment landed after that: there is no claim left to delete. The buyer
+    // did receive the discount, so the redemption has to be paid for in the
+    // count - otherwise the count stays one low for good, because the seed only
+    // runs when the document does not exist.
+    db.coupon_claims.deleteMany.mockResolvedValue({ count: 0 });
+
+    const completed = await complete(order({ sessionId: "session-a" }));
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+    expect(db.coupon_user_usage.updateMany).toHaveBeenCalledWith({
+      where: { couponId: "d1", userId: "buyer-1" },
+      data: { count: { increment: 1 } },
+    });
+  });
+
+  it("leaves the count alone while the claim is still there", async () => {
+    // The ordinary path: the claim is deleted here and the use it held becomes
+    // the redemption. Nothing is taken back, or the buyer would be charged twice
+    // for one use.
+    const state = { usedCount: 0, maxUses: null, perUserLimit: 1 };
+    couponRow(state);
+    db.coupon_claims.deleteMany.mockResolvedValue({ count: 1 });
+
+    await complete(order({ sessionId: "session-a" }));
+
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+    expect(db.coupon_user_usage.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("takes nothing when the order has no session to convert", async () => {
+    // No session means no claim was ever written for this order, so there is
+    // nothing to give back or take again; the redemption row is the seed's to
+    // count.
+    const state = { usedCount: 0, maxUses: null, perUserLimit: 1 };
+    couponRow(state);
+
+    await complete(order());
+
+    expect(db.coupon_claims.deleteMany).not.toHaveBeenCalled();
+    expect(db.coupon_user_usage.updateMany).not.toHaveBeenCalled();
   });
 });
