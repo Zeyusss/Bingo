@@ -446,6 +446,9 @@ describe("the refund queue table", () => {
       })
     );
     expect(html).toContain("break-words");
+    // The hint is what the wrapping rests on: without it a long address breaks
+    // mid-character again, and this case is the one that should notice.
+    expect(html).toContain("<wbr/>");
   });
 
   it("says the queue is empty, and says so differently when it could not be read", () => {
