@@ -33,6 +33,20 @@ import { useQuery as useReactQuery } from "@tanstack/react-query";
 export const isSellerRow = (entity: any): boolean =>
   !!entity && (entity.role === "seller" || !entity.role);
 
+// An address is one long word. Break it at the @ first and only fall back to
+// a break inside a part when that part alone is wider than the cell, so a
+// narrow card does not split "example.test" down the middle.
+const wrappableEmail = (email: string) => {
+  const at = (email || "").lastIndexOf("@");
+  if (at < 1 || at === email.length - 1) return email;
+  return (
+    <>
+      {email.slice(0, at)}
+      <wbr />@{email.slice(at + 1)}
+    </>
+  );
+};
+
 const UsersPage = () => {
   const [showHelpModal, setShowHelpModal] = useState(false);
 
@@ -614,6 +628,13 @@ const UsersPage = () => {
         </div>
       </div>
 
+      {/* Both boxes narrow the list to one kind of row rather than adding a kind
+          to it: deleted accounts are hidden until "Only Deleted" is ticked, and
+          blocked accounts are already in the default list (the API does not
+          filter them out, and the Status column shows them), so ticking "Only
+          Blocked" is how an admin asks "who is blocked?". The labels say "Only"
+          because "Show" read as "add these to the list", which is not what
+          either box does. */}
       <div className="flex items-center gap-4 mb-2">
         <div className="flex items-center gap-2">
           <input
@@ -623,7 +644,7 @@ const UsersPage = () => {
             id="show-deleted-toggle"
           />
           <label htmlFor="show-deleted-toggle" className="text-sm">
-            Show Deleted
+            Only Deleted
           </label>
         </div>
         <div className="flex items-center gap-2">
@@ -634,7 +655,7 @@ const UsersPage = () => {
             id="show-blocked-toggle"
           />
           <label htmlFor="show-blocked-toggle" className="text-sm">
-            Show Blocked
+            Only Blocked
           </label>
         </div>
       </div>
@@ -675,11 +696,11 @@ const UsersPage = () => {
                   <TableRow key={entity.id}>
                     <TableCell>
                       <div>
-                        <div className="font-medium text-gray-900">
+                        <div className="font-medium text-gray-900 break-words">
                           {entity.name}
                         </div>
-                        <div className="text-sm text-gray-500">
-                          {entity.email}
+                        <div className="text-sm text-gray-500 [overflow-wrap:anywhere]">
+                          {wrappableEmail(entity.email)}
                         </div>
                       </div>
                     </TableCell>
@@ -718,7 +739,8 @@ const UsersPage = () => {
                       </span>
                     </TableCell>
                     <TableCell className="text-right">
-                      <div className="flex items-center justify-end space-x-2">
+                      {/* The four controls are about 224px wide on one line. Below roughly 1240px the card cannot give them that and still leave the user column room for an address, so the cluster wraps instead of pushing the buttons past the right edge. Above that width the cluster stays on one line; a long address can still break onto a second line, so those rows can sit taller than they did before this change. */}
+                      <div className="flex items-center justify-end gap-2 max-[1240px]:grid max-[1240px]:grid-cols-2 max-[1240px]:justify-items-end">
                         <Button
                           variant="ghost"
                           size="sm"
