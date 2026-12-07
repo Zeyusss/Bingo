@@ -244,6 +244,56 @@ const CSRF_SCOPED_FILES = [
   "apps/product-service/src/routes/abandoned-cart.routes.ts",
 ];
 
+// Row 485: the register above is a list of files this rule reads, and a write in
+// a file that is not on it used to be skipped in silence - the file mounted, the
+// route shipped, and the run stayed green. The register grows one service at a
+// time, so the gap was always a file somebody had not added yet, and nothing said
+// so. A write in an unlisted file now fails the run: either the file joins the
+// register and its writes are read, or the exact route is recorded below as one
+// no browser session reaches.
+const CSRF_WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
+
+// Writes outside the register that carry no cookie to ride, by exact route, with
+// the reason. An entry that stops matching a write fails the run, so this cannot
+// outlive the thing it describes.
+const CSRF_NO_COOKIE_WRITES = new Map([
+  [
+    "POST /order/api/create-order",
+    "the Stripe webhook: createOrder authenticates it with stripe-signature over the raw body, and it is mounted before checkInternalToken, so no browser session reaches it",
+  ],
+]);
+
+// The writes this rule cannot see.
+const unscopedWrites = (routes, scoped = CSRF_SCOPED_FILES, exempt = CSRF_NO_COOKIE_WRITES) => {
+  const violations = [];
+  for (const route of routes) {
+    if (!CSRF_WRITE_METHODS.includes(route.method)) continue;
+    if (scoped.includes(route.file)) continue;
+    const labelled = `${route.method} ${route.path}`;
+    if (exempt.has(labelled)) continue;
+    violations.push({
+      rule: "csrf-unscoped-write",
+      route,
+      message: `${labelled} is a write in ${route.file}, which is not in CSRF_SCOPED_FILES, so no CSRF rule reads it; add the file to the register, or record in CSRF_NO_COOKIE_WRITES why this write carries no cookie to ride`,
+    });
+  }
+  return violations;
+};
+
+// And the exemptions that no longer describe a write.
+const deadCsrfExemptions = (routes, exempt = CSRF_NO_COOKIE_WRITES) => {
+  const seen = new Set(
+    routes.filter((r) => CSRF_WRITE_METHODS.includes(r.method)).map((r) => `${r.method} ${r.path}`),
+  );
+  return [...exempt.keys()]
+    .filter((labelled) => !seen.has(labelled))
+    .map((labelled) => ({
+      rule: "dead-csrf-exemption",
+      route: { file: "CSRF_NO_COOKIE_WRITES", line: 0, method: "", path: "" },
+      message: `${labelled} is exempt from the CSRF rules but no write matches it; delete the entry`,
+    }));
+};
+
 // The checks that actually verify something, by exact name.
 const CSRF_CHECKS = ["userCsrf", "sellerCsrf", "adminCsrf", "anyCsrf"];
 const CSRF_ISSUER = /^issueCsrfCookie\b/;
@@ -1378,6 +1428,13 @@ function checkRouteGuards(
     }
   });
 
+  // 2c. Every write is read by the CSRF rules above, or says why it needs none.
+  //     The per-route rule only reads the files in the register, so on its own a
+  //     new route file ships its writes unread. The fixture trees are excluded for
+  //     the same reason the per-route rule excludes them: their paths are copies of
+  //     this repo's, not files the register is about.
+  if (root === ROOT) violations.push(...unscopedWrites(routes), ...deadCsrfExemptions(routes));
+
   // 5. Every ALLOWED entry must still describe a route that exists.
   allowed.forEach((entry, i) => {
     if (!usedAllow.has(i)) {
@@ -1459,6 +1516,10 @@ function checkNotFoundHandlers(root = ROOT) {
 
 module.exports = {
   entryProblems,
+  unscopedWrites,
+  deadCsrfExemptions,
+  CSRF_SCOPED_FILES,
+  CSRF_NO_COOKIE_WRITES,
   carriesLimiter,
   gatewayLimiterMounts,
   limiterProblems,
