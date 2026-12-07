@@ -1476,6 +1476,34 @@ function scanFile(relative, source, findings, helpers = new Map()) {
     const gap = declared ? before.slice(declared.index) : "";
     const assigned = declared && !gap.includes(";") && !gap.includes("=>") ? [null, declared[1]] : null;
     const destructured = /(?:const|let|var)\s*\{[^}]*\bcount\b[^}]*\}\s*=\s*(?:await\s+)?$/.test(before);
+    // The same result kept through an array destructure:
+    //   const [, , restoredProducts, stillHidden] = await prisma.$transaction([...])
+    // The name holding this write's result is the one at the write's own position
+    // in the array literal. Comments between the elements are stripped first,
+    // because a comment there would otherwise be read as an element's text.
+    let arrayName = null;
+    {
+      // A comment block can sit between the array's `[` and this write, so this
+      // window is wider than the declaration window above.
+      const bare = code.slice(Math.max(0, at - 4000), at).replace(/\/\/[^\n]*/g, "");
+      const open = /(?:const|let|var)\s*\[([^\]]*)\]\s*=\s*(?:await\s+)?[\w$.]+\s*\(\s*\[/g;
+      let m;
+      let last = null;
+      while ((m = open.exec(bare))) last = m;
+      if (last) {
+        const after = bare.slice(last.index + last[0].length);
+        let depth = 0;
+        let position = 0;
+        for (const c of after) {
+          if (c === "(" || c === "[" || c === "{") depth++;
+          else if (c === ")" || c === "]" || c === "}") depth--;
+          else if (c === "," && depth === 0) position++;
+        }
+        const names = last[1].split(",").map((n) => n.trim());
+        const name = names[position];
+        if (name && /^[\w$]+$/.test(name)) arrayName = name;
+      }
+    }
     const unreadable =
       (where.readable ? "" : "the where clause is not an object literal, a variable, or a helper this reader can follow") ||
       (data.readable ? "" : "the data is not an object literal, a variable, a helper call, or a ternary of those") ||
@@ -1483,8 +1511,11 @@ function scanFile(relative, source, findings, helpers = new Map()) {
 
     if (PLURAL.has(method)) {
       const varName = assigned ? assigned[1] : null;
+      // The array form reuses the object form's read test on the name at this
+      // write's position, so the two cannot drift apart.
+      if (arrayName && readsCount(code, close + 1, scope.end, arrayName, false)) continue;
       if (readsCount(code, close + 1, scope.end, varName, destructured)) continue;
-      if (!varName && !destructured && returnedCountRead(masked, code, lines, at, close)) continue;
+      if (!varName && !arrayName && !destructured && returnedCountRead(masked, code, lines, at, close)) continue;
       findings.push({
         rule: "A",
         file: relative,
