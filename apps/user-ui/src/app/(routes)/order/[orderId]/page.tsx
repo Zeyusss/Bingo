@@ -7,6 +7,8 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderAfterCancel, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { caseCashRefundLineFor } from "@packages/utils/refund-copy";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
@@ -45,6 +47,11 @@ const page = () => {
   // request is the record of asking; the case, if one opens, comes later.
   const [helpRequest, setHelpRequest] = useState<any>(null);
   const [caseOpen, setCaseOpen] = useState<any>(null);
+  // A cash order's money is described on its case row and nowhere else:
+  // refundStatusOf answers null for a cash order on purpose, because the dispute
+  // cancel records a "manual" row on an order nothing was ever paid for. The case
+  // row is read alongside that guard rather than the guard being loosened.
+  const [orderCase, setOrderCase] = useState<any>(null);
   const [helpForm, setHelpForm] = useState<null | { type: string; message: string }>(null);
 
   // A failed read leaves the button as it was rather than inventing a state: the
@@ -65,14 +72,43 @@ const page = () => {
     };
   }, [orderId, reloadKey]);
 
+  const cashOrder = order ? isCashOnDelivery(order.paymentMethod) : false;
+  useEffect(() => {
+    // Only a cash order needs this: a card order's own refundStatus is the line,
+    // and a case read on every order page would be a request whose answer nothing
+    // prints.
+    if (!cashOrder) {
+      setOrderCase(null);
+      return;
+    }
+    let cancelled = false;
+    axiosInstance
+      .get(`/order/api/cases/${orderId}`)
+      .then((res) => {
+        if (!cancelled) setOrderCase(res.data?.case ?? null);
+      })
+      // A 404 is the ordinary answer - most cash orders never open a case - and a
+      // failed read leaves the page as it was rather than inventing a money line.
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId, reloadKey, cashOrder]);
+
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
   // Null unless this order is cancelled, was paid online, and carries a refund
   // state worth telling the buyer about.
   const refundState = order ? refundStatusOf(order) : null;
+  // The case row's state in the cash voice, for the order refundStatusOf
+  // deliberately says nothing about. Read through the copy module's map so this
+  // page and the case page cannot describe the same money two ways.
+  const cashRefundLine = cashOrder ? caseCashRefundLineFor(orderCase?.refundStatus) : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and
-  // says nothing about money that never came back.
+  // says nothing about money that never came back. It is a caveat under the line
+  // above, never a replacement for it: a buyer who does have a refund state still
+  // has to learn that something failed to record.
   const refundFailure = order ? refundFailedLine(order) : null;
   // Null unless a card attempt on this order failed and the order is still
   // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
@@ -605,7 +641,14 @@ const page = () => {
           <span className="font-semibold">{paid ? "Total Paid" : "Order total"}</span>{" "}
           <span className="font-medium">{formatEgp(order.total)}</span>
         </p>
-        {refundState && (
+        {cashRefundLine ? (
+          // A cash order: the case row is the only place its refund is described,
+          // and the sentence is the copy module's, not a second one written here.
+          <p>
+            <span className="font-semibold">Refund:</span>{" "}
+            <span className="font-medium">{cashRefundLine}</span>
+          </p>
+        ) : refundState ? (
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">
@@ -621,8 +664,8 @@ const page = () => {
               )}
             </span>
           </p>
-        )}
-        {refundFailure && !refundState && (
+        ) : null}
+        {refundFailure && (
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{refundFailure}</span>
