@@ -4618,6 +4618,25 @@ export const cancelOrder = async (
             // and totalSales but not the code, so a buyer whose refund failed
             // kept a one-time code the cancel had already given back.
             for (const row of releasedRedemptions) {
+              // A second undo must not write a second row for the same use: the
+              // per-user limit counts rows, so two of them let the buyer spend one
+              // code twice. coupon_redemptions has no unique key on
+              // (orderId, userId), so nothing in the schema refuses it (row 698);
+              // this read is the guard and that index is the fix. The row and the
+              // counter are written in the same transaction, so a row that is
+              // already there means an earlier undo also counted its use - which
+              // is why this skips the counter and the allowance as well, not just
+              // the insert.
+              const alreadyThere = await tx.coupon_redemptions.findFirst({
+                where: { orderId: order.id, userId: order.userId, couponId: row.couponId },
+                select: { id: true },
+              });
+              if (alreadyThere) {
+                logger.warning(
+                  `Undoing the cancellation of order ${order.id}: the redemption row for coupon ${order.couponCode ?? row.couponId} (${row.couponId}) was already there, so no second row was written and its use was not counted again. Path: redemption row already present.`,
+                );
+                continue;
+              }
               const code = await tx.discount_codes.findUnique({
                 where: { id: row.couponId },
                 select: { usedCount: true, maxUses: true },
