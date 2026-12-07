@@ -23,6 +23,30 @@ type RegisteredJob = { task?: ScheduledTask; running: number; expression: string
 const jobs = new Map<string, RegisteredJob>();
 
 /**
+ * True when the expression fixes which hour of the day it runs at, so the clock it
+ * is read on decides when the job runs. An every-third-hour step in the hour field
+ * counts: that is three specific hours a day, not every hour. A cadence - an
+ * every-quarter-hour step, or a pinned minute with a wildcard hour - does not.
+ *
+ * Deliberately the same rule as fixedHour() in scripts/check-job-timezones.js,
+ * which enforces it over the source tree from the CLI. Two expressions of one
+ * rule drift, and the drift is invisible until the day they disagree about a job
+ * that matters, so a test asserts the two agree on every registration in the
+ * tree rather than trusting this comment.
+ */
+export const fixesAnHour = (expression: string): boolean => {
+  const fields = expression.trim().split(/\s+/);
+  if (fields.length < 5) return false;
+  const hour = fields[1];
+  return (
+    /^\d+$/.test(hour) ||
+    /^\d+(,\d+)+$/.test(hour) ||
+    /^\d+-\d+$/.test(hour) ||
+    /^\*\/\d+$/.test(hour)
+  );
+};
+
+/**
  * Registers a cron and remembers it, so shutdown can stop the schedule and tell
  * whether a run was still going. Use this instead of cron.schedule.
  *
@@ -43,6 +67,22 @@ export const scheduleJob = (
   handler: (context?: unknown) => unknown,
   options: { timezone?: string; noOverlap?: boolean } = {},
 ): ScheduledTask => {
+  // A job scheduled at a fixed hour runs on whatever clock node-cron reads the
+  // expression in, which is the process timezone: the container's, which nothing
+  // in this repo pins. Naming the zone is the only thing that records the intent,
+  // and the scan in scripts/check-job-timezones.js can only read a literal in the
+  // source - it cannot see a cron passed as a constant, which is exactly the case
+  // this throw is here for. Fail at registration, not at 3am on the wrong hour.
+  if (fixesAnHour(expression) && !options.timezone) {
+    throw new Error(
+      `scheduleJob("${name}") runs at a fixed hour on an unnamed clock: ${expression}. ` +
+        'Pass the clock as the fourth argument, { timezone: "UTC" } or the zone the job is meant to run on. ' +
+        'node-cron reads the expression in the process timezone, which is the container\'s and nothing here pins it, ' +
+        'so without it the hour is whatever the base image happens to be set to. ' +
+        "scripts/check-job-timezones.js enforces the same rule over the source tree.",
+    );
+  }
+
   const job: RegisteredJob = { running: 0, expression };
 
   const tracked = async (context?: unknown) => {

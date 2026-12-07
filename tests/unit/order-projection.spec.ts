@@ -159,6 +159,7 @@ const BUYER_KEYS = [
   "deliveryStatus",
   "discountAmount",
   "estimatedDeliveryAt",
+  "estimatedDeliverySource",
   "id",
   "items",
   "paymentMethod",
@@ -274,10 +275,22 @@ describe("the order a buyer gets", () => {
       "isDeleted",
       "shippingAddressSnapshot",
       "products",
-      "estimatedDeliverySource",
     ]) {
       expect(keys).not.toContain(internal);
     }
+  });
+
+  // The field this list used to carry. It was a snapshot of the projection as it
+  // stood - the column existed and no screen read it, so leaving it out of every
+  // response was the narrowest choice available - rather than a decision argued
+  // for on its own. It is now part of the contract: the date cannot be shown
+  // without saying who promised it, so the field is in the line view and this
+  // assertion replaces the one that kept it out.
+  it("carries who promised the delivery date, beside the date", async () => {
+    const order = await runDetail("user");
+
+    expect(order.estimatedDeliverySource).toBe("seller");
+    expect(order.estimatedDeliveryAt).toEqual(new Date("2026-12-12T00:00:00Z"));
   });
 
   // The promise the seller made, on the page the buyer reads it on. Nothing
@@ -366,15 +379,111 @@ describe("the buyer's order list", () => {
     expect(select).not.toHaveProperty("needsReconciliationAt");
   });
 
+  it("carries the source of the promise, and null when nobody recorded one", async () => {
+    // A refunded order still carries the promise it was given: the source travels
+    // with the date so a screen can tell a seller's promise from a platform
+    // constant without a second read.
+    db.orders.findMany.mockResolvedValue([{ ...fullOrderRow(), refundStatus: "refunded" }]);
+    let orders = await runList();
+    expect(orders[0].refundStatus).toBe("refunded");
+    expect(orders[0].estimatedDeliverySource).toBe("seller");
+
+    // An order written before the column existed. It is null, not an empty
+    // string: a page that read "" as a value would show a source it does not
+    // have, where null is the absence the screens are told to expect.
+    db.orders.findMany.mockResolvedValue([{ ...fullOrderRow(), estimatedDeliverySource: null }]);
+    orders = await runList();
+    expect(orders[0].estimatedDeliverySource).toBeNull();
+
+    // The type cannot hold that distinction on Mongo - String? forbids only a
+    // non-string - so the read normalises: an empty string and a value outside
+    // the three literals both come back as null, which is what a writer doing
+    // `req.body.source ?? ""` would otherwise turn into a value on the page.
+    for (const written of ["", "SELLER", "platform-default"]) {
+      db.orders.findMany.mockResolvedValue([
+        { ...fullOrderRow(), estimatedDeliverySource: written },
+      ]);
+      orders = await runList();
+      expect({ written, source: orders[0].estimatedDeliverySource }).toEqual({
+        written,
+        source: null,
+      });
+    }
+
+    // And the three the column documents pass through unchanged.
+    for (const written of ["platform_default", "seller", "admin_override"]) {
+      db.orders.findMany.mockResolvedValue([
+        { ...fullOrderRow(), estimatedDeliverySource: written },
+      ]);
+      orders = await runList();
+      expect(orders[0].estimatedDeliverySource).toBe(written);
+    }
+  });
+
   // A row handed back wider than the select must still leave as the select,
   // which is what fails if the handler goes back to spreading the whole row.
   it("sends exactly the list fields even when the row is wider", async () => {
     const orders = await runList();
 
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "id", "paymentMethod", "refundStatus", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundStatus", "sessionId", "status", "total"].sort(),
     );
   });
+});
+
+// The other four responses a line goes out on. A normaliser applied at two of
+// five sites is a claim about the code that is not true: the seller's list, the
+// admin's list and the dashboard's recent orders spread the same line view, and a
+// value nobody documented has to read as absence on each of them.
+describe("the staff lists normalise the source too", () => {
+  const runSellerList = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await getSellerOrders({ seller: { id: "seller-1" }, query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  const runAdminList = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    db.orders.count.mockResolvedValue(1);
+    await getAdminOrders({ query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  const runRecent = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await getRecentOrders({ query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  for (const [name, run] of [
+    ["the seller's list", runSellerList],
+    ["the admin's list", runAdminList],
+    ["the admin's recent orders", runRecent],
+  ] as const) {
+    it(`reads an undocumented value as absence on ${name}`, async () => {
+      db.orders.findMany.mockResolvedValue([{ ...fullOrderRow(), estimatedDeliverySource: "SELLER" }]);
+
+      const orders = await run();
+
+      expect(orders[0].estimatedDeliverySource).toBeNull();
+    });
+
+    it(`carries the documented value on ${name}`, async () => {
+      db.orders.findMany.mockResolvedValue([
+        { ...fullOrderRow(), estimatedDeliverySource: "admin_override" },
+      ]);
+
+      const orders = await run();
+
+      expect(orders[0].estimatedDeliverySource).toBe("admin_override");
+    });
+  }
 });
 
 describe("the projection itself", () => {
@@ -401,6 +510,7 @@ describe("the projection itself", () => {
       "createdAt",
       "paymentMethod",
       "refundStatus",
+      "estimatedDeliverySource",
       "sessionId",
     ]) {
       expect(list).toHaveProperty(key, true);
@@ -415,6 +525,7 @@ const LINE_KEYS = [
   "deliveryStatus",
   "discountAmount",
   "estimatedDeliveryAt",
+  "estimatedDeliverySource",
   "id",
   "paymentMethod",
   "refundStatus",
