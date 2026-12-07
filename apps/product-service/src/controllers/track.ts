@@ -1,5 +1,6 @@
 import { Response } from "express";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
+import { BEACON_ACTIONS } from "@packages/utils/beacon-actions";
 import prisma from "@packages/libs/prisma";
 
 // Actions the storefront sends.
@@ -12,19 +13,13 @@ import prisma from "@packages/libs/prisma";
 // service records a purchase when an order completes, from the order it just
 // committed (`shared.ts`, after the claim transaction), so nothing is lost by
 // refusing it here - and accepting it counted the same sale twice.
-const ALLOWED_ACTIONS = new Set([
-  "add_to_cart",
-  "remove_from_cart",
-  "update_cart_quantity",
-  "add_to_wishlist",
-  "remove_from_wishlist",
-  "product_view",
-  "shop_visit",
-  "cart",
-  "wishlist",
-  "liked",
-  "chat",
-]);
+// Row 878. The list itself lives in packages/utils/beacon-actions.ts, because the
+// kafka consumer has to agree with it: it accepts what this endpoint accepts and
+// records something for each of them, or says in writing that it records nothing.
+// Two literals here and there is how update_cart_quantity came to be accepted at the
+// door and dropped in silence. `purchase` is still not one of them, for the reason
+// above.
+export const ALLOWED_ACTIONS = new Set<string>(BEACON_ACTIONS);
 
 const MAX_FIELD_LENGTH = 200;
 const WINDOW_MS = 60 * 1000;

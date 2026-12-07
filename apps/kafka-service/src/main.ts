@@ -9,6 +9,11 @@ import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { ANALYTICS_ORIGIN_FIELD } from "@packages/utils/user-analytics-actions";
 import {
+  RECORDED_ACTIONS,
+  isIgnoredAction,
+  isRecordedAction,
+} from "@packages/utils/beacon-actions";
+import {
   updateUserAnalytics,
   updateShopAnalytics,
   countsAsShopTraffic,
@@ -239,15 +244,17 @@ const eventQueue: QueuedEvent[] = [];
 // one case it exists for, while disconnect raced the commit.
 let inFlight: Promise<void> | null = null;
 
-const validActions = [
-  "add_to_wishlist",
-  "add_to_cart",
-  "product_view",
-  "remove_from_cart",
-  "remove_from_wishlist",
-  // "purchase" is not a beacon action: the order service records a purchase
-  // when an order completes, so this consumer has nothing to add for one.
-];
+// Row 878. The vocabulary is the beacon's own list (packages/utils/beacon-actions.ts)
+// minus the shop visit, which the branch below handles. It used to be a second
+// literal written by hand, and the two drifted: the beacon accepted
+// update_cart_quantity, the storefront posts it on every quantity change, and this
+// list had no entry for it - so the event was dropped in silence.
+//
+// "purchase" is still not a beacon action: the order service records a purchase when
+// an order completes, so this consumer has nothing to add for one.
+export const validActions: string[] = RECORDED_ACTIONS.filter(
+  (action) => action !== "shop_visit",
+);
 
 // One event's writes, as the batch retries them. Both handlers throw now
 // (analytics.service.ts, row 137): they used to catch their own errors and
@@ -257,7 +264,22 @@ const applyEvent = async (event: any) => {
     await updateShopAnalytics(event);
     return;
   }
-  if (!event.action || !validActions.includes(event.action)) return;
+  if (!event.action) return;
+  if (!isRecordedAction(event.action)) {
+    // Row 878. The beacon accepts an action this consumer has no rule for, and this
+    // used to be a bare return: the event was accepted at the door, produced to the
+    // topic, committed past and never written, with nothing anywhere to say so. An
+    // action on the beacon's deliberate no-op list is that decision and stays quiet;
+    // anything else is drift between the two lists, and one line names it so the next
+    // beacon action cannot go silent.
+    if (!isIgnoredAction(event.action)) {
+      console.warn(
+        `[kafka-service] the beacon accepts the action ${event.action} and this consumer has no rule for it, so nothing was recorded for that event (row 878):`,
+        event,
+      );
+    }
+    return;
+  }
   await updateUserAnalytics(event);
   // A product view is shop traffic as well as product traffic (row 860): the
   // beacon carries the shopId and this branch used to drop it, so a shop whose
