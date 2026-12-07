@@ -622,16 +622,28 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
         ) {
           // The cart reminder already went out recently; this one would be the
           // second email about one cart. Mark it handled so the job stops
-          // looking at it, without claiming an email we did not send.
-          await prisma.orders
+          // looking at it, without claiming an email we did not send. The count
+          // is read because the two outcomes are different: a row this run
+          // marked is one the next run skips, and a row another run already
+          // marked is one it skips anyway - and a mark that failed leaves the
+          // order in front of the next run, which is where the duplicate comes
+          // from.
+          const markedHandled = await prisma.orders
             .updateMany({
               where: { id: order.id, AND: [unset('recoveryEmailSentAt')] },
               data: { recoveryEmailSentAt: new Date() },
             })
-            .catch((markError: any) =>
-              logger.error(`[order-lifecycle] Could not mark order ${order.id} as handled after the cart reminder already went out; the next run may email the same cart again: ${markError}`),
-            );
-          logger.info(`[order-lifecycle] Skipped recovery email for order ${order.id}: the cart reminder already went out.`);
+            .catch((markError: any) => {
+              logger.error(
+                `[order-lifecycle] Could not mark order ${order.id} as handled after the cart reminder already went out; the next run may email the same cart again: ${markError}`,
+              );
+              return null;
+            });
+          if (markedHandled?.count === 1) {
+            logger.info(`[order-lifecycle] Skipped recovery email for order ${order.id}: the cart reminder already went out, and the order is marked so no later run looks at it again.`);
+          } else if (markedHandled?.count === 0) {
+            logger.info(`[order-lifecycle] Skipped recovery email for order ${order.id}: the cart reminder already went out and another run had already marked the order handled.`);
+          }
           continue;
         }
 
@@ -691,10 +703,28 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
           continue;
         }
 
-        await prisma.orders.update({
-          where: { id: order.id },
-          data: { recoveryEmailSentAt: new Date() },
-        });
+        // The email is out; the stamp is what stops a second one, so whether it
+        // landed is read rather than assumed. An update that matches no row
+        // throws, and a send whose stamp was lost puts the same cart in front of
+        // the next run.
+        const stamped = await prisma.orders
+          .updateMany({
+            where: { id: order.id },
+            data: { recoveryEmailSentAt: new Date() },
+          })
+          .catch((stampError: any) => {
+            logger.error(
+              `[order-lifecycle] Recovery email for order ${order.id} was sent but could not be stamped, so the next run may email the same cart again: ${stampError}`,
+            );
+            return null;
+          });
+        if (stamped && stamped.count === 0) {
+          // Nothing was stamped because the order is gone. The email went to a
+          // buyer whose order no longer exists, and no later run can repeat it.
+          logger.info(
+            `[order-lifecycle] Recovery email for order ${order.id} was sent, but the order no longer exists, so there was nothing to stamp.`,
+          );
+        }
 
         // Tell the cart reminder's own marker too, so it does not send the
         // same email a few hours later.
@@ -780,15 +810,30 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
               // The stamp is only there to stop a second reminder; if the
               // notification never landed, put it back so the next run tries
               // again. Otherwise the buyer is auto-confirmed at day 7 without
-              // ever being asked.
-              await prisma.orders
+              // ever being asked. The count says which of the two happened: a
+              // rollback that matched no row has nothing to roll back (the
+              // auto-confirm only claims a Pending order, so a row that is no
+              // longer Pending will not be confirmed unasked), and a rollback
+              // that failed leaves the stamp in place and needs a person.
+              const rolledBack = await prisma.orders
                 .updateMany({
                   where: { id: order.id, status: 'Pending' },
                   data: { deliveryConfirmReminderSentAt: null },
                 })
-                .catch((rollbackError: any) =>
-                  logger.error(`[order-lifecycle] Receipt reminder for COD order ${order.id} failed and its stamp could not be rolled back; the buyer may be auto-confirmed at day 7 without being asked: ${rollbackError}`),
+                .catch((rollbackError: any) => {
+                  logger.error(
+                    `[order-lifecycle] Receipt reminder for COD order ${order.id} failed and its stamp could not be rolled back; the buyer may be auto-confirmed at day 7 without being asked: ${rollbackError}`,
+                  );
+                  return null;
+                });
+              if (rolledBack && rolledBack.count === 0) {
+                logger.info(
+                  `[order-lifecycle] Receipt reminder for COD order ${order.id} failed; the order is no longer Pending, so the day-7 auto-confirm will not reach it and there is nothing to roll back.`,
                 );
+              }
+              if (!rolledBack) {
+                await alertReceiptReminderLost(order.id);
+              }
               logger.error(`[order-lifecycle] Receipt reminder for COD order ${order.id} failed; will retry next run: ${notifyError}`);
             }
           }
@@ -862,6 +907,37 @@ export const alertRefundJobFailure = async (message: string) => {
     logger.info(`[order-lifecycle] Told admin ${adminUser.id}: ${REFUND_JOB_ALERT_TITLE}.`);
   } catch (notifyError) {
     logger.error(`[order-lifecycle] Could not alert the admin about the refund job: ${notifyError}`);
+  }
+};
+
+// The receipt reminder is stamped before it is sent, and its stamp is put back
+// when the notification fails. If that rollback cannot be written the stamp
+// stays: no later run sends the reminder, and at day 7 the order is confirmed
+// without the buyer ever being asked. Nothing in the sweep can repair that - the
+// row no longer says a reminder is owed - so a person has to ask the buyer.
+export const RECEIPT_REMINDER_LOST_TITLE = 'A delivery confirmation was never asked for';
+
+export const alertReceiptReminderLost = async (orderId: string) => {
+  try {
+    const adminUser = await adminRecipient(logger);
+    if (!adminUser) {
+      logger.error(
+        `[order-lifecycle] Order ${orderId}: its receipt reminder never reached the buyer and its stamp could not be rolled back, and no admin account exists to tell. It will be confirmed automatically at day 7.`,
+      );
+      return;
+    }
+    await prisma.notifications.create({
+      data: {
+        title: RECEIPT_REMINDER_LOST_TITLE,
+        message: `Order ${orderId} was delivered, but the message asking the buyer whether it arrived was never sent and the order no longer looks like it owes one. At day 7 it is marked received automatically. Ask the buyer yourself before then.`,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/orders`,
+      },
+    });
+    logger.info(`[order-lifecycle] Told admin ${adminUser.id} that order ${orderId} will be auto-confirmed without the buyer being asked.`);
+  } catch (notifyError) {
+    logger.error(`[order-lifecycle] Could not alert the admin about the lost receipt reminder for order ${orderId}: ${notifyError}`);
   }
 };
 
@@ -1167,13 +1243,28 @@ export const settlePendingRefund = async (
     }
 
     if (result.refunded) {
-      await db.orders.updateMany({
+      const recorded = await db.orders.updateMany({
         where: { id: order.id, refundStatus: 'pending' },
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
         // a later decision pay the order's whole total again.
         data: { refundStatus: 'refunded', refundedMinor: orderTotalMinor(order.total) },
       });
+      // The money moved at the provider; whether this run is the one that records
+      // it is a separate question, and this write is the answer to it. Another
+      // writer moved the order off "pending" between the read and this write, so
+      // nothing here wrote refundedMinor - and a later decision could still pay
+      // the order's whole total again. Telling the buyer "refunded" then
+      // describes a record that does not exist, and the next sweep will not look
+      // again because the row is no longer pending. Whoever moved it owns the
+      // order now, so this run reports a skip and says so instead of claiming a
+      // refund it did not record.
+      if (recorded.count !== 1) {
+        deps.logger.error(
+          `[order-lifecycle] The refund for order ${order.id} was issued at the provider, but the order was no longer "pending" when the refund was recorded, so refundedMinor was not written and the buyer was not told. The row that moved it owns it now; check that it records this refund before a case decides one.`,
+        );
+        return { state: 'skipped' };
+      }
       deps.logger.info(`[order-lifecycle] Retried the refund for order ${order.id}: issued.`);
       await notifyBuyer('refunded');
       return { state: 'refunded' };
