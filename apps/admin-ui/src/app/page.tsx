@@ -63,9 +63,13 @@ const Page = () => {
       const errorMessage =
         (error.response?.data as { message?: string; restricted?: boolean })
           ?.message || "Invalid Credentials";
-      setServerError(errorMessage);
+      // A restricted account gets the dialog below. Repeating the server's
+      // sentence in the banner under the form showed the same thing twice.
       if ((error.response?.data as { restricted?: boolean })?.restricted) {
+        setServerError(null);
         setShowRestrictedModal(true);
+      } else {
+        setServerError(errorMessage);
       }
     },
   });
@@ -114,7 +118,7 @@ const Page = () => {
             <label className="block text-gray-700 mb-1">Email</label>
             <Input
               label=""
-              placeholder="Support@bingo.com"
+              placeholder="you@example.com"
               {...register("email", {
                 required: "Email is required",
                 pattern: {
@@ -217,8 +221,9 @@ const Page = () => {
       >
         <div className="space-y-4">
           <p className="text-gray-700">
-            Your account is currently restricted. Please contact support or the
-            site administration for assistance.
+            Your account is currently restricted. An administrator has to
+            restore access before you can sign in again. The contact form on
+            the site reaches one.
           </p>
           <div className="flex justify-end gap-2">
             <button

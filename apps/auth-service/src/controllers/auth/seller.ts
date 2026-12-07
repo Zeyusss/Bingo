@@ -454,7 +454,7 @@ export const loginSeller = async (
     if (seller.isBlocked || seller.isDeleted) {
       return res.status(403).json({
         message:
-          "Your account is currently restricted. Please contact support or the site administration for assistance.",
+          "Your account is currently restricted. An administrator has to restore access before you can sign in again. The contact form on the site reaches one.",
         restricted: true,
       });
     }
