@@ -314,3 +314,41 @@ describe("row 727: the drain leaves an order whose refund decision is already ma
     }
   });
 });
+
+// Row 725: a claim that matches nothing is not one outcome.
+//
+// The drain takes the row by updating it where status is "held", and a zero count
+// used to be answered as nothing_owed - which reads as success to every caller. A
+// zero can mean the row was already drained, that another drain took it at the
+// same moment, or that the row is not there at all. The first two are success and
+// the third is a fault: the session the caller is settling has lost its record,
+// and answering quietly leaves it that way. The read that tells them apart is the
+// fix.
+describe("row 725: a claim that matches nothing says which nothing it was", () => {
+  it("throws when the obligation it claimed is gone, instead of answering nothing_owed", async () => {
+    const tx = makeTx();
+    tx.refund_obligations.updateMany.mockResolvedValueOnce({ count: 0 });
+    tx.refund_obligations.findUnique
+      .mockResolvedValueOnce({ id: "ob-1", status: "held" })
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" }),
+    ).rejects.toThrow(/refund obligation/i);
+    // And it closed nothing on the way: the claim came first.
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers nothing_owed when another drain already took the claim", async () => {
+    const tx = makeTx();
+    tx.refund_obligations.updateMany.mockResolvedValueOnce({ count: 0 });
+    tx.refund_obligations.findUnique
+      .mockResolvedValueOnce({ id: "ob-1", status: "held" })
+      .mockResolvedValueOnce({ id: "ob-1", status: "drained" });
+
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    expect(r.outcome).toBe("nothing_owed");
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
