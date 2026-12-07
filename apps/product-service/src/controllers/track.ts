@@ -210,7 +210,8 @@ export const trackEvent = async (req: any, res: Response) => {
     // Analytics must never break the page. A dropped event is still a loss, and this
     // is the only place that can say so.
     console.warn(
-      `[product-service] the ${eventCoordinates(event)} event was not published to users-events and is lost:`,
+      "[product-service] the %s event was not published to users-events and is lost:",
+      eventCoordinates(event),
       error,
     );
     return res.status(200).json({ status: "ok" });
