@@ -506,8 +506,12 @@ describe("what the buyer is told about a refund", () => {
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     const notice = prisma.notifications.create.mock.calls[0][0].data;
     expect(notice.title).toBe("Your refund was issued");
+    // This order is cash on delivery, so there is no payment method to issue a
+    // refund to and no statement it would appear on: the sentence the provider
+    // path uses was a false one here, and the hand-payout path is where this money
+    // actually moves.
     expect(notice.message).toBe(
-      "A refund of 80.00 EGP was agreed for this order. The refund has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.",
+      "A refund of 80.00 EGP was agreed for this order. The refund was handed back to you in cash, so there is nothing to wait for on a statement.",
     );
     // A case can agree less than the payment: saying "its payment was refunded"
     // would tell the buyer of a larger order that all of it came back.

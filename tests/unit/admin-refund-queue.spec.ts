@@ -655,6 +655,67 @@ describe("settleManualOrderRefund", () => {
     expect(notice.redirect_link).toBe("/order/o1");
   });
 
+  it("tells the buyer what was handed over, in the amount the payout recorded", async () => {
+    // The hand-payout arm recorded the ledger row and told the buyer nothing, so a
+    // buyer paid in cash learned it from their order page or from asking. The
+    // notice carries the amount on the payout, which can be less than the order's
+    // total: a message without it reads the same for a partial settlement.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      userId: "u1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 500,
+      refundedMinor: 50000,
+      paymentMethod: "cod",
+      paymentIntentId: null,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.receiverId).toBe("u1");
+    expect(notice.title).toBe("Your refund was issued");
+    expect(notice.redirect_link).toBe("/order/o1");
+    // The amount paid, not the order's total.
+    expect(notice.message).toMatch(/400\.00 EGP/);
+    expect(notice.message).not.toMatch(/500\.00 EGP/);
+    // Cash is handed over: a statement and a bank's timeline are a mechanism this
+    // money never went through.
+    expect(notice.message).toMatch(/handed back to you in cash/);
+    expect(notice.message).not.toMatch(/business days/);
+    expect(notice.message).not.toMatch(/statement, depending on your bank/);
+  });
+
+  it("still settles the payout when the buyer's notice cannot be written", async () => {
+    // The money is out. A notice that failed is a message to retry, not a reason to
+    // tell the person clicking that the payout did not happen and have them pay
+    // the buyer twice.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      userId: "u1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "cod",
+      paymentIntentId: null,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    db.notifications.create.mockRejectedValue(new Error("mongo is down"));
+
+    const { res, next } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
+    expect(next).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).toHaveBeenCalledTimes(1);
+  });
+
   it("tells nobody when the write matched no row", async () => {
     // Two people working the same row: the second click reads "manual" and the
     // first has already moved it. Nothing was written, so nothing is announced -
