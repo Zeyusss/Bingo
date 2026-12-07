@@ -205,6 +205,20 @@ export const confirmCashOnDelivery = async (
       // charged on a cash order, so the buyer is asked to try again without it
       // rather than being charged a total they did not agree to.
       if (error instanceof CouponCapReachedError) {
+        // The checkout is over without a sale, so the use it held goes back -
+        // the same give-back the blocked-seller path makes. Without it the
+        // buyer's allowance stays spent on a code we just told them to remove,
+        // and the code reads as one live use against its cap for every other
+        // buyer until the claim expires.
+        try {
+          await releaseCouponClaim({ prisma, sessionId });
+        } catch (releaseError) {
+          console.error(
+            "Could not release the coupon claim of a refused COD session %s; its expiry will:",
+            sessionId,
+            releaseError,
+          );
+        }
         return sendApiError(
           res,
           409,

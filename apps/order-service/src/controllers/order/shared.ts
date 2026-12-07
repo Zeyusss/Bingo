@@ -9,6 +9,7 @@ import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent } from "../../utils/coupon-data";
+import { releaseCouponClaim } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { refundRecord } from "../../utils/order-refund-record";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
@@ -212,6 +213,19 @@ export const handlePaidOrderCannotComplete = async (details: {
   // A repeated webhook finds nothing left to close, so it does not write a
   // second notification or send a second email.
   if (closedCount === 0) return;
+
+  // The session is over without a sale, so the use its checkout held goes back.
+  // Nothing else gives it back on this path: the claim would sit against the
+  // code's cap for every other buyer until it expired, and against the buyer's
+  // own allowance with it. Releasing twice is harmless - the second call finds
+  // no claim and moves no allowance.
+  try {
+    await releaseCouponClaim({ prisma, sessionId: details.sessionId });
+  } catch (error: any) {
+    logger.error(
+      `Could not release the coupon claim of session ${details.sessionId} after a ${refundKey} refusal: ${error?.message || error}`,
+    );
+  }
 
   if (releasedItems.length > 0) {
     await releaseReservation({
