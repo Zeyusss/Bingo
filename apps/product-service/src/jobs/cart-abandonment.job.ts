@@ -1,5 +1,5 @@
 import { scheduleJob } from '@packages/libs/lifecycle';
-import { acquireCronLock } from '@packages/libs/cron-lock';
+import { acquireCronLock, withCronClaim } from '@packages/libs/cron-lock';
 import { sweepOrphanedCartLines } from '../utils/cart-prune';
 import { processAbandonedCarts } from '../services/abandoned-cart.service';
 import prisma from '@packages/libs/prisma';
@@ -79,36 +79,44 @@ const dailyReminderJob = scheduleJob('cart-daily-reminder', '0 10 * * *', async 
 // ===== JOB 2: FOLLOW-UP EMAIL REMINDERS =====
 // Runs every 3 days at 2:00 PM UTC for follow-up emails
 const followUpReminderJob = scheduleJob('cart-followup-reminder', '0 14 */3 * *', async () => {
-  if (!(await acquireCronLock('cart-followup-reminder', 71 * 60 * 60 * 1000))) return;
-  const startTime = Date.now();
-  const jobId = `followup_${Date.now()}`;
-  
-  try {
-    cronAuditLog('followup_reminder', 'started', { jobId }, true);
-    
-    const result = await processAbandonedCarts();
-    const processingTime = Date.now() - startTime;
-    
-    cronAuditLog('followup_reminder', 'completed', {
-      jobId,
-      emailsSent: result.sent,
-      errors: result.errors,
-      processingTimeMs: processingTime
-    }, true);
-    
-    // Critical logging for monitoring
-    if (result.errors > 0) {
-      console.error(`CRITICAL: Follow-up reminder job encountered ${result.errors} errors`);
+  // The claim is given back when this returns, and the TTL is only the backstop
+  // for a replica that dies holding it. It used to be `acquireCronLock`, which
+  // never releases, so the TTL was the only thing that freed the claim - and 71
+  // hours outlives the 24 hours between the 31st and the 1st, which skipped this
+  // job's first run in every 31-day month and its 28th-to-1st run in February.
+  // Repeating a run is safe: `processAbandonedCarts` claims each cart before it
+  // sends, so a second replica's tick finds every cart already claimed.
+  await withCronClaim('cart-followup-reminder', 71 * 60 * 60 * 1000, async () => {
+    const startTime = Date.now();
+    const jobId = `followup_${Date.now()}`;
+
+    try {
+      cronAuditLog('followup_reminder', 'started', { jobId }, true);
+
+      const result = await processAbandonedCarts();
+      const processingTime = Date.now() - startTime;
+
+      cronAuditLog('followup_reminder', 'completed', {
+        jobId,
+        emailsSent: result.sent,
+        errors: result.errors,
+        processingTimeMs: processingTime
+      }, true);
+
+      // Critical logging for monitoring
+      if (result.errors > 0) {
+        console.error(`CRITICAL: Follow-up reminder job encountered ${result.errors} errors`);
+      }
+    } catch (error: any) {
+      const processingTime = Date.now() - startTime;
+      console.error('CRITICAL: Error in follow-up reminder job:', error);
+      cronAuditLog('followup_reminder', 'failed', {
+        jobId,
+        error: error.message,
+        processingTimeMs: processingTime
+      }, false, error.message);
     }
-  } catch (error: any) {
-    const processingTime = Date.now() - startTime;
-    console.error('CRITICAL: Error in follow-up reminder job:', error);
-    cronAuditLog('followup_reminder', 'failed', {
-      jobId,
-      error: error.message,
-      processingTimeMs: processingTime
-    }, false, error.message);
-  }
+  });
 }, {
   timezone: "UTC"
 });
