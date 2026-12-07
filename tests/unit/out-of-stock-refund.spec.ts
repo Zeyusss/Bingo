@@ -9,7 +9,7 @@ jest.mock("@packages/libs/prisma", () => {
   // which statements the guard issues. The rollback test below swaps in an
   // implementation that keeps state and restores it on a throw.
   const client: any = {
-    orders: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }), updateMany: jest.fn() },
+    orders: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     products: { findUnique: jest.fn(), updateMany: jest.fn() },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
