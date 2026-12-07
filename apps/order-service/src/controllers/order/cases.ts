@@ -929,6 +929,13 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
         "The amount this case is holding could not be released from the order, so the case was not reopened. Check the order's refunded total before trying again.",
       );
     }
+    if (error?.code === "CASE_ORDER_HELD") {
+      return sendApiError(
+        res,
+        409,
+        "Another case is open on this order, so this case was not reopened and nothing was changed. Decide or close that case first.",
+      );
+    }
     if (error?.code === "CASE_MOVED") {
       return sendApiError(
         res,
