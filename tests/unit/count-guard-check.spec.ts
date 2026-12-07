@@ -141,6 +141,12 @@ describe("the guarded-write check", () => {
     expect(blind[0].unreadable).toBe("the where clause is not an object literal, a variable, or a helper this reader can follow");
   });
 
+  it("follows a returned count one hop, and only when the caller reads it", () => {
+    expect(run("out-of-scope-count-read-by-caller").findings).toHaveLength(0);
+    expect(run("out-of-scope-transaction-count-read").findings).toHaveLength(0);
+    expect(run("caught-returned-count-ignored").findings).toHaveLength(1);
+  });
+
   it("leaves a write whose count is read and acted on out of scope", () => {
     expect(run("out-of-scope-count-read").findings).toHaveLength(0);
   });

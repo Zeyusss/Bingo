@@ -1,0 +1,12 @@
+// The write is returned from the transaction's callback and the transaction's
+// result is read. The write has no `await` of its own and no declaration of its
+// own, which is why the read was invisible.
+export const settle = async (prisma: any, orderId: string) => {
+  const result = await prisma.$transaction(async (tx: any) => {
+    return tx.orders.updateMany({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    });
+  });
+  if (result.count !== 1) throw new Error("the order moved while it was settled");
+};

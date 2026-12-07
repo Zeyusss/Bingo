@@ -1,0 +1,11 @@
+// The same arrow, and the caller drops the result. Returned is not read: the
+// hop is followed to see whether anybody looks, not assumed.
+export const claimLine = (prisma: any, userId: string, productId: string, qty: number) =>
+  prisma.cart_items.updateMany({
+    where: { userId, productId, quantity: { lte: 10 - qty } },
+    data: { quantity: { increment: qty } },
+  });
+
+export const addLine = async (prisma: any, userId: string, productId: string, qty: number) => {
+  await claimLine(prisma, userId, productId, qty);
+};

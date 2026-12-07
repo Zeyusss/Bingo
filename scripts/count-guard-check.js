@@ -789,6 +789,136 @@ function helperBody(name, helpers, seen = new Set()) {
   return null;
 }
 
+// A write whose result is `return`ed is read by whoever calls the function, one
+// hop out. This follows that hop and no further: the write counts as read when
+// the value it is returned into is assigned to a name whose `.count` is read in
+// the caller's own scope. Anything more indirect stays a finding, because
+// "returned" on its own is not evidence that anybody looked.
+// The name an arrow function is assigned to (`const bumpExistingLine = () => ...`),
+// or null when it is anonymous.
+function arrowName(masked, arrowPos) {
+  let i = arrowPos - 1;
+  while (i >= 0 && /\s/.test(masked[i])) i--;
+  if (masked[i] === ")") {
+    let depth = 0;
+    for (; i >= 0; i--) {
+      if (masked[i] === ")") depth++;
+      else if (masked[i] === "(") {
+        depth--;
+        if (depth === 0) {
+          i--;
+          break;
+        }
+      }
+    }
+  } else {
+    while (i >= 0 && /[\w$]/.test(masked[i])) i--;
+  }
+  while (i >= 0 && /\s/.test(masked[i])) i--;
+  if (i < 0 || masked[i] !== "=") return null;
+  i--;
+  while (i >= 0 && /\s/.test(masked[i])) i--;
+  const end = i + 1;
+  while (i >= 0 && /[\w$]/.test(masked[i])) i--;
+  const name = masked.slice(i + 1, end);
+  if (!name) return null;
+  if (!/(?:const|let|var)\s+$/.test(masked.slice(Math.max(0, i - 10), i + 1))) return null;
+  return name;
+}
+
+function returnedCountRead(masked, code, lines, at, close) {
+  const gapStart = Math.max(
+    masked.lastIndexOf(";", at),
+    masked.lastIndexOf("{", at),
+    masked.lastIndexOf("}", at)
+  );
+  const gap = masked.slice(gapStart + 1, at);
+  // `return <write>` hands the result out; so does an arrow written with the
+  // write as its body, which returns it without the keyword.
+  if (!/\breturn\b/.test(gap) && !/=>\s*$/.test(gap)) return false;
+
+  const receivers = [];
+  // The function the return sits in: the nearest `=>` above it, else the nearest
+  // named declaration.
+  let arrow = -1;
+  if (/=>\s*$/.test(gap)) {
+    arrow = masked.lastIndexOf("=>", at);
+    const name = arrow >= 0 ? arrowName(masked, arrow) : null;
+    if (name) {
+      const pattern = new RegExp(
+        "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + name.replace(/\$/g, "\\$") + "\\s*\\(",
+        "g"
+      );
+      let m;
+      while ((m = pattern.exec(masked))) {
+        const callerScope = enclosingFunction(masked, lines, lineIndex(code)(m.index + m[0].length) - 1, m.index + m[0].length);
+        if (readsCount(code, m.index + m[0].length, callerScope.end, m[1], false)) return true;
+      }
+      return false;
+    }
+  }
+  {
+    let depth = 0;
+    for (let i = at; i >= 0; i--) {
+      const c = masked[i];
+      if (c === ")" || c === "]" || c === "}") depth++;
+      else if (c === "(" || c === "[" || c === "{") {
+        if (depth > 0) {
+          depth--;
+          continue;
+        }
+        // The brace that opens an arrow's body: the arrow is what returns.
+        if (c === "{") {
+          let j = i - 1;
+          while (j >= 0 && /\s/.test(masked[j])) j--;
+          if (j >= 1 && masked.startsWith("=>", j - 1)) arrow = j - 1;
+        }
+        break;
+      }
+    }
+  }
+
+  if (arrow >= 0) {
+    // The arrow is an argument of a call: the receiver is the name that call's
+    // result is assigned to.
+    let open = -1;
+    let depth = 0;
+    for (let i = arrow - 1; i >= 0; i--) {
+      const c = masked[i];
+      if (c === ")" || c === "]" || c === "}") depth++;
+      else if (c === "(" || c === "[" || c === "{") {
+        if (depth === 0) {
+          open = i;
+          break;
+        }
+        depth--;
+      }
+    }
+    if (open > 0) {
+      const before = masked.slice(Math.max(0, open - 240), open);
+      const m = before.match(/(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?[\w$.\s]+$/);
+      if (m) receivers.push({ name: m[1], from: open });
+    }
+  }
+
+  // A named function: whoever calls it and keeps the result.
+  const scope = enclosingFunction(masked, lines, lineIndex(code)(at) - 1, at);
+  if (!receivers.length && scope.name && scope.name !== "<top level>") {
+    const pattern = new RegExp(
+      "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + scope.name.replace(/\$/g, "\\$") + "\\s*\\(",
+      "g"
+    );
+    let m;
+    while ((m = pattern.exec(masked))) receivers.push({ name: m[1], from: m.index + m[0].length });
+  }
+
+  for (const receiver of receivers) {
+    const callerScope = enclosingFunction(masked, lines, lineIndex(code)(receiver.from) - 1, receiver.from);
+    if (readsCount(code, receiver.from, callerScope.end, receiver.name, false)) return true;
+  }
+  return false;
+}
+
 // What a where or a data side says, following the three shapes above.
 function readShape(masked, code, at, kind, helpers, depth = 0, loose = false) {
   while (at >= 0 && at < masked.length && /\s/.test(masked[at])) at++;
@@ -1214,7 +1344,9 @@ function scanFile(relative, source, findings, helpers = new Map()) {
       null;
 
     if (PLURAL.has(method)) {
-      if (readsCount(code, close + 1, scope.end, assigned ? assigned[1] : null, destructured)) continue;
+      const varName = assigned ? assigned[1] : null;
+      if (readsCount(code, close + 1, scope.end, varName, destructured)) continue;
+      if (!varName && !destructured && returnedCountRead(masked, code, lines, at, close)) continue;
       findings.push({
         rule: "A",
         file: relative,
@@ -1395,6 +1527,7 @@ module.exports = {
   collectAliases,
   enclosingFunction,
   readsCount,
+  returnedCountRead,
   swallowingCatch,
   blankStrings,
   normalise,
