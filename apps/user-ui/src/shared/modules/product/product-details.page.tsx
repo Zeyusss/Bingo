@@ -600,7 +600,17 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                   </div>
                   <div className="flex items-center space-x-2">
                     <Package size={16} />
-                    <span>7 Days Returns</span>
+                    {/* No window and no guarantee (row 219). This line said "7 Days
+                        Returns", hardcoded, reading no product field. Nothing
+                        implements seven days: the case rule the order service
+                        enforces is 30 days from the estimated delivery date
+                        (case-rules.ts), the product's own column defaults to 14 and
+                        no API can set it, and the buyer policy says 180 days while
+                        also telling the buyer each seller sets their own policy.
+                        Row 221 owns which of those is the real number, so this line
+                        names the route that exists until that is decided - the same
+                        sentence the cart's payment panel carries. */}
+                    <span>Returns and refunds are decided case by case by our team.</span>
                   </div>
                 </div>
               </details>
