@@ -91,7 +91,6 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
 }));
 
-import prisma from "@packages/libs/prisma";
 import { settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
 
 // A cash refund is handed over; a card refund appears on a statement. Both the
@@ -100,7 +99,6 @@ import { settlePendingRefund } from "../../apps/order-service/src/utils/settle-p
 // their refund and then told to watch a statement for 5 to 10 business days -
 // an instruction that cannot be followed, because there is no provider and no
 // statement. The money is owed either way; only the route was misdescribed.
-const mdb = prisma as any;
 
 describe("a cash order is told about cash", () => {
   beforeEach(() => jest.clearAllMocks());
