@@ -2049,7 +2049,7 @@ export const getSellerOrders = async (
     res.status(200).json({
       success: true,
       orders: orders.map((order: any) => ({
-        ...pickFields(order, orderLineView("seller")),
+        ...orderResponse(order, orderLineView("seller")),
         user: pickSellerBuyer(order.user),
         items: order.items.map((item: any) => pickFields(item, orderItemView("seller"))),
       })),
@@ -2083,6 +2083,13 @@ const ORDER_LINE_VIEW = {
   // The date the buyer was promised. Read by the buyer's order page, so the
   // promise is visible rather than implied.
   estimatedDeliveryAt: true,
+  // Who promised it: platform_default | seller | admin_override. The date alone
+  // cannot say whether it is a seller's promise or a constant this platform
+  // picked, and the column's own comment says a constant must never read to a
+  // buyer as the seller's promise - so the two travel together, to all three
+  // audiences. Null on an order written before the column existed, which is an
+  // absence to be shown as "not recorded", never as a value.
+  estimatedDeliverySource: true,
   total: true,
   discountAmount: true,
   createdAt: true,
@@ -2129,6 +2136,26 @@ const ORDER_INTERNAL_FIELDS = {
   couponCode: true,
   shippingAddressSnapshot: true,
 } as const;
+
+// Who promised the delivery date. `String?` on Mongo enforces null versus string
+// and nothing else, so "" is legal at the boundary: one writer assigns from a
+// ternary of these three literals today, and a second writer doing
+// `req.body.source ?? ""` would keep every assertion green while an absence
+// became a value a screen could print. Normalising at the read means no page can
+// see that whatever a writer does, and an unrecognised value reads as "not
+// recorded" rather than as a token nobody meant to send.
+const DELIVERY_SOURCES = new Set(["platform_default", "seller", "admin_override"]);
+
+export const deliverySourceOf = (value: unknown): string | null =>
+  typeof value === "string" && DELIVERY_SOURCES.has(value) ? value : null;
+
+/** One response row: the view's fields, with the reads that need normalising normalised.
+ *  Every handler that answers with a line goes through here, so a field the type
+ *  cannot hold correctly cannot reach one screen and not another. */
+export const orderResponse = (order: any, view: Record<string, true>): Record<string, any> => ({
+  ...pickFields(order, view),
+  estimatedDeliverySource: deliverySourceOf(order?.estimatedDeliverySource),
+});
 
 export type OrderAudience = "buyer" | "seller" | "admin";
 
@@ -2310,7 +2337,7 @@ export const getOrderDetails = async (
     res.status(200).json({
       success: true,
       order: {
-        ...pickFields(order, orderLineView(audience)),
+        ...orderResponse(order, orderLineView(audience)),
         items,
         shippingAddress: finalShippingAddress,
         couponCode: coupon ? pickFields(coupon, ORDER_COUPON_VIEW) : null,
@@ -3039,7 +3066,9 @@ export const getUserOrders = async (
       success: true,
       // Picked rather than passed through: the query is already narrow, and the
       // response should be decided by the projection even if the row is wider.
-      orders: orders.map((order: any) => pickFields(order, orderListSelect())),
+      orders: orders.map((order: any) => ({
+        ...orderResponse(order, orderListSelect()),
+      })),
     });
   } catch (error) {
     return next(error);
@@ -3081,7 +3110,7 @@ export const getRecentOrders = async (
     const productMap = new Map(products.map((p) => [p.id, p]));
 
     const ordersWithProducts = orders.map((order: any) => ({
-      ...pickFields(order, orderLineView("admin")),
+      ...orderResponse(order, orderLineView("admin")),
       user: pickBuyer(order.user),
       items: order.items.map((item: any, index: number) => {
         const view = pickFields(item, orderItemView("admin"));
@@ -3193,7 +3222,7 @@ export const getAdminOrders = async (
         // nobody paid.
         const money = countsAsSale(order) ? orderMoneyOf(order) : null;
         return {
-          ...pickFields(order, orderLineView("admin")),
+          ...orderResponse(order, orderLineView("admin")),
           user: order.user ? pickFields(order.user, ORDER_ADMIN_BUYER_VIEW) : null,
           shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null,
           platformFee: money ? money.platformFee : null,
