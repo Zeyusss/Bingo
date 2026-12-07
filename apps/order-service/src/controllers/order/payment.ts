@@ -20,6 +20,30 @@ import { AuthenticatedRequest, logger, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
 import { platformFeeMinorUnits } from "@packages/utils/platform-fee";
 
+import Stripe from "stripe";
+
+/**
+ * Did Stripe itself say the object does not exist?
+ *
+ * `code: "resource_missing"` proves a resource is gone only when Stripe said it.
+ * Anything merely shaped like a Stripe error carrying that code - a wrapped
+ * error, a driver error with its own `code`, a test double - must not be read as
+ * proof: walking away from a live payment intent leaves a buyer's money
+ * unaccounted for, and telling a buyer a seller cannot take cards is a fact about
+ * the seller, not about an outage that will pass.
+ *
+ * This answers that one question and nothing else. A different code at a fifth
+ * site wants its own predicate, not a parameter here.
+ */
+export const isStripeResourceMissing = (error: unknown): boolean => {
+  const InvalidRequest = (Stripe as any)?.errors?.StripeInvalidRequestError;
+  return (
+    typeof InvalidRequest === "function" &&
+    error instanceof InvalidRequest &&
+    (error as any)?.code === "resource_missing"
+  );
+};
+
 // An intent in one of these states has money moving or moved; the webhook owns
 // the order, so it is never closed as a replaced checkout.
 const LIVE_INTENT_STATUSES = new Set(["succeeded", "processing", "requires_capture"]);
@@ -357,14 +381,22 @@ export const createPaymentIntent = async (
         );
       }
     } catch (error: any) {
-      if (error?.statusCode === 404 || error?.code === "resource_missing") {
+      if (isStripeResourceMissing(error)) {
         return sendApiError(
           res,
           400,
           "This seller cannot receive card payments yet. Please choose cash on delivery."
         );
       }
-      throw error;
+      // An outage is not a fact about the seller. The read failed, nothing was
+      // charged, and the same checkout can work a moment later - so say that,
+      // rather than blaming the seller's setup and sending the buyer to cash on
+      // delivery for a problem that is ours and temporary.
+      return sendApiError(
+        res,
+        503,
+        "We could not check this seller's payment setup just now, so nothing was charged. Try again in a moment."
+      );
     }
 
     // One PaymentIntent pays one destination account. Charging the whole cart
@@ -581,8 +613,10 @@ export const createPaymentIntent = async (
           );
         }
       } catch (error: any) {
-        // An intent Stripe no longer knows is the other replaceable state.
-        if (error?.code !== "resource_missing") throw error;
+        // An intent Stripe no longer knows is the other replaceable state. Only
+        // Stripe's own answer counts: a wrapped error carrying the code is not
+        // proof the intent is dead.
+        if (!isStripeResourceMissing(error)) throw error;
       }
     }
 
@@ -867,12 +901,12 @@ export const createPaymentSession = async (
               // webhook or the sweep to settle. What counts as payable here is
               // wider than LIVE_INTENT_STATUSES: requires_payment_method and
               // requires_action are exactly what an old tab holds.
-              if ((cancelError as any)?.code === "resource_missing") continue;
+              if (isStripeResourceMissing(cancelError)) continue;
               let status: string | null = null;
               try {
                 status = (await stripe.paymentIntents.retrieve(intentId)).status;
               } catch (lookError) {
-                if ((lookError as any)?.code === "resource_missing") continue;
+                if (isStripeResourceMissing(lookError)) continue;
                 status = null;
               }
               if (status === "canceled") continue;

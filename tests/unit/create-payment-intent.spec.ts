@@ -21,6 +21,10 @@ jest.mock("stripe", () => {
     }
   };
 }, { virtual: true });
+// The real error classes, so a test can build a genuine Stripe refusal and the
+// controller's predicate has something true to recognise. The client stays mocked.
+const realStripeErrors = jest.requireActual("stripe").errors;
+(jest.requireMock("stripe") as any).errors = realStripeErrors;
 
 
 jest.mock("../../apps/order-service/src/utils/resolve-cart-pricing", () => {
@@ -87,6 +91,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
+import { isStripeResourceMissing } from "../../apps/order-service/src/controllers/order/payment";
 import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
 import { logger } from "../../apps/order-service/src/controllers/order/shared";
 import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
@@ -1035,6 +1040,96 @@ describe("createPaymentIntent", () => {
     const { res } = await call(validBody);
 
     expect(res.status).toHaveBeenCalledWith(400);
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  it("counts only Stripe's own invalid-request error as proof a resource is missing", () => {
+    // The one question the predicate answers. Everything shaped like the code
+    // but not said by Stripe is false, because acting on it walks away from a
+    // live intent or blames a seller for an outage.
+    expect(
+      isStripeResourceMissing(
+        new realStripeErrors.StripeInvalidRequestError({ code: "resource_missing" }, "gone"),
+      ),
+    ).toBe(true);
+    const wrapped: any = new Error("socket hang up");
+    wrapped.code = "resource_missing";
+    wrapped.statusCode = 404;
+    expect(isStripeResourceMissing(wrapped)).toBe(false);
+    expect(isStripeResourceMissing({ code: "resource_missing" })).toBe(false);
+    expect(isStripeResourceMissing(null)).toBe(false);
+  });
+
+  it("treats Stripe's own resource_missing as the seller's account being gone", async () => {
+    // Stripe said the account does not exist: that is a fact about this seller,
+    // and the buyer is told to use cash on delivery.
+    (globalThis as any).__stripe.accounts.retrieve.mockRejectedValueOnce(
+      new realStripeErrors.StripeInvalidRequestError(
+        { code: "resource_missing", statusCode: 404 },
+        "No such account",
+      ),
+    );
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "This seller cannot receive card payments yet. Please choose cash on delivery.",
+    });
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  it("does not mint a replacement when the stored intent's read only looks like Stripe's", async () => {
+    // The stored intent may still be payable. A wrapped error carrying Stripe's
+    // code is not proof it is gone, and minting a replacement here is a second
+    // chargeable intent for a checkout that never stopped working.
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, paymentIntentId: "pi_stored" }));
+    const wrapped: any = new Error("socket hang up");
+    wrapped.code = "resource_missing";
+    wrapped.statusCode = 404;
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockRejectedValueOnce(wrapped);
+
+    const { next } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("mints a replacement when Stripe itself says the stored intent is gone", async () => {
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, paymentIntentId: "pi_stored" }));
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockRejectedValueOnce(
+      new realStripeErrors.StripeInvalidRequestError(
+        { code: "resource_missing", statusCode: 404 },
+        "No such payment_intent",
+      ),
+    );
+
+    const { res } = await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  it("does not read a plain object's code as proof the seller's account is gone", async () => {
+    // A wrapped error carrying the same code is not Stripe's answer. Treating it
+    // as proof told the buyer this seller cannot take cards - a fact about the
+    // seller that an outage cannot establish - and sent them to cash on delivery
+    // for a checkout that would work a moment later.
+    const wrapped: any = new Error("socket hang up");
+    wrapped.code = "resource_missing";
+    wrapped.statusCode = 404;
+    (globalThis as any).__stripe.accounts.retrieve.mockRejectedValueOnce(wrapped);
+
+    const { res } = await call(validBody);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "We could not check this seller's payment setup just now, so nothing was charged. Try again in a moment.",
+    });
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
 
