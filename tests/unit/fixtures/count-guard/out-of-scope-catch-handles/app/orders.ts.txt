@@ -1,0 +1,17 @@
+// Rule B, the other false positive: the catch records that the write failed and
+// alerts a person, so the zero match is handled rather than swallowed. Only a
+// catch that logs and does nothing else is reported.
+export const settle = async (prisma: any, logger: any, alert: any, orderId: string) => {
+  let recorded = true;
+  try {
+    await prisma.orders.update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    });
+  } catch (error) {
+    recorded = false;
+    logger.error(`could not settle order ${orderId}: ${error}`);
+    await alert(`order ${orderId} was paid at the provider and the order does not say so`);
+  }
+  return recorded;
+};

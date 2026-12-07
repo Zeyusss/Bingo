@@ -1,0 +1,17 @@
+// Rule B, the shape that must stay green: the branch that reads the flag tells
+// a person, so the failure reaches somebody who can act on it.
+export const settle = async (prisma: any, alert: any, orderId: string) => {
+  let ok = true;
+  try {
+    await prisma.orders.update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    });
+  } catch (error) {
+    ok = false;
+  }
+  if (!ok) {
+    await alert(`order ${orderId} was paid at the provider and the order does not say so`);
+  }
+  return ok;
+};

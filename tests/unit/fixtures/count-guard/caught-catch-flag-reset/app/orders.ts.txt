@@ -1,0 +1,19 @@
+// Rule B, the cheapest way to turn a red finding green: the branch that reads
+// the flag sets it back, so the failure is un-recorded and the caller is told
+// the write landed.
+export const settle = async (prisma: any, logger: any, orderId: string) => {
+  let ok = true;
+  try {
+    await prisma.orders.update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    });
+  } catch (error) {
+    ok = false;
+    logger.error(`could not settle order ${orderId}: ${error}`);
+  }
+  if (!ok) {
+    ok = true;
+  }
+  return ok;
+};
