@@ -56,8 +56,8 @@ jest.mock("../../apps/kafka-service/src/services/analytics.service", () => ({
   countsAsShopTraffic: jest.requireActual(
     "../../apps/kafka-service/src/services/analytics.service",
   ).countsAsShopTraffic,
-  updateUserAnalytics: (...args: any[]) => mockUpdateUserAnalytics(...args),
-  updateShopAnalytics: (...args: any[]) => mockUpdateShopAnalytics(...args),
+  updateUserAnalytics: (...args: any[]) => (mockUpdateUserAnalytics as any)(...args),
+  updateShopAnalytics: (...args: any[]) => (mockUpdateShopAnalytics as any)(...args),
 }));
 
 let ALLOWED_ACTIONS: Set<string>;
