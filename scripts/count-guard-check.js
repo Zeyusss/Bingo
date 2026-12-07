@@ -99,6 +99,22 @@
 // is ambiguous: one of them is being covered without being read. Both fail the
 // run.
 //
+// An entry also carries a hash of the function it was written about (fnHash),
+// because the statement key cannot see the function change around it: a step
+// added above the write leaves the statement byte-identical and can still turn
+// the reason false. That is how the payment.ts entry survived - the write never
+// changed, the Redis TTL extension above it did, and "a miss leaves the old
+// window, which is the safe direction" stopped being true while the entry kept
+// matching. The hash is taken over the masked body, so a comment or a message
+// string does not make an entry stale and a new step does. Regenerating is
+// `--write-fn-hashes`, which prints every entry it rewrites with the reason it
+// is asking about: the acknowledgement is meant to be read, not typed.
+//
+// A reason that calls the miss safe ("the safe direction", "cannot matter") is
+// printed with its function on every run. That is not a failure - some of them
+// are right - but it is the shape that hid the payment.ts entry, so the sentence
+// and the code go in front of the reader together.
+//
 // ---------------------------------------------------------------------------
 // Known limits, so they are not silent
 //
@@ -154,6 +170,7 @@
 //    cover whatever moved into it.
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { stripComments } = require("./lib/strip-comments");
@@ -197,6 +214,7 @@ const ALLOW = [
       "prisma.notifications.updateMany({ where: { receiverId: { in: adminUsers.map((admin) => admin.id) }, status: \"Unread\", }, data: { status: \"Read\" }, })",
     reason:
       "Marks every admin's unread notifications read. Zero matches means there were none; the response says the same either way.",
+    fnHash: "8b50c7487b543304",
   },
   {
     rule: "A",
@@ -206,6 +224,7 @@ const ALLOW = [
       "prisma.notifications.updateMany({ where: { receiverId: req.user.id, status: \"Unread\", }, data: { status: \"Read\", }, })",
     reason:
       "Marks this admin's unread notifications read. A miss means there were none.",
+    fnHash: "132fded274108430",
   },
   {
     rule: "A",
@@ -215,6 +234,7 @@ const ALLOW = [
       "prisma.notifications.deleteMany({ where: { receiverId: req.user.id, status: \"Read\", }, })",
     reason:
       "Deletes this admin's read notifications. A miss means there were none.",
+    fnHash: "67c6d3bd833e692c",
   },
   {
     rule: "A",
@@ -224,6 +244,7 @@ const ALLOW = [
       "prisma.notifications.deleteMany({ where: { receiverId: { in: adminIds }, status: \"Read\", }, })",
     reason:
       "Deletes the read notifications of every admin. A miss means there were none.",
+    fnHash: "825e6e246578ce45",
   },
   {
     rule: "A",
@@ -233,6 +254,7 @@ const ALLOW = [
       "prisma.reviewReports.updateMany({ where: { reviewId, reviewType, AND: [unset(\"resolvedAt\")] }, data: { resolvedAt: new Date(), resolvedAction: action }, })",
     reason:
       "Resolves the open reports on a review, guarded on resolvedAt unset. A miss means they are already resolved, which is the end state this wants.",
+    fnHash: "fa8e04ac2d43644e",
   },
   {
     rule: "A",
@@ -242,6 +264,7 @@ const ALLOW = [
       "tx.address.updateMany({ where: { userId, }, data: { isDefault: false, }, })",
     reason:
       "Clears the account's previous default before the new address is created in the same transaction. A miss means no other address was the default.",
+    fnHash: "85c8e86531a22009",
   },
   {
     rule: "A",
@@ -251,6 +274,7 @@ const ALLOW = [
       "tx.address.updateMany({ where: { userId }, data: { isDefault: false }, })",
     reason:
       "Clears the previous default before the edited address is written in the same transaction. A miss means no other address was the default.",
+    fnHash: "f43fec4b2ee310ce",
   },
   {
     rule: "A",
@@ -260,6 +284,7 @@ const ALLOW = [
       "prisma.address.updateMany({ where: { userId }, data: { isDefault: false }, })",
     reason:
       "Clears the previous default before the new one is written in the same transaction. A miss means no other address was the default.",
+    fnHash: "fe1c0990322f4a05",
   },
   {
     rule: "A",
@@ -269,6 +294,7 @@ const ALLOW = [
       "prisma.users.updateMany({ where: { id: user.id, password: storedHash }, data: { password: hashed }, })",
     reason:
       "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between, and writing the old hash back would undo it.",
+    fnHash: "2beb91b70868a460",
   },
   {
     rule: "A",
@@ -278,6 +304,7 @@ const ALLOW = [
       "prisma.sellers.updateMany({ where: { id: seller.id, password: storedHash }, data: { password: hashed }, })",
     reason:
       "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
+    fnHash: "6600d86c30935205",
   },
   {
     rule: "A",
@@ -287,6 +314,7 @@ const ALLOW = [
       "prisma.users.updateMany({ where: { id: user.id, password: storedHash }, data: { password: hashed }, })",
     reason:
       "Rewrites a password hash on login, conditional on the row still holding the hash this login verified. A miss means the password changed in between.",
+    fnHash: "5d5b69647708a47a",
   },
   {
     rule: "A",
@@ -296,6 +324,7 @@ const ALLOW = [
       "prisma.sellers.updateMany({ where: { id: payload.id, ...guard }, data })",
     reason:
       "Bumps the token version only if it still holds the version this request read. A miss means the session was already ended or the password changed, and the session it was asked to end is dead either way.",
+    fnHash: "080238dfbae55a5f",
   },
   {
     rule: "A",
@@ -305,6 +334,7 @@ const ALLOW = [
       "prisma.users.updateMany({ where: { id: payload.id, ...guard }, data })",
     reason:
       "Bumps the token version only if it still holds the version this request read. A miss means the session was already ended or the password changed.",
+    fnHash: "080238dfbae55a5f",
   },
   {
     rule: "A",
@@ -314,6 +344,7 @@ const ALLOW = [
       "prisma.images.deleteMany({ where: { file_id: fileId, OR: [{ shopId }, { products: { shopId } }], }, })",
     reason:
       "Deletes this shop's records for a file already deleted at ImageKit. A miss means the row is already gone.",
+    fnHash: "568ed2ad309bbacf",
   },
   {
     rule: "A",
@@ -323,6 +354,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { sellerId: person.id }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp on the seller's participant rows. A miss means there are none.",
+    fnHash: "b63154491e322a26",
   },
   {
     rule: "A",
@@ -332,6 +364,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { userId: person.id }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp on the user's participant rows. A miss means there are none.",
+    fnHash: "b63154491e322a26",
   },
   {
     rule: "A",
@@ -341,6 +374,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { sellerId: rawUserId }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp when the seller goes offline. A miss means there are no participant rows for them.",
+    fnHash: "b63154491e322a26",
   },
   {
     rule: "A",
@@ -350,6 +384,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { userId: rawUserId }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp when the user goes offline. A miss means there are no participant rows for them.",
+    fnHash: "b63154491e322a26",
   },
   {
     rule: "A",
@@ -359,6 +394,7 @@ const ALLOW = [
       "prisma.productAnalytics.updateMany({ where: { productId: event.productId, cartAdds: { gt: 0 } }, data: { cartAdds: { decrement: 1 }, lastViewedAt: new Date() }, })",
     reason:
       "Takes one off the cart-add counter, guarded on it being above zero. A miss means it is already zero, and it must not go negative.",
+    fnHash: "99360ebd322c08d7",
   },
   {
     rule: "A",
@@ -368,6 +404,7 @@ const ALLOW = [
       "prisma.productAnalytics.updateMany({ where: { productId: event.productId, wishListAdds: { gt: 0 } }, data: { wishListAdds: { decrement: 1 }, lastViewedAt: new Date() }, })",
     reason:
       "Takes one off the wishlist counter, guarded on it being above zero. A miss means it is already zero, and it must not go negative.",
+    fnHash: "99360ebd322c08d7",
   },
   {
     rule: "A",
@@ -377,6 +414,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: orderMarkClearWhere(input.orderId, input.caseId), data: { fundsFrozenAt: null, openCaseId: null }, })",
     reason:
       "Clears the order's funds mark after this case's release landed: the release write just above reads its count and returns false on a miss, so this branch only runs when the release was this run's. The where matches only while the mark is this case's or unset, so a miss means another case took the order and the mark is already the state that order should be in; nothing after the write reads it and the function returns true either way.",
+    fnHash: "77ea6e24065b9157",
   },
   {
     rule: "A",
@@ -386,6 +424,7 @@ const ALLOW = [
       "prisma.coupon_user_usage.updateMany({ where: { couponId, userId, count: { gt: 0 } }, data: { count: { decrement: 1 } }, })",
     reason:
       "Zero means there is nothing to give back, and the buyer cannot lose a use through it: a buyer with no allowance document is left alone because the next claim seeds the document from their redemption rows, so an absent document is already the truth.",
+    fnHash: "7eec94ff92270e52",
   },
   {
     rule: "A",
@@ -395,6 +434,7 @@ const ALLOW = [
       "prisma.coupon_user_usage.updateMany({ where: { couponId, userId }, data: { count: { increment: 1 } }, })",
     reason:
       "A miss self-heals on the next claim: an absent allowance document is seeded from the buyer's redemption rows, and the row this call follows is already one of them. Reading the count would give nobody anything to act on.",
+    fnHash: "f4c75ed22ee03d0b",
   },
   {
     rule: "A",
@@ -404,6 +444,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt: opts.purgeProducts ? when : null, }, })",
     reason:
       "The hide is idempotent: the write hides this shop's live products, so zero matches means every product was already hidden and hiding again would change nothing. No caller can be wrong about that. The restore half of retirement is a defect and is fixed, not listed here.",
+    fnHash: "f0068eee1dcf2791",
   },
   {
     rule: "A",
@@ -413,6 +454,7 @@ const ALLOW = [
       "prisma.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt }, })",
     reason:
       "The hide is idempotent: zero matches means the shop's products were already hidden, and hiding them again changes nothing. The restore path in the same file was a defect and is fixed, not listed here.",
+    fnHash: "920e315e377bb632",
   },
   {
     rule: "A",
@@ -422,6 +464,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: withProductNotDeleted({ shopId: shop.id, }), data: { isDeleted: true, deletedAt: now }, })",
     reason:
       "The hide is idempotent and the job is meant to be re-runnable: zero matches means this shop has no live products left to hide, and the deletion continues either way.",
+    fnHash: "9764d0947ffe7001",
   },
   {
     rule: "A",
@@ -431,6 +474,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
     reason:
       "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten.",
+    fnHash: "9520e4c851e5081c",
   },
   {
     rule: "A",
@@ -440,6 +484,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: { in: done.map((order: any) => order.id) } }, data: { notifyPendingAt: new Date() }, })",
     reason:
       "The stamp lands on orders this run claimed in the same transaction, so a mismatch means the transaction is broken, not that a caller was wrong. Zero is the claim failing, and the claim itself already reports that.",
+    fnHash: "ea2558da56cc43b2",
   },
   {
     rule: "A",
@@ -449,6 +494,7 @@ const ALLOW = [
       "prisma.discountCodeClaims.deleteMany({ where: { sellerId, lockedAt } })",
     reason:
       "The sellerId and lockedAt match is the ownership check, so zero is the answer it is asking for: this request no longer owns the claim and there is nothing of its own to release. The function returns void and its caller releases in a finally, so that answer is never read - deliberately, because the claim goes stale on its own and a release that throws is logged rather than turned into a failed create for a code that is already written.",
+    fnHash: "34036eff862dec74",
   },
   {
     rule: "A",
@@ -458,6 +504,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
       "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
+    fnHash: "7b609f8372226509",
   },
   {
     rule: "A",
@@ -467,6 +514,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
       "The same fallback restock in the second claimAndRestock closure, on the cancel path. Zero means the product row is gone and there is no stock to put back; it cannot miss on a row that exists.",
+    fnHash: "5ffa1b4eb770aa8b",
   },
   {
     rule: "A",
@@ -476,6 +524,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
     reason:
       "Deliberate: a stamped order belongs to the person reconciling it, not to this handler, and the comment says so. The refund did happen; the order's books are the person's to close.",
+    fnHash: "b7a1fec127471073",
   },
   {
     rule: "A",
@@ -485,6 +534,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: share.id, status: \"pending_payment\" }, data: { platformFeeMinor: share.feeMinor }, })",
     reason:
       "Writes the per-order fee share. A miss means the order completed or vanished between read and write; the intent-level fee is still recorded by recordPlatformFee and the admin list prints feeRecorded:false, so the gap is visible rather than silent.",
+    fnHash: "8c9f70dd8e569c51",
   },
   {
     rule: "A",
@@ -494,6 +544,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"paymentIntentId\")] }, data: { paymentIntentId: paymentIntent.id }, })",
     reason:
       "Attaches the intent once. A miss means the orders already carry one or are no longer pending, both correct.",
+    fnHash: "0d2d0ed5665532ce",
   },
   {
     rule: "A",
@@ -503,6 +554,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"needsReconciliationAt\")], }, data: { recoveryEmailSentAt: new Date(), updatedAt: new Date() }, })",
     reason:
       "Stamps the recovery email. A miss means it was already sent or the order moved; nothing money-bearing follows.",
+    fnHash: "8d5a10b995b07073",
   },
   {
     rule: "A",
@@ -512,6 +564,7 @@ const ALLOW = [
       "prisma.help_requests.updateMany({ where: { id: request.id, sellerNotifyLeaseUntil: lease }, data: { sellerNotifyLeaseUntil: null }, })",
     reason:
       "Hands the claim back, conditioned on the lease this run set. A miss means another sweep took the lease in the meantime, and clearing that run's lease is exactly what must not happen.",
+    fnHash: "eac5faf62768e094",
   },
   {
     rule: "A",
@@ -521,6 +574,7 @@ const ALLOW = [
       "db.orders.updateMany({ where: { id: order.id, status: 'abandoned', AND: [unset('paidIntentSeenAt'), notAwaitingReconciliation()], }, data: { paidIntentSeenAt: new Date() }, })",
     reason:
       "Stamps the first sighting of a charge. The function returns false either way, so a miss delays the cancel rather than allowing one.",
+    fnHash: "d6ca2c455c3c2c9b",
   },
   {
     rule: "A",
@@ -530,6 +584,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: orderId }, data: { sweepAttemptedAt: new Date() }, })",
     reason:
       "A stamp that fails must not take the run with it: the order was skipped correctly, the page moves on the other rows, and the next run tries the stamp again. Throwing would abort the sweep over a write that only decides who gets looked at first.",
+    fnHash: "183b678e073037a2",
   },
   {
     rule: "A",
@@ -539,6 +594,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: stale.id, status: 'abandoned', AND: [notAwaitingReconciliation()] }, data: { paymentIntentId: null }, })",
     reason:
       "Clears an intent on a stale abandoned order so the same charge cannot be attached twice. A miss leaves the intent, which is the safe direction.",
+    fnHash: "4b10e504f32df554",
   },
   {
     rule: "A",
@@ -548,6 +604,7 @@ const ALLOW = [
       "prisma.images.deleteMany({ where: { file_id: fileId, OR: [{ shopId }, { products: { shopId } }], }, })",
     reason:
       "Deletes this shop's records for a file already deleted at ImageKit. A miss means the row is already gone.",
+    fnHash: "e56bf4094901848f",
   },
   {
     rule: "A",
@@ -557,6 +614,7 @@ const ALLOW = [
       "tx.stock_reservations.deleteMany({ where: { productId: { in: purged }, state: { in: [\"released\", \"committed\"] }, }, })",
     reason:
       "Removes terminal reservation rows for products this run just hard-deleted. A miss means there are none, or the product came back and its rows are kept.",
+    fnHash: "488b58b060107cbd",
   },
   {
     rule: "A",
@@ -566,6 +624,7 @@ const ALLOW = [
       "prisma.abandoned_carts.deleteMany({ where: { userId, emailOptOut: false }, })",
     reason:
       "Deletes the reminder record of a buyer who has not opted out. A miss means there is no record to delete.",
+    fnHash: "12ea34f0a34669de",
   },
   {
     rule: "A",
@@ -575,6 +634,7 @@ const ALLOW = [
       "prisma.abandoned_carts.updateMany({ where: { userId, emailOptOut: true }, data: { emailSentAt: null, emailCount: 0 }, })",
     reason:
       "Resets the reminder history on the opt-out row, which is kept. A miss means there is no opt-out row.",
+    fnHash: "12ea34f0a34669de",
   },
   {
     rule: "A",
@@ -584,6 +644,7 @@ const ALLOW = [
       "prisma.abandoned_carts.updateMany({ where: { userId, emailLeaseUntil: lease }, data: { emailLeaseUntil: null }, })",
     reason:
       "Releases the email lease only if it still holds the lease this run took. A miss means another run owns it now, and clearing that run's lease is what this must not do.",
+    fnHash: "46836c64e8ec63ba",
   },
   {
     rule: "A",
@@ -593,6 +654,7 @@ const ALLOW = [
       "prisma.notifications.updateMany({ where: { receiverId: sellerId, status: \"Unread\", }, data: { status: \"Read\" }, })",
     reason:
       "Marks this seller's unread notifications read. A miss means there were none.",
+    fnHash: "b33d7b5b43b164e9",
   },
 ];
 
@@ -1533,6 +1595,21 @@ function scanFile(relative, source, findings, helpers = new Map()) {
     const index = line - 1;
     const scope = enclosingFunction(view, lines, index, at);
     const statement = normalise(code.slice(at, close + 1));
+    // What an allow entry is really about is the function, not the one line: the
+    // reason it gives is a claim about the behaviour around the write, and the
+    // statement text cannot see that behaviour change. The hash is taken over
+    // the masked body - comments stripped, string contents blanked, whitespace
+    // normalised - so editing a comment or a message does not make an entry
+    // stale, while adding a step above the write does. That is the change that
+    // turned "a miss leaves the old window, which is the safe direction" into a
+    // false statement while its entry kept matching.
+    const fnHash = crypto
+      .createHash("sha256")
+      .update(normalise(masked.slice(scope.start, scope.end)))
+      .digest("hex")
+      .slice(0, 16);
+    const fnSpan = `${lineOf(scope.start)}-${lineOf(scope.end)}`;
+    const fnFirstLine = (code.split("\n")[lineOf(scope.start) - 1] || "").trim();
 
     // The call's argument has to be an object literal before its where and data
     // can be read. When it is not, say so rather than skipping it.
@@ -1544,6 +1621,9 @@ function scanFile(relative, source, findings, helpers = new Map()) {
         file: relative,
         line,
         fn: scope.name,
+        fnHash,
+        fnSpan,
+        fnFirstLine,
         model,
         method,
         statement,
@@ -1629,6 +1709,9 @@ function scanFile(relative, source, findings, helpers = new Map()) {
         file: relative,
         line,
         fn: scope.name,
+        fnHash,
+        fnSpan,
+        fnFirstLine,
         model,
         method,
         statement,
@@ -1642,6 +1725,9 @@ function scanFile(relative, source, findings, helpers = new Map()) {
         file: relative,
         line,
         fn: scope.name,
+        fnHash,
+        fnSpan,
+        fnFirstLine,
         model,
         method,
         statement,
@@ -1701,9 +1787,27 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
     }
     finding.allow = matches[0] || null;
     if (finding.allow) used.set(finding.allow, (used.get(finding.allow) || 0) + 1);
+    // An entry that carries a function hash is held to the function it was
+    // written about. The statement key cannot notice a step added above the
+    // write; this can, and it says what to do about it rather than only that
+    // something moved.
+    if (finding.allow && finding.allow.fnHash && finding.allow.fnHash !== finding.fnHash) {
+      problems.push(
+        `stale entry: ${finding.file} in ${finding.fn} - the function changed since this reason was written. Read the reason again (${finding.file}:${finding.fnSpan}), then regenerate with --write-fn-hashes`
+      );
+    }
   }
+  // The repo's own list is held to the hash, and it is the list that is checked:
+  // a fixture entry without one is fine, an entry in ALLOW without one is back to
+  // the statement-only key that let the payment.ts reason go stale.
+  const ownList = allow === ALLOW;
   for (const entry of allow) {
     const count = used.get(entry) || 0;
+    if (ownList && !entry.fnHash) {
+      problems.push(
+        `entry without a function hash: ${entry.file} in ${entry.fn} - regenerate with --write-fn-hashes, then read the reason it prints`
+      );
+    }
     if (count === 0) {
       problems.push(
         `dead entry: ${entry.file} in ${entry.fn} matches no finding - the write is gone, or was never there`
@@ -1730,6 +1834,20 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
+
+// A reason that calls a miss safe is the shape that hid the payment.ts entry:
+// "A miss leaves the old window, which is the safe direction" was true of the
+// write and false of the function around it, and nothing read the sentence. Not
+// every one of these is wrong - the sweepAbandonedOrders entry says the same
+// thing and holds up - so this is not a failure. It is a place where the run
+// prints the reason next to the function it excuses, so the next reader checks
+// the sentence against the code instead of taking it as context.
+const HIGH_BAR =
+  /(safe direction|safe to ignore|safe either way|harmless|cannot matter|does not matter|changes nothing|no-op|nothing follows|nothing money-bearing|already the truth)/i;
+
+function holdsAHigherBar(reason) {
+  return HIGH_BAR.test(String(reason || ""));
+}
 
 function report(result, { strict = false, json = false } = {}) {
   const unlistedAll = result.findings.filter((finding) => !finding.allow).length;
@@ -1779,6 +1897,18 @@ function report(result, { strict = false, json = false } = {}) {
     }
   }
 
+  const higherBar = result.findings.filter((finding) => finding.allow && holdsAHigherBar(finding.allow.reason));
+  if (higherBar.length > 0) {
+    console.log(
+      `\nreasons held to a higher bar: ${higherBar.length}. Each one calls the miss safe, so read the sentence against the function:`
+    );
+    for (const finding of higherBar) {
+      console.log(`  ${finding.file}:${finding.fnSpan}  ${finding.fn}`);
+      console.log(`      function: ${finding.fnFirstLine.slice(0, 150)}`);
+      console.log(`      reason:   ${finding.allow.reason.replace(/\s+/g, " ")}`);
+    }
+  }
+
   console.log(
     `\nallow-list: ${result.allow.length} entries, ${result.problems.length === 0 ? "all matched" : "problems below"}`
   );
@@ -1786,13 +1916,88 @@ function report(result, { strict = false, json = false } = {}) {
   return result.problems.length > 0 || (strict && unlistedAll > 0) ? 1 : 0;
 }
 
+// Regenerating is the acknowledgement, so it has to be something a person reads
+// rather than a command they type: this prints every entry whose hash it writes,
+// with the reason it is asking about, and the ones that call a miss safe whether
+// or not they changed. An ack that produced a diff of hashes with no reasons
+// looked at is visible in the diff itself, because the reasons are not in it.
+function writeFnHashes() {
+  const result = scan();
+  const wanted = new Map();
+  for (const finding of result.findings) if (finding.allow) wanted.set(finding.allow, finding.fnHash);
+  const lines = fs.readFileSync(__filename, "utf8").split("\n");
+  const start = lines.findIndex((line) => line.startsWith("const ALLOW = ["));
+  if (start < 0) throw new Error("the allow-list is not in this file any more");
+  let i = start + 1;
+  let entry = 0;
+  const written = [];
+  while (i < lines.length && entry < result.allow.length) {
+    if (lines[i] !== "  {") {
+      i++;
+      continue;
+    }
+    let end = i + 1;
+    while (end < lines.length && lines[end] !== "  },") end++;
+    const target = result.allow[entry];
+    const hash = wanted.get(target);
+    // The walk pairs the nth block in the file with the nth loaded entry, so a
+    // block whose opening line is not exactly "  {" would shift every entry
+    // after it and hand it another entry's hash - silently, and with the run
+    // still green. The block's own file and fn are checked against the entry
+    // before anything is written.
+    const fileLine = lines.slice(i, end).find((line) => line.startsWith("    file: "));
+    const fnLine = lines.slice(i, end).find((line) => line.startsWith("    fn: "));
+    const quoted = (line, key) => JSON.parse(line.trim().slice(key.length).replace(/,$/, ""));
+    const blockFile = fileLine ? quoted(fileLine, "file: ") : null;
+    const blockFn = fnLine ? quoted(fnLine, "fn: ") : null;
+    if (blockFile !== target.file || blockFn !== target.fn) {
+      throw new Error(
+        `the writer is out of step at entry ${entry + 1}: the file has ${blockFile} in ${blockFn}, the list has ${target.file} in ${target.fn}. Nothing was written.`
+      );
+    }
+    if (hash) {
+      const at = lines.findIndex((line, k) => k > i && k < end && line.startsWith("    fnHash: "));
+      const next = `    fnHash: "${hash}",`;
+      if (at >= 0) {
+        if (lines[at] !== next) {
+          lines[at] = next;
+          written.push([target, "changed"]);
+        }
+      } else {
+        lines.splice(end, 0, next);
+        written.push([target, "added"]);
+        end++;
+      }
+    }
+    entry++;
+    i = end + 1;
+  }
+  fs.writeFileSync(__filename, lines.join("\n"));
+  console.log(`fn hashes: ${written.length} of ${result.allow.length} entries written`);
+  for (const [item, what] of written) {
+    console.log(`  ${what.toUpperCase()} ${item.file} in ${item.fn}`);
+    console.log(`      reason: ${String(item.reason).replace(/\s+/g, " ")}`);
+  }
+  const higherBar = result.findings.filter((finding) => finding.allow && holdsAHigherBar(finding.allow.reason));
+  if (higherBar.length > 0) {
+    console.log(`\nreasons held to a higher bar: ${higherBar.length} - check each against its function`);
+    for (const finding of higherBar) {
+      console.log(`  ${finding.file}:${finding.fnSpan}  ${finding.fn}`);
+      console.log(`      reason: ${finding.allow.reason.replace(/\s+/g, " ")}`);
+    }
+  }
+  return 0;
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
+  if (args.includes("--write-fn-hashes")) process.exit(writeFnHashes());
   process.exit(report(scan(), { strict: args.includes("--strict"), json: args.includes("--json") }));
 }
 
 module.exports = {
   scan,
+  holdsAHigherBar,
   scanFile,
   report,
   defaultRoots,
