@@ -41,7 +41,10 @@ it("says the line was not there instead of claiming it was removed", async () =>
   expect(r.body?.success).toBe(false);
   expect(r.body?.code).toBe("CART_LINE_NOT_FOUND");
   expect(String(r.body?.message ?? "")).not.toMatch(/successfully/i);
-  expect(String(r.body?.message ?? "")).toMatch(/not in your cart/i);
+  // "line", not "item": the product can still be in the cart under another
+  // variant key while this line is not, so the sentence has to be about the
+  // line the request named.
+  expect(String(r.body?.message ?? "")).toMatch(/that line is not in your cart/i);
 });
 
 it("still claims success when a line really was removed", async () => {

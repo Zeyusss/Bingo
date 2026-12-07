@@ -482,7 +482,7 @@ export const removeFromCart = async (req: Request, res: Response) => {
     // buyer's line not being there: the prune above removes lines whose product is
     // gone, and when the prune is what took the clicked line, this delete is
     // guaranteed to miss. A click that was right when it arrived was answered
-    // "that item is not in your cart" - and the client toasts it and keeps the line
+    // "that line is not in your cart" - and the client toasts it and keeps the line
     // on screen. So the refusal is only for a click whose line was already gone
     // when the request arrived.
     if (!removed?.count && lineWhenItArrived.length === 0) {
@@ -492,7 +492,7 @@ export const removeFromCart = async (req: Request, res: Response) => {
       return res.status(400).json({
         success: false,
         code: 'CART_LINE_NOT_FOUND',
-        message: 'That item is not in your cart, so nothing was removed'
+        message: 'That line is not in your cart, so nothing was removed'
       });
     }
 
