@@ -214,9 +214,29 @@ const scanJobTimezones = (root) => {
 
 // The exit code, so the spec can assert that an unreadable cron fails the run
 // rather than printing a line nobody gates on.
-const report = (root, out = console.log, err = console.error) => {
+// Every offender this scan reports lives in a job file it opened, so a walk that
+// opens none reports none and then prints "every fixed-hour job names its clock"
+// about an empty set. Measured on 8797c941: 11 job files carrying 19 scheduled
+// calls. The floors sit just under those, so deleting a job still passes and a
+// walk that stopped finding them does not. Lower them only when the tree has
+// genuinely shrunk, and say why in the same commit; never to turn a red run green.
+const MIN_JOB_FILES = 8;
+const MIN_SCHEDULED_CALLS = 12;
+
+// The floors are the real tree's; a fixture tree states its own, because a
+// two-file fixture is not the repo and a floor sized for the repo would only ever
+// be lowered to make a fixture pass.
+const report = (root, out = console.log, err = console.error, { minJobFiles = MIN_JOB_FILES, minScheduledCalls = MIN_SCHEDULED_CALLS } = {}) => {
   const { files, calls, offenders, unresolved } = scanJobTimezones(root);
   out(`job timezones: ${files.length} job files, ${calls.length} scheduled calls`);
+  // Reported with the rest rather than instead of it: a small tree that also has
+  // an offender should print both, and only an empty scan has nothing else.
+  const underFloor = files.length < minJobFiles || calls.length < minScheduledCalls;
+  if (underFloor) {
+    err(
+      `job timezones: the scan read ${files.length} job file(s) and ${calls.length} scheduled call(s), under the floor of ${minJobFiles} and ${minScheduledCalls}. It found no offender because it opened nothing, not because every job names its clock.`
+    );
+  }
   if (offenders.length) {
     err(`${offenders.length} fixed-hour job(s) name no clock:`);
     for (const o of offenders) err(`  ${o}`);
@@ -225,7 +245,7 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${unresolved.length} call(s) this scan could not decide, so the check cannot pass:`);
     for (const u of unresolved) err(`  ? ${u}`);
   }
-  if (offenders.length || unresolved.length) return 1;
+  if (offenders.length || unresolved.length || underFloor) return 1;
   out("every fixed-hour job names its clock");
   return 0;
 };

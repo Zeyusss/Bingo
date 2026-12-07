@@ -345,3 +345,18 @@ describe("the caller scan", () => {
     expect(result.undecided).toEqual([]);
   });
 });
+
+// A scan that finds nothing passes every comparison it makes, and "every caller
+// sends a token" is true of no callers at all. This is the lint step's file floor
+// one level down: the check has to fail when the tree it reads stops containing
+// what it reads, not only when what it reads is wrong.
+describe("an empty scan is a failure", () => {
+  it("refuses a root with no guarded paths and no clients", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-empty-"));
+    fs.mkdirSync(path.join(root, "apps"), { recursive: true });
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(report(root, (line: string) => out.push(line), (line: string) => err.push(line))).toBe(1);
+    expect(err.join("\n")).toContain("floor");
+  });
+});
