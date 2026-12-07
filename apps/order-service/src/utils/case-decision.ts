@@ -19,8 +19,10 @@ import { isCashOnDelivery } from "./payment-method";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
+import { unset } from "@packages/libs/mongo/unset";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
+import { orderMarkClearWhere } from "./case-order-filters";
 import { orderRef } from "./help-request-answer";
 import {
   isDuplicateKey,
@@ -33,6 +35,16 @@ import {
 const logger = createLogger("order-service");
 
 const CLAIM_TTL_SECONDS = 60;
+
+// How long the claim is extended for immediately before the provider call.
+//
+// The claim is what stops a second decision reaching the provider, and 60 seconds
+// is not always enough: the refund path makes two provider calls, each with
+// STRIPE_TIMEOUT_MS (4s) and one retry, so the pair's ceiling is about 17 seconds -
+// and a slow provider, a GC pause or a retried transaction can push a decision past
+// a minute. Two minutes is roughly seven times that ceiling. This constant is
+// coupled to STRIPE_TIMEOUT_MS and STRIPE_MAX_RETRIES: if either grows, so must it.
+const PROVIDER_CLAIM_MS = 2 * 60 * 1000;
 const DECIDED_MARKER_SECONDS = 86_400;
 
 /**
@@ -501,6 +513,35 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       return { ok: false, code: 400, reason: lookup.reason, message: lookup.message };
     }
     providerName = lookup.provider.name;
+
+    // The claim is re-checked and extended here, at the last moment before money
+    // can move, rather than inside the transaction that writes the result.
+    //
+    // The TTL is the whole problem: a claim that expires during the provider call
+    // lets a second decision take it, and both then refund under the same key - one
+    // ledger row, two payments, and refundedMinor short by the difference, which
+    // nothing in the ledger shows. Checking here means a decision that has lost the
+    // claim stops before the provider, so nothing has moved and there is nothing to
+    // record. Extending here means the claim cannot expire underneath a refund that
+    // is already in flight.
+    //
+    // Redis unreachable counts as lost: stopping before money moves is the safe
+    // direction, and it is why this check is not inside the transaction, where an
+    // unreachable Redis would leave the decision unable to tell whether it owns the
+    // case at all.
+    const stillOurs = await claim.stillOurs().catch(() => false);
+    const extended = stillOurs ? await claim.extend(PROVIDER_CLAIM_MS).catch(() => false) : false;
+    if (!stillOurs || !extended) {
+      await release();
+      return {
+        ok: false,
+        code: 409,
+        reason: "decision_in_progress",
+        message:
+          "This case is being decided by another request, or the claim on it could not be confirmed. Nothing was refunded. Try again in a moment.",
+      };
+    }
+
     try {
       const result = await lookup.provider.refund({
         order: {
@@ -611,8 +652,20 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               });
             }
           }
-          await tx.order_cases.update({
-        where: { id: input.caseId },
+          // The case row is written only if it is still the row this decision read.
+          // The Redis claim makes two decisions on one case unlikely, but it is a
+          // lease with a TTL and it is not the record: a reopen can land between
+          // the read and this write, clear decidedAt and move the generation, and
+          // an unconditional write here would then mark the reopened case decided
+          // with a decision made for the round that ended. Pinning the status, an
+          // undecided case and the generation means the loser matches nothing.
+          const moved = await tx.order_cases.updateMany({
+        where: {
+          id: input.caseId,
+          status: existing.status,
+          ...((existing as any).reopenedAt ? { reopenedAt: (existing as any).reopenedAt } : {}),
+          AND: [unset("decidedAt")],
+        },
         data: {
           status: "decided",
           decidedAt: now,
@@ -631,6 +684,16 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           fundsReleasedAt: now,
         },
       });
+      if (moved?.count !== 1) {
+        // Lost the row. The transaction is left with nothing written - the refund
+        // record above rolls back with it - and the caller records what its own
+        // provider call moved in a fresh transaction, keyed by the refund key it
+        // already computed. See the catch below.
+        throw Object.assign(
+          new Error(`case ${input.caseId} was decided or reopened while this decision was being written`),
+          { code: "CASE_MOVED" },
+        );
+      }
       await tx.case_events.create({
         data: {
           caseId: input.caseId,
@@ -668,8 +731,20 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // The refund is recorded on the order too: the cancel guard reads
       // refundStatus, and refundedMinor is what caps a later decision at what is
       // left rather than at the order total.
-          await tx.orders.update({
-            where: { id: existing.orderId },
+          // The order's mark is cleared only while it is still this case's. The
+          // clear is what lets the order carry a new case, and an unguarded clear
+          // would wipe a mark a concurrent open had just taken - the case it belongs
+          // to would then exist with nothing holding the order. That interleaving is
+          // unreachable today, because a buyer's open requires the order to read
+          // unfrozen and case-free, and the decision that clears the mark belongs to
+          // a case that is already terminal; it is pinned anyway, because an
+          // unreachable path stops being unreachable the moment another one is added.
+          const released = await tx.orders.updateMany({
+            // Pinned on the order's own mark - orders.openCaseId, which
+            // setFundsFrozen writes as this case's id - or on an order that carries
+            // no mark at all. The case row has no such field: a guard built from it
+            // is empty, and the write it was meant to guard runs by id alone.
+            where: orderMarkClearWhere(existing.orderId, input.caseId),
             data: {
               fundsFrozenAt: null,
               openCaseId: null,
@@ -689,6 +764,15 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 : {}),
             },
           });
+          if (released?.count !== 1) {
+            // The order moved on under this decision: its mark belongs to another
+            // case now, so this decision leaves it alone. The case row it wrote is
+            // this decision's own, and the money is recorded; what it must not do is
+            // clear a mark that is not its.
+            logger.warning(
+              `Decision on case ${input.caseId} left order ${existing.orderId} marked for another case; the mark was not cleared.`,
+            );
+          }
           return { capRefusal: null };
         });
       } catch (error: any) {
@@ -712,6 +796,63 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       break;
     }
   } catch (error: any) {
+    if (error?.code === "CASE_MOVED") {
+      // This decision lost the case row to a decision or a reopen that landed
+      // first. The case is not touched again here, and neither are the order's
+      // case fields. What may still need doing is recording money this decision's
+      // own provider call moved: the refund key it computed is what decides
+      // whether that is already on the ledger.
+      //
+      // A fresh transaction, because the failed one wrote nothing and a unique
+      // violation has to be an answer rather than an abort: the ledger row is
+      // written first, so a conflict rolls back before refundedMinor is touched.
+      // The two outcomes are both correct - the row is written because the money
+      // this decision moved was not recorded yet, or it conflicts because the
+      // winner recorded the same key, which means exactly one payment happened.
+      let recordedElsewhere: "recorded" | "already_recorded" | "nothing_moved" = "nothing_moved";
+      if (check.refunds && refundStatus !== "manual_pending") {
+        try {
+          await prisma.$transaction(async (tx: any) => {
+            await tx.ledger_entries.create({
+              data: {
+                orderId: existing.orderId,
+                caseId: input.caseId,
+                account: "platform",
+                entryType: "refund",
+                amountMinor: check.amountMinor,
+                currency: "EGP",
+                direction: "debit",
+                reference: providerReference ?? null,
+                idempotencyKey: refundKey,
+              },
+            });
+            await recordRefundedMinor({
+              tx,
+              orderId: existing.orderId,
+              amountMinor: check.amountMinor,
+              orderTotalMinor: orderTotalMinorOf(order.total),
+              moneyMoved: true,
+            });
+          });
+          recordedElsewhere = "recorded";
+        } catch (recordError: any) {
+          if (!isDuplicateKey(recordError)) throw recordError;
+          recordedElsewhere = "already_recorded";
+        }
+      }
+      await release();
+      return {
+        ok: false,
+        code: 409,
+        reason: "decided_elsewhere",
+        message:
+          recordedElsewhere === "recorded"
+            ? "Another decision or a reopen reached this case first, so this one was not applied. The refund it issued was recorded against the case, and the case itself was left as the other writer left it."
+            : recordedElsewhere === "already_recorded"
+              ? "Another decision or a reopen reached this case first, so this one was not applied. The refund it issued is already on the ledger under the same key, so only one payment happened."
+              : "Another decision or a reopen reached this case first, so this one was not applied. Nothing changed and no money moved.",
+      };
+    }
     // Nothing was written, so the case is still open and the claim is given back.
     // What to say depends on whether money moved: a refunding outcome reaches the
     // provider before this transaction, so its failure can mean a refund exists

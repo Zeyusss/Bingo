@@ -1,0 +1,101 @@
+// Row 315: what the buyer is shown while a not-received case is refused.
+//
+// The countdown the buyer reads is unlockAt from GET /help-request, and the route
+// falls back to the stored caseUnlockedAt - written when the request was created as
+// max(the seller's 48 hours, the estimate). So a refusal that carries no date of its
+// own still showed one: an in-transit parcel whose estimate had passed was shown an
+// already-elapsed countdown and then refused when the buyer tapped it, a state they
+// could not change by waiting. The refusal now decides the countdown.
+const prisma: any = {
+  orders: { findUnique: jest.fn() },
+  order_cases: { findFirst: jest.fn() },
+  help_requests: { findFirst: jest.fn() },
+};
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
+jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
+  decideCase: jest.fn(),
+  settleManualRefund: jest.fn(),
+  setFundsFrozen: jest.fn(async () => {}),
+}));
+
+import { getHelpRequest } from "../../apps/order-service/src/controllers/order/cases";
+
+const DAY = 24 * 60 * 60 * 1000;
+const now = Date.now();
+const at = (msAgo: number) => new Date(now - msAgo);
+
+const order = {
+  id: "order-1",
+  userId: "buyer-1",
+  status: "Paid",
+  isDeleted: false,
+  refundStatus: null,
+  fundsFrozenAt: null,
+  estimatedDeliveryAt: null as Date | null,
+  deliveryStatus: "Shipped",
+};
+
+// The ask is three days old, so the seller's 48 hours are up and only the date can
+// hold the case back.
+const helpRequest = (unlockedAt: Date) => ({
+  id: "req-1",
+  orderId: "order-1",
+  userId: "buyer-1",
+  type: "not_received",
+  createdAt: at(3 * DAY),
+  caseOpenedAt: null,
+  caseUnlockedAt: unlockedAt,
+});
+
+const read = async () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  await getHelpRequest(
+    { params: { orderId: "order-1" }, user: { id: "buyer-1" } } as any,
+    res,
+    jest.fn(),
+  );
+  return res.json.mock.calls[0][0];
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  prisma.orders.findUnique.mockResolvedValue({ ...order });
+  prisma.order_cases.findFirst.mockResolvedValue(null);
+});
+
+it("shows no countdown while the carrier still holds the parcel", async () => {
+  const estimate = at(2 * DAY);
+  prisma.orders.findUnique.mockResolvedValue({ ...order, estimatedDeliveryAt: estimate, deliveryStatus: "Out for Delivery" });
+  // The stored unlock is the past estimate: the value the route used to fall back to.
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(estimate));
+
+  const body = await read();
+
+  expect(body.canOpenCase).toBe(false);
+  expect(body.reason).toBe("in_transit");
+  // Not the estimate, which has passed, and not the stored copy of it either.
+  expect(body.unlockAt).toBeNull();
+});
+
+it("shows the estimate as the countdown when the date itself is what holds it", async () => {
+  const estimate = at(-2 * DAY);
+  prisma.orders.findUnique.mockResolvedValue({ ...order, estimatedDeliveryAt: estimate, deliveryStatus: "Delivered" });
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(at(3 * DAY)));
+
+  const body = await read();
+
+  expect(body.reason).toBe("locked");
+  expect(body.unlockAt).toEqual(estimate);
+});
+
+it("shows no countdown when there is no delivery date at all", async () => {
+  prisma.orders.findUnique.mockResolvedValue({ ...order, estimatedDeliveryAt: null });
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(at(3 * DAY)));
+
+  const body = await read();
+
+  expect(body.reason).toBe("no_estimate");
+  expect(body.unlockAt).toBeNull();
+});

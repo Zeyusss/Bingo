@@ -27,7 +27,7 @@ import {
   recordHelpAnswer,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
-import { escalateCaseToAdmin } from "../../utils/case-escalation";
+import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 
 const logger = createLogger("order-service");
@@ -151,7 +151,14 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       openCase,
       canOpenCase: eligibility.allowed,
       reason: eligibility.reason ?? null,
-      unlockAt: eligibility.unlockAt ?? helpRequest.caseUnlockedAt ?? null,
+      // Only a locked case is waiting for a date. Every other refusal is waiting for
+      // something else - the carrier, an admin, a new order - and the stored
+      // caseUnlockedAt (max of the seller's 48 hours and the estimate) would show a
+      // date that has already passed, as if waiting would change it.
+      unlockAt:
+        eligibility.reason && eligibility.reason !== "locked"
+          ? null
+          : eligibility.unlockAt ?? helpRequest.caseUnlockedAt ?? null,
     });
   } catch (error: any) {
     return next(error);
@@ -238,7 +245,13 @@ const handCaseBackAfterAnswer = async (
     // sellerAnsweredAt is what the sweep's second pass reads: open is a status its
     // due-seller pass never looks at, so an answered case has to be findable by
     // something, or it waits for an admin who was never told.
-    data: { status: "open", sellerAnsweredAt: input.now },
+    //
+    // The answer also clears the escalation stamp, because it starts a new round.
+    // A case whose clock ran out was handed to an admin, and the seller answering
+    // afterwards is the case coming back: without this the answer would inherit
+    // the old round's stamp and reach nobody - the direct hand-off below and the
+    // sweep's second pass both test that the stamp is unset.
+    data: { status: "open", sellerAnsweredAt: input.now, escalatedAt: null, escalatedReason: null },
   });
   if (moved.count !== 1) return;
   await tx.case_events.create({
@@ -405,6 +418,10 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     // After the commit, deliberately: a notice that cannot be written must not
     // roll back an answer the seller gave. The lease makes the retry safe, and the
     // sweep's second pass is what picks it up if this fails.
+    //
+    // The read below asks for a case whose escalation stamp is unset, and the
+    // answer's own write is what guarantees that: it cleared the stamp the round
+    // that just ended had left behind.
     try {
       const answeredCase = await prisma.order_cases.findFirst({
         where: { helpRequestId: helpRequest.id, status: "open", AND: [unset("escalatedAt")] },
@@ -419,7 +436,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
         });
         if (!escalation.ok) {
           logger.warning(
-            `Help request ${helpRequest.id}: the seller answered and the case could not be handed to an admin yet (${escalation.reason}); the sweep retries.`,
+            `Help request ${helpRequest.id}: the seller answered and the case could not be handed to an admin (${escalation.reason}). ${refusalFollowUp(escalation.reason)}`,
           );
         }
       }
@@ -467,6 +484,8 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         order_refunded: "This order was already refunded.",
         case_already_open: "This order already has a case open.",
         funds_frozen: "This order already has money held for a case.",
+        no_estimate: "This order has no delivery date to check against yet, so a not-received case cannot open. Message the seller, and contact support if the parcel is late.",
+        in_transit: "The carrier still has this parcel. A not-received case opens once the carrier marks it delivered, or stops updating it.",
       };
       return sendApiError(res, 409, messages[eligibility.reason as string] || "A case cannot be opened for this order.");
     }
@@ -488,6 +507,22 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
           data: { caseOpenedAt: now },
         });
         if (claim.count === 0) throw new CaseAlreadyClaimed();
+
+        // The order is the thing that can have only one open case, and the request
+        // flag does not cover it: helpRequestId is unique per case, so a buyer with
+        // two asks has two requests, and nothing but the order ties them together.
+        // Two opens that both read "no open case" would each create one - and two
+        // cases on one order is two decisions and two refunds.
+        //
+        // The order's frozen mark is the claim. One transaction can take it from
+        // unset, and the freeze written below is the same field, so a case cannot
+        // exist without it and it cannot be taken twice. The loser leaves nothing
+        // behind: the request claim above rolls back with this transaction.
+        const orderClaim = await tx.orders.updateMany({
+          where: { id: order.id, AND: [unset("fundsFrozenAt")] },
+          data: { fundsFrozenAt: now },
+        });
+        if (orderClaim.count === 0) throw new CaseAlreadyClaimed();
 
         const orderCase = await tx.order_cases.create({
           data: {
@@ -638,12 +673,24 @@ export const requestSellerAnswer = async (req: Request, res: Response, next: Nex
     }
     // Asking again from awaiting_seller is allowed and resets the clock: that is
     // what chasing a silent seller looks like.
+    //
+    // A new clock is a new round, so the escalation stamp from the round that just
+    // ended is cleared. Without this, a case that reached an admin once could never
+    // reach one again: the sweep's page and its claim both test that the stamp is
+    // unset, so a re-chased case would sit past its new deadline forever with
+    // nobody told. The case's own record keeps the earlier escalation as an event.
     const now = new Date();
     const dueAt = adminRequestDueAt(now);
     await prisma.$transaction(async (tx: any) => {
       await tx.order_cases.update({
         where: { id: orderCase.id },
-        data: { status: "awaiting_seller", adminRequestAt: now, adminRequestDueAt: dueAt },
+        data: {
+          status: "awaiting_seller",
+          adminRequestAt: now,
+          adminRequestDueAt: dueAt,
+          escalatedAt: null,
+          escalatedReason: null,
+        },
       });
       await tx.case_events.create({
         data: {
@@ -697,8 +744,35 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // Reopening says the payout is not happening, so the reservation has to come
     // back off or the order can never refund that amount again. The release only
     // takes what is there, so reopening twice cannot take it twice.
-    let releaseRefused: string | null = null;
+    const releaseRefused: string | null = null;
     await prisma.$transaction(async (tx: any) => {
+      // Money that has already gone back cannot be reopened into a second refund.
+      // A reopen clears decidedAt and refundStatus and moves the generation, so the
+      // next decision on this case computes a fresh refund key and the provider
+      // pays again: two payments, both correctly recorded, which is the one shape
+      // nothing in the ledger looks wrong for. Refusing here means a reopen after a
+      // refund needs an explicit reversal path, which does not exist yet.
+      //
+      // The amount this case is holding is not money that went out. A cash decision
+      // reserves its amount on the order until an admin pays it, and reopening is
+      // how that reservation comes back off - so the case's own reservation is
+      // subtracted before the refusal, or every reopen of a manual_pending case
+      // would be refused and the release path below would be dead.
+      const order = await tx.orders.findUnique({ where: { id: orderCase.orderId } });
+      const heldByThisCase =
+        orderCase.refundStatus === "manual_pending"
+          ? Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)))
+          : 0;
+      const refundedMinor = Math.max(0, Math.round(Number((order as any)?.refundedMinor ?? 0)));
+      const refundedOutsideThisCase = Math.max(0, refundedMinor - heldByThisCase);
+      const refundedWithoutAmount =
+        (order as any)?.refundStatus === "refunded" && refundedMinor === 0;
+      if (refundedOutsideThisCase > 0 || refundedWithoutAmount) {
+        throw Object.assign(
+          new Error(`order ${orderCase.orderId} has ${refundedOutsideThisCase} minor units refunded outside this case`),
+          { code: "CASE_MONEY_OUT" },
+        );
+      }
       if (orderCase.refundStatus === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
         const released = await releaseRefundedMinor({
           tx,
@@ -709,28 +783,62 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           throw Object.assign(new Error("the order's refunded total moved while releasing the reservation"), { code: "P2034" });
         }
         if (!released.ok) {
-          // The hold is not there to take back, which means this case's amount is
-          // still counted against the order for a payout that is not happening. The
-          // cap stays eaten until a person looks, so the case records it rather
-          // than only answering the admin with a boolean.
-          releaseRefused = released.reason;
-          await tx.case_events.create({
-            data: {
-              caseId: orderCase.id,
-              at: now,
-              actorType: "system",
-              actorId: null,
-              kind: "reservation_release_skipped",
-              amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
-              note: `Reopening this case could not release its cash reservation: the order records less than the ${Math.round(Number(orderCase.decisionAmountMinor))} minor units this case was holding. That amount is still counted against the order and should be checked by a person.`,
-            },
-          });
+          // The reservation could not come back off, so the reopen does not happen.
+          //
+          // It used to proceed: the case was reopened with its refundStatus cleared
+          // while the order still carried the reservation. The next reopen of that
+          // case then computed the amount it holds as zero against a refundedMinor
+          // that still counted the hold, and was refused for money that never left -
+          // and reopen is the only caller of releaseRefundedMinor, so no route could
+          // ever take the hold off. A refusal whose advice nothing can carry out is
+          // worse than the refusal itself: this one fails closed, and the admin is
+          // told the reservation is what stopped it.
+          throw Object.assign(
+            new Error(
+              `order ${orderCase.orderId} still counts the ${Math.round(Number(orderCase.decisionAmountMinor))} minor units this case was holding, and it could not be released (${released.reason})`,
+            ),
+            { code: "CASE_RESERVATION_HELD" },
+          );
         }
       }
-      await tx.order_cases.update({
-        where: { id: orderCase.id },
-        data: { status: "open", reopenedAt: now, reopenedBy: adminId, decidedAt: null, refundStatus: null, decisionAmountMinor: null },
+      // The row this admin read, or nothing. A decision landing between that read
+      // and this write changes the status and writes decidedAt; a second reopen
+      // changes them too. Without the pin the later write lands on a row the admin
+      // never saw - a case decided seconds ago reopened by someone acting on a
+      // stale page. The transaction is left with nothing written, including the
+      // reservation release above.
+      const moved = await tx.order_cases.updateMany({
+        where: {
+          id: orderCase.id,
+          status: orderCase.status,
+          ...(orderCase.decidedAt
+            ? { decidedAt: orderCase.decidedAt }
+            : { AND: [unset("decidedAt")] }),
+        },
+        // Reopening starts a new round of the case's life, so the stamp from the
+        // round that ended is cleared: the sweep's page and its claim both read the
+        // stamp as "this round already reached a person", and a reopened case that
+        // kept it could never reach one again. sellerAnsweredAt goes too, because it
+        // names the round that ended - left in place, the answered-case pass would
+        // tell the admin who just reopened the case that a seller had answered it.
+        data: {
+          status: "open",
+          reopenedAt: now,
+          reopenedBy: adminId,
+          decidedAt: null,
+          refundStatus: null,
+          decisionAmountMinor: null,
+          escalatedAt: null,
+          escalatedReason: null,
+          sellerAnsweredAt: null,
+        },
       });
+      if (moved?.count !== 1) {
+        throw Object.assign(
+          new Error(`case ${orderCase.id} changed while it was being reopened`),
+          { code: "CASE_MOVED" },
+        );
+      }
       // The order leaves the queue with the decision that put it there: a
       // reopened case has no hand refund waiting, and a row nobody can clear is
       // a list nobody can finish. Guarded, so an order a person settled by hand
@@ -755,6 +863,27 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now });
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
+    if (error?.code === "CASE_MONEY_OUT") {
+      return sendApiError(
+        res,
+        409,
+        "Money has already gone back on this order, so this case cannot be reopened. A reversal has to happen first.",
+      );
+    }
+    if (error?.code === "CASE_RESERVATION_HELD") {
+      return sendApiError(
+        res,
+        409,
+        "The amount this case is holding could not be released from the order, so the case was not reopened. Check the order's refunded total before trying again.",
+      );
+    }
+    if (error?.code === "CASE_MOVED") {
+      return sendApiError(
+        res,
+        409,
+        "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+      );
+    }
     return next(error);
   }
 };

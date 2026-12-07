@@ -19,7 +19,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { setFundsFrozen } from "../utils/case-decision";
-import { escalateCaseToAdmin } from "../utils/case-escalation";
+import { escalateCaseToAdmin, refusalFollowUp } from "../utils/case-escalation";
 import { escalateReconciliation } from "../utils/reconciliation-queue";
 import {
   HELP_NOTIFY_RETRY_AFTER_MS,
@@ -91,11 +91,21 @@ export const autoDecideWhere = (now: Date) => ({
   fundsFrozenAt: { not: null },
   // A plain `decidedAt: null` matches nothing on Mongo when the column was never
   // written, which is every open case. Both arms are needed, through unset().
-  // Cases the old sweep stamped as given up stay out: that stamp meant a full
-  // refund could never apply to them, and asking a machine again cannot change
-  // that. An escalated case has already reached a person, and telling them twice
-  // is how a queue stops being read.
-  AND: [unset("decidedAt"), unset("sweepGaveUpAt"), unset("escalatedAt")],
+  //
+  // The old sweep's give-up stamp is deliberately not here any more. It meant "a
+  // full refund can never apply to these", which was the reasoning of the pass
+  // that refunded; that pass hands the case to a person now, and a case it gave up
+  // on is exactly the case a person has to see - still awaiting the seller, past
+  // its clock, never handed to anyone. Nothing writes the stamp any more, so the
+  // set is frozen at whatever the old sweep left, and those rows come back onto
+  // this page.
+  //
+  // escalatedAt stays, and it means "handed over for the round the case is on
+  // now": the writes that start a new round clear it (a new request to the seller,
+  // a reopen, the seller's answer). So it keeps a case that already reached a
+  // person for this clock off the page, and only for this clock - a case re-chased
+  // or reopened and then run out of time is escalated again.
+  AND: [unset("decidedAt"), unset("escalatedAt")],
 });
 
 /**
@@ -106,6 +116,10 @@ export const autoDecideWhere = (now: Date) => ({
  * tells one: without this pass the seller's answer replaces "refunded by a timer"
  * with "waiting for an admin who was never told". The marker is a positive range
  * test rather than `not: null`, which does not match an absent field on Mongo.
+ *
+ * sellerAnsweredAt names the round, and the answer clears the escalation stamp as
+ * it writes it - an answer after the clock ran out is a new round, not the round
+ * that already reached an admin - so unset("escalatedAt") here is exact too.
  */
 export const answeredCaseWhere = (now: Date) => ({
   status: "open",
@@ -227,7 +241,7 @@ export const runCaseSweep = async (input: {
     } else {
       result.refused.push({ caseId: orderCase.id, reason: escalation.reason ?? "escalation_failed" });
       logger.error(
-        `[case-sweep] run ${runId} could not escalate ${orderCase.id}: ${escalation.reason}. It is still awaiting a person; the next run tries again.`,
+        `[case-sweep] run ${runId} could not escalate ${orderCase.id}: ${escalation.reason}. ${refusalFollowUp(escalation.reason)}`,
       );
     }
   }
@@ -247,7 +261,7 @@ export const runCaseSweep = async (input: {
     } else {
       result.refused.push({ caseId: orderCase.id, reason: escalation.reason ?? "escalation_failed" });
       logger.error(
-        `[case-sweep] run ${runId} could not hand answered case ${orderCase.id} to an admin: ${escalation.reason}. The next run tries again.`,
+        `[case-sweep] run ${runId} could not hand answered case ${orderCase.id} to an admin: ${escalation.reason}. ${refusalFollowUp(escalation.reason)}`,
       );
     }
   }

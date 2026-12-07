@@ -288,3 +288,71 @@ describe("a case is per order, not per request", () => {
     expect(byOrder.reason).toBe(byFlag.reason);
   });
 });
+
+describe("a not-received case needs a promise and a parcel that is not still moving", () => {
+  // Row 315. Without an estimate the unlock fell back to the seller's 48 hours and
+  // the 30-day window never closed, so the case could open while the parcel was in
+  // transit, at any age of the order.
+  const help = { createdAt: at("2026-03-01T09:00:00Z"), type: "not_received", caseOpenedAt: null };
+  const base = { status: "Paid", refundStatus: null, fundsFrozenAt: null, deliveryStatus: "Delivered" };
+  const late = at("2026-03-20T09:00:00Z");
+
+  it("refuses when the order has no delivery date to check against", () => {
+    const result = caseEligibility({
+      order: { ...base, estimatedDeliveryAt: null },
+      helpRequest: help,
+      now: late,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("no_estimate");
+  });
+
+  it.each(["Shipped", "Out for Delivery"])("refuses while the carrier still has it (%s)", (deliveryStatus) => {
+    const result = caseEligibility({
+      // The estimate has passed, so the date alone would let it open.
+      order: { ...base, deliveryStatus, estimatedDeliveryAt: at("2026-03-10T12:00:00Z") },
+      helpRequest: help,
+      now: late,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("in_transit");
+    // No countdown: the estimate has passed and the parcel is the carrier's to move.
+    // Returning that past date is what showed the buyer an unlocked countdown and
+    // then refused them when they tapped it.
+    expect(result.unlockAt).toBeNull();
+  });
+
+  it("opens once the estimate has passed and the carrier says it arrived", () => {
+    expect(
+      caseEligibility({
+        order: { ...base, estimatedDeliveryAt: at("2026-03-10T12:00:00Z") },
+        helpRequest: help,
+        now: late,
+      }),
+    ).toEqual({ allowed: true });
+  });
+
+  it("leaves a damage claim alone: no estimate, still opens on the seller's window", () => {
+    expect(
+      caseEligibility({
+        order: { ...base, deliveryStatus: "Shipped", estimatedDeliveryAt: null },
+        helpRequest: { ...help, type: "damaged" },
+        now: late,
+      }),
+    ).toEqual({ allowed: true });
+  });
+
+  it("is locked, not open, when the carrier says delivered but the estimate is in the future", () => {
+    // The state neither rule speaks to: the date has not passed and the status says
+    // it arrived. The date governs - past_window is measured from it - so the buyer
+    // is shown the countdown to the promise rather than a case that opens now.
+    const result = caseEligibility({
+      order: { ...base, deliveryStatus: "Delivered", estimatedDeliveryAt: at("2026-04-01T12:00:00Z") },
+      helpRequest: help,
+      now: late,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("locked");
+    expect(result.unlockAt?.toISOString()).toBe(at("2026-04-01T12:00:00Z").toISOString());
+  });
+});

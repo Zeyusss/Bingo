@@ -32,6 +32,7 @@ import {
   recoveryEmailDueWhere,
   recoveryEmailPage,
 } from "../../apps/order-service/src/utils/recovery-email-filters";
+import { orderMarkClearWhere } from '../../apps/order-service/src/utils/case-order-filters';
 import {
   giveUpWhere,
   leaseFree,
@@ -296,11 +297,13 @@ describe("the case sweep's optional-column clauses", () => {
     expect(sweepAttemptClaimWhere('case-1', 2)).toEqual({ id: 'case-1', sweepAttempts: 2 });
   });
 
-  it('leaves a decided, given-up or escalated case out of the page through both arms', () => {
+  it('leaves a decided or escalated case out of the page through both arms', () => {
     const where = autoDecideWhere(new Date('2026-03-05T09:00:00Z'));
-    // escalatedAt is the stamp the escalation writes: without its clause, a case
-    // that already reached an admin reaches them again on every run.
-    expect(where.AND).toEqual([unset('decidedAt'), unset('sweepGaveUpAt'), unset('escalatedAt')]);
+    // escalatedAt is the stamp the escalation writes for one round of the clock:
+    // without its clause, a case that already reached an admin reaches them again on
+    // every run. sweepGaveUpAt is deliberately absent - it is the old sweep's
+    // give-up mark, nothing writes it, and the pass escalates those cases now.
+    expect(where.AND).toEqual([unset('decidedAt'), unset('escalatedAt')]);
     expect(bareNullArms(where)).toEqual([]);
   });
 });
@@ -365,5 +368,23 @@ describe("the recovery-email sweep's page", () => {
     expect(recoveryEmailBackoffMs(1)).toBe(30 * 60 * 1000);
     expect(recoveryEmailBackoffMs(3)).toBe(6 * 60 * 60 * 1000);
     expect(recoveryEmailBackoffMs(99)).toBe(6 * 60 * 60 * 1000);
+  });
+});
+
+describe("the decision's clear of the order's case mark", () => {
+  // The mark is orders.openCaseId, which setFundsFrozen writes as the case's id. A
+  // guard built from the case row instead is empty - that row has no openCaseId -
+  // and the write it was meant to guard runs by id alone, which is what this shape
+  // exists to catch. A stubbed updateMany cannot: it returns whatever the test says.
+  it('pins this case, and also matches an order that carries no mark at all', () => {
+    expect(orderMarkClearWhere('order-1', 'case-1')).toEqual({
+      id: 'order-1',
+      OR: [{ openCaseId: 'case-1' }, unset('openCaseId')],
+    });
+  });
+
+  it('is not the unguarded by-id write it would compile to if the pin were empty', () => {
+    expect(orderMarkClearWhere('order-1', 'case-1')).not.toEqual({ id: 'order-1' });
+    expect(JSON.stringify(orderMarkClearWhere('order-1', 'case-1'))).toContain('case-1');
   });
 });
