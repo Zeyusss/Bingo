@@ -51,7 +51,7 @@ jest.mock("@packages/error-handler", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { UNSHOWABLE } from "@packages/utils/message-content";
-import { conversationPreview, readMessages } from "../../apps/chatting-service/src/message-read";
+import { conversationPreview, readMessages } from "@packages/libs/message-read";
 import { getUserConversations, fetchMessages } from "../../apps/chatting-service/src/controllers/chatting";
 import { storedContentAnswer } from "../support/message-content-fake";
 
@@ -104,7 +104,7 @@ describe("the typed read", () => {
 
   it("passes the caller's query through untouched", async () => {
     const where = { conversationId, AND: [{ OR: [{ deletedAt: null }] }] };
-    const orderBy = [{ createdAt: "desc" }, { id: "desc" }];
+    const orderBy = [{ createdAt: "desc" as const }, { id: "desc" as const }];
 
     await readMessages({ where, orderBy, distinct: ["conversationId"], take: 11 });
 
@@ -166,6 +166,21 @@ describe("the rows it returns", () => {
     db.message.aggregateRaw.mockResolvedValue({ ok: 0 });
 
     await expect(readMessages({ where: { conversationId } })).rejects.toThrow(/rather than a list of documents/);
+  });
+
+  it("keeps a row whose document was deleted between the two reads, and reports it as unavailable", async () => {
+    // The window the module does not close: the typed read answered with the row
+    // and the raw read, run after a delete, has no document for it. The row must
+    // not disappear from the page and must not be reported as a non-text body.
+    db.message.aggregateRaw.mockImplementation(storedContentAnswer(rows.filter((row) => row.id !== poisoned.id)));
+
+    const { rows: read, coerced, unavailable } = await readMessages({ where: { conversationId } });
+
+    expect(read.map((row) => row.id)).toEqual(rows.map((row) => row.id));
+    expect(read[0].content).toBeNull();
+    expect([...unavailable]).toEqual([poisoned.id]);
+    expect(coerced.size).toBe(0);
+    expect(loggedLines().some((line) => line.includes(poisoned.id) && line.includes("deleted"))).toBe(true);
   });
 
   it("does not run the raw read at all when the query matched nothing", async () => {
@@ -241,10 +256,18 @@ describe("the thread", () => {
 });
 
 describe("the preview line", () => {
-  const read = (coerced: string[]) => ({ rows: [], coerced: new Set(coerced) });
+  const read = (coerced: string[], unavailable: string[] = []) => ({
+    rows: [],
+    coerced: new Set(coerced),
+    unavailable: new Set(unavailable),
+  });
 
   it("says what the thread says for a row whose body was coerced", () => {
     expect(conversationPreview(read([poisoned.id]), { id: poisoned.id, content: null })).toBe(UNSHOWABLE);
+  });
+
+  it("does not call a conversation empty when its row was deleted between the two reads", () => {
+    expect(conversationPreview(read([], [poisoned.id]), { id: poisoned.id, content: null })).toBe(UNSHOWABLE);
   });
 
   it("keeps the old line for a thread with no messages", () => {

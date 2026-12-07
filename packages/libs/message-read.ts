@@ -11,9 +11,11 @@ import { UNSHOWABLE } from "@packages/utils/message-content";
 // String? in the schema, and the engine deserializes the document before any
 // client code sees it, so a single row with `content: { a: 1 }` makes
 // `message.findMany` throw P2023 "Inconsistent column data: Failed to convert
-// ... to 'String'". Every conversation in the page is lost with it, the four
-// reads below answer 400 "Invalid id." through the shared error middleware, and
-// both inboxes render their empty state over threads that exist.
+// ... to 'String'". Every conversation in the page is lost with it: the four
+// reads in apps/chatting-service answer 400 "Invalid id." through the shared
+// error middleware and both inboxes render their empty state over threads that
+// exist, and apps/admin-service's chat list and thread view fail on the same row
+// in the same collection.
 //
 // Measured on this tree against a real mongod, one poisoned row among three:
 //
@@ -26,17 +28,29 @@ import { UNSHOWABLE } from "@packages/utils/message-content";
 // So a mapper placed after `findMany` cannot help: the throw happens inside it.
 // What works is not asking the typed read for the field that can hold anything,
 // and taking `content` from the raw document instead - the two steps below, in
-// this one place, so no read can be added that selects content through Prisma
-// and takes the page down with it (tests/unit/message-read-single-door.spec.ts
-// is what makes that true rather than intended).
+// this one module, so no read can be added that selects content through Prisma
+// and takes the page down with it (tests/unit/message-read-single-door.spec.ts is
+// what makes that true rather than intended). It lives in packages/libs because
+// two services read this collection and the second one cannot import the first
+// one's source: apps/chatting-service and apps/admin-service.
 //
 // A row is never dropped and never silently blanked: a body that is not text is
 // returned as null, which both inboxes already render as "This message can't be
 // shown" (packages/utils/message-content.ts, the render half of this row), and
 // the message id is logged, because otherwise the integrity problem this is a
 // consequence of stays invisible to everyone downstream of the read.
+//
+// One window this does not close is stated rather than hidden. A row deleted
+// between the typed read and the raw read has no document left to read, so its
+// body cannot be read and the row comes back as null with its id in
+// `unavailable`. A list that quotes it then says "This message can't be shown"
+// for that one request instead of telling the reader to start a conversation
+// they are already in, and the next request no longer sees the row at all. It
+// takes a delete inside those two queries, it costs one list line for one
+// request, and it heals; reading the body first and the row afterwards would
+// move the same window rather than close it.
 
-/** A message row as this service returns it: `content` is text or null. */
+/** A message row as these services return it: `content` is text or null. */
 export type MessageRow = Omit<Prisma.messageGetPayload<object>, "content"> & {
   content: string | null;
 };
@@ -49,6 +63,12 @@ export type MessageRead = {
   rows: MessageRow[];
   /** The ids whose stored body was not text, so a caller can say so truthfully. */
   coerced: Set<string>;
+  /**
+   * The ids the raw read did not answer for: the row was there for the typed
+   * read and gone by the time the body was read. Its body cannot be read, which
+   * is not the same as a thread with nothing in it.
+   */
+  unavailable: Set<string>;
 };
 
 const isOid = (value: unknown): string | null => {
@@ -81,8 +101,8 @@ const storedContentById = async (ids: string[]): Promise<Map<string, unknown>> =
   const content = new Map<string, unknown>();
   for (const document of answer as Array<Record<string, unknown>>) {
     const id = isOid(document?._id);
-    // A document without an _id is not a message row; skipping it is safe only
-    // because the merge below treats a row with no entry as having no body.
+    // A document without an _id is not a message row; skipping it leaves its
+    // typed row looking deleted, which the caller already handles.
     if (id) content.set(id, document.content);
   }
   return content;
@@ -97,11 +117,12 @@ const coerceContent = (value: unknown): { content: string | null; coerced: boole
 };
 
 /**
- * The only way this service reads message rows.
+ * The only way these services read message rows.
  *
  * Every row the query matches comes back, in the query's order. A stored body
- * that is not text is returned as null and logged with its id; nothing else
- * about the row changes.
+ * that is not text is returned as null and logged with its id; a row that is
+ * gone by the time its body is read is returned as null and reported in
+ * `unavailable`. Nothing else about the row changes.
  */
 export const readMessages = async (args: MessageReadArgs): Promise<MessageRead> => {
   // `omit` and not a hand-written `select`: a field added to the schema later is
@@ -109,23 +130,35 @@ export const readMessages = async (args: MessageReadArgs): Promise<MessageRead> 
   // Prisma deserializes the selection, which is why leaving it out is what makes
   // a poisoned row readable at all.
   const rows = await prisma.message.findMany({ ...args, omit: { content: true } });
-  if (rows.length === 0) return { rows: [], coerced: new Set() };
+  if (rows.length === 0) return { rows: [], coerced: new Set(), unavailable: new Set() };
 
   const stored = await storedContentById(rows.map((row) => row.id));
 
   const coerced = new Set<string>();
+  const unavailable = new Set<string>();
   const merged = rows.map((row) => {
+    // The typed read saw this row and the raw read did not: it was deleted in
+    // between. There is no body to read and no honest way to call the thread
+    // empty, so the row stays with a null body and is reported separately.
+    if (!stored.has(row.id)) {
+      unavailable.add(row.id);
+      console.error(
+        `[message-read] message ${row.id} in conversation ${row.conversationId} was in the typed read and not in the raw read: ` +
+          "the row was deleted between the two. Returning null for it and keeping the row.",
+      );
+      return { ...row, content: null };
+    }
     const { content, coerced: wasCoerced } = coerceContent(stored.get(row.id));
     if (!wasCoerced) return { ...row, content };
     coerced.add(row.id);
     console.error(
-      `[chatting-service] message read: message ${row.id} in conversation ${row.conversationId} stores a body that is not text ` +
+      `[message-read] message ${row.id} in conversation ${row.conversationId} stores a body that is not text ` +
         `(${Array.isArray(stored.get(row.id)) ? "array" : typeof stored.get(row.id)}). Returning null for it and keeping the row.`,
     );
     return { ...row, content: null };
   });
 
-  return { rows: merged, coerced };
+  return { rows: merged, coerced, unavailable };
 };
 
 const NOTHING_SAID = "Say something to start a conversation";
@@ -135,7 +168,8 @@ const NOTHING_SAID = "Say something to start a conversation";
  *
  * A coerced body is not "nothing said yet": the thread has messages, and telling
  * the reader to start the conversation is false about their own data. It says
- * what the open thread says for the same row instead.
+ * what the open thread says for the same row instead, and so does a row whose
+ * body could not be read because the row was deleted mid-read.
  */
 export const conversationPreview = (
   read: MessageRead,
@@ -143,6 +177,6 @@ export const conversationPreview = (
 ): string => {
   if (!row) return NOTHING_SAID;
   if (typeof row.content === "string" && row.content !== "") return row.content;
-  if (read.coerced.has(row.id)) return UNSHOWABLE;
+  if (read.coerced.has(row.id) || read.unavailable.has(row.id)) return UNSHOWABLE;
   return NOTHING_SAID;
 };

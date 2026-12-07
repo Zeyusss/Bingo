@@ -7,7 +7,7 @@
 //
 // The tree half is what makes "a fifth read cannot forget it" a fact rather than
 // an intention: a new message read added to this service fails here unless it
-// goes through apps/chatting-service/src/message-read.ts.
+// goes through packages/libs/message-read.ts.
 import fs from "fs";
 import path from "path";
 import { findUnscopedMessageReads } from "../support/message-read-scan";
@@ -91,7 +91,7 @@ describe("the tree", () => {
   });
 
   it("finds the door itself, so a clean tree is not an empty one", () => {
-    const door = path.resolve(__dirname, "../../apps/chatting-service/src/message-read.ts");
+    const door = path.resolve(__dirname, "../../packages/libs/message-read.ts");
     expect(findUnscopedMessageReads(fs.readFileSync(door, "utf8")).map((found) => found.call)).toContain("findMany");
   });
 });

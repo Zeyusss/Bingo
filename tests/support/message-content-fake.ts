@@ -1,7 +1,7 @@
 // The raw half of a message read, for the specs that fake the message
 // collection.
 //
-// apps/chatting-service/src/message-read.ts reads message rows in two steps: the
+// packages/libs/message-read.ts reads message rows in two steps: the
 // typed read without `content`, then one aggregate that matches the page's ids
 // and projects `_id` and `content`. A fake that answers the second step with
 // anything but that pipeline is not covering the query, so this one runs the

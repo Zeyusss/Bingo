@@ -16,7 +16,7 @@ import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { pathParam } from "@packages/middleware/params";
-import { conversationPreview, readMessages } from "../message-read";
+import { conversationPreview, readMessages } from "@packages/libs/message-read";
 
 // Paging a thread by offset has no stable order. A message that arrives between
 // the page-one and page-two requests shifts the window by one, and rows written
@@ -103,8 +103,8 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
 
     const conversationIds = conversations.map((c) => c.id);
 
-    // Row 119: message rows are read through message-read.ts, the one door this
-    // service reads them through. Prisma cannot deserialize a stored body that
+    // Row 119: message rows are read through packages/libs/message-read.ts, the
+    // one door every service reads them through. Prisma cannot deserialize a stored body that
     // is not text, and one such row used to take this whole list down.
     const [allParticipants, lastRead] = await Promise.all([
       prisma.participant.findMany({
